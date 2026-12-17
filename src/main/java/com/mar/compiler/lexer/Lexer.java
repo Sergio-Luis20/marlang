@@ -1,0 +1,788 @@
+package com.mar.compiler.lexer;
+
+import com.ibm.icu.lang.UCharacter;
+import com.ibm.icu.lang.UProperty;
+import com.mar.compiler.Position;
+import com.mar.compiler.Token;
+import com.mar.compiler.TokenType;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.IntPredicate;
+
+@Slf4j
+public class Lexer implements AutoCloseable {
+
+    private final Reader reader;
+
+    private int current;
+    private int next;
+    private int third;
+
+    private int row;
+    private int col;
+
+    public Lexer(Reader reader) {
+        this.reader = reader;
+        this.row = 1;
+        this.col = 1;
+        this.current = readNextCodePoint();
+        this.next = readNextCodePoint();
+        this.third = readNextCodePoint();
+    }
+
+    public Lexer(InputStream in) {
+        this(new InputStreamReader(in));
+    }
+
+    public Lexer(String src) {
+        this(new StringReader(src));
+    }
+
+    private int readNextCodePoint() {
+        try {
+            int first = reader.read();
+            if (first == -1) {
+                return 0;
+            }
+            char firstChar = (char) first;
+            if (Character.isHighSurrogate(firstChar)) {
+                int second = reader.read();
+                if (second == -1) {
+                    return first;
+                }
+                char secondChar = (char) second;
+                if (Character.isLowSurrogate(secondChar)) {
+                    return Character.toCodePoint(firstChar, secondChar);
+                }
+            }
+            return first;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    public boolean isEof() {
+        return current == 0;
+    }
+
+    public int peek() {
+        return current;
+    }
+
+    public int peekNext() {
+        return next;
+    }
+
+    public int peekThird() {
+        return third;
+    }
+
+    private void consume(int n) {
+        for (int i = 0; i < n; i++) {
+            if (advance() == 0) {
+                break;
+            }
+        }
+    }
+
+    private int advance() {
+        int c = peek();
+        if (c != 0) {
+            if (c == '\n') {
+                row++;
+                col = 1;
+            } else {
+                col++;
+            }
+            current = next;
+            next = third;
+            third = readNextCodePoint();
+        }
+        return c;
+    }
+
+    private void skipWhitespacesAndComments() throws LexicalException {
+        while (true) {
+            int c = peek();
+
+            if (Character.isWhitespace(c)) {
+                advance();
+                continue;
+            }
+
+            if (c == '/') {
+                int next = peekNext();
+                if (next == '/') {
+                    // Line comment "//"
+                    consume(2);
+                    int p;
+                    while ((p = peek()) != '\n' && p != 0) {
+                        advance();
+                    }
+                } else if (next == '*') {
+                    // Multi line comment "/*" or "/**" supporting doc style with asterisks
+                    consume(2);
+                    int p;
+                    boolean closed = false;
+                    while ((p = peek()) != 0) {
+                        if (p == '*' && peekNext() == '/') {
+                            consume(2);
+                            closed = true;
+                            break;
+                        }
+                        advance();
+                    }
+                    if (!closed) {
+                        throw lexicalError("Unclosed multi-line comment.");
+                    }
+                } else {
+                    break;
+                }
+                continue;
+            }
+
+            break;
+        }
+    }
+
+    public List<Token> getTokens() throws LexicalException {
+        List<Token> tokens = new ArrayList<>();
+        while (true) {
+            Token token = nextToken();
+            tokens.add(token);
+            if (token.type() == TokenType.EOF) {
+                break;
+            }
+        }
+        return tokens;
+    }
+
+    public Token nextToken() throws LexicalException {
+        skipWhitespacesAndComments();
+
+        Position pos = new Position(row, col);
+
+        int c = peek();
+
+        if (c == 0) {
+            return new Token(TokenType.EOF, pos);
+        }
+
+        if (c == '\'') {
+            return charLit(pos);
+        }
+
+        if (c == '"' || ((c == 'p' || c == 'c' || c == 'r') && peekNext() == '"')) {
+            return string(c, pos);
+        }
+
+        if (c == '_' && Character.isDigit(peekNext())) {
+            throw lexicalError("An identifier cannot start with an underscore followed by a digit.");
+        }
+
+        // Strict UAX #31 check for identifier start using ICU4J
+        if (c == '_' || UCharacter.hasBinaryProperty(c, UProperty.XID_START)) {
+            return letterOrUnderscore(pos);
+        }
+
+        if (c == '.' && isDecimalDigit(peekNext())) {
+            return digit(c, pos);
+        }
+
+        if (Character.isDigit(c)) {
+            return digit(c, pos);
+        }
+
+        return symbol(c, pos);
+    }
+
+    private Token symbol(int c, Position pos) {
+        switch (c) {
+            case '+' -> {
+                advance();
+                return switch (peek()) {
+                    case '+' -> {
+                        advance();
+                        yield new Token(TokenType.INC, pos);
+                    }
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.PLUS_EQ, pos);
+                    }
+                    default -> new Token(TokenType.PLUS, pos);
+                };
+            }
+            case '-' -> {
+                advance();
+                return switch (peek()) {
+                    case '>' -> {
+                        advance();
+                        yield new Token(TokenType.ARROW, pos);
+                    }
+                    case '-' -> {
+                        advance();
+                        yield new Token(TokenType.DEC, pos);
+                    }
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.DASH_EQ, pos);
+                    }
+                    default -> new Token(TokenType.DASH, pos);
+                };
+            }
+            case '*' -> {
+                advance();
+                if (peek() == '=') {
+                    advance();
+                    return new Token(TokenType.STAR_EQ, pos);
+                }
+                return new Token(TokenType.STAR, pos);
+            }
+            case '/' -> {
+                advance();
+                if (peek() == '=') {
+                    advance();
+                    return new Token(TokenType.SLASH_EQ, pos);
+                }
+                return new Token(TokenType.SLASH, pos);
+            }
+            case '%' -> {
+                advance();
+                if (peek() == '=') {
+                    advance();
+                    return new Token(TokenType.PERCENT_EQ, pos);
+                }
+                return new Token(TokenType.PERCENT, pos);
+            }
+            case '(' -> {
+                advance();
+                return new Token(TokenType.OPEN_PAREN, pos);
+            }
+            case ')' -> {
+                advance();
+                return new Token(TokenType.CLOSE_PAREN, pos);
+            }
+            case '[' -> {
+                advance();
+                return new Token(TokenType.OPEN_BRACKET, pos);
+            }
+            case ']' -> {
+                advance();
+                return new Token(TokenType.CLOSE_BRACKET, pos);
+            }
+            case '{' -> {
+                advance();
+                return new Token(TokenType.OPEN_BRACE, pos);
+            }
+            case '}' -> {
+                advance();
+                return new Token(TokenType.CLOSE_BRACE, pos);
+            }
+            case '.' -> {
+                advance();
+                if (peek() == '.' && peekNext() == '.') {
+                    consume(2);
+                    return new Token(TokenType.ELLIPSIS, pos);
+                }
+                return new Token(TokenType.DOT, pos);
+            }
+            case ',' -> {
+                advance();
+                return new Token(TokenType.COMMA, pos);
+            }
+            case ':' -> {
+                advance();
+                if (peek() == ':') {
+                    advance();
+                    return new Token(TokenType.DOUBLE_COLON, pos);
+                }
+                return new Token(TokenType.COLON, pos);
+            }
+            case ';' -> {
+                advance();
+                return new Token(TokenType.SEMICOLON, pos);
+            }
+            case '=' -> {
+                advance();
+                return switch (peek()) {
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.EQ, pos);
+                    }
+                    case '>' -> {
+                        advance();
+                        yield new Token(TokenType.THICK_ARROW, pos);
+                    }
+                    default -> new Token(TokenType.ASSIGN, pos);
+                };
+            }
+            case '!' -> {
+                advance();
+                return switch (peek()) {
+                    case '!' -> {
+                        advance();
+                        yield new Token(TokenType.DOUBLE_BANG, pos);
+                    }
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.DIFF, pos);
+                    }
+                    default -> new Token(TokenType.BANG, pos);
+                };
+            }
+            case '?' -> {
+                advance();
+                return switch (peek()) {
+                    case '?' -> {
+                        advance();
+                        if (peek() == '=') {
+                            advance();
+                            yield new Token(TokenType.DOUBLE_QUESTION_EQ, pos);
+                        }
+                        yield new Token(TokenType.DOUBLE_QUESTION, pos);
+                    }
+                    case '.' -> {
+                        advance();
+                        yield new Token(TokenType.QUESTION_DOT, pos);
+                    }
+                    default -> new Token(TokenType.QUESTION, pos);
+                };
+            }
+            case '<' -> {
+                advance();
+                return switch (peek()) {
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.LE, pos);
+                    }
+                    case '<' -> {
+                        advance();
+                        if (peek() == '=') {
+                            advance();
+                            yield new Token(TokenType.BIT_LSHIFT_EQ, pos);
+                        }
+                        yield new Token(TokenType.BIT_LSHIFT, pos);
+                    }
+                    default -> new Token(TokenType.LT, pos);
+                };
+            }
+            case '>' -> {
+                advance();
+                return switch (peek()) {
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.GE, pos);
+                    }
+                    case '>' -> {
+                        advance();
+                        if (peek() == '=') {
+                            advance();
+                            yield new Token(TokenType.BIT_RSHIFT_EQ, pos);
+                        }
+                        yield new Token(TokenType.BIT_RSHIFT, pos);
+                    }
+                    default -> new Token(TokenType.GT, pos);
+                };
+            }
+            case '&' -> {
+                advance();
+                return switch (peek()) {
+                    case '&' -> {
+                        advance();
+                        if (peek() == '=') {
+                            advance();
+                            yield new Token(TokenType.AND_EQ, pos);
+                        }
+                        yield new Token(TokenType.AND, pos);
+                    }
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.AMPERSAND_EQ, pos);
+                    }
+                    default -> new Token(TokenType.AMPERSAND, pos);
+                };
+            }
+            case '|' -> {
+                advance();
+                return switch (peek()) {
+                    case '|' -> {
+                        advance();
+                        if (peek() == '=') {
+                            advance();
+                            yield new Token(TokenType.OR_EQ, pos);
+                        }
+                        yield new Token(TokenType.OR, pos);
+                    }
+                    case '>' -> {
+                        advance();
+                        yield new Token(TokenType.PIPE, pos);
+                    }
+                    case '=' -> {
+                        advance();
+                        yield new Token(TokenType.BAR_EQ, pos);
+                    }
+                    default -> new Token(TokenType.BAR, pos);
+                };
+            }
+            case '^' -> {
+                advance();
+                if (peek() == '=') {
+                    advance();
+                    return new Token(TokenType.XOR_EQ, pos);
+                }
+                return new Token(TokenType.XOR, pos);
+            }
+            case '~' -> {
+                advance();
+                if (peek() == '=') {
+                    advance();
+                    return new Token(TokenType.NOT_EQ, pos);
+                }
+                return new Token(TokenType.BIT_NOT, pos);
+            }
+            case '@' -> {
+                advance();
+                return new Token(TokenType.AT, pos);
+            }
+            default -> {
+                return new Token(TokenType.UNKNOWN, Character.toString(advance()), pos);
+            }
+        }
+    }
+
+    private Token charLit(Position pos) throws LexicalException {
+        StringBuilder sb = new StringBuilder();
+        TokenType type = TokenType.CHAR_LIT;
+
+        // Opening quote
+        sb.appendCodePoint(advance());
+
+        int c = peek();
+
+        if (c == 0 || c == '\n' || c == '\r') {
+            throw lexicalError("Char literal not closed.");
+        }
+
+        if (c == '\'') {
+            throw lexicalError("Empty char literal.");
+        }
+
+        if (c == '\\') {
+            sb.appendCodePoint(advance());
+
+            int escape = peek();
+
+            if (escape == 0 || escape == '\n' || escape == '\r') {
+                throw lexicalError("Incomplete escape sequence in char literal.");
+            }
+
+            // Unicode escape: \\u...
+            if (escape == 'u') {
+                type = TokenType.CHAR_UNICODE_LIT;
+                sb.appendCodePoint(advance());
+
+                int hexCount = 0;
+
+                while (isHexDigit(peek()) && hexCount < 8) {
+                    sb.appendCodePoint(advance());
+                    hexCount++;
+                }
+
+                if (hexCount == 0) {
+                    throw lexicalError("Empty Unicode escape sequence.");
+                }
+
+                if (isHexDigit(peek())) {
+                    throw lexicalError("Unicode escape sequence cannot exceed 8 hexadecimal digits.");
+                }
+            } else {
+                // Common escape sequence like \n, \t, \\, \', \0
+                sb.appendCodePoint(advance());
+            }
+        } else {
+            // Any single character or supplementary code point
+            sb.appendCodePoint(advance());
+        }
+
+        // Closing quote required
+        if (peek() != '\'') {
+            throw lexicalError("Char literal not closed or contains multiple characters.");
+        }
+
+        sb.appendCodePoint(advance());
+
+        return new Token(type, sb.toString(), pos);
+    }
+
+    private Token string(int c, Position pos) throws LexicalException {
+        StringBuilder sb = new StringBuilder();
+
+        // Capture type prefixes (p, c, r) if present
+        if (c != '"') {
+            sb.appendCodePoint(advance());
+        }
+
+        // Check if a multiline text block (""") follows
+        if (peek() == '"' && peekNext() == '"' && peekThird() == '"') {
+            // Consume opening triple quotes """
+            sb.appendCodePoint(advance());
+            sb.appendCodePoint(advance());
+            sb.appendCodePoint(advance());
+
+            // Body capture loop for the text block
+            while (true) {
+                int p = peek();
+                if (p == 0) {
+                    throw new LexicalException("Lexical error on row " + pos.row() + ", column "
+                            + pos.col() + ": multiline string literal not closed.");
+                }
+
+                // Closing condition: found """
+                if (p == '"' && peekNext() == '"' && peekThird() == '"') {
+                    sb.appendCodePoint(advance());
+                    sb.appendCodePoint(advance());
+                    sb.appendCodePoint(advance());
+                    break;
+                }
+
+                // Process standard escapes inside block strings
+                if (p == '\\') {
+                    sb.appendCodePoint(advance());
+                }
+                sb.appendCodePoint(advance());
+            }
+
+            return new Token(TokenType.STRING_LIT, sb.toString(), pos);
+        }
+
+        // Fallback: Normal single-line string
+        else {
+            sb.appendCodePoint(advance());
+
+            int p;
+            while ((p = peek()) != '"' && p != 0) {
+                if (p == '\\') {
+                    sb.appendCodePoint(advance());
+                }
+                sb.appendCodePoint(advance());
+            }
+
+            if (peek() == '"') {
+                sb.appendCodePoint(advance());
+            } else {
+                throw new LexicalException("Lexical error on row " + pos.row() + ", column "
+                        + pos.col() + ": string literal not closed.");
+            }
+
+            return new Token(TokenType.STRING_LIT, sb.toString(), pos);
+        }
+    }
+
+    private Token letterOrUnderscore(Position pos) {
+        StringBuilder sb = new StringBuilder();
+
+        while (true) {
+            int c = peek();
+            if (c == '_') {
+                sb.appendCodePoint(advance());
+                continue;
+            }
+
+            // Strict UAX #31 check for identifier continuation using ICU4J
+            if (c != 0 && UCharacter.hasBinaryProperty(c, UProperty.XID_CONTINUE)) {
+                sb.appendCodePoint(advance());
+                continue;
+            }
+
+            break;
+        }
+
+        String lexeme = sb.toString();
+        TokenType type = TokenType.fromLexeme(lexeme);
+        return new Token(type, lexeme, pos);
+    }
+
+    private Token digit(int c, Position pos) throws LexicalException {
+        StringBuilder sb = new StringBuilder();
+        TokenType type = TokenType.INT_LIT;
+
+        // Float started with dot: .123
+        if (c == '.') {
+            sb.appendCodePoint(advance());
+            type = TokenType.FLOAT_LIT;
+            consumeDigits(sb, Lexer::isDecimalDigit, "decimal fraction", false);
+
+            consumeDecimalExponent(sb);
+
+            validateNumericTerminator("decimal");
+            return new Token(type, sb.toString(), pos);
+        }
+
+        // Literals starting with zero: hex, binary, octal or decimal.
+        if (c == '0') {
+            sb.appendCodePoint(advance());
+            int p = peek();
+
+            // Hexadecimal: 0x1A, 0x1.A, 0x1.Ap10
+            if (p == 'x' || p == 'X') {
+                sb.appendCodePoint(advance());
+                type = TokenType.INT_HEX_LIT;
+
+                consumeDigits(sb, Lexer::isHexDigit, "hexadecimal", false);
+
+                if (peek() == '.') {
+                    type = TokenType.FLOAT_HEX_LIT;
+                    sb.appendCodePoint(advance());
+
+                    if (isHexDigit(peek())) {
+                        consumeDigits(sb, Lexer::isHexDigit, "hexadecimal fraction", false);
+                    } else if (peek() == '_') {
+                        throw lexicalError("Invalid underscore in hexadecimal fraction literal.");
+                    }
+                }
+
+                if (peek() == 'p' || peek() == 'P') {
+                    type = TokenType.FLOAT_HEX_LIT;
+                    sb.appendCodePoint(advance());
+
+                    if (peek() == '+' || peek() == '-') {
+                        sb.appendCodePoint(advance());
+                    }
+
+                    consumeDigits(sb, Lexer::isDecimalDigit, "hexadecimal exponent", false);
+                }
+
+                validateNumericTerminator("hexadecimal");
+                return new Token(type, sb.toString(), pos);
+            }
+
+            // Binary: 0b1010
+            if (p == 'b' || p == 'B') {
+                sb.appendCodePoint(advance());
+                type = TokenType.INT_BIN_LIT;
+
+                consumeDigits(sb, Lexer::isBinaryDigit, "binary", false);
+                validateNumericTerminator("binary");
+
+                return new Token(type, sb.toString(), pos);
+            }
+
+            // Octal: 0123, 01_23
+            if (Character.isDigit(p) || p == '_') {
+                type = TokenType.INT_OCTAL_LIT;
+
+                consumeDigits(sb, Lexer::isOctalDigit, "octal", true);
+                validateNumericTerminator("octal");
+
+                return new Token(type, sb.toString(), pos);
+            }
+        } else {
+            // Non-zero decimal integer part.
+            sb.appendCodePoint(advance());
+            consumeDigits(sb, Lexer::isDecimalDigit, "decimal", true);
+        }
+
+        // Decimal fractional part: 123.45
+        if (peek() == '.') {
+            type = TokenType.FLOAT_LIT;
+            sb.appendCodePoint(advance());
+
+            if (isDecimalDigit(peek())) {
+                consumeDigits(sb, Lexer::isDecimalDigit, "decimal fraction", false);
+            } else if (peek() == '_') {
+                throw lexicalError("Invalid underscore in decimal fraction literal.");
+            }
+        }
+
+        // Decimal exponent: 123e10, 1.2E-3
+        if (peek() == 'e' || peek() == 'E') {
+            type = TokenType.FLOAT_LIT;
+            consumeDecimalExponent(sb);
+        }
+
+        validateNumericTerminator("decimal");
+        return new Token(type, sb.toString(), pos);
+    }
+
+    private void consumeDigits(StringBuilder sb, IntPredicate validDigit, String baseName, boolean previousDigit) throws LexicalException {
+        int digitCount = 0;
+
+        while (true) {
+            int c = peek();
+
+            if (validDigit.test(c)) {
+                sb.appendCodePoint(advance());
+                digitCount++;
+                previousDigit = true;
+                continue;
+            }
+
+            if (c == '_') {
+                if (!previousDigit || !validDigit.test(peekNext())) {
+                    throw lexicalError("Invalid underscore in " + baseName + " literal.");
+                }
+
+                sb.appendCodePoint(advance());
+                previousDigit = false;
+                continue;
+            }
+
+            break;
+        }
+
+        if (digitCount == 0 && !previousDigit) {
+            throw lexicalError("Missing digits in " + baseName + " literal.");
+        }
+    }
+
+    private void consumeDecimalExponent(StringBuilder sb) throws LexicalException {
+        if (peek() != 'e' && peek() != 'E') {
+            return;
+        }
+
+        sb.appendCodePoint(advance());
+
+        if (peek() == '+' || peek() == '-') {
+            sb.appendCodePoint(advance());
+        }
+
+        consumeDigits(sb, Lexer::isDecimalDigit, "decimal exponent", false);
+    }
+
+    private void validateNumericTerminator(String baseName) throws LexicalException {
+        int c = peek();
+
+        if (c != 0 && (UCharacter.hasBinaryProperty(c, UProperty.XID_CONTINUE) || c == '_')) {
+            throw lexicalError("Invalid character '" + (char) c + "' in " + baseName + " literal.");
+        }
+    }
+
+    private LexicalException lexicalError(String message) {
+        return new LexicalException("Lexical error on row " + row + ", column " + col + ": " + message);
+    }
+
+    private static boolean isDecimalDigit(int c) {
+        return c >= '0' && c <= '9';
+    }
+
+    private static boolean isOctalDigit(int c) {
+        return c >= '0' && c <= '7';
+    }
+
+    private static boolean isBinaryDigit(int c) {
+        return c == '0' || c == '1';
+    }
+
+    private static boolean isHexDigit(int c) {
+        return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F';
+    }
+
+    @Override
+    public void close() throws Exception {
+        reader.close();
+    }
+
+}

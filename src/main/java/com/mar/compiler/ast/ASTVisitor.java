@@ -1,0 +1,45 @@
+package com.mar.compiler.ast;
+
+import com.mar.compiler.ast.concrete.expression.*;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.type.*;
+
+public interface ASTVisitor<R, C> {
+    R visitSimpleType(SimpleType simpleType, C context);
+    R visitParameterizedType(ParameterizedType parameterizedType, C context);
+    R visitPointerType(PointerType pointerType, C context);
+    R visitArrayType(ArrayType arrayType, C context);
+    R visitFunctionType(FunctionType functionType, C context);
+
+    R visitLiteralExpression(LiteralExpression expression, C context);
+    R visitUnaryExpression(UnaryExpression expression, C context);
+    R visitBinaryExpression(BinaryExpression binaryExpression, C context);
+    R visitIdentifierExpression(IdentifierExpression identifierExpression, C context);
+    R visitMemberAccessExpression(MemberAccessExpression memberAccessExpression, C context);
+    R visitCallExpression(CallExpression callExpression, C context);
+    R visitTernaryExpression(TernaryExpression ternaryExpression, C context);
+    R visitAssignmentExpression(AssignmentExpression assignmentExpression, C context);
+    R visitIndexExpression(IndexExpression indexExpression, C context);
+    R visitNullAssertionExpression(NullAssertionExpression nullAssertionExpression, C context);
+    R visitPipelineExpression(PipelineExpression pipelineExpression, C context);
+    R visitAsmExpression(AsmExpression asmExpression, C context);
+    R visitSwapExpression(SwapExpression swapExpression, C context);
+    R visitDummyExpression(DummyExpression dummyExpression, C context);
+    R visitBlockExpression(BlockExpression blockExpression, C context);
+
+    R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
+    R visitBlockStatement(BlockStatement blockStatement, C context);
+    R visitVariableDeclarationStatement(VariableDeclarationStatement variableDeclarationStatement, C context);
+    R visitIfStatement(IfStatement ifStatement, C context);
+    R visitWhileStatement(WhileStatement whileStatement, C context);
+    R visitDoWhileStatement(DoWhileStatement doWhileStatement, C context);
+    R visitForStatement(ForStatement forStatement, C context);
+    R visitBreakStatement(BreakStatement breakStatement, C context);
+    R visitContinueStatement(ContinueStatement continueStatement, C context);
+    R visitYieldStatement(YieldStatement yieldStatement, C context);
+    R visitLabeledStatement(LabeledStatement labeledStatement, C context);
+    R visitSwitchStatement(SwitchStatement switchStatement, C context);
+    R visitReturnStatement(ReturnStatement returnStatement, C context);
+
+    R visitFunctionDeclarationStatement(FunctionDeclarationStatement functionDeclarationStatement, C context);
+}

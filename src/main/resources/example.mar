@@ -1,0 +1,87 @@
+import <std/mario>
+import <std/memory>
+
+// Definição de estruturas para testar o layout de memória
+struct Ponto {
+    int x;
+    int y;
+}
+
+class Nodo {
+    int valor;
+    Nodo proximo;
+    weak Nodo anterior; // Testando modificador de ARC cíclico
+}
+
+void main() {
+    // 1. Teste de alocação na Stack (Struct) e Heap (ARC / Ponteiro Cru)
+    Ponto p1;
+    p1.x = 10;
+    p1.y = 20;
+
+    dummy d = {
+        Product p = Product.CAR;
+        string make = "Toyota";
+    };
+
+    d.make = "Fiat";
+
+    Nodo* n1 = new Nodo(100); // Heap segura via ARC
+    
+    // Alocação manual crua na Heap para controle de overhead
+    Ponto* p2 = (Ponto*) malloc(sizeof(Ponto));
+    (*p2).x = 30; // Desreferenciamento tradicional C
+    p2.y = 40;    // Syntactic sugar (se decidir suportar acesso direto por ponteiro)
+    free(p2);
+
+    // 2. Teste de Arrays (Stack com tamanho fixo vs Heap Dinâmico)
+    int[] arrayStack = int[5];
+    arrayStack[0] = 42;
+    int tamanho = arrayStack.length; // Overhead de 8 bytes encapsulado
+
+    int* arrayCru = (int*) calloc(10, sizeof(int)); // Array cru sem overhead
+    arrayCru[5] = 99;
+    free(arrayCru);
+
+    // 3. Teste de Expressões Complexas e Precedência de Operadores
+    int a = 5;
+    int b = 10;
+    int c = 0;
+
+    // Deve parsear respeitando: unário -> multiplicativo -> aditivo -> bitwise -> lógico -> atribuição
+    c += a * ++b + (2 << 3) & ~a || b != 10;
+
+    // Teste de operadores pós-fixados encadeados
+    // (foo.getArray()[5] = 9 equivalente em fluxo lógico)
+    n1.proximo = new Nodo(200);
+
+    // 4. Teste de Controle de Fluxo e Operador 'is' (Pattern Matching)
+    Object* obj = n1;
+    
+    if (obj is Nodo* meuNodo) {
+        // meuNodo agora existe neste escopo e está fortemente tipado
+        meuNodo.valor = 500;
+        int v = ++meuNodo.valor; // Pré-incremento unário
+    } else {
+        a = b--; // Pós-decremento
+    }
+
+    // 5. Teste de Switch Expression (Expressão) e Switch Statement (Instrução)
+    // Expressão atribuída diretamente
+    int resultado = switch(a) {
+        case 1, 2, 3 -> 10;
+        case 4 -> 20;
+        default -> 0;
+    };
+
+    // Instrução clássica com labels de repetição
+    loopPrincipal:
+    while (a < 100) {
+        a++;
+        if (a == 50) {
+            continue loopPrincipal;
+        }
+        break;
+    }
+
+}

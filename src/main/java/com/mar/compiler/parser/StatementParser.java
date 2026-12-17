@@ -1,0 +1,322 @@
+package com.mar.compiler.parser;
+
+import com.mar.compiler.Token;
+import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
+import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
+import com.mar.compiler.ast.concrete.type.MarType;
+import lombok.AllArgsConstructor;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+@AllArgsConstructor
+public class StatementParser {
+
+    private final Parser parser;
+
+    public Statement parseStatement() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token token = tokens.peek();
+        TokenType type = token.type();
+
+        return switch(type) {
+            case OPEN_BRACE -> parseBlock();
+            case KW_IF -> parseIf();
+            case KW_WHILE -> parseWhile();
+            case KW_DO -> parseDoWhile();
+            case KW_FOR -> parseFor();
+            case KW_SWITCH -> parseSwitch();
+            case KW_BREAK -> parseBreak();
+            case KW_CONTINUE -> parseContinue();
+            case KW_YIELD -> parseYield();
+            case KW_RETURN -> parseReturn();
+            default -> {
+                Token nextToken = tokens.peek(1);
+
+                if (token.type() == TokenType.IDENTIFIER && nextToken.type() == TokenType.COLON) {
+                    Token label = tokens.advance();
+                    tokens.advance(); // consume ':'
+                    Statement statement = parseStatement();
+                    yield new LabeledStatement(label, statement);
+                }
+
+                if (isDeclarationStart()) {
+                    Set<TokenType> modifiers = parser.parseModifiers();
+                    MarType declaredType = parser.parseType();
+                    Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
+
+                    if (tokens.match(TokenType.OPEN_PAREN)) {
+                        yield parseFunctionDeclarationRest(modifiers, declaredType, name);
+                    } else {
+                        yield parseVariableDeclarationRest(modifiers, declaredType, name);
+                    }
+                }
+
+                yield parseExpressionStatement();
+            }
+        };
+    }
+
+    private boolean isDeclarationStart() {
+        TokenStream tokens = parser.getTokens();
+        int modOffset = parser.getModifierParser().skipModifiers();
+        int typeOffset = parser.getTypeParser().skipType(modOffset);
+        int totalOffset = modOffset + typeOffset;
+        return typeOffset > 0 && tokens.peek(totalOffset).type() == TokenType.IDENTIFIER;
+    }
+
+    private Statement parseVariableDeclarationRest(Set<TokenType> modifiers, MarType type, Token firstName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<VariableDeclarator> declarators = new ArrayList<>();
+
+        Token currentName = firstName;
+        do {
+            Expression initializer = null;
+            if (tokens.match(TokenType.ASSIGN)) {
+                initializer = parser.parseExpression();
+            }
+
+            declarators.add(new VariableDeclarator(currentName, initializer));
+
+            if (!tokens.match(TokenType.COMMA)) {
+                break;
+            }
+            currentName = tokens.consume(TokenType.IDENTIFIER, "Expected variable name after comma.");
+        } while (true);
+
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
+        return new VariableDeclarationStatement(modifiers, type, declarators);
+    }
+
+    private Statement parseFunctionDeclarationRest(Set<TokenType> modifiers, MarType returnType, Token name) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<Parameter> parameters = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_PAREN)) {
+            if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
+                tokens.advance(); // consume 'void'
+            } else {
+                do {
+                    MarType paramType = parser.parseType();
+                    Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
+                    parameters.add(new Parameter(paramType, paramName));
+                } while (tokens.match(TokenType.COMMA));
+            }
+        }
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function parameters.");
+
+        BlockStatement body = null;
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            body = (BlockStatement) parseBlock();
+        } else {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after function declaration.");
+        }
+
+        return new FunctionDeclarationStatement(modifiers, returnType, name, parameters, body);
+    }
+
+    private Statement parseReturn() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'return'
+        Expression value = null;
+        if (!tokens.check(TokenType.SEMICOLON)) {
+            value = parser.parseExpression();
+        }
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after return statement.");
+        return new ReturnStatement(keyword, value);
+    }
+
+    private Statement parseBreak() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'break'
+        Token label = null;
+        if (tokens.peek().type() == TokenType.IDENTIFIER) {
+            label = tokens.advance();
+        }
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after break statement.");
+        return new BreakStatement(keyword, label);
+    }
+
+    private Statement parseContinue() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'continue'
+        Token label = null;
+        if (tokens.peek().type() == TokenType.IDENTIFIER) {
+            label = tokens.advance();
+        }
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after continue statement.");
+        return new ContinueStatement(keyword, label);
+    }
+
+    private Statement parseYield() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'yield'
+        Expression value = parser.parseExpression();
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after yield expression.");
+        return new YieldStatement(keyword, value);
+    }
+
+    private Statement parseSwitch() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'switch'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'switch'.");
+        Expression condition = parser.parseExpression();
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after switch condition.");
+
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start switch body.");
+        List<SwitchCase> cases = new ArrayList<>();
+
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            Token caseKeyword = tokens.peek();
+            boolean isDefault = false;
+            List<Expression> expressions = new ArrayList<>();
+
+            if (tokens.match(TokenType.KW_CASE)) {
+                do {
+                    if (tokens.match(TokenType.KW_NULL)) {
+                        expressions.add(null);
+                    } else {
+                        expressions.add(parser.parseExpression());
+                    }
+                } while (tokens.match(TokenType.COMMA));
+            } else if (tokens.match(TokenType.KW_DEFAULT)) {
+                isDefault = true;
+            } else {
+                throw new SyntaxException(tokens.peek().pos(), "Expected 'case' or 'default' inside switch statement.");
+            }
+
+            boolean isArrow = tokens.match(TokenType.ARROW);
+            if (!isArrow) {
+                tokens.consume(TokenType.COLON, "Expected ':' or '->' after switch case specifier.");
+            }
+
+            List<Statement> statements = new ArrayList<>();
+            if (isArrow) {
+                if (tokens.check(TokenType.OPEN_BRACE)) {
+                    statements.add(parseBlock());
+                } else {
+                    statements.add(parseStatement());
+                }
+            } else {
+                while (!tokens.check(TokenType.KW_CASE) && !tokens.check(TokenType.KW_DEFAULT) && !tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+                    statements.add(parseStatement());
+                }
+            }
+
+            cases.add(new SwitchCase(caseKeyword, expressions, isDefault, isArrow, statements));
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after switch body.");
+        return new SwitchStatement(keyword, condition, cases);
+    }
+
+    private Statement parseIf() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'if'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'if'.");
+        Expression condition = parser.parseExpression();
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after if condition.");
+
+        Statement thenBranch = parseStatement();
+        Statement elseBranch = null;
+
+        if (tokens.match(TokenType.KW_ELSE)) {
+            elseBranch = parseStatement();
+        }
+
+        return new IfStatement(keyword, condition, thenBranch, elseBranch);
+    }
+
+    private Statement parseWhile() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'while'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'while'.");
+        Expression condition = parser.parseExpression();
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after while condition.");
+
+        Statement body = parseStatement();
+        Statement elseBody = null;
+
+        if (tokens.match(TokenType.KW_ELSE)) {
+            elseBody = parseStatement();
+        }
+
+        return new WhileStatement(keyword, condition, body, elseBody);
+    }
+
+    private Statement parseDoWhile() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'do'
+        Statement body = parseStatement();
+
+        tokens.consume(TokenType.KW_WHILE, "Expected 'while' after 'do' body.");
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'while'.");
+        Expression condition = parser.parseExpression();
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after do-while condition.");
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after do-while statement.");
+
+        return new DoWhileStatement(keyword, body, condition);
+    }
+
+    private Statement parseFor() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'for'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'for'.");
+
+        Statement initializer = null;
+        if (!tokens.match(TokenType.SEMICOLON)) {
+            if (isDeclarationStart()) {
+                Set<TokenType> modifiers = parser.parseModifiers();
+                MarType type = parser.parseType();
+                Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
+                initializer = parseVariableDeclarationRest(modifiers, type, name);
+            } else {
+                initializer = parseExpressionStatement();
+            }
+        }
+
+        Expression condition = null;
+        if (!tokens.check(TokenType.SEMICOLON)) {
+            condition = parser.parseExpression();
+        }
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after for loop condition.");
+
+        List<Expression> updates = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_PAREN)) {
+            do {
+                updates.add(parser.parseExpression());
+            } while (tokens.match(TokenType.COMMA));
+        }
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after for clauses.");
+
+        Statement body = parseStatement();
+        return new ForStatement(keyword, initializer, condition, updates, body);
+    }
+
+    private Statement parseBlock() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token openBrace = tokens.advance(); // consume '{'
+        List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
+        return new BlockStatement(openBrace.pos(), statements);
+    }
+
+    private Statement parseExpressionStatement() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Expression expr = parser.parseExpression();
+
+        if (expr.requiresSemicolonInExprStmt()) {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after expression statement.");
+        } else {
+            tokens.match(TokenType.SEMICOLON);
+        }
+
+        return new ExpressionStatement(expr);
+    }
+
+}
