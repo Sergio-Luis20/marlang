@@ -1,0 +1,40 @@
+package com.mar.compiler.semantic.symbol;
+
+import com.mar.compiler.Position;
+import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.type.FunctionSemanticType;
+
+import java.util.List;
+import java.util.Set;
+
+public record FunctionSymbol(
+        String name,
+        FunctionSemanticType signature,
+        List<String> parameterNames,
+        Set<TokenType> modifiers,
+        Position declarationPos,
+        boolean hasBody
+) implements Symbol {
+
+    public FunctionSymbol {
+        parameterNames = List.copyOf(parameterNames);
+        modifiers = Set.copyOf(modifiers);
+    }
+
+    @Override
+    public FunctionSemanticType type() {
+        return signature;
+    }
+
+    public boolean isInline() {
+        return modifiers.contains(TokenType.KW_INLINE);
+    }
+
+    public boolean isVariadic() {
+        return signature.variadic();
+    }
+
+    public boolean hasSameParameterSignature(FunctionSymbol other) {
+        return this.signature.hasSameParameterSignature(other.signature);
+    }
+}

@@ -1,0 +1,210 @@
+package com.mar.compiler.semantic.pass;
+
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
+import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.symbol.FunctionSymbol;
+
+import java.util.List;
+import java.util.Optional;
+
+public final class FlowValidator {
+
+    private enum FlowOutcome {
+        CONTINUES,
+        RETURNS,
+        JUMPS
+    }
+
+    private final SemanticModel model;
+
+    public FlowValidator(SemanticModel model) {
+        this.model = model;
+    }
+
+    public void validate(List<Statement> topLevelDeclarations) {
+        for (Statement stmt : topLevelDeclarations) {
+            if (stmt instanceof FunctionDeclarationStatement fn && fn.body() != null) {
+                validateFunction(fn);
+            }
+        }
+    }
+
+    private void validateFunction(FunctionDeclarationStatement fn) {
+        Optional<FunctionSymbol> fnSymOpt = model.getSymbol(fn)
+                .filter(FunctionSymbol.class::isInstance)
+                .map(FunctionSymbol.class::cast);
+
+        if (fnSymOpt.isEmpty()) {
+            return;
+        }
+
+        FunctionSymbol fnSym = fnSymOpt.get();
+        FlowOutcome outcome = analyzeStatement(fn.body(), true);
+
+        if (!fnSym.signature().returnType().isVoid()
+                && !fnSym.signature().returnType().isError()
+                && outcome != FlowOutcome.RETURNS) {
+            model.diagnostics().error(
+                    "E4001",
+                    fn.name().pos(),
+                    "Function '" + fnSym.name() + "' may exit without returning a value of type '"
+                            + fnSym.signature().returnType().displayName() + "'."
+            );
+        }
+    }
+
+    public static boolean definitelyYields(List<Statement> statements) {
+        return analyzeSequenceStatic(statements) == FlowOutcome.RETURNS;
+    }
+
+    private FlowOutcome analyzeStatement(Statement stmt, boolean emitWarnings) {
+        return switch (stmt) {
+            case ReturnStatement _ -> FlowOutcome.RETURNS;
+            case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
+            case BlockStatement block -> analyzeSequence(block.statements(), emitWarnings);
+            case IfStatement ifStmt -> analyzeIf(ifStmt, emitWarnings);
+            case SwitchStatement switchStmt -> analyzeSwitch(switchStmt, emitWarnings);
+            case DoWhileStatement doWhile -> {
+                FlowOutcome bodyOutcome = analyzeStatement(doWhile.body(), emitWarnings);
+                yield bodyOutcome == FlowOutcome.RETURNS && !containsBreak(doWhile.body())
+                        ? FlowOutcome.RETURNS
+                        : FlowOutcome.CONTINUES;
+            }
+            case LabeledStatement labeled -> {
+                FlowOutcome inner = analyzeStatement(labeled.statement(), emitWarnings);
+                yield inner == FlowOutcome.RETURNS ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+            }
+            case WhileStatement whileStmt -> {
+                analyzeStatement(whileStmt.body(), emitWarnings);
+                if (whileStmt.elseBody() != null) {
+                    analyzeStatement(whileStmt.elseBody(), emitWarnings);
+                }
+                yield FlowOutcome.CONTINUES;
+            }
+            case ForStatement forStmt -> {
+                analyzeStatement(forStmt.body(), emitWarnings);
+                yield FlowOutcome.CONTINUES;
+            }
+            default -> FlowOutcome.CONTINUES;
+        };
+    }
+
+    private FlowOutcome analyzeSequence(List<Statement> statements, boolean emitWarnings) {
+        FlowOutcome current = FlowOutcome.CONTINUES;
+        boolean warnedUnreachable = false;
+
+        for (Statement stmt : statements) {
+            if (current != FlowOutcome.CONTINUES) {
+                if (emitWarnings && !warnedUnreachable) {
+                    model.diagnostics().warning("W4001", stmt.pos(), "Unreachable statement.");
+                    warnedUnreachable = true;
+                }
+                continue;
+            }
+            current = analyzeStatement(stmt, emitWarnings);
+        }
+        return current;
+    }
+
+    private FlowOutcome analyzeIf(IfStatement ifStmt, boolean emitWarnings) {
+        FlowOutcome thenOutcome = analyzeStatement(ifStmt.thenBranch(), emitWarnings);
+        if (ifStmt.elseBranch() == null) {
+            return FlowOutcome.CONTINUES;
+        }
+        FlowOutcome elseOutcome = analyzeStatement(ifStmt.elseBranch(), emitWarnings);
+
+        if (thenOutcome == FlowOutcome.RETURNS && elseOutcome == FlowOutcome.RETURNS) {
+            return FlowOutcome.RETURNS;
+        }
+        if (thenOutcome != FlowOutcome.CONTINUES && elseOutcome != FlowOutcome.CONTINUES) {
+            return FlowOutcome.JUMPS;
+        }
+        return FlowOutcome.CONTINUES;
+    }
+
+    private FlowOutcome analyzeSwitch(SwitchStatement switchStmt, boolean emitWarnings) {
+        List<SwitchCase> cases = switchStmt.cases();
+        boolean hasDefault = false;
+        boolean allBranchesReturn = true;
+
+        for (int i = 0; i < cases.size(); i++) {
+            SwitchCase switchCase = cases.get(i);
+            if (switchCase.isDefault()) {
+                hasDefault = true;
+            }
+
+            if (switchCase.isArrow()) {
+                FlowOutcome out = analyzeSequence(switchCase.statements(), emitWarnings);
+                if (out != FlowOutcome.RETURNS) {
+                    allBranchesReturn = false;
+                }
+            } else {
+                if (switchCase.statements().isEmpty() && i + 1 < cases.size()) {
+                    continue;
+                }
+                FlowOutcome out = analyzeSequence(switchCase.statements(), emitWarnings);
+                if (out != FlowOutcome.RETURNS) {
+                    allBranchesReturn = false;
+                }
+            }
+        }
+
+        return hasDefault && allBranchesReturn ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private static FlowOutcome analyzeSequenceStatic(List<Statement> statements) {
+        for (Statement stmt : statements) {
+            FlowOutcome out = switch (stmt) {
+                case YieldStatement _, ReturnStatement _ -> FlowOutcome.RETURNS;
+                case BreakStatement _, ContinueStatement _ -> FlowOutcome.JUMPS;
+                case BlockStatement block -> analyzeSequenceStatic(block.statements());
+                case IfStatement ifStmt -> {
+                    FlowOutcome thenOut = analyzeSequenceStatic(List.of(ifStmt.thenBranch()));
+                    if (ifStmt.elseBranch() == null) {
+                        yield FlowOutcome.CONTINUES;
+                    }
+                    FlowOutcome elseOut = analyzeSequenceStatic(List.of(ifStmt.elseBranch()));
+                    yield (thenOut == FlowOutcome.RETURNS && elseOut == FlowOutcome.RETURNS)
+                            ? FlowOutcome.RETURNS
+                            : FlowOutcome.CONTINUES;
+                }
+                case SwitchStatement switchStmt -> {
+                    boolean hasDefault = false;
+                    boolean allYield = true;
+                    List<SwitchCase> cases = switchStmt.cases();
+                    for (int i = 0; i < cases.size(); i++) {
+                        SwitchCase c = cases.get(i);
+                        if (c.isDefault()) {
+                            hasDefault = true;
+                        }
+                        if (!c.isArrow() && c.statements().isEmpty() && i + 1 < cases.size()) {
+                            continue;
+                        }
+                        if (analyzeSequenceStatic(c.statements()) != FlowOutcome.RETURNS) {
+                            allYield = false;
+                        }
+                    }
+                    yield hasDefault && allYield ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
+                default -> FlowOutcome.CONTINUES;
+            };
+            if (out != FlowOutcome.CONTINUES) {
+                return out;
+            }
+        }
+        return FlowOutcome.CONTINUES;
+    }
+
+    private static boolean containsBreak(Statement stmt) {
+        return switch (stmt) {
+            case BreakStatement _ -> true;
+            case BlockStatement block -> block.statements().stream().anyMatch(FlowValidator::containsBreak);
+            case IfStatement ifStmt -> containsBreak(ifStmt.thenBranch())
+                    || (ifStmt.elseBranch() != null && containsBreak(ifStmt.elseBranch()));
+            case LabeledStatement labeled -> containsBreak(labeled.statement());
+            default -> false;
+        };
+    }
+}

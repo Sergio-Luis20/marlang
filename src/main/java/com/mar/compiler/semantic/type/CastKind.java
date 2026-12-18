@@ -1,0 +1,20 @@
+package com.mar.compiler.semantic.type;
+
+public enum CastKind {
+    IDENTITY,
+    WIDEN_INT,
+    NARROW_INT,
+    INT_SIGN_REINTERPRET,
+    INT_TO_FLOAT,
+    FLOAT_TO_INT,
+    WIDEN_FLOAT,
+    NARROW_FLOAT,
+    CHAR_TO_INT,
+    INT_TO_CHAR,
+    POINTER_TO_POINTER,
+    FUNCTION_POINTER_CAST,
+    POINTER_TO_INT,
+    INT_TO_POINTER,
+    MANAGED_REF_CAST,
+    SLICE_REINTERPRET
+}

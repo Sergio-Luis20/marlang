@@ -1,0 +1,218 @@
+package com.mar.compiler.semantic.type;
+
+import java.math.BigInteger;
+import java.util.Optional;
+
+public final class TypeCompatibility {
+
+    public static final PointerSemanticType C_STRING_TYPE = new PointerSemanticType(PrimitiveType.BYTE);
+    public static final PointerSemanticType VOID_POINTER_TYPE = new PointerSemanticType(PrimitiveType.VOID);
+    public static final SliceSemanticType STRING_SLICE_TYPE = new SliceSemanticType(StringSemanticType.INSTANCE);
+
+    private TypeCompatibility() {
+    }
+
+    public static boolean isAssignable(
+            SemanticType target,
+            SemanticType source,
+            BigInteger intLiteralValue,
+            boolean allowNullZeroInit
+    ) {
+        if (target.isError() || source.isError()) {
+            return true;
+        }
+        if (target.isVoid()) {
+            return false;
+        }
+        if (source == NullType.INSTANCE) {
+            return target.isNullable() || allowNullZeroInit;
+        }
+        if (target.equals(source)) {
+            return true;
+        }
+        if (intLiteralValue != null
+                && target instanceof PrimitiveType tp && tp.isInteger()
+                && source instanceof PrimitiveType sp && sp.isInteger()) {
+            return tp.fitsIn(intLiteralValue);
+        }
+        if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
+            return isImplicitPrimitiveWidening(tp, sp);
+        }
+
+        return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
+    }
+
+    public static boolean isImplicitPrimitiveWidening(PrimitiveType target, PrimitiveType source) {
+        if (source.isSignedInteger() && target.isSignedInteger()) {
+            return target.rank() > source.rank();
+        }
+        if (source.isUnsignedInteger() && target.isUnsignedInteger()) {
+            return target.rank() > source.rank();
+        }
+        if (source.isFloating() && target.isFloating()) {
+            return target.rank() > source.rank();
+        }
+        if (source.isInteger() && target.isFloating()) {
+            return isLosslessIntToFloat(source, target);
+        }
+        return false;
+    }
+
+    private static boolean isLosslessIntToFloat(PrimitiveType source, PrimitiveType target) {
+        return switch (target) {
+            case FLOAT -> source == PrimitiveType.BYTE || source == PrimitiveType.UBYTE
+                    || source == PrimitiveType.SHORT || source == PrimitiveType.USHORT;
+            case DOUBLE -> source == PrimitiveType.BYTE || source == PrimitiveType.UBYTE
+                    || source == PrimitiveType.SHORT || source == PrimitiveType.USHORT
+                    || source == PrimitiveType.INT || source == PrimitiveType.UINT;
+            case DECIMAL -> source != PrimitiveType.EXTREME && source != PrimitiveType.UEXTREME;
+            default -> false;
+        };
+    }
+
+    public static Optional<PrimitiveType> commonNumericType(SemanticType left, SemanticType right) {
+        if (!(left instanceof PrimitiveType lp) || !(right instanceof PrimitiveType rp)) {
+            return Optional.empty();
+        }
+        if (!lp.isNumeric() || !rp.isNumeric()) {
+            return Optional.empty();
+        }
+        if (lp == rp) {
+            return Optional.of(lp);
+        }
+        if (lp.isFloating() && rp.isFloating()) {
+            if (lp.rank() > rp.rank()) {
+                return Optional.of(lp);
+            }
+            if (rp.rank() > lp.rank()) {
+                return Optional.of(rp);
+            }
+            // HALF e BHALF promovem para FLOAT para preservar faixa e precisão.
+            return Optional.of(PrimitiveType.FLOAT);
+        }
+        if (lp.isInteger() && rp.isInteger()) {
+            if (lp.isSignedInteger() == rp.isSignedInteger()) {
+                return Optional.of(lp.rank() >= rp.rank() ? lp : rp);
+            }
+            return Optional.empty();
+        }
+        PrimitiveType intType = lp.isInteger() ? lp : rp;
+        PrimitiveType floatType = lp.isFloating() ? lp : rp;
+        if (isLosslessIntToFloat(intType, floatType)) {
+            return Optional.of(floatType);
+        }
+        if (isLosslessIntToFloat(intType, PrimitiveType.DOUBLE)) {
+            return Optional.of(PrimitiveType.DOUBLE);
+        }
+        return Optional.of(PrimitiveType.DECIMAL);
+    }
+
+    public static Optional<CastKind> classifyCast(SemanticType target, SemanticType source) {
+        if (target.isError() || source.isError()) {
+            return Optional.of(CastKind.IDENTITY);
+        }
+        if (target.isVoid() || source.isVoid()) {
+            return Optional.empty();
+        }
+        if (target.equals(source)) {
+            return Optional.of(CastKind.IDENTITY);
+        }
+        if (source == NullType.INSTANCE) {
+            return target.isNullable() ? Optional.of(CastKind.IDENTITY) : Optional.empty();
+        }
+        if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
+            if (tp.isInteger() && sp.isInteger()) {
+                if (tp.isSignedInteger() == sp.isSignedInteger()) {
+                    return Optional.of(tp.rank() > sp.rank() ? CastKind.WIDEN_INT : CastKind.NARROW_INT);
+                }
+                return Optional.of(CastKind.INT_SIGN_REINTERPRET);
+            }
+            if (sp.isInteger() && tp.isFloating()) {
+                return Optional.of(CastKind.INT_TO_FLOAT);
+            }
+            if (sp.isFloating() && tp.isInteger()) {
+                return Optional.of(CastKind.FLOAT_TO_INT);
+            }
+            if (sp.isFloating() && tp.isFloating()) {
+                return Optional.of(tp.rank() > sp.rank() ? CastKind.WIDEN_FLOAT : CastKind.NARROW_FLOAT);
+            }
+            if (sp.isChar() && tp.isInteger()) {
+                return Optional.of(CastKind.CHAR_TO_INT);
+            }
+            if (sp.isInteger() && tp.isChar()) {
+                return Optional.of(CastKind.INT_TO_CHAR);
+            }
+            return Optional.empty();
+        }
+        if (target instanceof PointerSemanticType && source instanceof PointerSemanticType) {
+            return Optional.of(CastKind.POINTER_TO_POINTER);
+        }
+        if (isFunctionOrRawPointer(target) && isFunctionOrRawPointer(source)) {
+            return Optional.of(CastKind.FUNCTION_POINTER_CAST);
+        }
+        if (isFunctionOrRawPointer(source) && target instanceof PrimitiveType tp && tp.isInteger()) {
+            return Optional.of(CastKind.POINTER_TO_INT);
+        }
+        if (isFunctionOrRawPointer(target) && source instanceof PrimitiveType sp && sp.isInteger()) {
+            return Optional.of(CastKind.INT_TO_POINTER);
+        }
+        if (target instanceof ManagedRefSemanticType && source instanceof ManagedRefSemanticType) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
+        }
+        if (target instanceof SliceSemanticType && source instanceof SliceSemanticType) {
+            return Optional.of(CastKind.SLICE_REINTERPRET);
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isFunctionOrRawPointer(SemanticType type) {
+        return type instanceof PointerSemanticType || type instanceof FunctionSemanticType;
+    }
+
+    public static boolean isCApiCompatible(SemanticType type, boolean allowVoid, boolean allowObjectVararg) {
+        return switch (type) {
+            case ErrorType _ -> true;
+            case PrimitiveType p -> !p.isVoid() || allowVoid;
+            case PointerSemanticType _, FunctionSemanticType _ -> true;
+            case ObjectSemanticType _ -> allowObjectVararg;
+            case SliceSemanticType _, ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
+        };
+    }
+
+    /**
+     * Promoções padrão de argumentos variádicos na ABI do C.
+     */
+    public static SemanticType promoteCVariadicArgument(SemanticType type) {
+        if (type == NullType.INSTANCE) {
+            return VOID_POINTER_TYPE;
+        }
+        if (type instanceof PrimitiveType p) {
+            return switch (p) {
+                case BYTE, UBYTE, SHORT, USHORT, BOOLEAN -> PrimitiveType.INT;
+                case HALF, BHALF, FLOAT -> PrimitiveType.DOUBLE;
+                case CHAR -> PrimitiveType.UINT;
+                default -> p;
+            };
+        }
+        return type;
+    }
+
+    /**
+     * Aceita as 4 variações válidas de main:
+     * int main(), void main(), int main(string[] args), void main(string[] args).
+     */
+    public static boolean isValidMainSignature(FunctionSemanticType sig) {
+        if (sig.variadic()) {
+            return false;
+        }
+        SemanticType ret = sig.returnType();
+        if (ret != PrimitiveType.INT && ret != PrimitiveType.VOID) {
+            return false;
+        }
+        int paramCount = sig.parameterTypes().size();
+        if (paramCount == 0) {
+            return true;
+        }
+        return paramCount == 1 && sig.parameterTypes().getFirst().equals(STRING_SLICE_TYPE);
+    }
+}
