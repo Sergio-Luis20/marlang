@@ -13,7 +13,7 @@ public enum TokenType {
     KW_EXTREME("extreme"), KW_UEXTREME("uextreme"),
     KW_HALF("half"), KW_BHALF("bhalf"), KW_FLOAT("float"),
     KW_DOUBLE("double"), KW_DECIMAL("decimal"),
-    KW_PIECE("piece"), KW_CHAR("char"), KW_RUNE("rune"),
+    KW_CHAR("char"),
     KW_BOOLEAN("boolean"),
     KW_STRING("string"),
     KW_DUMMY("dummy"),
@@ -51,7 +51,7 @@ public enum TokenType {
     CHAR_LIT, // 'a'
     CHAR_UNICODE_LIT, // '\\u61F5'
     BOOLEAN_LIT, // true
-    STRING_LIT, // "a"
+    STRING_LIT, // "a", c"a", r"a"
 
     PLUS("+"), DASH("-"), STAR("*"), SLASH("/"), PERCENT("%"),
     AMPERSAND("&"), BAR("|"),
@@ -61,7 +61,7 @@ public enum TokenType {
     AND("&&"), OR("||"), XOR("^"),
     BIT_NOT("~"), BIT_LSHIFT("<<"), BIT_RSHIFT(">>"),
     OPEN_PAREN("("), CLOSE_PAREN(")"), OPEN_BRACKET("["), CLOSE_BRACKET("]"), OPEN_BRACE("{"), CLOSE_BRACE("}"),
-    DOT("."), COMMA(","), COLON(":"), SEMICOLON(";"),
+    DOT("."), DOT_DOT(".."), COMMA(","), COLON(":"), SEMICOLON(";"),
     DOUBLE_COLON("::"),
     ASSIGN("="),
     ARROW("->"), THICK_ARROW("=>"),
@@ -81,7 +81,7 @@ public enum TokenType {
     UNKNOWN;
 
     private static final Map<String, TokenType> fromLexemes;
-    
+
     @Getter
     private static final Set<TokenType> typeKeywords;
 
@@ -101,16 +101,16 @@ public enum TokenType {
     private static final Set<TokenType> assignmentOperators;
 
     private static final List<Set<TokenType>> PRECEDENCE_TABLE = Arrays.asList(
-            Collections.unmodifiableSet(EnumSet.of(OR)),                            // Level 0: Logical OR (||)
-            Collections.unmodifiableSet(EnumSet.of(AND)),                           // Level 1: Logical AND (&&)
-            Collections.unmodifiableSet(EnumSet.of(BAR)),                           // Level 2: Bitwise OR (|)
-            Collections.unmodifiableSet(EnumSet.of(XOR)),                           // Level 3: Bitwise XOR (^)
-            Collections.unmodifiableSet(EnumSet.of(AMPERSAND)),                     // Level 4: Bitwise AND (&)
-            Collections.unmodifiableSet(EnumSet.of(EQ, DIFF)),                      // Level 5: Equality (==, !=)
-            Collections.unmodifiableSet(EnumSet.of(LT, GT, LE, GE, KW_IS, KW_HAS)), // Level 6: Relational & Type checks (<, >, <=, >=, is, has)
-            Collections.unmodifiableSet(EnumSet.of(BIT_LSHIFT, BIT_RSHIFT)),        // Level 7: Shifts (<<, >>)
-            Collections.unmodifiableSet(EnumSet.of(DASH, PLUS)),                    // Level 8: Additive (+, -)
-            Collections.unmodifiableSet(EnumSet.of(STAR, SLASH, PERCENT))           // Level 9: Multiplicative (*, /, %)
+            Collections.unmodifiableSet(EnumSet.of(OR)),                             // Level 0: Logical OR (||)
+            Collections.unmodifiableSet(EnumSet.of(AND)),                            // Level 1: Logical AND (&&)
+            Collections.unmodifiableSet(EnumSet.of(BAR)),                            // Level 2: Bitwise OR (|)
+            Collections.unmodifiableSet(EnumSet.of(XOR)),                            // Level 3: Bitwise XOR (^)
+            Collections.unmodifiableSet(EnumSet.of(AMPERSAND)),                      // Level 4: Bitwise AND (&)
+            Collections.unmodifiableSet(EnumSet.of(EQ, DIFF)),                       // Level 5: Equality (==, !=)
+            Collections.unmodifiableSet(EnumSet.of(LT, GT, LE, GE, KW_IS, KW_HAS)),  // Level 6: Relational & Type checks (<, >, <=, >=, is, has)
+            Collections.unmodifiableSet(EnumSet.of(BIT_LSHIFT, BIT_RSHIFT)),         // Level 7: Shifts (<<, >>)
+            Collections.unmodifiableSet(EnumSet.of(DASH, PLUS)),                     // Level 8: Additive (+, -)
+            Collections.unmodifiableSet(EnumSet.of(STAR, SLASH, PERCENT))            // Level 9: Multiplicative (*, /, %)
     );
 
     public final String lexeme;
@@ -118,16 +118,16 @@ public enum TokenType {
     TokenType() {
         this.lexeme = null;
     }
-    
+
     TokenType(String lexeme) {
         this.lexeme = lexeme;
     }
-    
+
     public Token at(Position pos) {
-    	if (lexeme == null) {
-    		throw new UnsupportedOperationException("This TokenType has no predefined lexeme.");
-    	}
-    	return new Token(this, pos);
+        if (lexeme == null) {
+            throw new UnsupportedOperationException("This TokenType has no predefined lexeme.");
+        }
+        return new Token(this, pos);
     }
 
     public static int getPrecedenceLevelsCount() {
@@ -190,20 +190,20 @@ public enum TokenType {
                 .forEach(type -> fromLexemes.put(type.lexeme, type));
         typeKeywords = Collections.unmodifiableSet(EnumSet.of(
                 KW_BYTE, KW_UBYTE, KW_SHORT, KW_USHORT, KW_INT, KW_UINT, KW_LONG, KW_ULONG,
-                KW_EXTREME, KW_UEXTREME, KW_HALF, KW_BHALF, KW_FLOAT, KW_DOUBLE, KW_DECIMAL, KW_PIECE,
-                KW_CHAR, KW_RUNE, KW_BOOLEAN, KW_STRING, KW_DUMMY, KW_OBJECT, KW_TYPE, KW_VAR, KW_VOID
+                KW_EXTREME, KW_UEXTREME, KW_HALF, KW_BHALF, KW_FLOAT, KW_DOUBLE, KW_DECIMAL,
+                KW_CHAR, KW_BOOLEAN, KW_STRING, KW_DUMMY, KW_OBJECT, KW_TYPE, KW_VAR, KW_VOID
         ));
         modifierKeywords = Collections.unmodifiableSet(EnumSet.of(
                 KW_PUBLIC, KW_PROTECTED, KW_INTERNAL, KW_PACKAGE, KW_PRIVATE, KW_PACK,
                 KW_STATIC, KW_WEAK, KW_CONST, KW_ABSTRACT, KW_SEALED, KW_NONSEALED, KW_EXTERN,
-                KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE
+                KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE, KW_INLINE
         ));
         literals = Collections.unmodifiableSet(EnumSet.of(
                 INT_LIT, INT_BIN_LIT, INT_HEX_LIT, INT_OCTAL_LIT, FLOAT_LIT, FLOAT_HEX_LIT, CHAR_LIT,
                 CHAR_UNICODE_LIT, BOOLEAN_LIT, STRING_LIT
         ));
         unaryOperators = Collections.unmodifiableSet(EnumSet.of(
-                PLUS, DASH, STAR, AMPERSAND, BANG, BIT_NOT, INC, DEC, KW_NEW, KW_DEFER
+                PLUS, DASH, STAR, AMPERSAND, BANG, BIT_NOT, INC, DEC, KW_DEFER
         ));
         binaryOperators = Collections.unmodifiableSet(EnumSet.of(
                 PLUS, DASH, STAR, SLASH, PERCENT, AMPERSAND, BAR, EQ, DIFF, LT, GT, LE, GE, AND, OR, XOR,

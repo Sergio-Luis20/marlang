@@ -125,6 +125,46 @@ class LexerTest {
         assertEquals(TokenType.EOF, tokens.getLast().type());
     }
 
+    @Test
+    @DisplayName("Removed prefix 'p' and removed keywords 'piece'/'rune' should behave as identifiers")
+    void removedPrefixesAndKeywords() throws LexicalException {
+        List<Token> tokens = parse("p\"hi\" piece rune");
+
+        assertEquals(TokenType.IDENTIFIER, tokens.get(0).type());
+        assertEquals("p", tokens.get(0).lexeme());
+        assertEquals(TokenType.STRING_LIT, tokens.get(1).type());
+        assertEquals("\"hi\"", tokens.get(1).lexeme());
+
+        assertEquals(TokenType.IDENTIFIER, tokens.get(2).type());
+        assertEquals("piece", tokens.get(2).lexeme());
+        assertEquals(TokenType.IDENTIFIER, tokens.get(3).type());
+        assertEquals("rune", tokens.get(3).lexeme());
+        assertEquals(TokenType.EOF, tokens.get(4).type());
+    }
+
+    @Test
+    @DisplayName("Range operator '..' should not be swallowed by decimal or hex float scanning")
+    void rangeOperatorAndDots() throws LexicalException {
+        List<Token> decRange = parse("0..2");
+        assertEquals(TokenType.INT_LIT, decRange.get(0).type());
+        assertEquals("0", decRange.get(0).lexeme());
+        assertEquals(TokenType.DOT_DOT, decRange.get(1).type());
+        assertEquals(TokenType.INT_LIT, decRange.get(2).type());
+        assertEquals("2", decRange.get(2).lexeme());
+
+        List<Token> hexRange = parse("0x1..0x5");
+        assertEquals(TokenType.INT_HEX_LIT, hexRange.get(0).type());
+        assertEquals("0x1", hexRange.get(0).lexeme());
+        assertEquals(TokenType.DOT_DOT, hexRange.get(1).type());
+        assertEquals(TokenType.INT_HEX_LIT, hexRange.get(2).type());
+        assertEquals("0x5", hexRange.get(2).lexeme());
+
+        List<Token> dots = parse(". .. ...");
+        assertEquals(TokenType.DOT, dots.get(0).type());
+        assertEquals(TokenType.DOT_DOT, dots.get(1).type());
+        assertEquals(TokenType.ELLIPSIS, dots.get(2).type());
+    }
+
     @Nested
     class UnicodeIdentifiers {
 
@@ -570,6 +610,15 @@ class LexerTest {
             assertThrows(LexicalException.class, () -> parse("'\\u123456789'"));
         }
 
+        @Test
+        @DisplayName("Lone high surrogate should not swallow the following character")
+        void loneHighSurrogatePreservesNextChar() throws LexicalException {
+            List<Token> tokens = parse("\"\uD800a\"");
+            assertEquals(2, tokens.size());
+            assertEquals(TokenType.STRING_LIT, tokens.getFirst().type());
+            assertEquals("\"\uD800a\"", tokens.getFirst().lexeme());
+        }
+
     }
 
     @Nested
@@ -588,9 +637,8 @@ class LexerTest {
         }
 
         @Test
-        @DisplayName("String literals with type prefixes (piece, char, rune)")
+        @DisplayName("String literals with type prefixes (C null-terminated and raw)")
         void prefixedStrings() throws LexicalException {
-            testSingleToken("p\"hi\"", TokenType.STRING_LIT);
             testSingleToken("c\"hi\"", TokenType.STRING_LIT);
             testSingleToken("r\"hi\"", TokenType.STRING_LIT);
         }
@@ -605,7 +653,6 @@ class LexerTest {
         @Test
         @DisplayName("Prefixed multiline text block string literals")
         void prefixedMultilineStrings() throws LexicalException {
-            testSingleToken("p\"\"\"multiline\ntext\"\"\"", TokenType.STRING_LIT);
             testSingleToken("c\"\"\"multiline\ntext\"\"\"", TokenType.STRING_LIT);
             testSingleToken("r\"\"\"multiline\ntext\"\"\"", TokenType.STRING_LIT);
         }
@@ -644,9 +691,17 @@ class LexerTest {
         @DisplayName("Unclosed string or multiline text block should throw lexical exception")
         void unclosedString() {
             assertThrows(LexicalException.class, () -> parse("\"no closing text"));
-            assertThrows(LexicalException.class, () -> parse("p\"unclosed piece"));
+            assertThrows(LexicalException.class, () -> parse("c\"unclosed c string"));
             assertThrows(LexicalException.class, () -> parse("\"\"\"unclosed multiline"));
             assertThrows(LexicalException.class, () -> parse("r\"\"\"unclosed prefixed multiline"));
+        }
+
+        @Test
+        @DisplayName("Raw strings should not treat backslash as an escape character")
+        void rawStringIgnoresEscapes() throws LexicalException {
+            testSingleToken("r\"C:\\Users\\test\"", TokenType.STRING_LIT);
+            // In a raw string, '\\' does not escape the closing quote
+            testSingleToken("r\"\\\"", TokenType.STRING_LIT);
         }
 
     }

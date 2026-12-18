@@ -17,6 +17,7 @@ public class Lexer implements AutoCloseable {
 
     private final Reader reader;
 
+    private int pendingChar = -1;
     private int current;
     private int next;
     private int third;
@@ -43,10 +44,18 @@ public class Lexer implements AutoCloseable {
 
     private int readNextCodePoint() {
         try {
-            int first = reader.read();
+            int first;
+            if (pendingChar != -1) {
+                first = pendingChar;
+                pendingChar = -1;
+            } else {
+                first = reader.read();
+            }
+
             if (first == -1) {
                 return 0;
             }
+
             char firstChar = (char) first;
             if (Character.isHighSurrogate(firstChar)) {
                 int second = reader.read();
@@ -57,6 +66,7 @@ public class Lexer implements AutoCloseable {
                 if (Character.isLowSurrogate(secondChar)) {
                     return Character.toCodePoint(firstChar, secondChar);
                 }
+                pendingChar = second;
             }
             return first;
         } catch (IOException e) {
@@ -175,7 +185,7 @@ public class Lexer implements AutoCloseable {
             return charLit(pos);
         }
 
-        if (c == '"' || ((c == 'p' || c == 'c' || c == 'r') && peekNext() == '"')) {
+        if (c == '"' || ((c == 'c' || c == 'r') && peekNext() == '"')) {
             return string(c, pos);
         }
 
@@ -283,9 +293,13 @@ public class Lexer implements AutoCloseable {
             }
             case '.' -> {
                 advance();
-                if (peek() == '.' && peekNext() == '.') {
-                    consume(2);
-                    return new Token(TokenType.ELLIPSIS, pos);
+                if (peek() == '.') {
+                    advance();
+                    if (peek() == '.') {
+                        advance();
+                        return new Token(TokenType.ELLIPSIS, pos);
+                    }
+                    return new Token(TokenType.DOT_DOT, pos);
                 }
                 return new Token(TokenType.DOT, pos);
             }
@@ -519,8 +533,9 @@ public class Lexer implements AutoCloseable {
 
     private Token string(int c, Position pos) throws LexicalException {
         StringBuilder sb = new StringBuilder();
+        boolean isRaw = (c == 'r');
 
-        // Capture type prefixes (p, c, r) if present
+        // Capture prefix: 'c' (null-terminated C string) or 'r' (raw string)
         if (c != '"') {
             sb.appendCodePoint(advance());
         }
@@ -536,8 +551,7 @@ public class Lexer implements AutoCloseable {
             while (true) {
                 int p = peek();
                 if (p == 0) {
-                    throw new LexicalException("Lexical error on row " + pos.row() + ", column "
-                            + pos.col() + ": multiline string literal not closed.");
+                    throw lexicalErrorAt(pos, "multiline string literal not closed.");
                 }
 
                 // Closing condition: found """
@@ -548,9 +562,12 @@ public class Lexer implements AutoCloseable {
                     break;
                 }
 
-                // Process standard escapes inside block strings
-                if (p == '\\') {
+                // Process escapes only in non-raw strings
+                if (!isRaw && p == '\\') {
                     sb.appendCodePoint(advance());
+                    if (peek() == 0) {
+                        throw lexicalErrorAt(pos, "multiline string literal not closed.");
+                    }
                 }
                 sb.appendCodePoint(advance());
             }
@@ -559,26 +576,26 @@ public class Lexer implements AutoCloseable {
         }
 
         // Fallback: Normal single-line string
-        else {
-            sb.appendCodePoint(advance());
+        sb.appendCodePoint(advance());
 
-            int p;
-            while ((p = peek()) != '"' && p != 0) {
-                if (p == '\\') {
-                    sb.appendCodePoint(advance());
+        int p;
+        while ((p = peek()) != '"' && p != 0) {
+            if (!isRaw && p == '\\') {
+                sb.appendCodePoint(advance());
+                if (peek() == 0) {
+                    throw lexicalErrorAt(pos, "string literal not closed.");
                 }
-                sb.appendCodePoint(advance());
             }
-
-            if (peek() == '"') {
-                sb.appendCodePoint(advance());
-            } else {
-                throw new LexicalException("Lexical error on row " + pos.row() + ", column "
-                        + pos.col() + ": string literal not closed.");
-            }
-
-            return new Token(TokenType.STRING_LIT, sb.toString(), pos);
+            sb.appendCodePoint(advance());
         }
+
+        if (peek() == '"') {
+            sb.appendCodePoint(advance());
+        } else {
+            throw lexicalErrorAt(pos, "string literal not closed.");
+        }
+
+        return new Token(TokenType.STRING_LIT, sb.toString(), pos);
     }
 
     private Token letterOrUnderscore(Position pos) {
@@ -633,7 +650,7 @@ public class Lexer implements AutoCloseable {
 
                 consumeDigits(sb, Lexer::isHexDigit, "hexadecimal", false);
 
-                if (peek() == '.') {
+                if (peek() == '.' && peekNext() != '.') {
                     type = TokenType.FLOAT_HEX_LIT;
                     sb.appendCodePoint(advance());
 
@@ -685,8 +702,8 @@ public class Lexer implements AutoCloseable {
             consumeDigits(sb, Lexer::isDecimalDigit, "decimal", true);
         }
 
-        // Decimal fractional part: 123.45
-        if (peek() == '.') {
+        // Decimal fractional part: 123.45 (avoid consuming '..' in ranges like 0..2)
+        if (peek() == '.' && peekNext() != '.') {
             type = TokenType.FLOAT_LIT;
             sb.appendCodePoint(advance());
 
@@ -756,12 +773,16 @@ public class Lexer implements AutoCloseable {
         int c = peek();
 
         if (c != 0 && (UCharacter.hasBinaryProperty(c, UProperty.XID_CONTINUE) || c == '_')) {
-            throw lexicalError("Invalid character '" + (char) c + "' in " + baseName + " literal.");
+            throw lexicalError("Invalid character '" + Character.toString(c) + "' in " + baseName + " literal.");
         }
     }
 
     private LexicalException lexicalError(String message) {
         return new LexicalException("Lexical error on row " + row + ", column " + col + ": " + message);
+    }
+
+    private LexicalException lexicalErrorAt(Position pos, String message) {
+        return new LexicalException("Lexical error on row " + pos.row() + ", column " + pos.col() + ": " + message);
     }
 
     private static boolean isDecimalDigit(int c) {

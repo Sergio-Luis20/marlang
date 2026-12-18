@@ -6,6 +6,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.lexer.Lexer;
@@ -481,7 +482,8 @@ public class ParserTest {
 
                     SwitchCase caseNull = switchStmt.cases().getFirst();
                     assertEquals(1, caseNull.expressions().size());
-                    assertNull(caseNull.expressions().getFirst(), "Expression for 'case null' should be stored as null explicitly");
+                    LiteralExpression nullExpr = assertInstanceOf(LiteralExpression.class, caseNull.expressions().getFirst());
+                    assertEquals(TokenType.KW_NULL, nullExpr.token().type());
                     assertTrue(caseNull.isArrow());
                     testIdentifierStatementCallExpression(caseNull.statements().getFirst(), "handleNull");
                 }
@@ -494,7 +496,8 @@ public class ParserTest {
 
                     SwitchCase caseSpecial = switchStmt.cases().getFirst();
                     assertEquals(3, caseSpecial.expressions().size());
-                    assertNull(caseSpecial.expressions().getFirst(), "First expression in list should be null");
+                    LiteralExpression nullExpr = assertInstanceOf(LiteralExpression.class, caseSpecial.expressions().getFirst());
+                    assertEquals(TokenType.KW_NULL, nullExpr.token().type());
                     assertNotNull(caseSpecial.expressions().get(1), "Second expression should be non-null");
                     assertNotNull(caseSpecial.expressions().get(2), "Third expression should be non-null");
                 }
@@ -804,9 +807,9 @@ public class ParserTest {
                 assertEquals(TokenType.KW_INT, fn.returnType().simpleType().type().type());
                 assertEquals("sum", fn.name().lexeme());
                 assertEquals(2, fn.parameters().size());
-                assertEquals(TokenType.KW_INT, fn.parameters().get(0).typeToken().simpleType().type().type());
+                assertEquals(TokenType.KW_INT, fn.parameters().get(0).type().simpleType().type().type());
                 assertEquals("a", fn.parameters().get(0).name().lexeme());
-                assertEquals(TokenType.KW_INT, fn.parameters().get(1).typeToken().simpleType().type().type());
+                assertEquals(TokenType.KW_INT, fn.parameters().get(1).type().simpleType().type().type());
                 assertEquals("b", fn.parameters().get(1).name().lexeme());
                 assertNotNull(fn.body(), "Function with body should not have a null body");
             }
@@ -832,7 +835,7 @@ public class ParserTest {
                 assertEquals(TokenType.KW_LONG, fn.returnType().simpleType().type().type());
                 assertEquals("compute", fn.name().lexeme());
                 assertEquals(1, fn.parameters().size());
-                assertEquals(TokenType.KW_INT, fn.parameters().getFirst().typeToken().simpleType().type().type());
+                assertEquals(TokenType.KW_INT, fn.parameters().getFirst().type().simpleType().type().type());
                 assertEquals("value", fn.parameters().getFirst().name().lexeme());
                 assertNull(fn.body(), "Function declaration should have a null body");
             }
@@ -1527,6 +1530,180 @@ public class ParserTest {
                 testLiteral("\"hello\"");
             }
 
+        }
+
+    }
+
+    @Nested
+    class NewSyntaxTests {
+
+        @Test
+        @DisplayName("Parse managed reference types (T^), nested generics (>>), and function type suffixes")
+        void parseNewTypeForms() throws Exception {
+            VariableDeclarationStatement arcRef = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("User^ u;"));
+            assertInstanceOf(ManagedReferenceType.class, arcRef.type());
+
+            VariableDeclarationStatement heapArr = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("int[]^ heapArr;"));
+            ManagedReferenceType heapRef = assertInstanceOf(ManagedReferenceType.class, heapArr.type());
+            assertInstanceOf(ArrayType.class, heapRef.baseType());
+
+            VariableDeclarationStatement refSlice = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("User^[] users;"));
+            ArrayType sliceType = assertInstanceOf(ArrayType.class, refSlice.type());
+            assertInstanceOf(ManagedReferenceType.class, sliceType.baseType());
+
+            VariableDeclarationStatement nestedGeneric = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("List<List<int>> matrix;"));
+            ParameterizedType outer = assertInstanceOf(ParameterizedType.class, nestedGeneric.type());
+            assertInstanceOf(ParameterizedType.class, outer.parameterTypes().getFirst());
+
+            VariableDeclarationStatement fnArray = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("int(int, int)[] callbacks;"));
+            assertInstanceOf(FunctionType.class, assertInstanceOf(ArrayType.class, fnArray.type()).baseType());
+
+            VariableDeclarationStatement fnPtr = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("int(int, int)* fnPtr;"));
+            assertInstanceOf(FunctionType.class, assertInstanceOf(PointerType.class, fnPtr.type()).baseType());
+        }
+
+        @Test
+        @DisplayName("Reject dangling '>' in generic type positions")
+        void rejectDanglingGenericClosingAngle() {
+            assertThrows(SyntaxException.class, () -> parseExpr("sizeof(List<int>>)"));
+            assertThrows(SyntaxException.class, () -> parseExpr("new List<int>>()"));
+        }
+
+        @Test
+        @DisplayName("Parse variadic parameters and reject non-trailing variadics")
+        void parseVariadicParameters() throws Exception {
+            FunctionDeclarationStatement printf = assertInstanceOf(
+                    FunctionDeclarationStatement.class,
+                    parseStmt("extern int printf(byte* fmt, object... args);"));
+            assertTrue(printf.modifiers().contains(TokenType.KW_EXTERN));
+            assertEquals(2, printf.parameters().size());
+
+            Parameter fmt = printf.parameters().get(0);
+            Parameter args = printf.parameters().get(1);
+            assertFalse(fmt.variadic());
+            assertTrue(args.variadic());
+            assertEquals("args", args.name().lexeme());
+
+            assertThrows(SyntaxException.class, () -> parseStmt("void bad(int... a, int b) { }"));
+        }
+
+        @Test
+        @DisplayName("Parse visibility modifiers and optional semicolon for block initializers")
+        void parseVisibilityAndBlockInitializer() throws Exception {
+            FunctionDeclarationStatement pubFn = assertInstanceOf(
+                    FunctionDeclarationStatement.class, parseStmt("public void print(byte[] msg) { }"));
+            assertTrue(pubFn.modifiers().contains(TokenType.KW_PUBLIC));
+
+            VariableDeclarationStatement blockInit = assertInstanceOf(
+                    VariableDeclarationStatement.class, parseStmt("int z = { yield 42; }"));
+            assertInstanceOf(BlockExpression.class, blockInit.declarators().getFirst().initializer());
+
+            // Inside for-loop header, ';' remains mandatory even with a block initializer
+            assertThrows(SyntaxException.class,
+                    () -> parseStmt("for (int x = { yield 0; } x < 10; x++) doSomething();"));
+        }
+
+        @Test
+        @DisplayName("Parse 'new' object and array expressions")
+        void parseNewExpressions() throws Exception {
+            NewObjectExpression obj = assertInstanceOf(
+                    NewObjectExpression.class, parseExpr("new User(\"Ana\")"));
+            assertEquals("User", obj.targetType().simpleType().type().lexeme());
+            assertEquals(1, obj.arguments().size());
+
+            NewArrayExpression arr = assertInstanceOf(
+                    NewArrayExpression.class, parseExpr("new int[10]"));
+            assertEquals("int", arr.elementType().simpleType().type().lexeme());
+            assertEquals("10", assertInstanceOf(LiteralExpression.class, arr.size()).token().lexeme());
+
+            NewArrayExpression nestedArr = assertInstanceOf(
+                    NewArrayExpression.class, parseExpr("new MyType[][5]"));
+            assertInstanceOf(ArrayType.class, nestedArr.elementType());
+
+            NewArrayExpression refArr = assertInstanceOf(
+                    NewArrayExpression.class, parseExpr("new MyType^[5]"));
+            assertInstanceOf(ManagedReferenceType.class, refArr.elementType());
+        }
+
+        @Test
+        @DisplayName("Parse stack array allocations and defer simple identifier [size] to semantic analysis")
+        void parseStackArrayAllocations() throws Exception {
+            assertInstanceOf(StackArrayAllocationExpression.class, parseExpr("int[10]"));
+            assertInstanceOf(StackArrayAllocationExpression.class, parseExpr("int*[10]"));
+            assertInstanceOf(StackArrayAllocationExpression.class, parseExpr("MyType[][5]"));
+            assertInstanceOf(StackArrayAllocationExpression.class, parseExpr("MyType^[5]"));
+            assertInstanceOf(StackArrayAllocationExpression.class, parseExpr("List<int>[5]"));
+
+            // Ambiguous identifier stays IndexExpression until Semantic Analysis
+            assertInstanceOf(IndexExpression.class, parseExpr("MyType[5]"));
+        }
+
+        @Test
+        @DisplayName("Parse slice expressions and reject missing upper bound")
+        void parseSliceExpressions() throws Exception {
+            SliceExpression slice = assertInstanceOf(SliceExpression.class, parseExpr("raw[0..2]"));
+            assertEquals("raw", assertInstanceOf(IdentifierExpression.class, slice.target()).token().lexeme());
+            assertEquals("0", assertInstanceOf(LiteralExpression.class, slice.start()).token().lexeme());
+            assertEquals("..", slice.operator().lexeme());
+            assertEquals("2", assertInstanceOf(LiteralExpression.class, slice.end()).token().lexeme());
+
+            SliceExpression chained = assertInstanceOf(SliceExpression.class, parseExpr("matrix[0][1..3]"));
+            assertInstanceOf(IndexExpression.class, chained.target());
+
+            assertThrows(SyntaxException.class, () -> parseExpr("arr[0..]"));
+        }
+
+        @Test
+        @DisplayName("Parse casts without breaking binary expressions like (a) - b")
+        void parseCastExpressions() throws Exception {
+            CastExpression negCast = assertInstanceOf(CastExpression.class, parseExpr("(int) -1"));
+            assertEquals("int", negCast.targetType().simpleType().type().lexeme());
+            assertInstanceOf(UnaryExpression.class, negCast.expression());
+
+            CastExpression sliceCast = assertInstanceOf(CastExpression.class, parseExpr("(int[]) slice"));
+            assertInstanceOf(ArrayType.class, sliceCast.targetType());
+
+            CastExpression idCast = assertInstanceOf(CastExpression.class, parseExpr("(MyType) x"));
+            assertEquals("MyType", idCast.targetType().simpleType().type().lexeme());
+
+            // Single identifier followed by binary '-', '*', '&' must remain BinaryExpression
+            assertInstanceOf(BinaryExpression.class, parseExpr("(a) - b"));
+            assertInstanceOf(BinaryExpression.class, parseExpr("(a) * b"));
+            assertInstanceOf(BinaryExpression.class, parseExpr("(a) & b"));
+        }
+
+        @Test
+        @DisplayName("Parse sizeof and null literal expressions")
+        void parseSizeofAndNull() throws Exception {
+            CallExpression call = assertInstanceOf(CallExpression.class, parseExpr("malloc(2 * sizeof(long))"));
+            BinaryExpression mul = assertInstanceOf(BinaryExpression.class, call.arguments().getFirst());
+            SizeofExpression sizeofExpr = assertInstanceOf(SizeofExpression.class, mul.right());
+            assertEquals("long", sizeofExpr.targetType().simpleType().type().lexeme());
+
+            LiteralExpression nullLit = assertInstanceOf(LiteralExpression.class, parseExpr("null"));
+            assertEquals(TokenType.KW_NULL, nullLit.token().type());
+        }
+
+        @Test
+        @DisplayName("Disambiguate binary '*'/'^' expressions from pointer/ARC declarations")
+        void disambiguateBinaryFromDeclarations() throws Exception {
+            assertInstanceOf(ExpressionStatement.class, parseStmt("a * b + c;"));
+            assertInstanceOf(ExpressionStatement.class, parseStmt("a ^ b == 0;"));
+            assertInstanceOf(ExpressionStatement.class, parseStmt("a ^ foo(1, 2);"));
+        }
+
+        @Test
+        @DisplayName("Ensure pipeline operator binds looser than logical OR")
+        void parsePipelineLooserThanOr() throws Exception {
+            PipelineExpression pipe = assertInstanceOf(PipelineExpression.class, parseExpr("a || b |> transform"));
+            BinaryExpression orExpr = assertInstanceOf(BinaryExpression.class, pipe.left());
+            assertEquals("||", orExpr.operator().lexeme());
         }
 
     }

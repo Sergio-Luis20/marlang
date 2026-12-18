@@ -10,6 +10,7 @@ public interface ASTVisitor<R, C> {
     R visitPointerType(PointerType pointerType, C context);
     R visitArrayType(ArrayType arrayType, C context);
     R visitFunctionType(FunctionType functionType, C context);
+    R visitManagedReferenceType(ManagedReferenceType managedReferenceType, C context);
 
     R visitLiteralExpression(LiteralExpression expression, C context);
     R visitUnaryExpression(UnaryExpression expression, C context);
@@ -26,6 +27,12 @@ public interface ASTVisitor<R, C> {
     R visitSwapExpression(SwapExpression swapExpression, C context);
     R visitDummyExpression(DummyExpression dummyExpression, C context);
     R visitBlockExpression(BlockExpression blockExpression, C context);
+    R visitNewObjectExpression(NewObjectExpression newObjectExpression, C context);
+    R visitNewArrayExpression(NewArrayExpression newArrayExpression, C context);
+    R visitStackArrayAllocationExpression(StackArrayAllocationExpression stackArrayAllocationExpression, C context);
+    R visitSliceExpression(SliceExpression sliceExpression, C context);
+    R visitCastExpression(CastExpression castExpression, C context);
+    R visitSizeofExpression(SizeofExpression sizeofExpression, C context);
 
     R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
     R visitBlockStatement(BlockStatement blockStatement, C context);
@@ -40,6 +47,6 @@ public interface ASTVisitor<R, C> {
     R visitLabeledStatement(LabeledStatement labeledStatement, C context);
     R visitSwitchStatement(SwitchStatement switchStatement, C context);
     R visitReturnStatement(ReturnStatement returnStatement, C context);
-
     R visitFunctionDeclarationStatement(FunctionDeclarationStatement functionDeclarationStatement, C context);
+
 }

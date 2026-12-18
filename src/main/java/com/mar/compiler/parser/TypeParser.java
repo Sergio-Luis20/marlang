@@ -3,17 +3,38 @@ package com.mar.compiler.parser;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.concrete.type.*;
-import lombok.AllArgsConstructor;
+import lombok.RequiredArgsConstructor;
 
 import java.util.ArrayList;
 import java.util.List;
 
-@AllArgsConstructor
+@RequiredArgsConstructor
 public class TypeParser {
 
-    private Parser parser;
+    private final Parser parser;
+    private int pendingClosingAngles;
 
     public MarType parseType() throws SyntaxException {
+        try {
+            MarType type = parseTypeInternal(true);
+            ensureNoPendingClosingAngles();
+            return type;
+        } finally {
+            pendingClosingAngles = 0;
+        }
+    }
+
+    public MarType parseNonFunctionType() throws SyntaxException {
+        try {
+            MarType type = parseTypeInternal(false);
+            ensureNoPendingClosingAngles();
+            return type;
+        } finally {
+            pendingClosingAngles = 0;
+        }
+    }
+
+    private MarType parseTypeInternal(boolean allowFunctionType) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token typeToken = tokens.peek();
 
@@ -27,42 +48,71 @@ public class TypeParser {
 
         if (tokens.match(TokenType.LT)) {
             List<MarType> genericParams = new ArrayList<>();
-            if (!tokens.check(TokenType.GT)) {
+            if (!checkClosingAngle(tokens)) {
                 do {
-                    genericParams.add(parseType());
-                } while (tokens.match(TokenType.COMMA));
+                    genericParams.add(parseTypeInternal(true));
+                } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
             }
-            tokens.consume(TokenType.GT, "Expected '>' after generic type parameters.");
+            consumeClosingAngle(tokens, "Expected '>' after generic type parameters.");
             type = new ParameterizedType(type, genericParams);
         }
 
-        while (true) {
+        while (pendingClosingAngles == 0) {
             if (tokens.match(TokenType.STAR)) {
                 type = new PointerType(type);
-            } else if (tokens.match(TokenType.OPEN_BRACKET)) {
-                tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after '['.");
+            } else if (tokens.match(TokenType.XOR)) {
+                type = new ManagedReferenceType(type);
+            } else if (tokens.check(TokenType.OPEN_BRACKET) && tokens.peek(1).type() == TokenType.CLOSE_BRACKET) {
+                tokens.advance(); // consume '['
+                tokens.advance(); // consume ']'
                 type = new ArrayType(type);
+            } else if (allowFunctionType && tokens.match(TokenType.OPEN_PAREN)) {
+                List<MarType> paramTypes = new ArrayList<>();
+                if (!tokens.check(TokenType.CLOSE_PAREN)) {
+                    if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
+                        tokens.advance(); // consume 'void'
+                    } else {
+                        do {
+                            paramTypes.add(parseTypeInternal(true));
+                        } while (tokens.match(TokenType.COMMA));
+                    }
+                }
+                tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function type parameters.");
+                type = new FunctionType(type, paramTypes);
             } else {
                 break;
             }
         }
 
-        if (tokens.match(TokenType.OPEN_PAREN)) {
-            List<MarType> paramTypes = new ArrayList<>();
-            if (!tokens.check(TokenType.CLOSE_PAREN)) {
-                if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
-                    tokens.advance(); // consome 'void'
-                } else {
-                    do {
-                        paramTypes.add(parseType());
-                    } while (tokens.match(TokenType.COMMA));
-                }
-            }
-            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function type parameters.");
-            type = new FunctionType(type, paramTypes);
-        }
-
         return type;
+    }
+
+    private void ensureNoPendingClosingAngles() throws SyntaxException {
+        if (pendingClosingAngles > 0) {
+            throw new SyntaxException(parser.getTokens().peek().pos(), "Unexpected '>' in type.");
+        }
+    }
+
+    private boolean checkClosingAngle(TokenStream tokens) {
+        return pendingClosingAngles > 0
+                || tokens.check(TokenType.GT)
+                || tokens.check(TokenType.BIT_RSHIFT);
+    }
+
+    private void consumeClosingAngle(TokenStream tokens, String errorMessage) throws SyntaxException {
+        if (pendingClosingAngles > 0) {
+            pendingClosingAngles--;
+            return;
+        }
+        if (tokens.match(TokenType.GT)) {
+            return;
+        }
+        if (tokens.match(TokenType.BIT_RSHIFT)) {
+            pendingClosingAngles = 1;
+            return;
+        }
+        Token token = tokens.peek();
+        throw new SyntaxException(token.pos(), errorMessage);
     }
 
     public int skipType() {
@@ -70,6 +120,18 @@ public class TypeParser {
     }
 
     public int skipType(int baseOffset) {
+        int[] pendingGt = {0};
+        int len = skipTypeInternal(baseOffset, true, pendingGt);
+        return pendingGt[0] == 0 ? len : 0;
+    }
+
+    public int skipNonFunctionType(int baseOffset) {
+        int[] pendingGt = {0};
+        int len = skipTypeInternal(baseOffset, false, pendingGt);
+        return pendingGt[0] == 0 ? len : 0;
+    }
+
+    private int skipTypeInternal(int baseOffset, boolean allowFunctionType, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
         Token current = tokens.peek(baseOffset);
         if (!current.type().isTypeKeyword() && current.type() != TokenType.IDENTIFIER) {
@@ -79,45 +141,103 @@ public class TypeParser {
         int offset = baseOffset + 1;
 
         if (tokens.peek(offset).type() == TokenType.LT) {
-            offset++;
-            int depth = 1;
-            TokenType pt;
-            while (depth > 0 && !(pt = tokens.peek(offset).type()).isEof()) {
-                if (pt == TokenType.LT) {
-                    depth++;
-                } else if (pt == TokenType.GT) {
-                    depth--;
+            offset++; // consume '<'
+            if (!isClosingAngle(tokens, offset, pendingGt)) {
+                while (true) {
+                    int argLen = skipTypeInternal(offset, true, pendingGt);
+                    if (argLen == 0) {
+                        return 0;
+                    }
+                    offset += argLen;
+                    if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
+                        offset++; // consume ','
+                    } else {
+                        break;
+                    }
                 }
-                offset++;
             }
+            int closeOffset = advanceClosingAngle(tokens, offset, pendingGt);
+            if (closeOffset < 0) {
+                return 0;
+            }
+            offset = closeOffset;
         }
 
-        while (true) {
+        while (pendingGt[0] == 0) {
             TokenType pt = tokens.peek(offset).type();
-            if (pt == TokenType.STAR) {
+            if (pt == TokenType.STAR || pt == TokenType.XOR) {
                 offset++;
             } else if (pt == TokenType.OPEN_BRACKET && tokens.peek(offset + 1).type() == TokenType.CLOSE_BRACKET) {
                 offset += 2;
+            } else if (allowFunctionType && pt == TokenType.OPEN_PAREN) {
+                int paramsLen = skipFunctionParams(offset);
+                if (paramsLen == 0) {
+                    return 0;
+                }
+                offset += paramsLen;
             } else {
                 break;
             }
         }
 
-        if (tokens.peek(offset).type() == TokenType.OPEN_PAREN) {
-            offset++;
-            int depth = 1;
-            while (depth > 0 && !tokens.peek(offset).type().isEof()) {
-                TokenType pt = tokens.peek(offset).type();
-                if (pt == TokenType.OPEN_PAREN) {
-                    depth++;
-                } else if (pt == TokenType.CLOSE_PAREN) {
-                    depth--;
-                }
+        return offset - baseOffset;
+    }
+
+    private boolean isClosingAngle(TokenStream tokens, int offset, int[] pendingGt) {
+        if (pendingGt[0] > 0) {
+            return true;
+        }
+        TokenType pt = tokens.peek(offset).type();
+        return pt == TokenType.GT || pt == TokenType.BIT_RSHIFT;
+    }
+
+    private int advanceClosingAngle(TokenStream tokens, int offset, int[] pendingGt) {
+        if (pendingGt[0] > 0) {
+            pendingGt[0]--;
+            return offset;
+        }
+        TokenType pt = tokens.peek(offset).type();
+        if (pt == TokenType.GT) {
+            return offset + 1;
+        }
+        if (pt == TokenType.BIT_RSHIFT) {
+            pendingGt[0] = 1;
+            return offset + 1;
+        }
+        return -1;
+    }
+
+    private int skipFunctionParams(int offset) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(offset).type() != TokenType.OPEN_PAREN) {
+            return 0;
+        }
+        int start = offset;
+        offset++; // consume '('
+        if (tokens.peek(offset).type() != TokenType.CLOSE_PAREN) {
+            if (tokens.peek(offset).type() == TokenType.KW_VOID
+                    && tokens.peek(offset + 1).type() == TokenType.CLOSE_PAREN) {
                 offset++;
+            } else {
+                while (true) {
+                    int[] paramPendingGt = {0};
+                    int paramLen = skipTypeInternal(offset, true, paramPendingGt);
+                    if (paramLen == 0 || paramPendingGt[0] != 0) {
+                        return 0;
+                    }
+                    offset += paramLen;
+                    if (tokens.peek(offset).type() == TokenType.COMMA) {
+                        offset++;
+                    } else {
+                        break;
+                    }
+                }
             }
         }
-
-        return offset - baseOffset;
+        if (tokens.peek(offset).type() != TokenType.CLOSE_PAREN) {
+            return 0;
+        }
+        return (offset + 1) - start;
     }
 
 }

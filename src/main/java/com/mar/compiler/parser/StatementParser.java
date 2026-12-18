@@ -25,7 +25,7 @@ public class StatementParser {
         Token token = tokens.peek();
         TokenType type = token.type();
 
-        return switch(type) {
+        return switch (type) {
             case OPEN_BRACE -> parseBlock();
             case KW_IF -> parseIf();
             case KW_WHILE -> parseWhile();
@@ -54,7 +54,7 @@ public class StatementParser {
                     if (tokens.match(TokenType.OPEN_PAREN)) {
                         yield parseFunctionDeclarationRest(modifiers, declaredType, name);
                     } else {
-                        yield parseVariableDeclarationRest(modifiers, declaredType, name);
+                        yield parseVariableDeclarationRest(modifiers, declaredType, name, false);
                     }
                 }
 
@@ -67,11 +67,70 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         int modOffset = parser.getModifierParser().skipModifiers();
         int typeOffset = parser.getTypeParser().skipType(modOffset);
-        int totalOffset = modOffset + typeOffset;
-        return typeOffset > 0 && tokens.peek(totalOffset).type() == TokenType.IDENTIFIER;
+        if (typeOffset == 0) {
+            return false;
+        }
+
+        int nameOffset = modOffset + typeOffset;
+        if (tokens.peek(nameOffset).type() != TokenType.IDENTIFIER) {
+            return false;
+        }
+
+        TokenType afterName = tokens.peek(nameOffset + 1).type();
+        if (afterName == TokenType.ASSIGN || afterName == TokenType.COMMA || afterName == TokenType.SEMICOLON) {
+            return true;
+        }
+
+        return afterName == TokenType.OPEN_PAREN && isFunctionDeclarationHeader(nameOffset + 1);
     }
 
-    private Statement parseVariableDeclarationRest(Set<TokenType> modifiers, MarType type, Token firstName) throws SyntaxException {
+    private boolean isFunctionDeclarationHeader(int openParenOffset) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(openParenOffset).type() != TokenType.OPEN_PAREN) {
+            return false;
+        }
+
+        int offset = openParenOffset + 1;
+        if (tokens.peek(offset).type() != TokenType.CLOSE_PAREN) {
+            if (tokens.peek(offset).type() == TokenType.KW_VOID
+                    && tokens.peek(offset + 1).type() == TokenType.CLOSE_PAREN) {
+                offset++;
+            } else {
+                while (true) {
+                    int paramTypeLen = parser.getTypeParser().skipType(offset);
+                    if (paramTypeLen == 0) {
+                        return false;
+                    }
+                    offset += paramTypeLen;
+                    if (tokens.peek(offset).type() == TokenType.ELLIPSIS) {
+                        offset++;
+                    }
+                    if (tokens.peek(offset).type() != TokenType.IDENTIFIER) {
+                        return false;
+                    }
+                    offset++;
+                    if (tokens.peek(offset).type() == TokenType.COMMA) {
+                        offset++;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (tokens.peek(offset).type() != TokenType.CLOSE_PAREN) {
+            return false;
+        }
+        TokenType afterParen = tokens.peek(offset + 1).type();
+        return afterParen == TokenType.OPEN_BRACE || afterParen == TokenType.SEMICOLON;
+    }
+
+    private Statement parseVariableDeclarationRest(
+            Set<TokenType> modifiers,
+            MarType type,
+            Token firstName,
+            boolean forceSemicolon
+    ) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         List<VariableDeclarator> declarators = new ArrayList<>();
 
@@ -90,7 +149,17 @@ public class StatementParser {
             currentName = tokens.consume(TokenType.IDENTIFIER, "Expected variable name after comma.");
         } while (true);
 
-        tokens.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
+        VariableDeclarator last = declarators.getLast();
+        boolean requiresSemicolon = forceSemicolon
+                || last.initializer() == null
+                || last.initializer().requiresSemicolonInExprStmt();
+
+        if (requiresSemicolon) {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
+        } else {
+            tokens.match(TokenType.SEMICOLON);
+        }
+
         return new VariableDeclarationStatement(modifiers, type, declarators);
     }
 
@@ -103,8 +172,16 @@ public class StatementParser {
             } else {
                 do {
                     MarType paramType = parser.parseType();
+                    boolean variadic = tokens.match(TokenType.ELLIPSIS);
                     Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
-                    parameters.add(new Parameter(paramType, paramName));
+                    parameters.add(new Parameter(paramType, paramName, variadic));
+
+                    if (variadic) {
+                        if (tokens.check(TokenType.COMMA)) {
+                            throw new SyntaxException(tokens.peek().pos(), "Variadic parameter must be the last parameter.");
+                        }
+                        break;
+                    }
                 } while (tokens.match(TokenType.COMMA));
             }
         }
@@ -178,11 +255,7 @@ public class StatementParser {
 
             if (tokens.match(TokenType.KW_CASE)) {
                 do {
-                    if (tokens.match(TokenType.KW_NULL)) {
-                        expressions.add(null);
-                    } else {
-                        expressions.add(parser.parseExpression());
-                    }
+                    expressions.add(parser.parseExpression());
                 } while (tokens.match(TokenType.COMMA));
             } else if (tokens.match(TokenType.KW_DEFAULT)) {
                 isDefault = true;
@@ -274,7 +347,7 @@ public class StatementParser {
                 Set<TokenType> modifiers = parser.parseModifiers();
                 MarType type = parser.parseType();
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
-                initializer = parseVariableDeclarationRest(modifiers, type, name);
+                initializer = parseVariableDeclarationRest(modifiers, type, name, true);
             } else {
                 initializer = parseExpressionStatement();
             }

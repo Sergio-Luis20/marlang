@@ -6,6 +6,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
+import com.mar.compiler.ast.concrete.type.MarType;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
@@ -169,6 +170,13 @@ public class ExpressionParser {
 
     private Expression parseUnary() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        if (isCastStart()) {
+            Token openParen = tokens.advance(); // consume '('
+            MarType targetType = parser.parseType();
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after cast type.");
+            Expression operand = parseUnary();
+            return new CastExpression(openParen, targetType, operand);
+        }
         if (tokens.peek().type().isUnaryOperator()) {
             Token operator = tokens.advance();
             Expression operand = parseUnary();
@@ -189,21 +197,23 @@ public class ExpressionParser {
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '?.' for safe member access.");
                 expr = new MemberAccessExpression(expr, name, true);
             } else if (tokens.match(TokenType.OPEN_PAREN)) {
-                List<Expression> arguments = new ArrayList<>();
-                if (!tokens.check(TokenType.CLOSE_PAREN)) {
-                    do {
-                        arguments.add(parseExpression());
-                    } while (tokens.match(TokenType.COMMA));
-                }
+                List<Expression> arguments = parseArgumentList();
                 Token paren = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
                 expr = new CallExpression(expr, arguments, paren);
             } else if (tokens.check(TokenType.DOUBLE_BANG)) {
                 Token operator = tokens.advance();
                 expr = new NullAssertionExpression(expr, operator);
             } else if (tokens.match(TokenType.OPEN_BRACKET)) {
-                Expression index = parseExpression();
-                Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expression.");
-                expr = new IndexExpression(expr, index, bracket);
+                Expression first = parseExpression();
+                if (tokens.check(TokenType.DOT_DOT)) {
+                    Token dotDot = tokens.advance();
+                    Expression end = parseExpression();
+                    Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after slice range.");
+                    expr = new SliceExpression(expr, first, dotDot, end, bracket);
+                } else {
+                    Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expression.");
+                    expr = new IndexExpression(expr, first, bracket);
+                }
             } else if (tokens.check(TokenType.INC) || tokens.check(TokenType.DEC)) {
                 Token operator = tokens.advance();
                 expr = new UnaryExpression(operator, expr);
@@ -228,13 +238,127 @@ public class ExpressionParser {
             List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
             tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
             return new BlockExpression(openBrace.pos(), statements);
-        } else if (token.type().isLiteral()) {
+        } else if (token.type() == TokenType.KW_NEW) {
+            return parseNewExpression();
+        } else if (token.type() == TokenType.KW_SIZEOF) {
+            return parseSizeofExpression();
+        } else if (isStackArrayAllocationStart()) {
+            return parseStackArrayAllocation();
+        } else if (token.type().isLiteral() || token.type() == TokenType.KW_NULL) {
             return new LiteralExpression(tokens.advance());
         } else if (token.type() == TokenType.IDENTIFIER) {
             return new IdentifierExpression(tokens.advance());
         } else {
             throw new SyntaxException(token.pos(), "Unexpected token '" + token.lexeme() + "', expected expression.");
         }
+    }
+
+    private Expression parseNewExpression() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'new'
+        MarType targetType = parser.parseNonFunctionType();
+
+        if (tokens.match(TokenType.OPEN_BRACKET)) {
+            Expression size = parseExpression();
+            Token closeBracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after array size.");
+            return new NewArrayExpression(keyword, targetType, size, closeBracket);
+        }
+
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' or '[' after type in 'new' expression.");
+        List<Expression> arguments = parseArgumentList();
+        Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
+        return new NewObjectExpression(keyword, targetType, arguments, closeParen);
+    }
+
+    private SizeofExpression parseSizeofExpression() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'sizeof'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'sizeof'.");
+        MarType targetType = parser.parseType();
+        Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after type in 'sizeof'.");
+        return new SizeofExpression(keyword, targetType, closeParen);
+    }
+
+    private StackArrayAllocationExpression parseStackArrayAllocation() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        MarType elementType = parser.parseNonFunctionType();
+        tokens.consume(TokenType.OPEN_BRACKET, "Expected '[' for stack array allocation.");
+        Expression size = parseExpression();
+        Token closeBracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after array size.");
+        return new StackArrayAllocationExpression(elementType, size, closeBracket);
+    }
+
+    private List<Expression> parseArgumentList() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<Expression> arguments = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_PAREN)) {
+            do {
+                arguments.add(parseExpression());
+            } while (tokens.match(TokenType.COMMA));
+        }
+        return arguments;
+    }
+
+    private boolean isStackArrayAllocationStart() {
+        TokenStream tokens = parser.getTokens();
+        Token first = tokens.peek();
+        if (first.type() == TokenType.KW_VOID) {
+            return false;
+        }
+
+        int typeLen = parser.getTypeParser().skipNonFunctionType(0);
+        if (typeLen == 0 || tokens.peek(typeLen).type() != TokenType.OPEN_BRACKET) {
+            return false;
+        }
+
+        boolean isPrimitiveType = first.type().isTypeKeyword();
+        boolean isCompoundType = typeLen > 1;
+        return isPrimitiveType || isCompoundType;
+    }
+
+    private boolean isCastStart() {
+        TokenStream tokens = parser.getTokens();
+        if (!tokens.check(TokenType.OPEN_PAREN)) {
+            return false;
+        }
+
+        int typeLen = parser.getTypeParser().skipType(1);
+        if (typeLen == 0) {
+            return false;
+        }
+
+        int closeParenOffset = 1 + typeLen;
+        if (tokens.peek(closeParenOffset).type() != TokenType.CLOSE_PAREN) {
+            return false;
+        }
+
+        Token firstInside = tokens.peek(1);
+        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || typeLen > 1;
+        TokenType after = tokens.peek(closeParenOffset + 1).type();
+
+        if (unambiguouslyType) {
+            return (after.isUnaryOperator() && after != TokenType.KW_DEFER) || canStartPrimary(after);
+        }
+
+        // Single identifier inside '(', e.g. (Foo) x vs (a) - b, (a) * b, (a) & b
+        return canStartUnambiguousCastOperand(after);
+    }
+
+    private boolean canStartPrimary(TokenType type) {
+        return type.isLiteral()
+                || type == TokenType.KW_NULL
+                || type == TokenType.IDENTIFIER
+                || type == TokenType.OPEN_PAREN
+                || type == TokenType.OPEN_BRACE
+                || type == TokenType.KW_NEW
+                || type == TokenType.KW_SIZEOF
+                || (type.isTypeKeyword() && type != TokenType.KW_VOID);
+    }
+
+    private boolean canStartUnambiguousCastOperand(TokenType type) {
+        return canStartPrimary(type)
+                || type == TokenType.BANG
+                || type == TokenType.BIT_NOT;
     }
 
 }

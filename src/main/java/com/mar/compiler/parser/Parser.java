@@ -53,4 +53,8 @@ public class Parser {
         return typeParser.parseType();
     }
 
+    public MarType parseNonFunctionType() throws SyntaxException {
+        return typeParser.parseNonFunctionType();
+    }
+
 }
