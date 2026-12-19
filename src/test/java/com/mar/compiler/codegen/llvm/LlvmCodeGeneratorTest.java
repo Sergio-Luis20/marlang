@@ -231,4 +231,46 @@ class LlvmCodeGeneratorTest {
         assertEquals(0, run.exitCode());
         assertEquals("3 20 8 16 77\n", normalizeNewlines(run.output()));
     }
+
+    @Test
+    @DisplayName("Universal equals, hashCode, toString, and === vs == on managed refs execute natively")
+    void universalMethodsAndIdentity(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int main() {
+                    int x = -42;
+                    double negZero = -0.0;
+                    double posZero = 0.0;
+                    boolean sameZeroHash = negZero.hashCode() == posZero.hashCode();
+                    boolean litEq = 3.equals(3);
+                    boolean sameIntHash = 3.hashCode() == (1 + 2).hashCode();
+
+                    string s1 = "Mar";
+                    string s2 = "M" + "ar";
+                    boolean sameStrHash = s1.hashCode() == s2.hashCode();
+
+                    int[]^ r1 = new int[1];
+                    int[]^ r2 = new int[1];
+                    boolean sameRef = r1 === r2;
+                    boolean nullRefEq = (r1 == null);
+
+                    printf(c"%s|%s|%s|%s|%d|%d|%d|%d|%d|%d\\n",
+                           x.toString().cString(),
+                           true.toString().cString(),
+                           'A'.toString().cString(),
+                           (3.5).toString().cString(),
+                           sameZeroHash,
+                           litEq,
+                           sameIntHash,
+                           sameStrHash,
+                           sameRef,
+                           nullRefEq);
+                    return 0;
+                }
+                """, tempDir, "universal_methods");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("-42|true|A|3.5|1|1|1|1|0|0\n", normalizeNewlines(run.output()));
+    }
 }

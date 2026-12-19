@@ -51,6 +51,9 @@ TopLevelDecl
     | EnumDecl                     (* [PLANNED] *)
     | RecordDecl                   (* [PLANNED] *)
     ;
+(* Default union methods:                                                     *)
+(*   - hashCode() : hashes raw storage bytes (64-bit)                         *)
+(*   - toString() : returns "union length: <size_in_bytes>"                   *)
 
 
 (* ========================================================================== *)
@@ -430,7 +433,7 @@ LogicalAndExpr     = BitOrExpr        { '&&' BitOrExpr } ;
 BitOrExpr          = BitXorExpr       { '|'  BitXorExpr } ;
 BitXorExpr         = BitAndExpr       { '^'  BitAndExpr } ;
 BitAndExpr         = EqualityExpr     { '&'  EqualityExpr } ;
-EqualityExpr       = RelationalExpr   { ( '==' | '!=' ) RelationalExpr } ;
+EqualityExpr       = RelationalExpr   { ( '==' | '!=' | '===' | '!==' ) RelationalExpr } ;
 
 (* Note: 'is' and 'has' are currently parsed as regular BinaryExpressions;    *)
 (*       [PLANNED] promote 'is Type' and 'has IDENTIFIER' to dedicated nodes. *)
@@ -549,14 +552,14 @@ INT_BIN_LIT      = ( '0b' | '0B' ) BIN_DIGIT { BIN_DIGIT | '_' BIN_DIGIT } ;
 INT_OCTAL_LIT    = '0' OCT_DIGIT { OCT_DIGIT | '_' OCT_DIGIT } ;
 
 FLOAT_LIT
-    = INT_LIT '.' [ INT_LIT ] [ DEC_EXP ]
+    = INT_LIT '.' INT_LIT [ DEC_EXP ]
     | '.' INT_LIT [ DEC_EXP ]
     | INT_LIT DEC_EXP
     ;
 
 FLOAT_HEX_LIT
     = ( '0x' | '0X' )
-      ( HEX_DIGITS '.' [ HEX_DIGITS ] | HEX_DIGITS )
+      ( HEX_DIGITS '.' HEX_DIGITS | HEX_DIGITS )
       [ ( 'p' | 'P' ) [ '+' | '-' ] INT_LIT ]
     ;
 

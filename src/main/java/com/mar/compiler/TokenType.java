@@ -58,6 +58,7 @@ public enum TokenType {
     BANG("!"), DOUBLE_BANG("!!"),
     QUESTION("?"), DOUBLE_QUESTION("??"), QUESTION_DOT("?."),
     EQ("=="), DIFF("!="), LT("<"), GT(">"), LE("<="), GE(">="),
+    STRICT_EQ("==="), STRICT_DIFF("!=="),
     AND("&&"), OR("||"), XOR("^"),
     BIT_NOT("~"), BIT_LSHIFT("<<"), BIT_RSHIFT(">>"),
     OPEN_PAREN("("), CLOSE_PAREN(")"), OPEN_BRACKET("["), CLOSE_BRACKET("]"), OPEN_BRACE("{"), CLOSE_BRACE("}"),
@@ -101,16 +102,16 @@ public enum TokenType {
     private static final Set<TokenType> assignmentOperators;
 
     private static final List<Set<TokenType>> PRECEDENCE_TABLE = Arrays.asList(
-            Collections.unmodifiableSet(EnumSet.of(OR)),                             // Level 0: Logical OR (||)
-            Collections.unmodifiableSet(EnumSet.of(AND)),                            // Level 1: Logical AND (&&)
-            Collections.unmodifiableSet(EnumSet.of(BAR)),                            // Level 2: Bitwise OR (|)
-            Collections.unmodifiableSet(EnumSet.of(XOR)),                            // Level 3: Bitwise XOR (^)
-            Collections.unmodifiableSet(EnumSet.of(AMPERSAND)),                      // Level 4: Bitwise AND (&)
-            Collections.unmodifiableSet(EnumSet.of(EQ, DIFF)),                       // Level 5: Equality (==, !=)
-            Collections.unmodifiableSet(EnumSet.of(LT, GT, LE, GE, KW_IS, KW_HAS)),  // Level 6: Relational & Type checks (<, >, <=, >=, is, has)
-            Collections.unmodifiableSet(EnumSet.of(BIT_LSHIFT, BIT_RSHIFT)),         // Level 7: Shifts (<<, >>)
-            Collections.unmodifiableSet(EnumSet.of(DASH, PLUS)),                     // Level 8: Additive (+, -)
-            Collections.unmodifiableSet(EnumSet.of(STAR, SLASH, PERCENT))            // Level 9: Multiplicative (*, /, %)
+            Collections.unmodifiableSet(EnumSet.of(OR)),                               // Level 0: Logical OR (||)
+            Collections.unmodifiableSet(EnumSet.of(AND)),                              // Level 1: Logical AND (&&)
+            Collections.unmodifiableSet(EnumSet.of(BAR)),                              // Level 2: Bitwise OR (|)
+            Collections.unmodifiableSet(EnumSet.of(XOR)),                              // Level 3: Bitwise XOR (^)
+            Collections.unmodifiableSet(EnumSet.of(AMPERSAND)),                        // Level 4: Bitwise AND (&)
+            Collections.unmodifiableSet(EnumSet.of(EQ, DIFF, STRICT_EQ, STRICT_DIFF)), // Level 5: Equality (==, !=, ===, !==)
+            Collections.unmodifiableSet(EnumSet.of(LT, GT, LE, GE, KW_IS, KW_HAS)),    // Level 6: Relational & Type checks (<, >, <=, >=, is, has)
+            Collections.unmodifiableSet(EnumSet.of(BIT_LSHIFT, BIT_RSHIFT)),           // Level 7: Shifts (<<, >>)
+            Collections.unmodifiableSet(EnumSet.of(DASH, PLUS)),                       // Level 8: Additive (+, -)
+            Collections.unmodifiableSet(EnumSet.of(STAR, SLASH, PERCENT))              // Level 9: Multiplicative (*, /, %)
     );
 
     public final String lexeme;
@@ -206,8 +207,8 @@ public enum TokenType {
                 PLUS, DASH, STAR, AMPERSAND, BANG, BIT_NOT, INC, DEC, KW_DEFER
         ));
         binaryOperators = Collections.unmodifiableSet(EnumSet.of(
-                PLUS, DASH, STAR, SLASH, PERCENT, AMPERSAND, BAR, EQ, DIFF, LT, GT, LE, GE, AND, OR, XOR,
-                BIT_LSHIFT, BIT_RSHIFT, KW_IS, KW_HAS, PIPE
+                PLUS, DASH, STAR, SLASH, PERCENT, AMPERSAND, BAR, EQ, DIFF, STRICT_EQ, STRICT_DIFF,
+                LT, GT, LE, GE, AND, OR, XOR, BIT_LSHIFT, BIT_RSHIFT, KW_IS, KW_HAS, PIPE
         ));
         assignmentOperators = Collections.unmodifiableSet(EnumSet.of(
                 ASSIGN, PLUS_EQ, DASH_EQ, STAR_EQ, SLASH_EQ, PERCENT_EQ,

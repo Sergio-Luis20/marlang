@@ -428,7 +428,15 @@ class LexerTest {
         @Test
         @DisplayName("Decimal without fractional part")
         void decimalWithoutFractionalPart() throws LexicalException {
-            testSingleToken("123.", TokenType.FLOAT_LIT);
+            List<Token> tokens = parse("123.");
+
+            assertEquals(3, tokens.size());
+
+            assertEquals(TokenType.INT_LIT, tokens.getFirst().type());
+            assertEquals("123", tokens.getFirst().lexeme());
+
+            assertEquals(TokenType.DOT, tokens.get(1).type());
+            assertEquals(TokenType.EOF, tokens.get(2).type());
         }
 
         @Test

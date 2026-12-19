@@ -114,6 +114,14 @@ public class Lexer implements AutoCloseable {
         return c;
     }
 
+    private boolean match(int c) {
+        if (peek() == c) {
+            advance();
+            return true;
+        }
+        return false;
+    }
+
     private void skipWhitespacesAndComments() throws LexicalException {
         while (true) {
             int c = peek();
@@ -245,24 +253,21 @@ public class Lexer implements AutoCloseable {
             }
             case '*' -> {
                 advance();
-                if (peek() == '=') {
-                    advance();
+                if (match('=')) {
                     return new Token(TokenType.STAR_EQ, pos);
                 }
                 return new Token(TokenType.STAR, pos);
             }
             case '/' -> {
                 advance();
-                if (peek() == '=') {
-                    advance();
+                if (match('=')) {
                     return new Token(TokenType.SLASH_EQ, pos);
                 }
                 return new Token(TokenType.SLASH, pos);
             }
             case '%' -> {
                 advance();
-                if (peek() == '=') {
-                    advance();
+                if (match('=')) {
                     return new Token(TokenType.PERCENT_EQ, pos);
                 }
                 return new Token(TokenType.PERCENT, pos);
@@ -293,10 +298,8 @@ public class Lexer implements AutoCloseable {
             }
             case '.' -> {
                 advance();
-                if (peek() == '.') {
-                    advance();
-                    if (peek() == '.') {
-                        advance();
+                if (match('.')) {
+                    if (match('.')) {
                         return new Token(TokenType.ELLIPSIS, pos);
                     }
                     return new Token(TokenType.DOT_DOT, pos);
@@ -309,8 +312,7 @@ public class Lexer implements AutoCloseable {
             }
             case ':' -> {
                 advance();
-                if (peek() == ':') {
-                    advance();
+                if (match(':')) {
                     return new Token(TokenType.DOUBLE_COLON, pos);
                 }
                 return new Token(TokenType.COLON, pos);
@@ -324,6 +326,9 @@ public class Lexer implements AutoCloseable {
                 return switch (peek()) {
                     case '=' -> {
                         advance();
+                        if (match('=')) {
+                            yield new Token(TokenType.STRICT_EQ, pos);
+                        }
                         yield new Token(TokenType.EQ, pos);
                     }
                     case '>' -> {
@@ -342,6 +347,9 @@ public class Lexer implements AutoCloseable {
                     }
                     case '=' -> {
                         advance();
+                        if (match('=')) {
+                            yield new Token(TokenType.STRICT_DIFF, pos);
+                        }
                         yield new Token(TokenType.DIFF, pos);
                     }
                     default -> new Token(TokenType.BANG, pos);
@@ -352,8 +360,7 @@ public class Lexer implements AutoCloseable {
                 return switch (peek()) {
                     case '?' -> {
                         advance();
-                        if (peek() == '=') {
-                            advance();
+                        if (match('=')) {
                             yield new Token(TokenType.DOUBLE_QUESTION_EQ, pos);
                         }
                         yield new Token(TokenType.DOUBLE_QUESTION, pos);
@@ -374,8 +381,7 @@ public class Lexer implements AutoCloseable {
                     }
                     case '<' -> {
                         advance();
-                        if (peek() == '=') {
-                            advance();
+                        if (match('=')) {
                             yield new Token(TokenType.BIT_LSHIFT_EQ, pos);
                         }
                         yield new Token(TokenType.BIT_LSHIFT, pos);
@@ -392,8 +398,7 @@ public class Lexer implements AutoCloseable {
                     }
                     case '>' -> {
                         advance();
-                        if (peek() == '=') {
-                            advance();
+                        if (match('=')) {
                             yield new Token(TokenType.BIT_RSHIFT_EQ, pos);
                         }
                         yield new Token(TokenType.BIT_RSHIFT, pos);
@@ -406,8 +411,7 @@ public class Lexer implements AutoCloseable {
                 return switch (peek()) {
                     case '&' -> {
                         advance();
-                        if (peek() == '=') {
-                            advance();
+                        if (match('=')) {
                             yield new Token(TokenType.AND_EQ, pos);
                         }
                         yield new Token(TokenType.AND, pos);
@@ -424,8 +428,7 @@ public class Lexer implements AutoCloseable {
                 return switch (peek()) {
                     case '|' -> {
                         advance();
-                        if (peek() == '=') {
-                            advance();
+                        if (match('=')) {
                             yield new Token(TokenType.OR_EQ, pos);
                         }
                         yield new Token(TokenType.OR, pos);
@@ -443,16 +446,14 @@ public class Lexer implements AutoCloseable {
             }
             case '^' -> {
                 advance();
-                if (peek() == '=') {
-                    advance();
+                if (match('=')) {
                     return new Token(TokenType.XOR_EQ, pos);
                 }
                 return new Token(TokenType.XOR, pos);
             }
             case '~' -> {
                 advance();
-                if (peek() == '=') {
-                    advance();
+                if (match('=')) {
                     return new Token(TokenType.NOT_EQ, pos);
                 }
                 return new Token(TokenType.BIT_NOT, pos);
@@ -650,15 +651,10 @@ public class Lexer implements AutoCloseable {
 
                 consumeDigits(sb, Lexer::isHexDigit, "hexadecimal", false);
 
-                if (peek() == '.' && peekNext() != '.') {
+                if (peek() == '.' && isHexDigit(peekNext())) {
                     type = TokenType.FLOAT_HEX_LIT;
                     sb.appendCodePoint(advance());
-
-                    if (isHexDigit(peek())) {
-                        consumeDigits(sb, Lexer::isHexDigit, "hexadecimal fraction", false);
-                    } else if (peek() == '_') {
-                        throw lexicalError("Invalid underscore in hexadecimal fraction literal.");
-                    }
+                    consumeDigits(sb, Lexer::isHexDigit, "hexadecimal fraction", false);
                 }
 
                 if (peek() == 'p' || peek() == 'P') {
@@ -702,16 +698,11 @@ public class Lexer implements AutoCloseable {
             consumeDigits(sb, Lexer::isDecimalDigit, "decimal", true);
         }
 
-        // Decimal fractional part: 123.45 (avoid consuming '..' in ranges like 0..2)
-        if (peek() == '.' && peekNext() != '.') {
+        // Decimal fractional part: 123.45 (requires a digit after '.', allowing 3.hashCode() and 0..2)
+        if (peek() == '.' && isDecimalDigit(peekNext())) {
             type = TokenType.FLOAT_LIT;
             sb.appendCodePoint(advance());
-
-            if (isDecimalDigit(peek())) {
-                consumeDigits(sb, Lexer::isDecimalDigit, "decimal fraction", false);
-            } else if (peek() == '_') {
-                throw lexicalError("Invalid underscore in decimal fraction literal.");
-            }
+            consumeDigits(sb, Lexer::isDecimalDigit, "decimal fraction", false);
         }
 
         // Decimal exponent: 123e10, 1.2E-3

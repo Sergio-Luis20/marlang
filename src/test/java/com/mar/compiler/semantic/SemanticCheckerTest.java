@@ -912,6 +912,34 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { int i = 0; double d = 1.5; i += d; }"), "E3032");
             assertHasError(analyze("void f() { int x = 1; x &&= true; }"), "E3023");
         }
+
+        @Test
+        @DisplayName("Strict identity (=== / !==) and universal equals/hashCode/toString methods")
+        void identityAndUniversalBuiltInMethods() throws Exception {
+            assertNoErrors(analyze("""
+                    void f() {
+                        int a = 3;
+                        boolean eq1 = 3.equals(a);
+                        long h1 = 3.hashCode();
+                        string s1 = 3.toString();
+                        boolean eq2 = "mar".equals("mar");
+                        long h2 = "mar".hashCode();
+                        int* p = &a;
+                        boolean id1 = p === p;
+                        boolean id2 = p !== null;
+                        int[]^ r1 = new int[2];
+                        int[]^ r2 = new int[2];
+                        boolean refEq = r1 == r2;
+                        boolean refId = r1 === r2;
+                    }
+                    """));
+
+            assertHasError(analyze("void f() { boolean r = 1 === 1; }"), "E3019");
+            assertHasError(analyze("void f() { boolean r = \"a\" === \"a\"; }"), "E3019");
+            assertHasError(analyze("void f() { int* a = null; byte* b = null; boolean r = a === b; }"), "E3019");
+            assertHasError(analyze("void f() { boolean r = 3.equals(); }"), "E3075");
+            assertHasError(analyze("void f() { boolean r = 3.equals(\"bad\"); }"), "E3076");
+        }
     }
 
     // =========================================================================
@@ -1128,14 +1156,6 @@ class SemanticCheckerTest {
         @Test
         @DisplayName("Classify all CastKind variants and emit W3001 on alignment-increasing slice reinterpret")
         void castClassificationsAndErrors() throws Exception {
-            String src = """
-                    int id(int x) { return x; }
-                    void f() {
-                        int i = 10;
-                        double d = 1.5;
-                        float fl = 1.0f;
-                    }
-                    """;
             // Build valid program without non-existent 'f' float suffix
             String castsSrc = """
                     int id(int x) { return x; }

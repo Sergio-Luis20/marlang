@@ -644,6 +644,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 yield PrimitiveType.BOOLEAN;
             }
+            case STRICT_EQ, STRICT_DIFF -> {
+                if (!areIdentityCompatible(leftType, rightType)) {
+                    model.diagnostics().error(
+                            "E3019",
+                            expr.operator().pos(),
+                            "Identity operator '" + expr.operator().lexeme() + "' cannot be applied to '"
+                                    + leftType.displayName() + "' and '" + rightType.displayName() + "'."
+                    );
+                    yield ErrorType.INSTANCE;
+                }
+                yield PrimitiveType.BOOLEAN;
+            }
             case LT, LE, GT, GE -> {
                 if (!areRelationalCompatible(leftType, leftLit, rightType, rightLit)) {
                     model.diagnostics().error(
@@ -673,6 +685,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 yield ErrorType.INSTANCE;
             }
         };
+    }
+
+    private boolean areIdentityCompatible(SemanticType left, SemanticType right) {
+        if (!left.isNullable() || !right.isNullable()) {
+            return false;
+        }
+        if (left == NullType.INSTANCE || right == NullType.INSTANCE) {
+            return true;
+        }
+        if (left instanceof PointerSemanticType && right instanceof PointerSemanticType) {
+            return left.equals(right)
+                    || left.equals(TypeCompatibility.VOID_POINTER_TYPE)
+                    || right.equals(TypeCompatibility.VOID_POINTER_TYPE);
+        }
+        return left.equals(right);
     }
 
     @Override
@@ -852,24 +879,54 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         SemanticType calleeType = visitExpression(callee, context.withExpectingCallee(true));
         if (callee instanceof MemberAccessExpression mem) {
-            Optional<ResolvedMember> resolvedMember = model.getResolvedMember(mem);
-            if (resolvedMember.isPresent()) {
-                ResolvedMember member = resolvedMember.get();
-                if (!member.isMethod()) {
-                    model.diagnostics().error("E3074", callee.pos(), "Member '" + member.name() + "' is not callable.");
-                    visitArguments(rawArgs, context);
-                    return ErrorType.INSTANCE;
-                }
-                SemanticType result = checkCallableValueCall(member.type(), rawArgs, callee.pos(), context);
-                if (mem.safe() && !result.isNullable() && !result.isError()) {
+            Optional<ResolvedMember> maybeMember = model.getResolvedMember(mem);
+            if (maybeMember.isPresent() && maybeMember.get().isMethod()) {
+                ResolvedMember member = maybeMember.get();
+                FunctionSemanticType sig = (FunctionSemanticType) member.type();
+
+                if (mem.safe() && !sig.returnType().isNullable()) {
                     model.diagnostics().error(
                             "E3068",
                             mem.identifier().pos(),
-                            "Safe call '?.()' cannot produce non-nullable type '" + result.displayName() + "'."
+                            "Safe navigation '?.' cannot call method '" + member.name()
+                                    + "' with non-nullable return type '" + sig.returnType().displayName() + "'."
                     );
+                    visitArguments(rawArgs, context);
                     return ErrorType.INSTANCE;
                 }
-                return result;
+
+                List<SemanticType> expectedParams = sig.parameterTypes();
+                if (rawArgs.size() != expectedParams.size()) {
+                    model.diagnostics().error(
+                            "E3075",
+                            call.pos(),
+                            "Method '" + member.name() + "' expects " + expectedParams.size()
+                                    + " argument(s), got " + rawArgs.size() + "."
+                    );
+                    visitArguments(rawArgs, context);
+                    return sig.returnType();
+                }
+
+                for (int i = 0; i < rawArgs.size(); i++) {
+                    Expression argExpr = rawArgs.get(i);
+                    SemanticType expected = expectedParams.get(i);
+                    SemanticType argType = visitExpression(
+                            argExpr,
+                            context.withoutCalleeAndExpectedType().withExpectedType(expected)
+                    );
+                    if (!argType.isError()) {
+                        BigInteger lit = extractIntLiteralValue(argExpr);
+                        if (!TypeCompatibility.isAssignable(expected, argType, lit, false)) {
+                            model.diagnostics().error(
+                                    "E3076",
+                                    argExpr.pos(),
+                                    "Cannot pass '" + argType.displayName() + "' to parameter of type '"
+                                            + expected.displayName() + "'."
+                            );
+                        }
+                    }
+                }
+                return sig.returnType();
             }
         }
 
@@ -1518,19 +1575,20 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private ResolvedMember resolveBuiltInMember(SemanticType baseType, String memberName, boolean autoDeref) {
-        if (baseType instanceof SliceSemanticType slice) {
-            return switch (memberName) {
+        ResolvedMember specific = null;
+
+        if (baseType instanceof SliceSemanticType(SemanticType elementType)) {
+            specific = switch (memberName) {
                 case "ptr" -> new ResolvedMember(
-                        MemberKind.SLICE_PTR, "ptr", new PointerSemanticType(slice.elementType()), false, true, autoDeref
+                        MemberKind.SLICE_PTR, "ptr", new PointerSemanticType(elementType), false, true, autoDeref
                 );
                 case "length" -> new ResolvedMember(
                         MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
                 );
                 default -> null;
             };
-        }
-        if (baseType == StringSemanticType.INSTANCE) {
-            return switch (memberName) {
+        } else if (baseType == StringSemanticType.INSTANCE) {
+            specific = switch (memberName) {
                 case "length" -> new ResolvedMember(
                         MemberKind.STRING_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
                 );
@@ -1553,6 +1611,40 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 case "toCReady" -> new ResolvedMember(
                         MemberKind.STRING_TO_C_READY,
                         "toCReady",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                default -> null;
+            };
+        }
+
+        if (specific != null) {
+            return specific;
+        }
+
+        if (!baseType.isVoid() && baseType != NullType.INSTANCE && !baseType.isError()) {
+            return switch (memberName) {
+                case "equals" -> new ResolvedMember(
+                        MemberKind.BUILTIN_EQUALS,
+                        "equals",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(baseType)),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "hashCode" -> new ResolvedMember(
+                        MemberKind.BUILTIN_HASH_CODE,
+                        "hashCode",
+                        new FunctionSemanticType(PrimitiveType.LONG, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "toString" -> new ResolvedMember(
+                        MemberKind.BUILTIN_TO_STRING,
+                        "toString",
                         new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
                         true,
                         true,
@@ -1829,4 +1921,5 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     private String formatArgumentTypes(List<OverloadResolver.CallArgument> args) {
         return String.join(", ", args.stream().map(a -> a.type().displayName()).toList());
     }
+
 }
