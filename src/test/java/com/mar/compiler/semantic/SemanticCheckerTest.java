@@ -474,17 +474,22 @@ class SemanticCheckerTest {
         }
 
         @Test
-        @DisplayName("Access modifiers are rejected on top-level functions and variables (E2001), while static is allowed")
+        @DisplayName("Access modifiers are rejected on top-level functions and variables (E2001), while static is allowed and 'package' is a normal identifier")
         void moduleVisibilityRules() throws Exception {
             assertHasError(analyze("public void f() { }"), "E2001");
-            assertHasError(analyze("private void f() { }"), "E2001");
-            assertHasError(analyze("protected void f() { }"), "E2001");
+            assertHasError(analyze("family int g = 1;"), "E2001");
             assertHasError(analyze("internal void f() { }"), "E2001");
-            assertHasError(analyze("package int g = 1;"), "E2001");
+            assertHasError(analyze("protected void f() { }"), "E2001");
+            assertHasError(analyze("private void f() { }"), "E2001");
 
-            SemanticModel model = analyze("static int counter = 0; static void inc() { counter++; }");
+            SemanticModel model = analyze("""
+                    static int counter = 0;
+                    static int package = 1;
+                    static void inc() { counter += package; }
+                    """);
             assertNoErrors(model);
             assertTrue(model.moduleScope().resolveLocalVariable("counter").orElseThrow().isModulePrivate());
+            assertTrue(model.moduleScope().resolveLocalVariable("package").orElseThrow().isModulePrivate());
             assertTrue(model.moduleScope().resolveLocalFunctions("inc").getFirst().isModulePrivate());
         }
 

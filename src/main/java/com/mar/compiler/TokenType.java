@@ -39,7 +39,7 @@ public enum TokenType {
     KW_ABSTRACT("abstract"), KW_PACK("pack"), KW_VOLATILE("volatile"), KW_INLINE("inline"),
     KW_THIS("this"), KW_SUPER("super"),
     KW_SEALED("sealed"), KW_NONSEALED("nonsealed"), KW_PERMITS("permits"),
-    KW_PRIVATE("private"), KW_PROTECTED("protected"), KW_PUBLIC("public"), KW_INTERNAL("internal"), KW_PACKAGE("package"),
+    KW_PRIVATE("private"), KW_PROTECTED("protected"), KW_PUBLIC("public"), KW_INTERNAL("internal"), KW_FAMILY("family"),
     KW_IMPORT("import"), KW_ASM("asm"),
 
     INT_LIT, // 123
@@ -194,7 +194,7 @@ public enum TokenType {
                 KW_CHAR, KW_BOOLEAN, KW_STRING, KW_DUMMY, KW_OBJECT, KW_TYPE, KW_VAR, KW_VOID
         ));
         modifierKeywords = Collections.unmodifiableSet(EnumSet.of(
-                KW_PUBLIC, KW_PROTECTED, KW_INTERNAL, KW_PACKAGE, KW_PRIVATE, KW_PACK,
+                KW_PUBLIC, KW_PROTECTED, KW_INTERNAL, KW_FAMILY, KW_PRIVATE, KW_PACK,
                 KW_STATIC, KW_WEAK, KW_CONST, KW_ABSTRACT, KW_SEALED, KW_NONSEALED, KW_EXTERN,
                 KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE, KW_INLINE
         ));

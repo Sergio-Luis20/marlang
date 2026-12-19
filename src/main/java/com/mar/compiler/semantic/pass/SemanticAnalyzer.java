@@ -27,7 +27,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             TokenType.KW_PRIVATE,
             TokenType.KW_PROTECTED,
             TokenType.KW_INTERNAL,
-            TokenType.KW_PACKAGE
+            TokenType.KW_FAMILY
     );
 
     private final SemanticModel model;

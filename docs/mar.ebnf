@@ -1,0 +1,613 @@
+(* ========================================================================== *)
+(*                       MAR GRAMMAR SPECIFICATION                            *)
+(* ========================================================================== *)
+(* EBNF Notation:                                                             *)
+(*   =        rule definition                                                 *)
+(*   |        alternation                                                     *)
+(*   [ ... ]  optional (0 or 1 occurrence)                                    *)
+(*   { ... }  repetition (0 or more occurrences)                              *)
+(*   ( ... )  grouping                                                        *)
+(*   '...'    literal terminal token                                          *)
+(*   (*...*)  comment / implementation status or contextual rule              *)
+(*                                                                            *)
+(* Language naming conventions:                                               *)
+(*   - Free functions and FFI: snake_case                                     *)
+(*   - Methods inside types: camelCase                                        *)
+(*   - User-defined types: PascalCase                                         *)
+(* ========================================================================== *)
+
+
+(* ========================================================================== *)
+(* 1. COMPILATION UNIT AND MODULES                                            *)
+(* ========================================================================== *)
+(* Note: there is no package directive at the top of a file; hierarchical     *)
+(*       grouping is inferred from the directory structure.                   *)
+(*       Directory-level access is strictly one-way (top-down):               *)
+(*       subdirectories can access 'internal'/'family' members declared in    *)
+(*       ancestor directories, while parent directories cannot access         *)
+(*       internal members of child directories.                               *)
+
+CompilationUnit
+    = { ImportDecl }               (* [PLANNED] *)
+      { TopLevelDecl }
+      EOF
+    ;
+
+ImportDecl                         (* [PLANNED] *)
+    = 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
+    ;
+
+QualifiedName
+    = IDENTIFIER { '.' IDENTIFIER }
+    ;
+
+TopLevelDecl
+    = FunctionDecl
+    | VariableDecl
+    | StructDecl                   (* [PLANNED] *)
+    | UnionDecl                    (* [PLANNED] *)
+    | ClassDecl                    (* [PLANNED] *)
+    | InterfaceDecl                (* [PLANNED] *)
+    | EnumDecl                     (* [PLANNED] *)
+    | RecordDecl                   (* [PLANNED] *)
+    ;
+
+
+(* ========================================================================== *)
+(* 2. MODIFIERS                                                               *)
+(* ========================================================================== *)
+(* Note: duplicate modifiers are a syntax error.                              *)
+(*       Access modifiers are only allowed inside types                       *)
+(*       (class, interface, enum, record); at top level, 'static' restricts   *)
+(*       visibility to the current file.                                      *)
+(*                                                                            *)
+(* Access modifier scopes:                                                    *)
+(*   public    : unrestricted access                                          *)
+(*   family    : declaring type + subclasses + same directory and             *)
+(*               subdirectories                                               *)
+(*   internal  : declaring type + same directory and subdirectories           *)
+(*   protected : declaring type + subclasses                                  *)
+(*   private   : declaring type only                                          *)
+
+Modifier
+    = AccessModifier
+    | 'static'
+    | 'const'
+    | 'extern'
+    | 'inline'
+    | 'weak'
+    | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
+    | 'abstract'                   (* [PLANNED] *)
+    | 'sealed'                     (* [PLANNED] *)
+    | 'nonsealed'                  (* [PLANNED] *)
+    | 'synchronized'               (* [PLANNED] *)
+    ;
+
+AccessModifier
+    = 'public'
+    | 'family'
+    | 'internal'
+    | 'protected'
+    | 'private'
+    ;
+
+
+(* ========================================================================== *)
+(* 3. DECLARATIONS                                                            *)
+(* ========================================================================== *)
+
+FunctionDecl
+    = { Modifier } Type IDENTIFIER '(' [ ParameterList ] ')' ( BlockStmt | ';' )
+    ;
+
+ParameterList
+    = 'void'
+    | Parameter { ',' Parameter }
+    ;
+
+(* Only the last parameter may use '...' (typed varargs in Mar functions, or  *)
+(* C variadic ABI when the function is declared 'extern').                    *)
+Parameter
+    = Type [ '...' ] IDENTIFIER
+    ;
+
+(* The trailing ';' is optional only when the last initializer ends with a    *)
+(* block-terminated expression (BlockExpr, SwapExpr, AsmExpr) outside a       *)
+(* 'for' loop header.                                                         *)
+VariableDecl
+    = { Modifier } Type VariableDeclarator { ',' VariableDeclarator } [ ';' ]
+    ;
+
+VariableDeclarator
+    = IDENTIFIER [ '=' Expression ]
+    ;
+
+(* ----------------- User-Defined Type Declarations [PLANNED] --------------- *)
+
+TypeParamList                      (* [PLANNED] *)
+    = '<' IDENTIFIER { ',' IDENTIFIER } '>'
+    ;
+
+StructDecl                         (* [PLANNED] *)
+    = { Modifier } 'struct' IDENTIFIER [ TypeParamList ]
+      [ 'implements' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
+UnionDecl                          (* [PLANNED] *)
+    = { Modifier } 'union' IDENTIFIER [ TypeParamList ]
+      '{' { VariableDecl } '}'
+    ;
+
+ClassDecl                          (* [PLANNED] *)
+    = { Modifier } 'class' IDENTIFIER [ TypeParamList ]
+      [ 'extends' Type ]
+      [ 'implements' TypeList ]
+      [ 'permits' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
+InterfaceDecl                      (* [PLANNED] *)
+    = { Modifier } 'interface' IDENTIFIER [ TypeParamList ]
+      [ 'extends' TypeList ]
+      [ 'permits' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
+EnumDecl                           (* [PLANNED] *)
+    = { Modifier } 'enum' IDENTIFIER
+      [ 'implements' TypeList ]
+      '{' EnumVariant { ',' EnumVariant } [ ',' ] [ ';' { TypeMember } ] '}'
+    ;
+
+EnumVariant                        (* [PLANNED] *)
+    = IDENTIFIER [ '(' [ ArgumentList ] ')' ]
+    ;
+
+RecordDecl                         (* [PLANNED] *)
+    = { Modifier } 'record' IDENTIFIER [ TypeParamList ]
+      '(' [ ParameterList ] ')'
+      [ 'implements' TypeList ]
+      ( '{' { TypeMember } '}' | ';' )
+    ;
+
+TypeMember                         (* [PLANNED] *)
+    = VariableDecl
+    | FunctionDecl
+    | ConstructorDecl
+    | TopLevelDecl
+    ;
+
+ConstructorDecl                    (* [PLANNED] *)
+    = { Modifier } IDENTIFIER '(' [ ParameterList ] ')' BlockStmt
+    ;
+
+TypeList
+    = Type { ',' Type }
+    ;
+
+
+(* ========================================================================== *)
+(* 4. TYPE SYSTEM                                                             *)
+(* ========================================================================== *)
+(* Memory and nullability notes:                                              *)
+(*   T*               raw pointer (8 bytes), nullable, non-ARC                *)
+(*   T^               managed heap reference (8 bytes), nullable, ARC         *)
+(*   T[]              fat pointer / slice (16 bytes: { T* ptr, ulong length })*)
+(*   Ret(P1, P2)      function pointer (8 bytes), nullable                    *)
+(*   '= null'         zero-initializes any non-void type on init/assignment   *)
+
+Type
+    = BaseType { TypeSuffix }
+    ;
+
+(* Used in 'new Type(...)', 'new Type[n]', and stack allocation 'Type[n]'     *)
+(* to avoid ambiguity with '(args)' and '[size]'.                             *)
+NonFunctionType
+    = BaseType { NonFunctionSuffix }
+    ;
+
+BaseType
+    = SimpleType [ '<' [ Type { ',' Type } ] '>' ]
+    ;
+
+(* Supports '>>' in nested generics (e.g., List<List<int>>).                  *)
+SimpleType
+    = PrimitiveType
+    | BuiltInType
+    | IDENTIFIER
+    ;
+
+PrimitiveType
+    = 'byte'    | 'ubyte'
+    | 'short'   | 'ushort'
+    | 'int'     | 'uint'
+    | 'long'    | 'ulong'
+    | 'extreme' | 'uextreme'
+    | 'half'    | 'bhalf'
+    | 'float'   | 'double'  | 'decimal'
+    | 'char'                       (* Unicode scalar value, 4 bytes *)
+    | 'boolean'
+    | 'void'
+    ;
+
+BuiltInType
+    = 'string'                     (* non-nullable UTF-8 fat pointer *)
+    | 'object'
+    | 'var'                        (* only valid in variable declarations with initializer *)
+    | 'dummy'                      (* [PLANNED] *)
+    | 'type'                       (* [PLANNED] *)
+    ;
+
+NonFunctionSuffix
+    = '*'                          (* PointerType: raw pointer *)
+    | '^'                          (* ManagedReferenceType: ARC reference *)
+    | '[]'                         (* ArrayType: slice / fat pointer *)
+    ;
+
+TypeSuffix
+    = NonFunctionSuffix
+    | '(' [ FunctionParamTypeList ] ')'   (* FunctionType *)
+    ;
+
+FunctionParamTypeList
+    = 'void'
+    | Type [ '...' ] { ',' Type [ '...' ] }  (* '...' in FunctionType: [PLANNED] *)
+    ;
+
+
+(* ========================================================================== *)
+(* 5. STATEMENTS                                                              *)
+(* ========================================================================== *)
+
+Statement
+    = BlockStmt
+    | IfStmt
+    | WhileStmt
+    | DoWhileStmt
+    | ForStmt
+    | SwitchStmt
+    | BreakStmt
+    | ContinueStmt
+    | YieldStmt
+    | ReturnStmt
+    | TryStmt                      (* [PLANNED] *)
+    | ThrowStmt                    (* [PLANNED] *)
+    | LabeledStmt
+    | FunctionDecl                 (* accepted by parser; scope validated semantically *)
+    | VariableDecl
+    | ExpressionStmt
+    ;
+
+BlockStmt
+    = '{' { Statement } '}'
+    ;
+
+IfStmt
+    = 'if' '(' Expression ')' Statement [ 'else' Statement ]
+    ;
+
+WhileStmt
+    = 'while' '(' Expression ')' Statement [ 'else' Statement ]
+    ;
+
+DoWhileStmt
+    = 'do' Statement 'while' '(' Expression ')' ';'
+    ;
+
+ForStmt
+    = 'for' '(' [ ForInitializer ] ';' [ Expression ] ';' [ ExpressionList ] ')' Statement
+    ;
+
+ForInitializer
+    = { Modifier } Type VariableDeclarator { ',' VariableDeclarator }
+    | Expression
+    ;
+
+SwitchStmt
+    = 'switch' '(' Expression ')' '{' { SwitchCase } '}'
+    ;
+
+SwitchCase
+    = CaseHeader '->' ( BlockStmt | Statement )
+    | CaseHeader ':'  { Statement }
+    ;
+
+CaseHeader
+    = 'case' Expression { ',' Expression }
+    | 'default'
+    ;
+
+BreakStmt
+    = 'break' [ IDENTIFIER ] ';'
+    ;
+
+ContinueStmt
+    = 'continue' [ IDENTIFIER ] ';'
+    ;
+
+YieldStmt
+    = 'yield' Expression ';'
+    ;
+
+ReturnStmt
+    = 'return' [ Expression ] ';'
+    ;
+
+LabeledStmt
+    = IDENTIFIER ':' Statement
+    ;
+
+TryStmt                            (* [PLANNED] *)
+    = 'try' BlockStmt
+      { 'catch' '(' Type IDENTIFIER ')' BlockStmt }
+      [ 'finally' BlockStmt ]
+    ;
+
+ThrowStmt                          (* [PLANNED] *)
+    = 'throw' Expression ';'
+    ;
+
+(* The trailing ';' is optional for BlockExpr, SwapExpr, AsmExpr, and         *)
+(* DummyExpr.                                                                 *)
+ExpressionStmt
+    = Expression [ ';' ]
+    ;
+
+ExpressionList
+    = Expression { ',' Expression }
+    ;
+
+
+(* ========================================================================== *)
+(* 6. EXPRESSIONS AND PRECEDENCE (LOWEST TO HIGHEST)                          *)
+(* ========================================================================== *)
+
+Expression
+    = SwapExpr
+    | AsmExpr
+    | AssignmentExpr
+    ;
+
+SwapExpr
+    = 'swap' '(' Expression ')' Statement
+    ;
+
+AsmExpr
+    = 'asm' [ 'volatile' ]
+      '{' [ AsmInstruction { ',' AsmInstruction } ] '}'
+      [ 'with' '{' [ AsmWithClause ] '}' ]
+    ;
+
+AsmInstruction
+    = STRING_LIT
+    | IDENTIFIER
+    ;
+
+AsmWithClause
+    = AsmOutput
+    | AsmBinding { ',' AsmBinding } [ ',' AsmOutput ]
+    ;
+
+AsmBinding
+    = IDENTIFIER '=>' Expression
+    ;
+
+AsmOutput
+    = '->' IDENTIFIER
+    ;
+
+(* Level 1: Assignment (right-associative) *)
+AssignmentExpr
+    = PipelineExpr [ AssignOp AssignmentExpr ]
+    ;
+
+AssignOp
+    = '='   | '+='  | '-='  | '*='  | '/='  | '%='
+    | '&='  | '|='  | '^='  | '~='
+    | '<<=' | '>>='
+    | '&&=' | '||=' | '??='
+    ;
+
+(* Level 2: Pipeline (left-associative) *)
+PipelineExpr
+    = CoalescingExpr { '|>' CoalescingExpr }
+    ;
+
+(* Level 3: Null coalescing (left-associative) *)
+CoalescingExpr
+    = ConditionalExpr { '??' ConditionalExpr }
+    ;
+
+(* Level 4: Ternary conditional (right-associative) *)
+ConditionalExpr
+    = LogicalOrExpr [ '?' Expression ':' ConditionalExpr ]
+    ;
+
+(* Levels 5..14: Binary operators (all left-associative) *)
+LogicalOrExpr      = LogicalAndExpr   { '||' LogicalAndExpr } ;
+LogicalAndExpr     = BitOrExpr        { '&&' BitOrExpr } ;
+BitOrExpr          = BitXorExpr       { '|'  BitXorExpr } ;
+BitXorExpr         = BitAndExpr       { '^'  BitAndExpr } ;
+BitAndExpr         = EqualityExpr     { '&'  EqualityExpr } ;
+EqualityExpr       = RelationalExpr   { ( '==' | '!=' ) RelationalExpr } ;
+
+(* Note: 'is' and 'has' are currently parsed as regular BinaryExpressions;    *)
+(*       [PLANNED] promote 'is Type' and 'has IDENTIFIER' to dedicated nodes. *)
+RelationalExpr
+    = ShiftExpr { ( '<' | '>' | '<=' | '>=' | 'is' | 'has' ) ShiftExpr }
+    ;
+
+ShiftExpr          = AdditiveExpr       { ( '<<' | '>>' ) AdditiveExpr } ;
+AdditiveExpr       = MultiplicativeExpr { ( '+'  | '-'  ) MultiplicativeExpr } ;
+MultiplicativeExpr = UnaryExpr          { ( '*'  | '/' | '%' ) UnaryExpr } ;
+
+(* Level 15: Cast and unary operators (right-associative) *)
+UnaryExpr
+    = CastExpr
+    | UnaryOp UnaryExpr
+    | PostfixExpr
+    ;
+
+CastExpr
+    = '(' Type ')' UnaryExpr
+    ;
+
+UnaryOp
+    = '+' | '-' | '!' | '~' | '&' | '*' | '++' | '--' | 'defer'
+    ;
+
+(* Level 16: Postfix operators (left-associative) *)
+PostfixExpr
+    = PrimaryExpr { PostfixOp }
+    ;
+
+PostfixOp
+    = '.'  IDENTIFIER                                (* member access / 1-level auto-deref *)
+    | '?.' IDENTIFIER                                (* safe member access *)
+    | '(' [ ArgumentList ] ')'                       (* call *)
+    | '!!'                                           (* non-null assertion *)
+    | '[' Expression ']'                             (* indexing *)
+    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing; omitted bounds: [PLANNED] *)
+    | '++'
+    | '--'
+    ;
+
+ArgumentList
+    = Expression { ',' Expression }
+    ;
+
+(* Level 17: Primary expressions *)
+PrimaryExpr
+    = '(' Expression ')'
+    | BlockExpr
+    | NewExpr
+    | SizeofExpr
+    | StackArrayAllocExpr
+    | InitializerExpr              (* [PLANNED] *)
+    | Literal
+    | 'this'                       (* [PLANNED] *)
+    | 'super'                      (* [PLANNED] *)
+    | IDENTIFIER
+    ;
+
+BlockExpr
+    = '{' { Statement } '}'
+    ;
+
+NewExpr
+    = 'new' NonFunctionType '[' Expression ']'
+    | 'new' NonFunctionType '(' [ ArgumentList ] ')'
+    ;
+
+SizeofExpr
+    = 'sizeof' '(' Type ')'        (* sizeof(Expression): [PLANNED] *)
+    ;
+
+(* Syntactically emitted for primitive or unambiguous compound types          *)
+(* (e.g., int[10], MyType^[5], List<int>[5]). 'MyType[5]' is parsed as        *)
+(* IndexExpression and disambiguated during semantic analysis.                *)
+StackArrayAllocExpr
+    = NonFunctionType '[' Expression ']'
+    ;
+
+InitializerExpr                    (* [PLANNED] *)
+    = '{' Expression { ',' Expression } [ ',' ] '}'
+    | '{' '.' IDENTIFIER '=' Expression { ',' '.' IDENTIFIER '=' Expression } [ ',' ] '}'
+    ;
+
+Literal
+    = INT_LIT
+    | INT_HEX_LIT
+    | INT_BIN_LIT
+    | INT_OCTAL_LIT
+    | FLOAT_LIT
+    | FLOAT_HEX_LIT
+    | CHAR_LIT
+    | CHAR_UNICODE_LIT
+    | STRING_LIT
+    | BOOLEAN_LIT
+    | 'null'
+    ;
+
+
+(* ========================================================================== *)
+(* 7. LEXICAL GRAMMAR                                                         *)
+(* ========================================================================== *)
+
+(* Identifiers follow Unicode UAX #31 (XID_Start / XID_Continue), with the    *)
+(* additional restriction that '_' immediately followed by a digit is a       *)
+(* lexical error.                                                             *)
+IDENTIFIER
+    = ( XID_START | '_' ( XID_START | '_' ) ) { XID_CONTINUE }
+    | '_'
+    ;
+
+INT_LIT          = DEC_DIGIT { DEC_DIGIT | '_' DEC_DIGIT } ;
+INT_HEX_LIT      = ( '0x' | '0X' ) HEX_DIGIT { HEX_DIGIT | '_' HEX_DIGIT } ;
+INT_BIN_LIT      = ( '0b' | '0B' ) BIN_DIGIT { BIN_DIGIT | '_' BIN_DIGIT } ;
+INT_OCTAL_LIT    = '0' OCT_DIGIT { OCT_DIGIT | '_' OCT_DIGIT } ;
+
+FLOAT_LIT
+    = INT_LIT '.' [ INT_LIT ] [ DEC_EXP ]
+    | '.' INT_LIT [ DEC_EXP ]
+    | INT_LIT DEC_EXP
+    ;
+
+FLOAT_HEX_LIT
+    = ( '0x' | '0X' )
+      ( HEX_DIGITS '.' [ HEX_DIGITS ] | HEX_DIGITS )
+      [ ( 'p' | 'P' ) [ '+' | '-' ] INT_LIT ]
+    ;
+
+DEC_EXP          = ( 'e' | 'E' ) [ '+' | '-' ] INT_LIT ;
+HEX_DIGITS       = HEX_DIGIT { HEX_DIGIT | '_' HEX_DIGIT } ;
+
+CHAR_LIT         = "'" ( CHAR_ESCAPE | UNICODE_SCALAR_EXCEPT_QUOTE ) "'" ;
+CHAR_UNICODE_LIT = "'" '\u' HEX_DIGIT [ HEX_DIGIT ... (* up to 8 hex digits *) ] "'" ;
+
+STRING_LIT
+    = [ 'c' | 'r' ] '"'   { STRING_CHAR } '"'
+    | [ 'c' | 'r' ] '"""' { ANY_CHAR }    '"""'
+    ;
+(* [PLANNED]: '\{' Expression '}' interpolation in non-raw strings at         *)
+(*            lexer/parser level, numeric suffixes (f, u, l, ul), and         *)
+(*            combined raw C string prefix cr"...".                           *)
+
+BOOLEAN_LIT      = 'true' | 'false' ;
+
+LINE_COMMENT     = '//' { ANY_CHAR_EXCEPT_NEWLINE } ;
+BLOCK_COMMENT    = '/*' { ANY_CHAR } '*/' ;
+
+DEC_DIGIT        = '0'..'9' ;
+HEX_DIGIT        = '0'..'9' | 'a'..'f' | 'A'..'F' ;
+BIN_DIGIT        = '0' | '1' ;
+OCT_DIGIT        = '0'..'7' ;
+
+
+(* ========================================================================== *)
+(* 8. SYNTACTIC DISAMBIGUATION RULES                                          *)
+(* ========================================================================== *)
+(* 1. Declaration vs. Expression:                                             *)
+(*    StatementParser uses lookahead after [Modifiers] Type IDENTIFIER,       *)
+(*    requiring '=', ',', ';', or a complete function header followed by      *)
+(*    '{' or ';'.                                                             *)
+(*    Note: standalone 'a * b;' and 'a ^ b;' still collide with               *)
+(*    'T* id;' / 'T^ id;' without a symbol table in the parser.               *)
+(*                                                                            *)
+(* 2. Cast '(T) expr' vs. Grouping '(expr)':                                  *)
+(*    - If T is a primitive or compound type (T*, T^, T[], T<...>, Ret(P)),   *)
+(*      it parses as a cast when followed by a unary operator (except         *)
+(*      'defer') or a primary expression.                                     *)
+(*    - If T is a bare identifier '(Foo)', it does NOT parse as a cast        *)
+(*      before '+', '-', '*', '&', '++', or '--' (preserving '(a) - b',       *)
+(*      '(a) * b', etc.).                                                     *)
+(*                                                                            *)
+(* 3. Nested generics '>>':                                                   *)
+(*    TypeParser splits a BIT_RSHIFT ('>>') token into two logical '>'        *)
+(*    closers inside generic argument lists (e.g., List<List<int>>).          *)
+(*                                                                            *)
+(* 4. Slicing '..' vs. Float '123.':                                          *)
+(*    The lexer only starts a fractional part after an integer if the next    *)
+(*    character is NOT '.', ensuring '0..2' lexes as INT_LIT DOT_DOT INT_LIT. *)
+(* ========================================================================== *)
