@@ -4,10 +4,19 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
 
-public record SimpleType(Token type, boolean isPrimitive) implements MarType {
+public record SimpleType(Token qualifier, Token type, boolean isPrimitive) implements MarType {
+
+    public SimpleType(Token type, boolean isPrimitive) {
+        this(null, type, isPrimitive);
+    }
+
+    public boolean isQualified() {
+        return qualifier != null;
+    }
+
     @Override
     public Position pos() {
-        return type.pos();
+        return qualifier != null ? qualifier.pos() : type.pos();
     }
 
     @Override

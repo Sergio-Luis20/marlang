@@ -73,6 +73,18 @@ public final class ClangDriver {
         ));
     }
 
+    public ProcessResult linkObjectFiles(List<Path> objectFiles, Path outputExecutable) throws IOException, InterruptedException {
+        Path finalExe = normalizeExecutablePath(outputExecutable);
+        List<String> command = new java.util.ArrayList<>(objectFiles.size() + 3);
+        command.add(clangExecutable);
+        for (Path obj : objectFiles) {
+            command.add(obj.toAbsolutePath().toString());
+        }
+        command.add("-o");
+        command.add(finalExe.toAbsolutePath().toString());
+        return runCommand(command);
+    }
+
     private ProcessResult runCommand(List<String> command) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);

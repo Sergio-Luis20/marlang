@@ -1,75 +1,111 @@
 1. Léxico (TokenType e Lexer)
-Interpolação de strings ("hi \{expr}"): o Lexer.string() fecha na primeira " não escapada, então expressões com aspas/chaves internas ("hi \{user.name ?? "anon"}") quebram no lexer, e o LiteralDecoder barra \{ com E3010. Para tratar direito, precisa de um modo de interpolação no Lexer (com pilha de {/}) e um nó StringInterpolationExpression no Parser.
 
-Sufixos de literais numéricos: sem sufixos como f, u, l ou ul, literais decimais nascem como double (exigindo (float) 1.5 para inicializar float).
+- Interpolação de strings ("hi \{expr}"): o Lexer.string() fecha na primeira " não escapada, então expressões com aspas/chaves internas ("hi \{user.name ?? "anon"}") quebram no lexer, e o LiteralDecoder barra \{ com E3010. Precisa de um modo de interpolação no Lexer (com pilha de {/}) e um nó StringInterpolationExpression no Parser.
 
-Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
+- Sufixos de literais numéricos: adicionar suporte a sufixos explícitos (incluindo half e bhalf, ex.: h/bh ou f16/bf16, além de f, u, l, ul) para desambiguação quando desejado.
 
-Escapes \u fora do BMP em strings: em char, \u... aceita de 1 a 8 dígitos hexadecimais até U+10FFFF; em string, unescapeString só aceita exatamente 4 dígitos (\uXXXX).
+- Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
 
-Raw C string (cr"..."): hoje c"..." e r"..." são mutuamente exclusivos.
+- Precisão completa em literais float/decimal: guardar o texto bruto/valor exato em DecodedLiteral.FloatLiteral (em vez de apenas double) para validar encaixe em half/bhalf/float sem sufixo e preservar os 34 dígitos de decimal (fp128) via LLVMConstRealOfString.
+
+- Escapes \u fora do BMP em strings: em char, \u... aceita de 1 a 8 dígitos hexadecimais até U+10FFFF; em string, unescapeString só aceita exatamente 4 dígitos (\uXXXX).
+
+- Raw C string (cr"..."): hoje c"..." e r"..." são mutuamente exclusivos.
+
+
 
 2. Parser e AST
-Parsing dedicado de is e has: ambos ainda entram como BinaryExpression comum no ExpressionParser, então x is int, x is byte[] e x is User^ falham já no parser. Precisam de nós próprios (ex.: TypeCheckExpression usando parser.parseType() para is).
 
-Inicializadores inline ({ 1, 2, 3 } e { .x = 10, .y = 20 }): hoje { ... } em parsePrimary() sempre parseia Statements (BlockExpression).
+- Acesso a membros estáticos em tipos primitivos: permitir int.parse("123"), int.MAX_VALUE, double.isNaN(x), etc., no ExpressionParser.parsePrimary() (hoje KW_INT só é aceito seguido de '[').
 
-Declarações de módulo e tipos definidos pelo usuário: ainda faltam parsing, AST e semântica para import/package, struct, union, class, interface, enum, record, annotation, além de this, super, campos, construtores e métodos.
+- Modificadores em parâmetros de função: permitir modificadores como 'const' e 'weak' em Parameter (hoje Parameter só aceita Type ['...'] IDENTIFIER).
 
-Desambiguações que dependem de tabela de símbolos:
+- Parsing dedicado de is e has: ambos ainda entram como BinaryExpression comum no ExpressionParser, então x is int, x is byte[] e x is User^ falham já no parser. Precisam de nós próprios (ex.: TypeCheckExpression usando parser.parseType() para is).
 
-MyType[5] e MyType() saem como IndexExpression e CallExpression — o SemanticAnalyzer ainda não desambigua para alocação/construtor na stack porque ainda não existe TypeSymbol.
+- Inicializadores inline: diferenciar os 3 usos de '{ ... }':
 
-a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
+  - BlockExpression (statements com ';')
 
-(fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
+  - Struct/union nomeado ({ .x = 10, .y = 20 }) e posicional ({ 1, 2, 3 })
 
-Limites opcionais em slices: arr[..5] e arr[2..] ainda não são aceitos (SliceExpression exige start e end).
+  - Dummy literal ({ username: "Fulano", registered: true } e, em dummy dinâmico, com tipo opcional como { float x: 1, int(int, int) sum: null })
 
-sizeof(expr): SizeofExpression só aceita MarType (sizeof(long)), não expressões.
+- Declaração e desestruturação de dummy: adicionar parsing de 'dummy User { ... }' (estático) e parâmetros desestruturados (User { username, registered }, dummy { float x, float y }, { float x, float y }, { x, y }).
 
-Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
+- Declarações de tipos restantes: import, struct, union, campos, construtores, métodos, this e super já estão no parser/AST; ainda faltam class, interface, enum, record e annotation.
 
-Qualificadores granulares de tipo: weak e const moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User^[] ou ponteiro para dado constante (const byte* estilo C) e não guarda a posição individual de cada modificador para mensagens de erro.
+- Desambiguações pendentes no parser:
 
-Outras palavras-chave já no TokenType, mas sem parser/AST: try/catch/finally/throw/throws, synchronized, abstract/sealed/nonsealed/permits, extends/implements, volatile em variáveis e defer (E3021).
+  - a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
+
+  - (fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
+
+- Limites opcionais em slices: arr[..5] e arr[2..] ainda não são aceitos (SliceExpression exige start e end).
+
+- sizeof(expr): SizeofExpression só aceita MarType (sizeof(long)), não expressões.
+
+- Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
+
+- Qualificadores granulares de tipo: weak e const moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User^[] ou ponteiro para dado constante (const byte* const estilo C) e não guarda a posição individual de cada modificador para mensagens de erro.
+
+- Outras palavras-chave já no TokenType, mas sem parser/AST: try/catch/finally/throw/throws, synchronized, abstract/sealed/nonsealed/permits, extends, volatile em variáveis e defer (E3021).
+
+
 
 3. Análise Semântica (com.mar.compiler.semantic)
-Genéricos (ParameterizedType): o TypeParser já parseia List<List<int>>, mas o TypeResolver rejeita com E1001.
 
-Tipos dummy e type: rejeitados com E1003; DummyExpression só visita variáveis internas sem tipo próprio.
+- Literais numéricos sem sufixo e resolução de sobrecarga:
 
-new T(...) (NewObjectExpression): sempre falha com E3058 enquanto não existirem struct/class e construtores.
+  - Permitir float x = 0.5; / half h = 1.5; sem sufixo quando o literal couber na faixa finita do tipo alvo.
 
-swap e asm: swap apenas visita filhos e emite W3005; asm não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
+  - Alinhar OverloadResolver para priorizar match exato do tipo padrão (int/double) sobre adaptação de literal, e reportar ambiguidade (E3071) em empate entre adaptações (ex.: sobrecargas apenas para byte e short).
 
-Inconsistência na chave de zeroInitializedTargets: em visitVariableDeclarationStatement, o SemanticModel marca o init (LiteralExpression), enquanto em visitAssignmentExpression marca o AssignmentExpression (expr). Vale padronizar os dois antes do emissor LLVM.
+- Modificador pack: validar que 'pack' só seja permitido em declarações de tipo (struct/union/class), removendo padding interno no TargetLayout e emitindo acessos alinhados a 1 byte no backend.
 
-Sobrecarga como argumento de função: visitCallExpression não propaga expectedType de cada parâmetro ao visitar argumentos, então passar o nome de uma função sobrecarregada como callback (apply(fmt)) ainda falha como ambíguo (E3071).
+- Sistema de dummy (estático e dinâmico):
 
-const e endereçamento (&c): atualmente bloqueado com E3014 por falta de const T* no sistema de tipos.
+  - Semântica de dummy estático (layout + metadados em tempo de execução) e dummy dinâmico (campos mutáveis/criáveis em runtime, acesso ausente retornando null, CastException em tipo incompatível, cast explícito '(int) x.missingField' virando 0).
 
-Regras de use-before-init e weak: variáveis locais não inicializadas (int x;) não avisam leitura antes de escrita, e referências weak ainda não têm regra semântica própria no acesso/promoção.
+  - Validação estrutural em tempo de compilação para parâmetros desestruturados tipados ({ float x, float y }).
 
-Ergonomia com ulong: misturar variável int com ulong (ex.: for (int i = 0; i < arr.length; i++)) exige ulong i ou cast explícito — vale confirmar se prefere manter assim ou flexibilizar depois.
+  - Métodos de reflexão/acesso (.get, .has, .typeOf, .fieldCount, .fields, Iterable, e .set/.setIfAbsent/.remove em dinâmicos) e suporte a campos do tipo função (x.sum(1, 2)).
 
-Navegação segura ?. sobre membros não-nuláveis: sp?.length e sp?.toCReady() retornam E3068 porque não existe tipo opcional (T?) para valores na stack.
+- Exceções em .intLength() / .uintLength(): atualmente abortam com @abort() em overflow; migrar para lançamento de exceção quando try/catch/throw existir.
 
-Verificação de main e inline/volatile: falta checar presença de main quando o alvo for executável (vs. biblioteca), além de regras extras para inline, volatile e futura desambiguação com static class.
+- Interfaces (implements) e tipos aninhados: o parser já aceita implements em struct/union e tipos aninhados no corpo, mas o DeclarationCollector ainda rejeita com E2035 e E2036 até existirem interface e escopos de tipo aninhados.
 
-Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean (e futuros enums).
+- Herança, super e visibilidade family: super já tem nó na AST, mas é rejeitado com E3082 até existirem class e extends (que também destravam family/protected entre módulos).
 
-Ponto de atenção em extern object...: char é promovido para uint em promoteCVariadicArgument; vale revisar se a ABI esperada em funções C (printf("%lc", c)) bate com o alvo.
+- Imports circulares entre módulos: atualmente o MarProjectCompiler reporta erro em ciclos de import; no futuro, suportar análise em duas fases globais para permitir referências mútuas entre arquivos.
 
-4. Backend LLVM, Runtime e Driver (próximas fases)
-Emissão de LLVM IR: declarações extern, funções, globais/locais, zeroinitializer, literais UTF-8 terminados em \0, slices { ptr, i64 }, SLICE_REINTERPRET, varargs Mar vs. C (...) e controle de fluxo.
+- Genéricos (ParameterizedType): o TypeParser já parseia List<List<int>>, mas o TypeResolver rejeita com E1001.
 
-Name mangling para sobrecarga: funções Mar sobrecarregadas precisarão de nomes únicos no LLVM IR, enquanto funções extern e main preservam o nome puro.
+- Tipo type: rejeitado com E1003 até existir representação de metadados de tipo em runtime (TypeInfo).
 
-ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, mais bloco de controle para weak.
+- swap e asm: swap apenas visita filhos e emite W3005; asm não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
 
-Runtime mínima de string: .cString() (tratando ptr == null de strings zeradas com = null retornando "" estático), .isNullTerminated(), .toCReady() e concatenação dinâmica em runtime.
+- Inconsistência na chave de zeroInitializedTargets: em visitVariableDeclarationStatement, o SemanticModel marca o init (LiteralExpression), enquanto em visitAssignmentExpression marca o AssignmentExpression (expr). O codegen já contorna os dois casos, mas vale padronizar.
 
-Módulos e linkagem: resolução de import, visibilidade entre módulos e driver invocando clang/llc.
+- Sobrecarga como argumento de função: visitCallExpression não propaga expectedType de cada parâmetro ao visitar argumentos, então passar o nome de uma função sobrecarregada como callback (apply(fmt)) ainda falha como ambíguo (E3071).
 
-(Também há o detalhe cosmético do String src sem uso em SemanticCheckerTest.castClassificationsAndErrors().)
+- const e endereçamento (&c): atualmente bloqueado com E3014 por falta de const T* no sistema de tipos.
+
+- Regras de use-before-init e weak: variáveis locais não inicializadas (int x;) não avisam leitura antes de escrita, e referências weak ainda não têm regra semântica própria no acesso/promoção.
+
+- Navegação segura ?. sobre membros não-nuláveis: sp?.length e sp?.toCReady() retornam E3068 porque não existe tipo opcional (T?) para valores na stack.
+
+- Verificação de main e inline/volatile: falta checar presença de main quando o alvo for executável (vs. biblioteca), além de regras extras para inline, volatile e futura desambiguação com static class.
+
+- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean (e futuros enums).
+
+- Ponto de atenção em extern object...: char é promovido para uint em promoteCVariadicArgument; vale revisar se a ABI esperada em funções C (printf("%lc", c)) bate com o alvo.
+
+
+
+4. Backend LLVM, Runtime, Stdlib e Driver
+
+- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak e liberação de memória (hoje new T(...), new T[n], concatenação de string e toString() alocam sem liberar).
+
+- Migração para marstdlib (prelude): mover helpers de runtime emitidos à mão em LLVM IR (toString de primitivos/slices/ponteiros, hashCode de string/bytes, métodos de string como cString/toCReady/concat e futuros métodos como int.parse) para arquivos .mar da biblioteca padrão.
+
+- Organização e DRY no Estágio 0: extrair os helpers de runtime do LlvmCodeGenerator para uma classe dedicada (LlvmRuntimeEmitter), unificar emitStrHashHelper/emitBytesHashHelper, empacotamento de varargs Mar, safe navigation (?.) e packSlice, além de fatiar colaboradores internos do SemanticAnalyzer conforme o projeto crescer.

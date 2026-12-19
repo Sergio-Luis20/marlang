@@ -474,18 +474,18 @@ class SemanticCheckerTest {
         }
 
         @Test
-        @DisplayName("Access modifiers are rejected on top-level functions and variables (E2001), while static is allowed and 'package' is a normal identifier")
+        @DisplayName("'family' and 'protected' are rejected on top-level functions and variables (E2001), while 'public', 'internal' and 'private' are allowed and 'package' is a normal identifier")
         void moduleVisibilityRules() throws Exception {
-            assertHasError(analyze("public void f() { }"), "E2001");
+            assertNoErrors(analyze("public void f() { }"));
+            assertNoErrors(analyze("internal void f() { }"));
+            assertNoErrors(analyze("private void f() { }"));
             assertHasError(analyze("family int g = 1;"), "E2001");
-            assertHasError(analyze("internal void f() { }"), "E2001");
             assertHasError(analyze("protected void f() { }"), "E2001");
-            assertHasError(analyze("private void f() { }"), "E2001");
 
             SemanticModel model = analyze("""
-                    static int counter = 0;
-                    static int package = 1;
-                    static void inc() { counter += package; }
+                    private int counter = 0;
+                    private int package = 1;
+                    private void inc() { counter += package; }
                     """);
             assertNoErrors(model);
             assertTrue(model.moduleScope().resolveLocalVariable("counter").orElseThrow().isModulePrivate());
@@ -955,7 +955,7 @@ class SemanticCheckerTest {
             String src = """
                     void f() {
                         int[] arr = int[4];
-                        var ap = arr.ptr;
+                        var ap = arr.buffer;
                         var al = arr.length;
                         string s = "hello";
                         var sl = s.length;
@@ -996,6 +996,8 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { int[]** pp = null; var l = pp.length; }"), "E3066");
             assertHasError(analyze("void f() { string s = \"a\"; var x = s.unknown; }"), "E3066");
             assertHasError(analyze("void f() { string s = \"a\"; var x = s.c_string(); }"), "E3066");
+            assertHasError(analyze("void f() { int[] arr = int[2]; arr.buffer = null; }"), "E3030");
+            assertHasError(analyze("void f() { int[] arr = int[2]; var p = arr.ptr; }"), "E3066");
         }
 
         @Test

@@ -1,10 +1,12 @@
 package com.mar.compiler.semantic.model;
 
 public enum MemberKind {
-    SLICE_PTR,
+    SLICE_BUFFER,
     SLICE_LENGTH,
     STRING_LENGTH,
     STRING_C_STRING,
+    LENGTH_INT,
+    LENGTH_UINT,
     STRING_IS_NULL_TERMINATED,
     STRING_TO_C_READY,
     BUILTIN_EQUALS,
@@ -14,5 +16,8 @@ public enum MemberKind {
     UNION_FIELD,
     STATIC_FIELD,
     USER_METHOD,
-    STATIC_METHOD
+    STATIC_METHOD,
+    MODULE_VARIABLE,
+    MODULE_FUNCTION,
+    MODULE_TYPE
 }

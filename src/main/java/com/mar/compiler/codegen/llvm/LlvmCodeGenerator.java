@@ -2,6 +2,7 @@ package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
@@ -19,25 +20,11 @@ import com.mar.compiler.semantic.type.*;
 
 import java.math.BigInteger;
 import java.util.*;
+import java.util.function.Supplier;
 
 public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGenerator.CodegenContext> {
 
     private static final String GLOBAL_INIT_FN = "__mar_init_globals";
-    private static final String STR_C_STRING_FN = "__mar_str_c_string";
-    private static final String STR_IS_NULL_TERM_FN = "__mar_str_is_null_terminated";
-    private static final String STR_TO_C_READY_FN = "__mar_str_to_c_ready";
-    private static final String STR_CONCAT_FN = "__mar_str_concat";
-    private static final String STR_EQ_FN = "__mar_str_eq";
-    private static final String STR_HASH_FN = "__mar_str_hash";
-    private static final String I64_TO_STR_FN = "__mar_i64_to_string";
-    private static final String U64_TO_STR_FN = "__mar_u64_to_string";
-    private static final String I128_TO_STR_FN = "__mar_i128_to_string";
-    private static final String U128_TO_STR_FN = "__mar_u128_to_string";
-    private static final String CHAR_TO_STR_FN = "__mar_char_to_string";
-    private static final String F64_TO_STR_FN = "__mar_f64_to_string";
-    private static final String PTR_TO_STR_FN = "__mar_ptr_to_string";
-    private static final String SLICE_TO_STR_FN = "__mar_slice_to_string";
-    private static final String BYTES_HASH_FN = "__mar_bytes_hash";
 
     public static final class CodegenContext {
         private final FunctionBuilder fn;
@@ -93,26 +80,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private final SemanticModel model;
     private final IrModuleBuilder module = new IrModuleBuilder();
+    private final LlvmRuntimeEmitter runtime = new LlvmRuntimeEmitter(module);
     private final Map<VariableSymbol, String> globalAddresses = new IdentityHashMap<>();
     private final Map<FieldSymbol, String> staticFieldAddresses = new IdentityHashMap<>();
-    private final Map<CompositeSemanticType, String> fieldInitFunctions = new IdentityHashMap<>();
 
     private boolean hasGlobalInitializer = false;
-    private boolean needStrCString = false;
-    private boolean needStrIsNullTerm = false;
-    private boolean needStrToCReady = false;
-    private boolean needStrConcat = false;
-    private boolean needStrEq = false;
-    private boolean needStrHash = false;
-    private boolean needI64ToStr = false;
-    private boolean needU64ToStr = false;
-    private boolean needI128ToStr = false;
-    private boolean needU128ToStr = false;
-    private boolean needCharToStr = false;
-    private boolean needF64ToStr = false;
-    private boolean needPtrToStr = false;
-    private boolean needSliceToStr = false;
-    private boolean needBytesHash = false;
 
     public LlvmCodeGenerator(SemanticModel model) {
         this.model = Objects.requireNonNull(model, "model cannot be null");
@@ -127,6 +99,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         for (CompositeSemanticType composite : model.declaredTypes()) {
             module.addTypeDefinition(LlvmTypeMapper.defineCompositeType(composite));
+        }
+        for (CompositeSemanticType composite : model.importedComposites()) {
+            if (!composite.ownerModule().equals(model.moduleId())) {
+                module.addTypeDefinition(LlvmTypeMapper.defineCompositeType(composite));
+            }
         }
 
         List<Statement> typeDecls = new ArrayList<>();
@@ -159,7 +136,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         model.getMainFunction().ifPresent(this::emitMainWrapperIfNeeded);
-        emitRequestedRuntimeHelpers();
+        runtime.emitRequestedHelpers();
 
         return module.build();
     }
@@ -171,7 +148,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             VariableSymbol sym = model.getVariableDeclaration(declarator).orElseThrow(
                     () -> new IllegalStateException("Missing VariableSymbol for global '" + declarator.name().lexeme() + "'")
             );
-            String llvmName = "@" + NameMangler.mangleGlobalVariable(sym);
+            String llvmName = "@" + NameMangler.mangleGlobalVariable(sym, model);
             String llvmType = LlvmTypeMapper.map(sym.type());
             globalAddresses.put(sym, llvmName);
 
@@ -190,45 +167,41 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (decl.body() != null) {
             return;
         }
-        FunctionSymbol sym = getFunctionSymbol(decl);
-        FunctionSemanticType sig = sym.signature();
-        String retType = LlvmTypeMapper.map(sig.returnType());
-        StringBuilder params = new StringBuilder();
-        int fixedCount = sig.minArity();
-
-        for (int i = 0; i < fixedCount; i++) {
-            if (i > 0) {
-                params.append(", ");
-            }
-            params.append(LlvmTypeMapper.map(sig.parameterTypes().get(i)));
-        }
-        if (sig.variadic()) {
-            if (fixedCount > 0) {
-                params.append(", ");
-            }
-            params.append("...");
-        }
-
-        String mangled = NameMangler.mangleFunction(sym, model);
-        module.declareExtern(mangled, "declare " + retType + " @" + mangled + "(" + params + ")");
+        declareFunctionSignature(getFunctionSymbol(decl));
     }
 
     private void emitFunctionDefinition(FunctionDeclarationStatement decl) {
         FunctionSymbol sym = getFunctionSymbol(decl);
-        FunctionSemanticType sig = sym.signature();
         String mangled = NameMangler.mangleFunction(sym, model);
-        String retType = LlvmTypeMapper.map(sig.returnType());
         boolean isUserMainWrapperTarget = NameMangler.USER_MAIN_SYMBOL.equals(mangled);
         boolean isDirectMain = "main".equals(mangled);
+        boolean isPrivate = sym.isModulePrivate() || isUserMainWrapperTarget;
 
-        String linkage = (sym.isModulePrivate() || isUserMainWrapperTarget) ? "internal " : "";
+        emitCallableDefinition(null, sym, mangled, decl.parameters(), decl.body(), false, isPrivate, isDirectMain);
+    }
+
+    private void emitCallableDefinition(
+            CompositeSemanticType owner,
+            FunctionSymbol sym,
+            String mangled,
+            List<Parameter> rawParams,
+            BlockStatement body,
+            boolean hasThis,
+            boolean internalLinkage,
+            boolean emitStartup
+    ) {
+        FunctionSemanticType sig = sym.signature();
+        String retType = LlvmTypeMapper.map(sig.returnType());
+        String linkage = internalLinkage ? "internal " : "";
         String inlineAttr = sym.isInline() ? " inlinehint" : "";
 
-        List<Parameter> rawParams = decl.parameters();
         StringBuilder paramHeader = new StringBuilder();
+        if (hasThis) {
+            paramHeader.append("ptr %this");
+        }
+
         List<VariableSymbol> paramSymbols = new ArrayList<>(rawParams.size());
         List<String> paramArgNames = new ArrayList<>(rawParams.size());
-
         for (int i = 0; i < rawParams.size(); i++) {
             Parameter param = rawParams.get(i);
             VariableSymbol paramSym = model.getParameterDeclaration(param).orElseThrow(
@@ -237,7 +210,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String paramLlvmType = LlvmTypeMapper.map(paramSym.type());
             String argName = "%arg." + sanitizeHint(paramSym.name()) + "." + i;
 
-            if (i > 0) {
+            if (!paramHeader.isEmpty()) {
                 paramHeader.append(", ");
             }
             paramHeader.append(paramLlvmType).append(' ').append(argName);
@@ -250,10 +223,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         );
 
         Map<VariableSymbol, String> locals = new IdentityHashMap<>();
-        CodegenContext ctx = new CodegenContext(fn, locals, sig.returnType());
+        CodegenContext ctx = new CodegenContext(fn, locals, sig.returnType(), hasThis ? "%this" : null, owner);
 
-        if (isDirectMain && hasGlobalInitializer) {
-            fn.emit("call void @" + GLOBAL_INIT_FN + "()");
+        if (emitStartup) {
+            emitStartupCalls(fn);
         }
 
         for (int i = 0; i < paramSymbols.size(); i++) {
@@ -264,7 +237,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             locals.put(paramSym, slot);
         }
 
-        for (Statement stmt : decl.body().statements()) {
+        for (Statement stmt : body.statements()) {
             stmt.accept(this, ctx);
         }
 
@@ -275,7 +248,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 fn.emitTerminator("unreachable");
             }
         }
-
         module.addFunction(fn);
     }
 
@@ -290,9 +262,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         boolean takesArgs = !sig.parameterTypes().isEmpty();
 
         FunctionBuilder fn = new FunctionBuilder("define i32 @main(i32 %argc, ptr %argv)");
-        if (hasGlobalInitializer) {
-            fn.emit("call void @" + GLOBAL_INIT_FN + "()");
-        }
+        emitStartupCalls(fn);
 
         if (!takesArgs) {
             if (returnsInt) {
@@ -307,7 +277,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return;
         }
 
-        declareStrlen();
+        runtime.declareStrlen();
 
         String argc64 = fn.nextTemp("argc64");
         String buf = fn.nextTemp("args.buf");
@@ -319,7 +289,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String condLabel = fn.nextLabel("args.cond");
         String bodyLabel = fn.nextLabel("args.body");
         String doneLabel = fn.nextLabel("args.done");
-
         fn.emitTerminator("br label %" + condLabel);
 
         fn.startBlock(condLabel);
@@ -333,718 +302,29 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String argvElemPtr = fn.nextTemp("argv.elem.ptr");
         String cstr = fn.nextTemp("cstr");
         String len = fn.nextTemp("len");
-        String s0 = fn.nextTemp("str.0");
-        String s1 = fn.nextTemp("str.1");
         String dstPtr = fn.nextTemp("args.dst");
         String nextI = fn.nextTemp("i.next");
         fn.emit(argvElemPtr + " = getelementptr ptr, ptr %argv, i64 " + iVal);
         fn.emit(cstr + " = load ptr, ptr " + argvElemPtr);
         fn.emit(len + " = call i64 @strlen(ptr " + cstr + ")");
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + cstr + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + len + ", 1");
+        String packedStr = LlvmRuntimeEmitter.packSlice(fn, cstr, len, "str");
         fn.emit(dstPtr + " = getelementptr " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + buf + ", i64 " + iVal);
-        fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1 + ", ptr " + dstPtr);
+        fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packedStr + ", ptr " + dstPtr);
         fn.emit(nextI + " = add i64 " + iVal + ", 1");
         fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
         fn.emitTerminator("br label %" + condLabel);
 
         fn.startBlock(doneLabel);
-        String slice0 = fn.nextTemp("args.slice.0");
-        String slice1 = fn.nextTemp("args.slice");
-        fn.emit(slice0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(slice1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + slice0 + ", i64 " + argc64 + ", 1");
-
+        String argsSlice = LlvmRuntimeEmitter.packSlice(fn, buf, argc64, "args.slice");
         if (returnsInt) {
             String res = fn.nextTemp("ret");
-            fn.emit(res + " = call i32 @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + slice1 + ")");
+            fn.emit(res + " = call i32 @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + argsSlice + ")");
             fn.emitTerminator("ret i32 " + res);
         } else {
-            fn.emit("call void @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + slice1 + ")");
+            fn.emit("call void @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + argsSlice + ")");
             fn.emitTerminator("ret i32 0");
         }
         module.addFunction(fn);
-    }
-
-    // ==================== Runtime Helpers (emitted on demand) ====================
-
-    private void emitRequestedRuntimeHelpers() {
-        if (needSliceToStr) {
-            needU64ToStr = true;
-            needStrConcat = true;
-            emitSliceToStringHelper();
-        }
-        if (needStrCString) emitStrCStringHelper();
-        if (needStrIsNullTerm) emitStrIsNullTerminatedHelper();
-        if (needStrToCReady) emitStrToCReadyHelper();
-        if (needStrConcat) emitStrConcatHelper();
-        if (needStrEq) emitStrEqHelper();
-        if (needStrHash) emitStrHashHelper();
-        if (needI64ToStr) emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true);
-        if (needU64ToStr) emitIntToStringHelper(U64_TO_STR_FN, "i64", 24, false);
-        if (needI128ToStr) emitIntToStringHelper(I128_TO_STR_FN, "i128", 48, true);
-        if (needU128ToStr) emitIntToStringHelper(U128_TO_STR_FN, "i128", 48, false);
-        if (needCharToStr) emitCharToStringHelper();
-        if (needF64ToStr) emitF64ToStringHelper();
-        if (needPtrToStr) emitPtrToStringHelper();
-        if (needBytesHash) emitBytesHashHelper();
-    }
-
-    private void emitStrCStringHelper() {
-        StringGlobal empty = module.internString("");
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal ptr @" + STR_C_STRING_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
-        );
-        String ptr = fn.nextTemp("p");
-        String isNull = fn.nextTemp("isnull");
-        String res = fn.nextTemp("res");
-        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
-        fn.emit(isNull + " = icmp eq ptr " + ptr + ", null");
-        fn.emit(res + " = select i1 " + isNull + ", ptr " + empty.globalName() + ", ptr " + ptr);
-        fn.emitTerminator("ret ptr " + res);
-        module.addFunction(fn);
-    }
-
-    private void emitStrIsNullTerminatedHelper() {
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal i1 @" + STR_IS_NULL_TERM_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
-        );
-        String ptr = fn.nextTemp("p");
-        String len = fn.nextTemp("len");
-        String isNull = fn.nextTemp("isnull");
-        String nonNullLbl = fn.nextLabel("nonnull");
-        String retFalseLbl = fn.nextLabel("retfalse");
-
-        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
-        fn.emit(isNull + " = icmp eq ptr " + ptr + ", null");
-        fn.emitTerminator("br i1 " + isNull + ", label %" + retFalseLbl + ", label %" + nonNullLbl);
-
-        fn.startBlock(retFalseLbl);
-        fn.emitTerminator("ret i1 false");
-
-        fn.startBlock(nonNullLbl);
-        String endPtr = fn.nextTemp("end");
-        String ch = fn.nextTemp("ch");
-        String isZero = fn.nextTemp("iszero");
-        fn.emit(endPtr + " = getelementptr i8, ptr " + ptr + ", i64 " + len);
-        fn.emit(ch + " = load i8, ptr " + endPtr);
-        fn.emit(isZero + " = icmp eq i8 " + ch + ", 0");
-        fn.emitTerminator("ret i1 " + isZero);
-        module.addFunction(fn);
-    }
-
-    private void emitStrToCReadyHelper() {
-        declareMalloc();
-        declareMemcpy();
-        StringGlobal empty = module.internString("");
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_TO_C_READY_FN
-                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
-        );
-        String ptr = fn.nextTemp("p");
-        String len = fn.nextTemp("len");
-        String isNull = fn.nextTemp("isnull");
-        String nullLbl = fn.nextLabel("null");
-        String checkLbl = fn.nextLabel("check");
-        String okLbl = fn.nextLabel("ok");
-        String copyLbl = fn.nextLabel("copy");
-
-        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
-        fn.emit(isNull + " = icmp eq ptr " + ptr + ", null");
-        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + checkLbl);
-
-        fn.startBlock(nullLbl);
-        String e0 = fn.nextTemp("empty.0");
-        String e1 = fn.nextTemp("empty.1");
-        fn.emit(e0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + empty.globalName() + ", 0");
-        fn.emit(e1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + e0 + ", i64 0, 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + e1);
-
-        fn.startBlock(checkLbl);
-        String endPtr = fn.nextTemp("end");
-        String ch = fn.nextTemp("ch");
-        String isZero = fn.nextTemp("iszero");
-        fn.emit(endPtr + " = getelementptr i8, ptr " + ptr + ", i64 " + len);
-        fn.emit(ch + " = load i8, ptr " + endPtr);
-        fn.emit(isZero + " = icmp eq i8 " + ch + ", 0");
-        fn.emitTerminator("br i1 " + isZero + ", label %" + okLbl + ", label %" + copyLbl);
-
-        fn.startBlock(okLbl);
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s");
-
-        fn.startBlock(copyLbl);
-        String allocSize = fn.nextTemp("sz");
-        String buf = fn.nextTemp("buf");
-        String nulPtr = fn.nextTemp("nul");
-        String r0 = fn.nextTemp("res.0");
-        String r1 = fn.nextTemp("res.1");
-        fn.emit(allocSize + " = add i64 " + len + ", 1");
-        fn.emit(buf + " = call ptr @malloc(i64 " + allocSize + ")");
-        fn.emit("call ptr @memcpy(ptr " + buf + ", ptr " + ptr + ", i64 " + len + ")");
-        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + len);
-        fn.emit("store i8 0, ptr " + nulPtr);
-        fn.emit(r0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(r1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + r0 + ", i64 " + len + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + r1);
-        module.addFunction(fn);
-    }
-
-    private void emitStrConcatHelper() {
-        declareMalloc();
-        declareMemcpy();
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
-                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b)"
-        );
-        String aPtr = fn.nextTemp("ap");
-        String aLen = fn.nextTemp("alen");
-        String bPtr = fn.nextTemp("bp");
-        String bLen = fn.nextTemp("blen");
-        String total = fn.nextTemp("total");
-        String allocSz = fn.nextTemp("sz");
-        String buf = fn.nextTemp("buf");
-
-        fn.emit(aPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 0");
-        fn.emit(aLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 1");
-        fn.emit(bPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 0");
-        fn.emit(bLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 1");
-        fn.emit(total + " = add i64 " + aLen + ", " + bLen);
-        fn.emit(allocSz + " = add i64 " + total + ", 1");
-        fn.emit(buf + " = call ptr @malloc(i64 " + allocSz + ")");
-
-        String copyALbl = fn.nextLabel("copyA");
-        String checkBLbl = fn.nextLabel("checkB");
-        String copyBLbl = fn.nextLabel("copyB");
-        String finishLbl = fn.nextLabel("finish");
-
-        String hasA = fn.nextTemp("hasA");
-        fn.emit(hasA + " = icmp ne i64 " + aLen + ", 0");
-        fn.emitTerminator("br i1 " + hasA + ", label %" + copyALbl + ", label %" + checkBLbl);
-
-        fn.startBlock(copyALbl);
-        fn.emit("call ptr @memcpy(ptr " + buf + ", ptr " + aPtr + ", i64 " + aLen + ")");
-        fn.emitTerminator("br label %" + checkBLbl);
-
-        fn.startBlock(checkBLbl);
-        String hasB = fn.nextTemp("hasB");
-        fn.emit(hasB + " = icmp ne i64 " + bLen + ", 0");
-        fn.emitTerminator("br i1 " + hasB + ", label %" + copyBLbl + ", label %" + finishLbl);
-
-        fn.startBlock(copyBLbl);
-        String dstB = fn.nextTemp("dstB");
-        fn.emit(dstB + " = getelementptr i8, ptr " + buf + ", i64 " + aLen);
-        fn.emit("call ptr @memcpy(ptr " + dstB + ", ptr " + bPtr + ", i64 " + bLen + ")");
-        fn.emitTerminator("br label %" + finishLbl);
-
-        fn.startBlock(finishLbl);
-        String nulPtr = fn.nextTemp("nul");
-        String r0 = fn.nextTemp("res.0");
-        String r1 = fn.nextTemp("res.1");
-        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + total);
-        fn.emit("store i8 0, ptr " + nulPtr);
-        fn.emit(r0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(r1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + r0 + ", i64 " + total + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + r1);
-        module.addFunction(fn);
-    }
-
-    private void emitStrEqHelper() {
-        declareMemcmp();
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal i1 @" + STR_EQ_FN
-                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b)"
-        );
-        String aPtr = fn.nextTemp("ap");
-        String aLen = fn.nextTemp("alen");
-        String bPtr = fn.nextTemp("bp");
-        String bLen = fn.nextTemp("blen");
-        String sameLen = fn.nextTemp("samelen");
-        String checkZeroLbl = fn.nextLabel("checkzero");
-        String cmpLbl = fn.nextLabel("cmp");
-        String falseLbl = fn.nextLabel("retfalse");
-        String trueLbl = fn.nextLabel("rettrue");
-
-        fn.emit(aPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 0");
-        fn.emit(aLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 1");
-        fn.emit(bPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 0");
-        fn.emit(bLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 1");
-        fn.emit(sameLen + " = icmp eq i64 " + aLen + ", " + bLen);
-        fn.emitTerminator("br i1 " + sameLen + ", label %" + checkZeroLbl + ", label %" + falseLbl);
-
-        fn.startBlock(checkZeroLbl);
-        String isZero = fn.nextTemp("iszero");
-        fn.emit(isZero + " = icmp eq i64 " + aLen + ", 0");
-        fn.emitTerminator("br i1 " + isZero + ", label %" + trueLbl + ", label %" + cmpLbl);
-
-        fn.startBlock(cmpLbl);
-        String cmpRes = fn.nextTemp("memcmp");
-        String eq = fn.nextTemp("eq");
-        fn.emit(cmpRes + " = call i32 @memcmp(ptr " + aPtr + ", ptr " + bPtr + ", i64 " + aLen + ")");
-        fn.emit(eq + " = icmp eq i32 " + cmpRes + ", 0");
-        fn.emitTerminator("ret i1 " + eq);
-
-        fn.startBlock(falseLbl);
-        fn.emitTerminator("ret i1 false");
-
-        fn.startBlock(trueLbl);
-        fn.emitTerminator("ret i1 true");
-        module.addFunction(fn);
-    }
-
-    private void emitStrHashHelper() {
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal i64 @" + STR_HASH_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
-        );
-        String ptr = fn.nextTemp("p");
-        String len = fn.nextTemp("len");
-        String hashAddr = fn.emitEntryAlloca("i64", "hash");
-        String idxAddr = fn.emitEntryAlloca("i64", "idx");
-        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
-        fn.emit("store i64 " + 0xcbf29ce484222325L + ", ptr " + hashAddr);
-        fn.emit("store i64 0, ptr " + idxAddr);
-
-        String condLbl = fn.nextLabel("h.cond");
-        String bodyLbl = fn.nextLabel("h.body");
-        String doneLbl = fn.nextLabel("h.done");
-        fn.emitTerminator("br label %" + condLbl);
-
-        fn.startBlock(condLbl);
-        String i = fn.nextTemp("i");
-        String cmp = fn.nextTemp("cmp");
-        fn.emit(i + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp ult i64 " + i + ", " + len);
-        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + doneLbl);
-
-        fn.startBlock(bodyLbl);
-        String bPtr = fn.nextTemp("bp");
-        String b = fn.nextTemp("b");
-        String b64 = fn.nextTemp("b64");
-        String h = fn.nextTemp("h");
-        String hx = fn.nextTemp("hx");
-        String hm = fn.nextTemp("hm");
-        String nextI = fn.nextTemp("ni");
-        fn.emit(bPtr + " = getelementptr i8, ptr " + ptr + ", i64 " + i);
-        fn.emit(b + " = load i8, ptr " + bPtr);
-        fn.emit(b64 + " = zext i8 " + b + " to i64");
-        fn.emit(h + " = load i64, ptr " + hashAddr);
-        fn.emit(hx + " = xor i64 " + h + ", " + b64);
-        fn.emit(hm + " = mul i64 " + hx + ", " + 0x100000001b3L);
-        fn.emit("store i64 " + hm + ", ptr " + hashAddr);
-        fn.emit(nextI + " = add i64 " + i + ", 1");
-        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + condLbl);
-
-        fn.startBlock(doneLbl);
-        String res = fn.nextTemp("res");
-        fn.emit(res + " = load i64, ptr " + hashAddr);
-        fn.emitTerminator("ret i64 " + res);
-        module.addFunction(fn);
-    }
-
-    private void emitIntToStringHelper(String fnName, String intType, int bufSize, boolean signed) {
-        declareMalloc();
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + fnName + "(" + intType + " %val)"
-        );
-        String tmp = fn.emitEntryAlloca("[" + bufSize + " x i8]", "tmp");
-        String curAddr = fn.emitEntryAlloca(intType, "cur");
-        String lenAddr = fn.emitEntryAlloca("i64", "len");
-        String idxAddr = fn.emitEntryAlloca("i64", "idx");
-
-        String isNeg = null;
-        if (signed) {
-            isNeg = fn.nextTemp("isneg");
-            String neg = fn.nextTemp("neg");
-            String mag = fn.nextTemp("mag");
-            fn.emit(isNeg + " = icmp slt " + intType + " %val, 0");
-            fn.emit(neg + " = sub " + intType + " 0, %val");
-            fn.emit(mag + " = select i1 " + isNeg + ", " + intType + " " + neg + ", " + intType + " %val");
-            fn.emit("store " + intType + " " + mag + ", ptr " + curAddr);
-        } else {
-            fn.emit("store " + intType + " %val, ptr " + curAddr);
-        }
-        fn.emit("store i64 0, ptr " + lenAddr);
-
-        String loopLbl = fn.nextLabel("digits");
-        String signLbl = fn.nextLabel("sign");
-        String revInitLbl = fn.nextLabel("rev.init");
-        String revCondLbl = fn.nextLabel("rev.cond");
-        String revBodyLbl = fn.nextLabel("rev.body");
-        String doneLbl = fn.nextLabel("done");
-
-        fn.emitTerminator("br label %" + loopLbl);
-
-        fn.startBlock(loopLbl);
-        String cur = fn.nextTemp("c");
-        String q = fn.nextTemp("q");
-        String r = fn.nextTemp("r");
-        String r8 = fn.nextTemp("r8");
-        String digit = fn.nextTemp("dig");
-        String len = fn.nextTemp("l");
-        String dstTmp = fn.nextTemp("tp");
-        String nextLen = fn.nextTemp("nl");
-        String cont = fn.nextTemp("cont");
-        fn.emit(cur + " = load " + intType + ", ptr " + curAddr);
-        fn.emit(q + " = udiv " + intType + " " + cur + ", 10");
-        fn.emit(r + " = urem " + intType + " " + cur + ", 10");
-        fn.emit(r8 + " = trunc " + intType + " " + r + " to i8");
-        fn.emit(digit + " = add i8 " + r8 + ", 48");
-        fn.emit(len + " = load i64, ptr " + lenAddr);
-        fn.emit(dstTmp + " = getelementptr i8, ptr " + tmp + ", i64 " + len);
-        fn.emit("store i8 " + digit + ", ptr " + dstTmp);
-        fn.emit(nextLen + " = add i64 " + len + ", 1");
-        fn.emit("store i64 " + nextLen + ", ptr " + lenAddr);
-        fn.emit("store " + intType + " " + q + ", ptr " + curAddr);
-        fn.emit(cont + " = icmp ne " + intType + " " + q + ", 0");
-        fn.emitTerminator("br i1 " + cont + ", label %" + loopLbl + ", label %" + (signed ? signLbl : revInitLbl));
-
-        if (signed) {
-            fn.startBlock(signLbl);
-            String addSignLbl = fn.nextLabel("addsign");
-            fn.emitTerminator("br i1 " + isNeg + ", label %" + addSignLbl + ", label %" + revInitLbl);
-
-            fn.startBlock(addSignLbl);
-            String sl = fn.nextTemp("sl");
-            String sp = fn.nextTemp("sp");
-            String sl2 = fn.nextTemp("sl2");
-            fn.emit(sl + " = load i64, ptr " + lenAddr);
-            fn.emit(sp + " = getelementptr i8, ptr " + tmp + ", i64 " + sl);
-            fn.emit("store i8 45, ptr " + sp);
-            fn.emit(sl2 + " = add i64 " + sl + ", 1");
-            fn.emit("store i64 " + sl2 + ", ptr " + lenAddr);
-            fn.emitTerminator("br label %" + revInitLbl);
-        }
-
-        fn.startBlock(revInitLbl);
-        String finalLen = fn.nextTemp("flen");
-        String buf = fn.nextTemp("buf");
-        fn.emit(finalLen + " = load i64, ptr " + lenAddr);
-        fn.emit(buf + " = call ptr @malloc(i64 " + bufSize + ")");
-        fn.emit("store i64 0, ptr " + idxAddr);
-        fn.emitTerminator("br label %" + revCondLbl);
-
-        fn.startBlock(revCondLbl);
-        String i = fn.nextTemp("i");
-        String cmp = fn.nextTemp("cmp");
-        fn.emit(i + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp ult i64 " + i + ", " + finalLen);
-        fn.emitTerminator("br i1 " + cmp + ", label %" + revBodyLbl + ", label %" + doneLbl);
-
-        fn.startBlock(revBodyLbl);
-        String lastIdx = fn.nextTemp("li");
-        String srcIdx = fn.nextTemp("si");
-        String srcPtr = fn.nextTemp("srcp");
-        String ch = fn.nextTemp("ch");
-        String dstPtr = fn.nextTemp("dstp");
-        String nextI = fn.nextTemp("ni");
-        fn.emit(lastIdx + " = sub i64 " + finalLen + ", 1");
-        fn.emit(srcIdx + " = sub i64 " + lastIdx + ", " + i);
-        fn.emit(srcPtr + " = getelementptr i8, ptr " + tmp + ", i64 " + srcIdx);
-        fn.emit(ch + " = load i8, ptr " + srcPtr);
-        fn.emit(dstPtr + " = getelementptr i8, ptr " + buf + ", i64 " + i);
-        fn.emit("store i8 " + ch + ", ptr " + dstPtr);
-        fn.emit(nextI + " = add i64 " + i + ", 1");
-        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + revCondLbl);
-
-        fn.startBlock(doneLbl);
-        String nulPtr = fn.nextTemp("nul");
-        String s0 = fn.nextTemp("s0");
-        String s1 = fn.nextTemp("s1");
-        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + finalLen);
-        fn.emit("store i8 0, ptr " + nulPtr);
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + finalLen + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1);
-        module.addFunction(fn);
-    }
-
-    private void emitCharToStringHelper() {
-        declareMalloc();
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + CHAR_TO_STR_FN + "(i32 %cp)"
-        );
-        String lenAddr = fn.emitEntryAlloca("i64", "len");
-        String buf = fn.nextTemp("buf");
-        fn.emit(buf + " = call ptr @malloc(i64 5)");
-
-        String c1Lbl = fn.nextLabel("utf1");
-        String chk2Lbl = fn.nextLabel("chk2");
-        String c2Lbl = fn.nextLabel("utf2");
-        String chk3Lbl = fn.nextLabel("chk3");
-        String c3Lbl = fn.nextLabel("utf3");
-        String c4Lbl = fn.nextLabel("utf4");
-        String doneLbl = fn.nextLabel("done");
-
-        String le7f = fn.nextTemp("le7f");
-        fn.emit(le7f + " = icmp ule i32 %cp, 127");
-        fn.emitTerminator("br i1 " + le7f + ", label %" + c1Lbl + ", label %" + chk2Lbl);
-
-        fn.startBlock(c1Lbl);
-        String b10 = fn.nextTemp("b");
-        fn.emit(b10 + " = trunc i32 %cp to i8");
-        fn.emit("store i8 " + b10 + ", ptr " + buf);
-        fn.emit("store i64 1, ptr " + lenAddr);
-        fn.emitTerminator("br label %" + doneLbl);
-
-        fn.startBlock(chk2Lbl);
-        String le7ff = fn.nextTemp("le7ff");
-        fn.emit(le7ff + " = icmp ule i32 %cp, 2047");
-        fn.emitTerminator("br i1 " + le7ff + ", label %" + c2Lbl + ", label %" + chk3Lbl);
-
-        fn.startBlock(c2Lbl);
-        emitUtf8StoreByte(fn, buf, 0, "%cp", 6, 0x1F, 0xC0);
-        emitUtf8StoreByte(fn, buf, 1, "%cp", 0, 0x3F, 0x80);
-        fn.emit("store i64 2, ptr " + lenAddr);
-        fn.emitTerminator("br label %" + doneLbl);
-
-        fn.startBlock(chk3Lbl);
-        String leffff = fn.nextTemp("leffff");
-        fn.emit(leffff + " = icmp ule i32 %cp, 65535");
-        fn.emitTerminator("br i1 " + leffff + ", label %" + c3Lbl + ", label %" + c4Lbl);
-
-        fn.startBlock(c3Lbl);
-        emitUtf8StoreByte(fn, buf, 0, "%cp", 12, 0x0F, 0xE0);
-        emitUtf8StoreByte(fn, buf, 1, "%cp", 6, 0x3F, 0x80);
-        emitUtf8StoreByte(fn, buf, 2, "%cp", 0, 0x3F, 0x80);
-        fn.emit("store i64 3, ptr " + lenAddr);
-        fn.emitTerminator("br label %" + doneLbl);
-
-        fn.startBlock(c4Lbl);
-        emitUtf8StoreByte(fn, buf, 0, "%cp", 18, 0x07, 0xF0);
-        emitUtf8StoreByte(fn, buf, 1, "%cp", 12, 0x3F, 0x80);
-        emitUtf8StoreByte(fn, buf, 2, "%cp", 6, 0x3F, 0x80);
-        emitUtf8StoreByte(fn, buf, 3, "%cp", 0, 0x3F, 0x80);
-        fn.emit("store i64 4, ptr " + lenAddr);
-        fn.emitTerminator("br label %" + doneLbl);
-
-        fn.startBlock(doneLbl);
-        String len = fn.nextTemp("len");
-        String nul = fn.nextTemp("nul");
-        String s0 = fn.nextTemp("s0");
-        String s1 = fn.nextTemp("s1");
-        fn.emit(len + " = load i64, ptr " + lenAddr);
-        fn.emit(nul + " = getelementptr i8, ptr " + buf + ", i64 " + len);
-        fn.emit("store i8 0, ptr " + nul);
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + len + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1);
-        module.addFunction(fn);
-    }
-
-    private void emitUtf8StoreByte(FunctionBuilder fn, String buf, int offset, String cp, int shift, int mask, int prefix) {
-        String shifted = cp;
-        if (shift > 0) {
-            shifted = fn.nextTemp("sh");
-            fn.emit(shifted + " = lshr i32 " + cp + ", " + shift);
-        }
-        String masked = fn.nextTemp("mk");
-        String combined = fn.nextTemp("cb");
-        String b = fn.nextTemp("b");
-        String p = fn.nextTemp("p");
-        fn.emit(masked + " = and i32 " + shifted + ", " + mask);
-        fn.emit(combined + " = or i32 " + masked + ", " + prefix);
-        fn.emit(b + " = trunc i32 " + combined + " to i8");
-        fn.emit(p + " = getelementptr i8, ptr " + buf + ", i64 " + offset);
-        fn.emit("store i8 " + b + ", ptr " + p);
-    }
-
-    private void emitF64ToStringHelper() {
-        declareMalloc();
-        module.declareExtern("snprintf", "declare i32 @snprintf(ptr, i64, ptr, ...)");
-        StringGlobal fmt = module.internString("%g");
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + F64_TO_STR_FN + "(double %val)"
-        );
-        String buf = fn.nextTemp("buf");
-        String n = fn.nextTemp("n");
-        String neg = fn.nextTemp("neg");
-        String clamped = fn.nextTemp("cl");
-        String len = fn.nextTemp("len");
-        String s0 = fn.nextTemp("s0");
-        String s1 = fn.nextTemp("s1");
-        fn.emit(buf + " = call ptr @malloc(i64 64)");
-        fn.emit(n + " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " + buf + ", i64 64, ptr " + fmt.globalName() + ", double %val)");
-        fn.emit(neg + " = icmp slt i32 " + n + ", 0");
-        fn.emit(clamped + " = select i1 " + neg + ", i32 0, i32 " + n);
-        fn.emit(len + " = zext i32 " + clamped + " to i64");
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + len + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1);
-        module.addFunction(fn);
-    }
-
-    private void emitPtrToStringHelper() {
-        declareMalloc();
-        StringGlobal nul = module.internString("null");
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + PTR_TO_STR_FN + "(ptr %p)"
-        );
-        String tmp = fn.emitEntryAlloca("[24 x i8]", "tmp");
-        String curAddr = fn.emitEntryAlloca("i64", "cur");
-        String lenAddr = fn.emitEntryAlloca("i64", "len");
-        String idxAddr = fn.emitEntryAlloca("i64", "idx");
-
-        String isNull = fn.nextTemp("isnull");
-        String nullLbl = fn.nextLabel("p.null");
-        String hexInitLbl = fn.nextLabel("p.hexinit");
-        String hexLoopLbl = fn.nextLabel("p.hexloop");
-        String revInitLbl = fn.nextLabel("p.revinit");
-        String revCondLbl = fn.nextLabel("p.revcond");
-        String revBodyLbl = fn.nextLabel("p.revbody");
-        String doneLbl = fn.nextLabel("p.done");
-
-        fn.emit(isNull + " = icmp eq ptr %p, null");
-        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + hexInitLbl);
-
-        fn.startBlock(nullLbl);
-        LlvmValue nulStr = buildConstantStringValue(nul, fn);
-        fn.emitTerminator("ret " + nulStr.typed());
-
-        fn.startBlock(hexInitLbl);
-        String pi = fn.nextTemp("pi");
-        fn.emit(pi + " = ptrtoint ptr %p to i64");
-        fn.emit("store i64 " + pi + ", ptr " + curAddr);
-        fn.emit("store i64 0, ptr " + lenAddr);
-        fn.emitTerminator("br label %" + hexLoopLbl);
-
-        fn.startBlock(hexLoopLbl);
-        String cur = fn.nextTemp("c");
-        String nib = fn.nextTemp("nib");
-        String nib8 = fn.nextTemp("nib8");
-        String lt10 = fn.nextTemp("lt10");
-        String dDec = fn.nextTemp("ddec");
-        String dHex = fn.nextTemp("dhex");
-        String ch = fn.nextTemp("ch");
-        String len = fn.nextTemp("l");
-        String tp = fn.nextTemp("tp");
-        String nextLen = fn.nextTemp("nl");
-        String nextCur = fn.nextTemp("nc");
-        String cont = fn.nextTemp("cont");
-        fn.emit(cur + " = load i64, ptr " + curAddr);
-        fn.emit(nib + " = and i64 " + cur + ", 15");
-        fn.emit(nib8 + " = trunc i64 " + nib + " to i8");
-        fn.emit(lt10 + " = icmp ult i8 " + nib8 + ", 10");
-        fn.emit(dDec + " = add i8 " + nib8 + ", 48");
-        fn.emit(dHex + " = add i8 " + nib8 + ", 87");
-        fn.emit(ch + " = select i1 " + lt10 + ", i8 " + dDec + ", i8 " + dHex);
-        fn.emit(len + " = load i64, ptr " + lenAddr);
-        fn.emit(tp + " = getelementptr i8, ptr " + tmp + ", i64 " + len);
-        fn.emit("store i8 " + ch + ", ptr " + tp);
-        fn.emit(nextLen + " = add i64 " + len + ", 1");
-        fn.emit("store i64 " + nextLen + ", ptr " + lenAddr);
-        fn.emit(nextCur + " = lshr i64 " + cur + ", 4");
-        fn.emit("store i64 " + nextCur + ", ptr " + curAddr);
-        fn.emit(cont + " = icmp ne i64 " + nextCur + ", 0");
-        fn.emitTerminator("br i1 " + cont + ", label %" + hexLoopLbl + ", label %" + revInitLbl);
-
-        fn.startBlock(revInitLbl);
-        String l0 = fn.nextTemp("l0");
-        String px = fn.nextTemp("px");
-        String l1 = fn.nextTemp("l1");
-        String p0 = fn.nextTemp("p0");
-        String finalLen = fn.nextTemp("flen");
-        String buf = fn.nextTemp("buf");
-        fn.emit(l0 + " = load i64, ptr " + lenAddr);
-        fn.emit(px + " = getelementptr i8, ptr " + tmp + ", i64 " + l0);
-        fn.emit("store i8 120, ptr " + px);
-        fn.emit(l1 + " = add i64 " + l0 + ", 1");
-        fn.emit(p0 + " = getelementptr i8, ptr " + tmp + ", i64 " + l1);
-        fn.emit("store i8 48, ptr " + p0);
-        fn.emit(finalLen + " = add i64 " + l0 + ", 2");
-        fn.emit(buf + " = call ptr @malloc(i64 24)");
-        fn.emit("store i64 0, ptr " + idxAddr);
-        fn.emitTerminator("br label %" + revCondLbl);
-
-        fn.startBlock(revCondLbl);
-        String i = fn.nextTemp("i");
-        String cmp = fn.nextTemp("cmp");
-        fn.emit(i + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp ult i64 " + i + ", " + finalLen);
-        fn.emitTerminator("br i1 " + cmp + ", label %" + revBodyLbl + ", label %" + doneLbl);
-
-        fn.startBlock(revBodyLbl);
-        String lastIdx = fn.nextTemp("li");
-        String srcIdx = fn.nextTemp("si");
-        String srcPtr = fn.nextTemp("srcp");
-        String c = fn.nextTemp("c");
-        String dstPtr = fn.nextTemp("dstp");
-        String nextI = fn.nextTemp("ni");
-        fn.emit(lastIdx + " = sub i64 " + finalLen + ", 1");
-        fn.emit(srcIdx + " = sub i64 " + lastIdx + ", " + i);
-        fn.emit(srcPtr + " = getelementptr i8, ptr " + tmp + ", i64 " + srcIdx);
-        fn.emit(c + " = load i8, ptr " + srcPtr);
-        fn.emit(dstPtr + " = getelementptr i8, ptr " + buf + ", i64 " + i);
-        fn.emit("store i8 " + c + ", ptr " + dstPtr);
-        fn.emit(nextI + " = add i64 " + i + ", 1");
-        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + revCondLbl);
-
-        fn.startBlock(doneLbl);
-        String nulPtr = fn.nextTemp("nul");
-        String s0 = fn.nextTemp("s0");
-        String s1 = fn.nextTemp("s1");
-        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + finalLen);
-        fn.emit("store i8 0, ptr " + nulPtr);
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + finalLen + ", 1");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1);
-        module.addFunction(fn);
-    }
-
-    private void emitSliceToStringHelper() {
-        StringGlobal prefix = module.internString("slice[length: ");
-        StringGlobal suffix = module.internString("]");
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + SLICE_TO_STR_FN
-                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
-        );
-        String len = fn.nextTemp("len");
-        String lenStr = fn.nextTemp("lstr");
-        String part1 = fn.nextTemp("p1");
-        String full = fn.nextTemp("full");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
-        fn.emit(lenStr + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + U64_TO_STR_FN + "(i64 " + len + ")");
-        LlvmValue preVal = buildConstantStringValue(prefix, fn);
-        LlvmValue sufVal = buildConstantStringValue(suffix, fn);
-        fn.emit(part1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
-                + "(" + preVal.typed() + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + lenStr + ")");
-        fn.emit(full + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
-                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + part1 + ", " + sufVal.typed() + ")");
-        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + full);
-        module.addFunction(fn);
-    }
-
-    private void declareMalloc() {
-        module.declareExtern("malloc", "declare ptr @malloc(i64)");
-    }
-
-    private void declareCalloc() {
-        module.declareExtern("calloc", "declare ptr @calloc(i64, i64)");
-    }
-
-    private void declareMemcpy() {
-        module.declareExtern("memcpy", "declare ptr @memcpy(ptr, ptr, i64)");
-    }
-
-    private void declareMemcmp() {
-        module.declareExtern("memcmp", "declare i32 @memcmp(ptr, ptr, i64)");
-    }
-
-    private void declareStrlen() {
-        module.declareExtern("strlen", "declare i64 @strlen(ptr)");
-    }
-
-    private void declareAbort() {
-        module.declareExtern("abort", "declare void @abort()");
     }
 
     // ==================== Statements ====================
@@ -1053,24 +333,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     public LlvmValue visitBlockStatement(BlockStatement blockStatement, CodegenContext ctx) {
         String label = ctx.consumePendingLabel();
         if (label == null) {
-            for (Statement stmt : blockStatement.statements()) {
-                if (ctx.fn().isTerminated()) {
-                    break;
-                }
-                stmt.accept(this, ctx);
-            }
+            emitStatementList(blockStatement.statements(), ctx);
             return LlvmValue.VOID;
         }
 
         String afterLabel = ctx.fn().nextLabel("block.after");
         ctx.labeledBreakTargets.put(label, new CodegenContext.JumpTarget(afterLabel));
         try {
-            for (Statement stmt : blockStatement.statements()) {
-                if (ctx.fn().isTerminated()) {
-                    break;
-                }
-                stmt.accept(this, ctx);
-            }
+            emitStatementList(blockStatement.statements(), ctx);
             if (!ctx.fn().isTerminated()) {
                 ctx.fn().emitTerminator("br label %" + afterLabel);
             }
@@ -1101,15 +371,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String slot = fn.emitEntryAlloca(llvmType, sanitizeHint(sym.name()));
             ctx.localAddresses.put(sym, slot);
 
-            Expression init = declarator.initializer();
-            if (init != null) {
-                if (model.isZeroInitialized(init)) {
-                    fn.emit("store " + llvmType + " " + LlvmTypeMapper.zeroValue(sym.type()) + ", ptr " + slot);
-                } else {
-                    LlvmValue val = eval(init, ctx);
-                    LlvmValue converted = convertValue(val, sym.type(), fn);
-                    fn.emit("store " + llvmType + " " + converted.operand() + ", ptr " + slot);
-                }
+            if (declarator.initializer() != null) {
+                storeInitializedSlot(declarator.initializer(), sym.type(), slot, ctx);
             }
         }
         return LlvmValue.VOID;
@@ -1166,29 +429,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         LlvmValue cond = eval(stmt.condition(), ctx);
         fn.emitTerminator("br i1 " + cond.operand() + ", label %" + bodyLabel + ", label %" + falseLabel);
 
-        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(afterLabel);
-        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(condLabel);
-        ctx.breakTargets.push(breakTarget);
-        ctx.continueTargets.push(contTarget);
-        if (label != null) {
-            ctx.labeledBreakTargets.put(label, breakTarget);
-            ctx.labeledContinueTargets.put(label, contTarget);
-        }
-
-        try {
+        withLoopTargets(ctx, label, afterLabel, condLabel, () -> {
             fn.startBlock(bodyLabel);
             stmt.body().accept(this, ctx);
             if (!fn.isTerminated()) {
                 fn.emitTerminator("br label %" + condLabel);
             }
-        } finally {
-            ctx.breakTargets.pop();
-            ctx.continueTargets.pop();
-            if (label != null) {
-                ctx.labeledBreakTargets.remove(label);
-                ctx.labeledContinueTargets.remove(label);
-            }
-        }
+        });
 
         if (stmt.elseBody() != null) {
             fn.startBlock(falseLabel);
@@ -1213,29 +460,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         fn.emitTerminator("br label %" + bodyLabel);
 
-        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(afterLabel);
-        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(condLabel);
-        ctx.breakTargets.push(breakTarget);
-        ctx.continueTargets.push(contTarget);
-        if (label != null) {
-            ctx.labeledBreakTargets.put(label, breakTarget);
-            ctx.labeledContinueTargets.put(label, contTarget);
-        }
-
-        try {
+        withLoopTargets(ctx, label, afterLabel, condLabel, () -> {
             fn.startBlock(bodyLabel);
             stmt.body().accept(this, ctx);
             if (!fn.isTerminated()) {
                 fn.emitTerminator("br label %" + condLabel);
             }
-        } finally {
-            ctx.breakTargets.pop();
-            ctx.continueTargets.pop();
-            if (label != null) {
-                ctx.labeledBreakTargets.remove(label);
-                ctx.labeledContinueTargets.remove(label);
-            }
-        }
+        });
 
         fn.startBlock(condLabel);
         LlvmValue cond = eval(stmt.condition(), ctx);
@@ -1269,29 +500,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("br label %" + bodyLabel);
         }
 
-        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(afterLabel);
-        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(updateLabel);
-        ctx.breakTargets.push(breakTarget);
-        ctx.continueTargets.push(contTarget);
-        if (label != null) {
-            ctx.labeledBreakTargets.put(label, breakTarget);
-            ctx.labeledContinueTargets.put(label, contTarget);
-        }
-
-        try {
+        withLoopTargets(ctx, label, afterLabel, updateLabel, () -> {
             fn.startBlock(bodyLabel);
             stmt.body().accept(this, ctx);
             if (!fn.isTerminated()) {
                 fn.emitTerminator("br label %" + updateLabel);
             }
-        } finally {
-            ctx.breakTargets.pop();
-            ctx.continueTargets.pop();
-            if (label != null) {
-                ctx.labeledBreakTargets.remove(label);
-                ctx.labeledContinueTargets.remove(label);
-            }
-        }
+        });
 
         fn.startBlock(updateLabel);
         for (Expression update : stmt.updates()) {
@@ -1349,12 +564,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             for (int i = 0; i < cases.size(); i++) {
                 SwitchCase switchCase = cases.get(i);
                 fn.startBlock(caseLabels.get(i));
-                for (Statement bodyStmt : switchCase.statements()) {
-                    if (fn.isTerminated()) {
-                        break;
-                    }
-                    bodyStmt.accept(this, ctx);
-                }
+                emitStatementList(switchCase.statements(), ctx);
                 if (!fn.isTerminated()) {
                     if (switchCase.isArrow()) {
                         fn.emitTerminator("br label %" + afterLabel);
@@ -1412,10 +622,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (target == null) {
             throw new IllegalStateException("No active yield target.");
         }
-        LlvmValue val = eval(stmt.expression(), ctx);
-        LlvmValue converted = convertValue(val, target.targetType(), ctx.fn());
+        LlvmValue val = convertValue(eval(stmt.expression(), ctx), target.targetType(), ctx.fn());
         String llvmType = LlvmTypeMapper.map(target.targetType());
-        ctx.fn().emit("store " + llvmType + " " + converted.operand() + ", ptr " + target.slotPtr());
+        ctx.fn().emit("store " + llvmType + " " + val.operand() + ", ptr " + target.slotPtr());
         ctx.fn().emitTerminator("br label %" + target.mergeLabel());
         return LlvmValue.VOID;
     }
@@ -1427,8 +636,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return LlvmValue.VOID;
         }
         LlvmValue val = eval(stmt.value(), ctx);
-        SemanticType expectedRet = currentReturnType(ctx);
-        LlvmValue converted = expectedRet != null ? convertValue(val, expectedRet, ctx.fn()) : val;
+        LlvmValue converted = ctx.returnType != null ? convertValue(val, ctx.returnType, ctx.fn()) : val;
         ctx.fn().emitTerminator("ret " + converted.typed());
         return LlvmValue.VOID;
     }
@@ -1464,7 +672,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (strLit.prefix() == DecodedLiteral.StringPrefix.C) {
                     yield new LlvmValue("ptr", global.globalName(), TypeCompatibility.C_STRING_TYPE);
                 }
-                yield buildConstantStringValue(global, ctx.fn());
+                yield LlvmRuntimeEmitter.buildConstantStringValue(global, ctx.fn());
             }
         };
     }
@@ -1475,24 +683,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 () -> new IllegalStateException("Unresolved identifier: " + expr.token().lexeme())
         );
         return switch (sym) {
-            case VariableSymbol varSym -> {
-                String addr = resolveVariableAddress(varSym, ctx);
-                String llvmType = LlvmTypeMapper.map(varSym.type());
-                String temp = ctx.fn().nextTemp(sanitizeHint(varSym.name()));
-                ctx.fn().emit(temp + " = load " + llvmType + ", ptr " + addr);
-                yield new LlvmValue(llvmType, temp, varSym.type());
-            }
+            case VariableSymbol varSym ->
+                    loadSlot(resolveVariableAddress(varSym, ctx), varSym.type(), varSym.name(), ctx.fn());
             case FieldSymbol field -> {
                 String addr = field.isStatic()
-                        ? staticFieldAddresses.get(field)
+                        ? resolveStaticFieldAddress(field)
                         : emitFieldPtr(ctx.thisPtr, field.owner(), field, ctx.fn());
-                String llvmType = LlvmTypeMapper.map(field.type());
-                String temp = ctx.fn().nextTemp(sanitizeHint(field.name()));
-                ctx.fn().emit(temp + " = load " + llvmType + ", ptr " + addr);
-                yield new LlvmValue(llvmType, temp, field.type());
+                yield loadSlot(addr, field.type(), field.name(), ctx.fn());
             }
-            case FunctionSymbol fnSym ->
-                    new LlvmValue("ptr", "@" + NameMangler.mangleFunction(fnSym, model), fnSym.signature());
+            case FunctionSymbol fnSym -> {
+                ensureFunctionDeclared(fnSym);
+                yield new LlvmValue("ptr", "@" + NameMangler.mangleFunction(fnSym, model), fnSym.signature());
+            }
             case TypeSymbol _ -> LlvmValue.VOID;
         };
     }
@@ -1505,8 +707,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         if (op == TokenType.DASH && expr.operand() instanceof LiteralExpression lit
                 && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value)) {
-            BigInteger negated = value.negate();
-            return new LlvmValue(LlvmTypeMapper.map(resultType), negated.toString(), resultType);
+            return new LlvmValue(LlvmTypeMapper.map(resultType), value.negate().toString(), resultType);
         }
 
         return switch (op) {
@@ -1533,17 +734,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 fn.emit(temp + " = xor " + val.typed() + ", -1");
                 yield new LlvmValue(val.llvmType(), temp, resultType);
             }
-            case AMPERSAND -> {
-                String addr = emitLValueAddress(expr.operand(), ctx);
-                yield new LlvmValue("ptr", addr, resultType);
-            }
-            case STAR -> {
-                LlvmValue ptr = eval(expr.operand(), ctx);
-                String llvmType = LlvmTypeMapper.map(resultType);
-                String temp = fn.nextTemp("deref");
-                fn.emit(temp + " = load " + llvmType + ", ptr " + ptr.operand());
-                yield new LlvmValue(llvmType, temp, resultType);
-            }
+            case AMPERSAND -> new LlvmValue("ptr", emitLValueAddress(expr.operand(), ctx), resultType);
+            case STAR -> loadSlot(eval(expr.operand(), ctx).operand(), resultType, "deref", fn);
             case INC, DEC -> {
                 boolean postfix = isPostfix(expr);
                 boolean isInc = (op == TokenType.INC);
@@ -1554,8 +746,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
                 String newVal = fn.nextTemp("upd");
                 if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
-                    String pointeeLlvm = LlvmTypeMapper.map(pointee);
-                    fn.emit(newVal + " = getelementptr " + pointeeLlvm + ", ptr " + oldVal + ", i64 " + (isInc ? "1" : "-1"));
+                    fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal + ", i64 " + (isInc ? "1" : "-1"));
                 } else if (resultType.isFloating()) {
                     String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
                     fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal + ", " + one);
@@ -1577,23 +768,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (op == TokenType.PLUS) {
             Optional<String> folded = model.getFoldedString(expr);
             if (folded.isPresent()) {
-                return buildConstantStringValue(module.internString(folded.get()), fn);
+                return LlvmRuntimeEmitter.buildConstantStringValue(module.internString(folded.get()), fn);
             }
         }
-
         if (op == TokenType.AND || op == TokenType.OR) {
             return emitShortCircuitLogical(expr, op == TokenType.AND, ctx);
         }
-
         if (op == TokenType.DOUBLE_QUESTION) {
             return emitNullCoalescing(expr, ctx);
         }
 
         LlvmValue left = eval(expr.left(), ctx);
         LlvmValue right = eval(expr.right(), ctx);
-        SemanticType resultType = exprType(expr);
-
-        return emitBinaryOp(op, left, right, resultType, fn);
+        return emitBinaryOp(op, left, right, exprType(expr), fn);
     }
 
     @Override
@@ -1683,8 +870,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             default -> throw new UnsupportedOperationException("Unsupported compound assignment: " + op);
         };
 
-        LlvmValue computed = emitBinaryOp(binOp, leftVal, rightVal, targetType, fn);
-        LlvmValue converted = convertValue(computed, targetType, fn);
+        LlvmValue converted = convertValue(emitBinaryOp(binOp, leftVal, rightVal, targetType, fn), targetType, fn);
         fn.emit("store " + targetLlvm + " " + converted.operand() + ", ptr " + addr);
         return converted;
     }
@@ -1696,75 +882,48 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         );
         FunctionBuilder fn = ctx.fn();
 
+        if (member.kind() == MemberKind.MODULE_VARIABLE) {
+            VariableSymbol sym = (VariableSymbol) model.getSymbol(expr).orElseThrow();
+            return loadSlot(resolveVariableAddress(sym, ctx), sym.type(), sym.name(), fn);
+        }
+        if (member.kind() == MemberKind.MODULE_FUNCTION) {
+            FunctionSymbol fnSym = (FunctionSymbol) model.getSymbol(expr).orElseThrow();
+            ensureFunctionDeclared(fnSym);
+            return new LlvmValue("ptr", "@" + NameMangler.mangleFunction(fnSym, model), fnSym.signature());
+        }
+        if (member.kind() == MemberKind.MODULE_TYPE) {
+            return LlvmValue.VOID;
+        }
+
         if (member.kind() == MemberKind.STATIC_FIELD) {
             FieldSymbol field = model.getResolvedField(expr).orElseThrow();
-            if (!(expr.object() instanceof IdentifierExpression id
-                    && model.getSymbol(id).orElse(null) instanceof TypeSymbol)) {
+            if (!(model.getSymbol(expr.object()).orElse(null) instanceof TypeSymbol)) {
                 eval(expr.object(), ctx);
             }
-            String llvmType = LlvmTypeMapper.map(field.type());
-            String val = fn.nextTemp(sanitizeHint(field.name()));
-            fn.emit(val + " = load " + llvmType + ", ptr " + staticFieldAddresses.get(field));
-            return new LlvmValue(llvmType, val, field.type());
+            return loadSlot(resolveStaticFieldAddress(field), field.type(), field.name(), fn);
         }
 
         if (member.kind() == MemberKind.STRUCT_FIELD || member.kind() == MemberKind.UNION_FIELD) {
             FieldSymbol field = model.getResolvedField(expr).orElseThrow();
-            String fieldLlvm = LlvmTypeMapper.map(field.type());
-
             if (expr.safe()) {
                 LlvmValue obj = eval(expr.object(), ctx);
-                String isNull = fn.nextTemp("safe.isnull");
-                String nonNullLbl = fn.nextLabel("safe.nonnull");
-                String doneLbl = fn.nextLabel("safe.done");
-                String startBlock = fn.currentBlock();
-                fn.emit(isNull + " = icmp eq ptr " + obj.operand() + ", null");
-                fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
-
-                fn.startBlock(nonNullLbl);
-                String fPtr = emitFieldPtr(obj.operand(), field.owner(), field, fn);
-                String loaded = fn.nextTemp(sanitizeHint(field.name()));
-                fn.emit(loaded + " = load " + fieldLlvm + ", ptr " + fPtr);
-                String nonNullEnd = fn.currentBlock();
-                fn.emitTerminator("br label %" + doneLbl);
-
-                fn.startBlock(doneLbl);
-                String phi = fn.nextTemp("safe.val");
-                fn.emit(phi + " = phi ptr [ null, %" + startBlock + " ], [ " + loaded + ", %" + nonNullEnd + " ]");
-                return new LlvmValue("ptr", phi, field.type());
+                return emitSafeNullGuard(obj, "safe.nonnull", fn, () -> {
+                    String fPtr = emitFieldPtr(obj.operand(), field.owner(), field, fn);
+                    return loadSlot(fPtr, field.type(), field.name(), fn);
+                });
             }
-
             String basePtr = emitCompositeAddress(expr.object(), member.autoDereferenced(), ctx);
-            String fPtr = emitFieldPtr(basePtr, field.owner(), field, fn);
-            String loaded = fn.nextTemp(sanitizeHint(field.name()));
-            fn.emit(loaded + " = load " + fieldLlvm + ", ptr " + fPtr);
-            return new LlvmValue(fieldLlvm, loaded, field.type());
+            return loadSlot(emitFieldPtr(basePtr, field.owner(), field, fn), field.type(), field.name(), fn);
         }
 
         LlvmValue obj = eval(expr.object(), ctx);
         if (expr.safe()) {
-            String isNull = fn.nextTemp("safe.isnull");
-            String nonNullLbl = fn.nextLabel("safe.nonnull");
-            String doneLbl = fn.nextLabel("safe.done");
-            String startBlock = fn.currentBlock();
-
-            fn.emit(isNull + " = icmp eq ptr " + obj.operand() + ", null");
-            fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
-
-            fn.startBlock(nonNullLbl);
-            LlvmValue base = autoDerefIfNeeded(obj, member, fn);
-            LlvmValue accessed = extractBuiltInField(base, member, fn);
-            String nonNullEnd = fn.currentBlock();
-            fn.emitTerminator("br label %" + doneLbl);
-
-            fn.startBlock(doneLbl);
-            String phi = fn.nextTemp("safe.val");
-            fn.emit(phi + " = phi ptr [ null, %" + startBlock + " ], [ " + accessed.operand() + ", %" + nonNullEnd + " ]");
-            return new LlvmValue("ptr", phi, member.type());
+            return emitSafeNullGuard(obj, "safe.nonnull", fn, () -> {
+                LlvmValue base = autoDerefIfNeeded(obj, member, fn);
+                return extractBuiltInField(base, member, fn);
+            });
         }
-
-        LlvmValue base = autoDerefIfNeeded(obj, member, fn);
-        return extractBuiltInField(base, member, fn);
+        return extractBuiltInField(autoDerefIfNeeded(obj, member, fn), member, fn);
     }
 
     @Override
@@ -1782,46 +941,29 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String slot = fn.emitEntryAlloca(llvmType, sanitizeHint(owner.name()));
             fn.emit("store " + llvmType + " zeroinitializer, ptr " + slot);
             emitObjectConstruction(call, owner, call.arguments(), slot, ctx);
-            String val = fn.nextTemp(sanitizeHint(owner.name()));
-            fn.emit(val + " = load " + llvmType + ", ptr " + slot);
-            return new LlvmValue(llvmType, val, owner);
+            return loadSlot(slot, owner, owner.name(), fn);
         }
 
-        // 2. Chamada de método (usuário, estático ou built-in)
+        // 2. Chamada de método (usuário, estático, módulo ou built-in)
         if (call.callee() instanceof MemberAccessExpression mem) {
             Optional<ResolvedMember> maybeMember = model.getResolvedMember(mem);
             if (maybeMember.isPresent() && maybeMember.get().isMethod()) {
                 ResolvedMember member = maybeMember.get();
-                if (member.kind() == MemberKind.STATIC_METHOD) {
+                if (member.kind() == MemberKind.STATIC_METHOD || member.kind() == MemberKind.MODULE_FUNCTION) {
                     FunctionSymbol target = (FunctionSymbol) model.getSymbol(call).orElseThrow();
-                    List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-                    return emitDirectFunctionCall(target, args, call, fn);
+                    return emitDirectFunctionCall(target, evalArgs(call.arguments(), ctx), call, fn);
                 }
                 if (member.kind() == MemberKind.USER_METHOD) {
                     FunctionSymbol target = (FunctionSymbol) model.getSymbol(call).orElseThrow();
                     if (mem.safe()) {
                         LlvmValue obj = eval(mem.object(), ctx);
-                        String isNull = fn.nextTemp("safe.isnull");
-                        String callLbl = fn.nextLabel("safe.call");
-                        String doneLbl = fn.nextLabel("safe.done");
-                        String startBlock = fn.currentBlock();
-                        fn.emit(isNull + " = icmp eq ptr " + obj.operand() + ", null");
-                        fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + callLbl);
-
-                        fn.startBlock(callLbl);
-                        List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-                        LlvmValue res = emitInstanceMethodCall(target, obj.operand(), args, call, fn);
-                        String callEnd = fn.currentBlock();
-                        fn.emitTerminator("br label %" + doneLbl);
-
-                        fn.startBlock(doneLbl);
-                        String phi = fn.nextTemp("safe.res");
-                        fn.emit(phi + " = phi ptr [ null, %" + startBlock + " ], [ " + res.operand() + ", %" + callEnd + " ]");
-                        return new LlvmValue("ptr", phi, res.semanticType());
+                        return emitSafeNullGuard(obj, "safe.call", fn, () -> {
+                            List<LlvmValue> args = evalArgs(call.arguments(), ctx);
+                            return emitInstanceMethodCall(target, obj.operand(), args, call, fn);
+                        });
                     }
                     String recvPtr = emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
-                    List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-                    return emitInstanceMethodCall(target, recvPtr, args, call, fn);
+                    return emitInstanceMethodCall(target, recvPtr, evalArgs(call.arguments(), ctx), call, fn);
                 }
                 return emitBuiltInMethodCall(mem, member, call.arguments(), ctx);
             }
@@ -1838,8 +980,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         // 4. Chamada indireta via ponteiro de função
-        LlvmValue calleeVal = eval(call.callee(), ctx);
-        return emitIndirectFunctionCall(calleeVal, args, fn);
+        return emitIndirectFunctionCall(eval(call.callee(), ctx), args, fn);
     }
 
     @Override
@@ -1852,8 +993,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (sym.isPresent() && sym.get() instanceof FunctionSymbol target) {
                 return emitDirectFunctionCall(target, List.of(pipedVal), null, fn);
             }
-            LlvmValue fnPtr = eval(idExpr, ctx);
-            return emitIndirectFunctionCall(fnPtr, List.of(pipedVal), fn);
+            return emitIndirectFunctionCall(eval(idExpr, ctx), List.of(pipedVal), fn);
         }
 
         if (expr.right() instanceof CallExpression rightCall) {
@@ -1866,8 +1006,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (sym.isPresent() && sym.get() instanceof FunctionSymbol target) {
                 return emitDirectFunctionCall(target, allArgs, rightCall, fn);
             }
-            LlvmValue fnPtr = eval(rightCall.callee(), ctx);
-            return emitIndirectFunctionCall(fnPtr, allArgs, fn);
+            return emitIndirectFunctionCall(eval(rightCall.callee(), ctx), allArgs, fn);
         }
 
         throw new IllegalStateException("Unexpected pipeline RHS: " + expr.right().getClass().getSimpleName());
@@ -1926,26 +1065,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     public LlvmValue visitIndexExpression(IndexExpression expr, CodegenContext ctx) {
         Optional<CompositeSemanticType> stackElem = model.getStackArrayAllocation(expr);
         if (stackElem.isPresent()) {
-            FunctionBuilder fn = ctx.fn();
-            SliceSemanticType sliceType = (SliceSemanticType) exprType(expr);
-            String elemLlvm = LlvmTypeMapper.map(stackElem.get());
-            LlvmValue size = convertValue(eval(expr.index(), ctx), PrimitiveType.ULONG, fn);
-
-            String buf = fn.nextTemp("stack.arr");
-            String s0 = fn.nextTemp("slice.0");
-            String s1 = fn.nextTemp("slice");
-            fn.emit(buf + " = alloca " + elemLlvm + ", i64 " + size.operand());
-            fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-            fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + size.operand() + ", 1");
-            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, sliceType);
+            return emitStackArrayAllocation(stackElem.get(), (SliceSemanticType) exprType(expr), expr.index(), ctx);
         }
-
-        String elemAddr = emitLValueAddress(expr, ctx);
-        SemanticType elemType = exprType(expr);
-        String elemLlvm = LlvmTypeMapper.map(elemType);
-        String val = ctx.fn().nextTemp("elem");
-        ctx.fn().emit(val + " = load " + elemLlvm + ", ptr " + elemAddr);
-        return new LlvmValue(elemLlvm, val, elemType);
+        return loadSlot(emitLValueAddress(expr, ctx), exprType(expr), "elem", ctx.fn());
     }
 
     @Override
@@ -1968,19 +1090,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         String subPtr = fn.nextTemp("slice.ptr");
         String subLen = fn.nextTemp("slice.len");
-        String s0 = fn.nextTemp("slice.0");
-        String s1 = fn.nextTemp("slice");
         fn.emit(subPtr + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + start.operand());
         fn.emit(subLen + " = sub i64 " + end.operand() + ", " + start.operand());
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + subPtr + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + subLen + ", 1");
-        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, sliceType);
+        String packed = LlvmRuntimeEmitter.packSlice(fn, subPtr, subLen, "slice");
+        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, sliceType);
     }
 
     @Override
     public LlvmValue visitNullAssertionExpression(NullAssertionExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
-        declareAbort();
+        runtime.declareAbort();
 
         LlvmValue val = eval(expr.expression(), ctx);
         String isNull = fn.nextTemp("assert.isnull");
@@ -2004,12 +1123,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         SemanticType resultType = exprType(expr);
 
         if (resultType.isVoid()) {
-            for (Statement stmt : expr.statements()) {
-                if (fn.isTerminated()) {
-                    break;
-                }
-                stmt.accept(this, ctx);
-            }
+            emitStatementList(expr.statements(), ctx);
             return LlvmValue.VOID;
         }
 
@@ -2019,12 +1133,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         ctx.yieldTargets.push(new CodegenContext.YieldTarget(slot, resultType, mergeLbl));
         try {
-            for (Statement stmt : expr.statements()) {
-                if (fn.isTerminated()) {
-                    break;
-                }
-                stmt.accept(this, ctx);
-            }
+            emitStatementList(expr.statements(), ctx);
             if (!fn.isTerminated()) {
                 fn.emitTerminator("br label %" + mergeLbl);
             }
@@ -2033,32 +1142,20 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         fn.startBlock(mergeLbl);
-        String loaded = fn.nextTemp("yield.val");
-        fn.emit(loaded + " = load " + resLlvm + ", ptr " + slot);
-        return new LlvmValue(resLlvm, loaded, resultType);
+        return loadSlot(slot, resultType, "yield.val", fn);
     }
 
     @Override
     public LlvmValue visitStackArrayAllocationExpression(StackArrayAllocationExpression expr, CodegenContext ctx) {
-        FunctionBuilder fn = ctx.fn();
         SliceSemanticType sliceType = (SliceSemanticType) exprType(expr);
-        String elemLlvm = LlvmTypeMapper.map(sliceType.elementType());
-        LlvmValue size = convertValue(eval(expr.size(), ctx), PrimitiveType.ULONG, fn);
-
-        String buf = fn.nextTemp("stack.arr");
-        String s0 = fn.nextTemp("slice.0");
-        String s1 = fn.nextTemp("slice");
-        fn.emit(buf + " = alloca " + elemLlvm + ", i64 " + size.operand());
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + buf + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + size.operand() + ", 1");
-        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, sliceType);
+        return emitStackArrayAllocation(sliceType.elementType(), sliceType, expr.size(), ctx);
     }
 
     @Override
     public LlvmValue visitNewArrayExpression(NewArrayExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
-        declareMalloc();
-        declareCalloc();
+        runtime.declareMalloc();
+        runtime.declareCalloc();
 
         ManagedRefSemanticType refType = (ManagedRefSemanticType) exprType(expr);
         SliceSemanticType sliceType = (SliceSemanticType) refType.target();
@@ -2067,13 +1164,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         String dataPtr = fn.nextTemp("heap.data");
         String sliceBox = fn.nextTemp("heap.slicebox");
-        String s0 = fn.nextTemp("slice.0");
-        String s1 = fn.nextTemp("slice");
         fn.emit(dataPtr + " = call ptr @calloc(i64 " + size.operand() + ", i64 " + elemSize + ")");
         fn.emit(sliceBox + " = call ptr @malloc(i64 16)");
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + dataPtr + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + size.operand() + ", 1");
-        fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s1 + ", ptr " + sliceBox);
+        String packed = LlvmRuntimeEmitter.packSlice(fn, dataPtr, size.operand(), "slice");
+        fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed + ", ptr " + sliceBox);
         return new LlvmValue("ptr", sliceBox, refType);
     }
 
@@ -2117,16 +1211,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 String oldLen = fn.nextTemp("reint.oldlen");
                 String byteLen = fn.nextTemp("reint.bytes");
                 String newLen = fn.nextTemp("reint.newlen");
-                String s0 = fn.nextTemp("reint.0");
-                String s1 = fn.nextTemp("reint");
 
                 fn.emit(basePtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + src.operand() + ", 0");
                 fn.emit(oldLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + src.operand() + ", 1");
                 fn.emit(byteLen + " = mul i64 " + oldLen + ", " + srcElemSize);
                 fn.emit(newLen + " = udiv i64 " + byteLen + ", " + dstElemSize);
-                fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + basePtr + ", 0");
-                fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + newLen + ", 1");
-                yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, targetType);
+                String packed = LlvmRuntimeEmitter.packSlice(fn, basePtr, newLen, "reint");
+                yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, targetType);
             }
         };
     }
@@ -2141,7 +1232,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override
     public LlvmValue visitNewObjectExpression(NewObjectExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
-        declareCalloc();
+        runtime.declareCalloc();
 
         ManagedRefSemanticType refType = (ManagedRefSemanticType) exprType(expr);
         CompositeSemanticType composite = (CompositeSemanticType) refType.target();
@@ -2166,30 +1257,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return LlvmValue.VOID;
     }
 
-    // ==================== Unused Type Visitor Methods ====================
-
-    @Override public LlvmValue visitSimpleType(SimpleType t, CodegenContext ctx) { return LlvmValue.VOID; }
-    @Override public LlvmValue visitParameterizedType(ParameterizedType t, CodegenContext ctx) { return LlvmValue.VOID; }
-    @Override public LlvmValue visitPointerType(PointerType t, CodegenContext ctx) { return LlvmValue.VOID; }
-    @Override public LlvmValue visitArrayType(ArrayType t, CodegenContext ctx) { return LlvmValue.VOID; }
-    @Override public LlvmValue visitFunctionType(FunctionType t, CodegenContext ctx) { return LlvmValue.VOID; }
-    @Override public LlvmValue visitManagedReferenceType(ManagedReferenceType t, CodegenContext ctx) { return LlvmValue.VOID; }
-
-    @Override
-    public LlvmValue visitStructDeclarationStatement(StructDeclarationStatement stmt, CodegenContext ctx) {
-        return LlvmValue.VOID;
-    }
-
-    @Override
-    public LlvmValue visitUnionDeclarationStatement(UnionDeclarationStatement stmt, CodegenContext ctx) {
-        return LlvmValue.VOID;
-    }
-
-    @Override
-    public LlvmValue visitConstructorDeclarationStatement(ConstructorDeclarationStatement stmt, CodegenContext ctx) {
-        return LlvmValue.VOID;
-    }
-
     @Override
     public LlvmValue visitThisExpression(ThisExpression expr, CodegenContext ctx) {
         return new LlvmValue("ptr", ctx.thisPtr, new PointerSemanticType(ctx.currentType));
@@ -2200,47 +1267,20 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         throw new UnsupportedOperationException("'super' codegen is not implemented yet.");
     }
 
-    // ==================== Codegen Helpers ====================
+    // ==================== Unused Visitor Methods ====================
 
-    private LlvmValue eval(Expression expr, CodegenContext ctx) {
-        return expr.accept(this, ctx);
-    }
+    @Override public LlvmValue visitSimpleType(SimpleType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitParameterizedType(ParameterizedType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitPointerType(PointerType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitArrayType(ArrayType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitFunctionType(FunctionType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitManagedReferenceType(ManagedReferenceType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitStructDeclarationStatement(StructDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitUnionDeclarationStatement(UnionDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitConstructorDeclarationStatement(ConstructorDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitImportDeclarationStatement(ImportDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
 
-    private SemanticType exprType(Expression expr) {
-        return model.getExpressionType(expr).orElseThrow(
-                () -> new IllegalStateException("Missing semantic type for expression at " + expr.pos())
-        );
-    }
-
-    private FunctionSymbol getFunctionSymbol(FunctionDeclarationStatement decl) {
-        return (FunctionSymbol) model.getSymbol(decl).orElseThrow(
-                () -> new IllegalStateException("Missing FunctionSymbol for '" + decl.name().lexeme() + "'")
-        );
-    }
-
-    private SemanticType currentReturnType(CodegenContext ctx) {
-        return ctx.returnType;
-    }
-
-    private String resolveVariableAddress(VariableSymbol varSym, CodegenContext ctx) {
-        String local = ctx.localAddresses.get(varSym);
-        if (local != null) {
-            return local;
-        }
-        String global = globalAddresses.get(varSym);
-        if (global != null) {
-            return global;
-        }
-        throw new IllegalStateException("No address registered for variable '" + varSym.name() + "'.");
-    }
-
-    private LlvmValue buildConstantStringValue(StringGlobal global, FunctionBuilder fn) {
-        String s0 = fn.nextTemp("str.0");
-        String s1 = fn.nextTemp("str");
-        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + global.globalName() + ", 0");
-        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + global.utf8ByteLength() + ", 1");
-        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, StringSemanticType.INSTANCE);
-    }
+    // ==================== Built-in Members, Hash & ToString ====================
 
     private LlvmValue autoDerefIfNeeded(LlvmValue obj, ResolvedMember member, FunctionBuilder fn) {
         if (!member.autoDereferenced()) {
@@ -2251,16 +1291,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             case ManagedRefSemanticType r -> r.target();
             default -> obj.semanticType();
         };
-        String innerLlvm = LlvmTypeMapper.map(innerType);
-        String loaded = fn.nextTemp("autoderef");
-        fn.emit(loaded + " = load " + innerLlvm + ", ptr " + obj.operand());
-        return new LlvmValue(innerLlvm, loaded, innerType);
+        return loadSlot(obj.operand(), innerType, "autoderef", fn);
     }
 
     private LlvmValue extractBuiltInField(LlvmValue base, ResolvedMember member, FunctionBuilder fn) {
         return switch (member.kind()) {
-            case SLICE_PTR -> {
-                String p = fn.nextTemp("slice.ptr");
+            case SLICE_BUFFER -> {
+                String p = fn.nextTemp("slice.buf");
                 fn.emit(p + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + base.operand() + ", 0");
                 yield new LlvmValue("ptr", p, member.type());
             }
@@ -2283,28 +1320,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         LlvmValue obj = eval(mem.object(), ctx);
 
         if (mem.safe()) {
-            String isNull = fn.nextTemp("safe.isnull");
-            String callLbl = fn.nextLabel("safe.call");
-            String doneLbl = fn.nextLabel("safe.done");
-            String startBlock = fn.currentBlock();
-
-            fn.emit(isNull + " = icmp eq ptr " + obj.operand() + ", null");
-            fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + callLbl);
-
-            fn.startBlock(callLbl);
-            LlvmValue recv = autoDerefIfNeeded(obj, member, fn);
-            LlvmValue res = invokeBuiltInMethod(recv, member.kind(), arguments, ctx);
-            String callEnd = fn.currentBlock();
-            fn.emitTerminator("br label %" + doneLbl);
-
-            fn.startBlock(doneLbl);
-            String phi = fn.nextTemp("safe.res");
-            fn.emit(phi + " = phi ptr [ null, %" + startBlock + " ], [ " + res.operand() + ", %" + callEnd + " ]");
-            return new LlvmValue("ptr", phi, res.semanticType());
+            return emitSafeNullGuard(obj, "safe.call", fn, () -> {
+                LlvmValue recv = autoDerefIfNeeded(obj, member, fn);
+                return invokeBuiltInMethod(recv, member.kind(), arguments, ctx);
+            });
         }
-
-        LlvmValue recv = autoDerefIfNeeded(obj, member, fn);
-        return invokeBuiltInMethod(recv, member.kind(), arguments, ctx);
+        return invokeBuiltInMethod(autoDerefIfNeeded(obj, member, fn), member.kind(), arguments, ctx);
     }
 
     private LlvmValue invokeBuiltInMethod(
@@ -2316,21 +1337,21 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         FunctionBuilder fn = ctx.fn();
         return switch (kind) {
             case STRING_C_STRING -> {
-                needStrCString = true;
+                runtime.requireStrCString();
                 String res = fn.nextTemp("cstr");
-                fn.emit(res + " = call ptr @" + STR_C_STRING_FN + "(" + recv.typed() + ")");
+                fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.STR_C_STRING_FN + "(" + recv.typed() + ")");
                 yield new LlvmValue("ptr", res, TypeCompatibility.C_STRING_TYPE);
             }
             case STRING_IS_NULL_TERMINATED -> {
-                needStrIsNullTerm = true;
+                runtime.requireStrIsNullTerm();
                 String res = fn.nextTemp("isnul");
-                fn.emit(res + " = call i1 @" + STR_IS_NULL_TERM_FN + "(" + recv.typed() + ")");
+                fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.STR_IS_NULL_TERM_FN + "(" + recv.typed() + ")");
                 yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
             }
             case STRING_TO_C_READY -> {
-                needStrToCReady = true;
+                runtime.requireStrToCReady();
                 String res = fn.nextTemp("cready");
-                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_TO_C_READY_FN + "(" + recv.typed() + ")");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_TO_C_READY_FN + "(" + recv.typed() + ")");
                 yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
             case BUILTIN_EQUALS -> {
@@ -2339,6 +1360,22 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             }
             case BUILTIN_HASH_CODE -> emitHashCode(recv, fn);
             case BUILTIN_TO_STRING -> emitToString(recv, fn);
+            case LENGTH_INT -> {
+                runtime.requireLenToInt();
+                String len = fn.nextTemp("len");
+                String res = fn.nextTemp("ilen");
+                fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
+                fn.emit(res + " = call i32 @" + LlvmRuntimeEmitter.LEN_TO_INT_FN + "(i64 " + len + ")");
+                yield new LlvmValue("i32", res, PrimitiveType.INT);
+            }
+            case LENGTH_UINT -> {
+                runtime.requireLenToUint();
+                String len = fn.nextTemp("len");
+                String res = fn.nextTemp("ulen");
+                fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
+                fn.emit(res + " = call i32 @" + LlvmRuntimeEmitter.LEN_TO_UINT_FN + "(i64 " + len + ")");
+                yield new LlvmValue("i32", res, PrimitiveType.UINT);
+            }
             default -> throw new IllegalStateException("Unexpected built-in method: " + kind);
         };
     }
@@ -2350,16 +1387,17 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     .filter(m -> m.signature().returnType() == PrimitiveType.LONG);
             if (customHash.isPresent()) {
                 String slot = spillToTempSlot(val, fn);
-                String mangled = NameMangler.mangleFunction(customHash.get(), model);
+                FunctionSymbol target = customHash.get();
+                ensureFunctionDeclared(target);
                 String res = fn.nextTemp("chash");
-                fn.emit(res + " = call i64 @" + mangled + "(ptr " + slot + ")");
+                fn.emit(res + " = call i64 @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ")");
                 return new LlvmValue("i64", res, PrimitiveType.LONG);
             }
             if (comp.isUnion()) {
-                needBytesHash = true;
+                runtime.requireBytesHash();
                 String slot = spillToTempSlot(val, fn);
                 String res = fn.nextTemp("uhash");
-                fn.emit(res + " = call i64 @" + BYTES_HASH_FN + "(ptr " + slot + ", i64 " + comp.sizeBytes() + ")");
+                fn.emit(res + " = call i64 @" + LlvmRuntimeEmitter.BYTES_HASH_FN + "(ptr " + slot + ", i64 " + comp.sizeBytes() + ")");
                 return new LlvmValue("i64", res, PrimitiveType.LONG);
             }
             List<FieldSymbol> fields = comp.instanceFields();
@@ -2381,9 +1419,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return new LlvmValue("i64", acc, PrimitiveType.LONG);
         }
         if (type == StringSemanticType.INSTANCE) {
-            needStrHash = true;
+            runtime.requireStrHash();
             String res = fn.nextTemp("strhash");
-            fn.emit(res + " = call i64 @" + STR_HASH_FN + "(" + val.typed() + ")");
+            fn.emit(res + " = call i64 @" + LlvmRuntimeEmitter.STR_HASH_FN + "(" + val.typed() + ")");
             return new LlvmValue("i64", res, PrimitiveType.LONG);
         }
         if (type instanceof PrimitiveType p) {
@@ -2402,14 +1440,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 } else if (bits == 64) {
                     raw64 = val.operand();
                 } else {
-                    String lo = fn.nextTemp("hlo");
-                    String hi128 = fn.nextTemp("hhi128");
-                    String hi = fn.nextTemp("hhi");
-                    raw64 = fn.nextTemp("h128");
-                    fn.emit(lo + " = trunc i128 " + val.operand() + " to i64");
-                    fn.emit(hi128 + " = lshr i128 " + val.operand() + ", 64");
-                    fn.emit(hi + " = trunc i128 " + hi128 + " to i64");
-                    fn.emit(raw64 + " = xor i64 " + lo + ", " + hi);
+                    raw64 = fold128To64(val.operand(), fn);
                 }
                 return new LlvmValue("i64", emitMix64(raw64, fn), PrimitiveType.LONG);
             }
@@ -2442,16 +1473,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     }
                     case DECIMAL -> {
                         String b128 = fn.nextTemp("fb128");
-                        String lo = fn.nextTemp("flo");
-                        String hi128 = fn.nextTemp("fhi128");
-                        String hi = fn.nextTemp("fhi");
-                        String x = fn.nextTemp("f128");
                         fn.emit(b128 + " = bitcast fp128 " + canon + " to i128");
-                        fn.emit(lo + " = trunc i128 " + b128 + " to i64");
-                        fn.emit(hi128 + " = lshr i128 " + b128 + ", 64");
-                        fn.emit(hi + " = trunc i128 " + hi128 + " to i64");
-                        fn.emit(x + " = xor i64 " + lo + ", " + hi);
-                        yield x;
+                        yield fold128To64(b128, fn);
                     }
                     default -> throw new IllegalStateException();
                 };
@@ -2478,10 +1501,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
 
             fn.startBlock(nonNullLbl);
-            String innerLlvm = LlvmTypeMapper.map(target);
-            String loaded = fn.nextTemp("rh.val");
-            fn.emit(loaded + " = load " + innerLlvm + ", ptr " + val.operand());
-            LlvmValue innerHash = emitHashCode(new LlvmValue(innerLlvm, loaded, target), fn);
+            LlvmValue loaded = loadSlot(val.operand(), target, "rh.val", fn);
+            LlvmValue innerHash = emitHashCode(loaded, fn);
             String endBlock = fn.currentBlock();
             fn.emitTerminator("br label %" + doneLbl);
 
@@ -2493,6 +1514,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String pi = fn.nextTemp("pi");
         fn.emit(pi + " = ptrtoint ptr " + val.operand() + " to i64");
         return new LlvmValue("i64", emitMix64(pi, fn), PrimitiveType.LONG);
+    }
+
+    private String fold128To64(String i128Operand, FunctionBuilder fn) {
+        String lo = fn.nextTemp("lo64");
+        String hi128 = fn.nextTemp("hi128");
+        String hi = fn.nextTemp("hi64");
+        String folded = fn.nextTemp("f64");
+        fn.emit(lo + " = trunc i128 " + i128Operand + " to i64");
+        fn.emit(hi128 + " = lshr i128 " + i128Operand + ", 64");
+        fn.emit(hi + " = trunc i128 " + hi128 + " to i64");
+        fn.emit(folded + " = xor i64 " + lo + ", " + hi);
+        return folded;
     }
 
     private String emitMix64(String i64Val, FunctionBuilder fn) {
@@ -2516,40 +1549,41 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     .filter(m -> m.signature().returnType() == StringSemanticType.INSTANCE);
             if (customStr.isPresent()) {
                 String slot = spillToTempSlot(val, fn);
-                String mangled = NameMangler.mangleFunction(customStr.get(), model);
+                FunctionSymbol target = customStr.get();
+                ensureFunctionDeclared(target);
                 String res = fn.nextTemp("cstr");
-                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + mangled + "(ptr " + slot + ")");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ")");
                 return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
             if (comp.isUnion()) {
-                StringGlobal g = module.internString("union length: " + comp.sizeBytes());
-                return buildConstantStringValue(g, fn);
+                return LlvmRuntimeEmitter.buildConstantStringValue(module.internString("union length: " + comp.sizeBytes()), fn);
             }
             List<FieldSymbol> fields = comp.instanceFields();
             if (fields.isEmpty()) {
-                return buildConstantStringValue(module.internString(comp.name() + "{}"), fn);
+                return LlvmRuntimeEmitter.buildConstantStringValue(module.internString(comp.name() + "{}"), fn);
             }
-            needStrConcat = true;
-            LlvmValue acc = buildConstantStringValue(module.internString(comp.name() + "{"), fn);
+            runtime.requireStrConcat();
+            LlvmValue acc = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(comp.name() + "{"), fn);
             for (int i = 0; i < fields.size(); i++) {
                 FieldSymbol field = fields.get(i);
-                String labelText = (i == 0 ? "" : ", ") + field.name() + "=";
-                LlvmValue lbl = buildConstantStringValue(module.internString(labelText), fn);
+                LlvmValue lbl = LlvmRuntimeEmitter.buildConstantStringValue(
+                        module.internString((i == 0 ? "" : ", ") + field.name() + "="), fn
+                );
                 String p1 = fn.nextTemp("st.p");
-                fn.emit(p1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
+                fn.emit(p1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
                         + "(" + acc.typed() + ", " + lbl.typed() + ")");
                 String fLlvm = LlvmTypeMapper.map(field.type());
                 String fv = fn.nextTemp("st.fv");
                 fn.emit(fv + " = extractvalue " + comp.llvmTypeName() + " " + val.operand() + ", " + field.fieldIndex());
                 LlvmValue fStr = emitToString(new LlvmValue(fLlvm, fv, field.type()), fn);
                 String p2 = fn.nextTemp("st.v");
-                fn.emit(p2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
+                fn.emit(p2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
                         + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + p1 + ", " + fStr.typed() + ")");
                 acc = new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, p2, StringSemanticType.INSTANCE);
             }
-            LlvmValue close = buildConstantStringValue(module.internString("}"), fn);
+            LlvmValue close = LlvmRuntimeEmitter.buildConstantStringValue(module.internString("}"), fn);
             String done = fn.nextTemp("st.end");
-            fn.emit(done + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
+            fn.emit(done + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
                     + "(" + acc.typed() + ", " + close.typed() + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, done, StringSemanticType.INSTANCE);
         }
@@ -2562,18 +1596,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 StringGlobal f = module.internString("false");
                 String ptr = fn.nextTemp("bstr.p");
                 String len = fn.nextTemp("bstr.l");
-                String s0 = fn.nextTemp("bstr.0");
-                String s1 = fn.nextTemp("bstr");
                 fn.emit(ptr + " = select i1 " + val.operand() + ", ptr " + t.globalName() + ", ptr " + f.globalName());
                 fn.emit(len + " = select i1 " + val.operand() + ", i64 4, i64 5");
-                fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + ptr + ", 0");
-                fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + len + ", 1");
-                return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, StringSemanticType.INSTANCE);
+                return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, LlvmRuntimeEmitter.packSlice(fn, ptr, len, "bstr"), StringSemanticType.INSTANCE);
             }
             if (p.isChar()) {
-                needCharToStr = true;
+                runtime.requireCharToStr();
                 String res = fn.nextTemp("chstr");
-                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + CHAR_TO_STR_FN + "(i32 " + val.operand() + ")");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.CHAR_TO_STR_FN + "(i32 " + val.operand() + ")");
                 return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
             if (p.isInteger()) {
@@ -2581,33 +1611,33 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 boolean signed = p.isSignedInteger();
                 if (bits <= 64) {
                     LlvmValue w = convertValue(val, signed ? PrimitiveType.LONG : PrimitiveType.ULONG, fn);
-                    String helper = signed ? I64_TO_STR_FN : U64_TO_STR_FN;
-                    if (signed) needI64ToStr = true;
-                    else needU64ToStr = true;
+                    String helper = signed ? LlvmRuntimeEmitter.I64_TO_STR_FN : LlvmRuntimeEmitter.U64_TO_STR_FN;
+                    if (signed) runtime.requireI64ToStr();
+                    else runtime.requireU64ToStr();
                     String res = fn.nextTemp("istr");
                     fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + helper + "(i64 " + w.operand() + ")");
                     return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
                 } else {
-                    String helper = signed ? I128_TO_STR_FN : U128_TO_STR_FN;
-                    if (signed) needI128ToStr = true;
-                    else needU128ToStr = true;
+                    String helper = signed ? LlvmRuntimeEmitter.I128_TO_STR_FN : LlvmRuntimeEmitter.U128_TO_STR_FN;
+                    if (signed) runtime.requireI128ToStr();
+                    else runtime.requireU128ToStr();
                     String res = fn.nextTemp("i128str");
                     fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + helper + "(i128 " + val.operand() + ")");
                     return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
                 }
             }
             if (p.isFloating()) {
-                needF64ToStr = true;
+                runtime.requireF64ToStr();
                 LlvmValue d = convertValue(val, PrimitiveType.DOUBLE, fn);
                 String res = fn.nextTemp("fstr");
-                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + F64_TO_STR_FN + "(double " + d.operand() + ")");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.F64_TO_STR_FN + "(double " + d.operand() + ")");
                 return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
         }
         if (type instanceof SliceSemanticType) {
-            needSliceToStr = true;
+            runtime.requireSliceToStr();
             String res = fn.nextTemp("slstr");
-            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + SLICE_TO_STR_FN + "(" + val.typed() + ")");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.SLICE_TO_STR_FN + "(" + val.typed() + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
         }
         if (type instanceof ManagedRefSemanticType(SemanticType target)) {
@@ -2621,14 +1651,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + nonNullLbl);
 
             fn.startBlock(nullLbl);
-            LlvmValue nulStr = buildConstantStringValue(nul, fn);
+            LlvmValue nulStr = LlvmRuntimeEmitter.buildConstantStringValue(nul, fn);
             fn.emitTerminator("br label %" + doneLbl);
 
             fn.startBlock(nonNullLbl);
-            String innerLlvm = LlvmTypeMapper.map(target);
-            String loaded = fn.nextTemp("rs.val");
-            fn.emit(loaded + " = load " + innerLlvm + ", ptr " + val.operand());
-            LlvmValue innerStr = emitToString(new LlvmValue(innerLlvm, loaded, target), fn);
+            LlvmValue loaded = loadSlot(val.operand(), target, "rs.val", fn);
+            LlvmValue innerStr = emitToString(loaded, fn);
             String endBlock = fn.currentBlock();
             fn.emitTerminator("br label %" + doneLbl);
 
@@ -2638,11 +1666,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     + " ], [ " + innerStr.operand() + ", %" + endBlock + " ]");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, phi, StringSemanticType.INSTANCE);
         }
-        needPtrToStr = true;
+        runtime.requirePtrToStr();
         String res = fn.nextTemp("pstr");
-        fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + PTR_TO_STR_FN + "(ptr " + val.operand() + ")");
+        fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.PTR_TO_STR_FN + "(ptr " + val.operand() + ")");
         return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
     }
+
+    // ==================== Function & Method Calls ====================
 
     private LlvmValue emitDirectFunctionCall(
             FunctionSymbol target,
@@ -2650,6 +1680,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CallExpression callNode,
             FunctionBuilder fn
     ) {
+        ensureFunctionDeclared(target);
         FunctionSemanticType sig = target.signature();
         String mangled = NameMangler.mangleFunction(target, model);
         String retLlvm = LlvmTypeMapper.map(sig.returnType());
@@ -2657,26 +1688,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         Optional<CVariadicCallInfo> cVarOpt = callNode != null ? model.getCVariadicCall(callNode) : Optional.empty();
         if (cVarOpt.isPresent()) {
             CVariadicCallInfo info = cVarOpt.get();
-            StringBuilder sigTypes = new StringBuilder();
-            int fixedCount = sig.minArity();
-            for (int i = 0; i < fixedCount; i++) {
-                if (i > 0) {
-                    sigTypes.append(", ");
-                }
-                sigTypes.append(LlvmTypeMapper.map(sig.parameterTypes().get(i)));
-            }
-            if (fixedCount > 0) {
-                sigTypes.append(", ");
-            }
-            sigTypes.append("...");
-
+            String sigTypes = formatCVariadicSignatureTypes(sig);
             StringBuilder formattedArgs = new StringBuilder();
             for (int i = 0; i < args.size(); i++) {
                 if (i > 0) {
                     formattedArgs.append(", ");
                 }
-                LlvmValue conv = convertValue(args.get(i), info.promotedArgumentTypes().get(i), fn);
-                formattedArgs.append(conv.typed());
+                formattedArgs.append(convertValue(args.get(i), info.promotedArgumentTypes().get(i), fn).typed());
             }
 
             if (sig.returnType().isVoid()) {
@@ -2689,50 +1707,87 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         List<LlvmValue> finalArgs = new ArrayList<>();
-        Optional<MarVariadicCallInfo> marVarOpt = callNode != null ? model.getMarVariadicCall(callNode) : Optional.empty();
+        appendMarCallArgs(finalArgs, sig, args, callNode, fn);
+        return emitCallInstruction(mangled, sig.returnType(), finalArgs, "call", fn);
+    }
 
-        if (marVarOpt.isPresent()) {
-            MarVariadicCallInfo info = marVarOpt.get();
-            for (int i = 0; i < info.variadicStartIndex(); i++) {
-                finalArgs.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
-            }
-            SliceSemanticType sliceType = new SliceSemanticType(info.elementType());
-            if (info.passSliceDirectly()) {
-                finalArgs.add(convertValue(args.getLast(), sliceType, fn));
-            } else {
-                int count = args.size() - info.variadicStartIndex();
-                if (count == 0) {
-                    finalArgs.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, "zeroinitializer", sliceType));
-                } else {
-                    String elemLlvm = LlvmTypeMapper.map(info.elementType());
-                    String arrPtr = fn.emitEntryAlloca("[" + count + " x " + elemLlvm + "]", "varargs");
-                    for (int i = 0; i < count; i++) {
-                        LlvmValue elemVal = convertValue(args.get(info.variadicStartIndex() + i), info.elementType(), fn);
-                        String elemPtr = fn.nextTemp("va.elem");
-                        fn.emit(elemPtr + " = getelementptr " + elemLlvm + ", ptr " + arrPtr + ", i64 " + i);
-                        fn.emit("store " + elemLlvm + " " + elemVal.operand() + ", ptr " + elemPtr);
-                    }
-                    String s0 = fn.nextTemp("va.0");
-                    String s1 = fn.nextTemp("va");
-                    fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + arrPtr + ", 0");
-                    fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + count + ", 1");
-                    finalArgs.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, sliceType));
-                }
-            }
-        } else {
+    private LlvmValue emitInstanceMethodCall(
+            FunctionSymbol target,
+            String thisPtr,
+            List<LlvmValue> args,
+            CallExpression callNode,
+            FunctionBuilder fn
+    ) {
+        ensureFunctionDeclared(target);
+        FunctionSemanticType sig = target.signature();
+        String mangled = NameMangler.mangleFunction(target, model);
+
+        List<LlvmValue> finalArgs = new ArrayList<>(1 + args.size());
+        finalArgs.add(new LlvmValue("ptr", thisPtr, TypeCompatibility.VOID_POINTER_TYPE));
+        appendMarCallArgs(finalArgs, sig, args, callNode, fn);
+        return emitCallInstruction(mangled, sig.returnType(), finalArgs, "mcall", fn);
+    }
+
+    private void appendMarCallArgs(
+            List<LlvmValue> dest,
+            FunctionSemanticType sig,
+            List<LlvmValue> args,
+            CallExpression callNode,
+            FunctionBuilder fn
+    ) {
+        Optional<MarVariadicCallInfo> marVarOpt = callNode != null ? model.getMarVariadicCall(callNode) : Optional.empty();
+        if (marVarOpt.isEmpty()) {
             for (int i = 0; i < args.size(); i++) {
-                finalArgs.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
+                dest.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
             }
+            return;
         }
 
+        MarVariadicCallInfo info = marVarOpt.get();
+        for (int i = 0; i < info.variadicStartIndex(); i++) {
+            dest.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
+        }
+
+        SliceSemanticType sliceType = new SliceSemanticType(info.elementType());
+        if (info.passSliceDirectly()) {
+            dest.add(convertValue(args.getLast(), sliceType, fn));
+            return;
+        }
+
+        int count = args.size() - info.variadicStartIndex();
+        if (count == 0) {
+            dest.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, "zeroinitializer", sliceType));
+            return;
+        }
+
+        String elemLlvm = LlvmTypeMapper.map(info.elementType());
+        String arrPtr = fn.emitEntryAlloca("[" + count + " x " + elemLlvm + "]", "varargs");
+        for (int i = 0; i < count; i++) {
+            LlvmValue elemVal = convertValue(args.get(info.variadicStartIndex() + i), info.elementType(), fn);
+            String elemPtr = fn.nextTemp("va.elem");
+            fn.emit(elemPtr + " = getelementptr " + elemLlvm + ", ptr " + arrPtr + ", i64 " + i);
+            fn.emit("store " + elemLlvm + " " + elemVal.operand() + ", ptr " + elemPtr);
+        }
+        String packed = LlvmRuntimeEmitter.packSlice(fn, arrPtr, Integer.toString(count), "va");
+        dest.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, sliceType));
+    }
+
+    private LlvmValue emitCallInstruction(
+            String mangledName,
+            SemanticType returnType,
+            List<LlvmValue> finalArgs,
+            String tempHint,
+            FunctionBuilder fn
+    ) {
         String formattedArgs = formatTypedArgs(finalArgs);
-        if (sig.returnType().isVoid()) {
-            fn.emit("call void @" + mangled + "(" + formattedArgs + ")");
+        if (returnType.isVoid()) {
+            fn.emit("call void @" + mangledName + "(" + formattedArgs + ")");
             return LlvmValue.VOID;
         }
-        String res = fn.nextTemp("call");
-        fn.emit(res + " = call " + retLlvm + " @" + mangled + "(" + formattedArgs + ")");
-        return new LlvmValue(retLlvm, res, sig.returnType());
+        String retLlvm = LlvmTypeMapper.map(returnType);
+        String res = fn.nextTemp(tempHint);
+        fn.emit(res + " = call " + retLlvm + " @" + mangledName + "(" + formattedArgs + ")");
+        return new LlvmValue(retLlvm, res, returnType);
     }
 
     private LlvmValue emitIndirectFunctionCall(LlvmValue calleeVal, List<LlvmValue> args, FunctionBuilder fn) {
@@ -2752,6 +1807,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emit(res + " = call " + retLlvm + " " + calleeVal.operand() + "(" + formattedArgs + ")");
         return new LlvmValue(retLlvm, res, sig.returnType());
     }
+
+    // ==================== Operators & Comparisons ====================
 
     private LlvmValue emitShortCircuitLogical(BinaryExpression expr, boolean isAnd, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
@@ -2809,9 +1866,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionBuilder fn
     ) {
         if (op == TokenType.PLUS && resultType == StringSemanticType.INSTANCE) {
-            needStrConcat = true;
+            runtime.requireStrConcat();
             String res = fn.nextTemp("strcat");
-            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_CONCAT_FN
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
                     + "(" + left.typed() + ", " + right.typed() + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
         }
@@ -2893,24 +1950,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private LlvmValue emitEqualityComparison(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
-        if (left.semanticType() instanceof CompositeSemanticType comp
-                && right.semanticType().equals(comp)) {
+        if (left.semanticType() instanceof CompositeSemanticType comp && right.semanticType().equals(comp)) {
             Optional<FunctionSymbol> customEq = comp.findExactInstanceMethod("equals", List.of(comp))
                     .filter(m -> m.signature().returnType() == PrimitiveType.BOOLEAN);
             if (customEq.isPresent()) {
                 String slot = spillToTempSlot(left, fn);
-                String mangled = NameMangler.mangleFunction(customEq.get(), model);
+                FunctionSymbol target = customEq.get();
+                ensureFunctionDeclared(target);
                 String eq = fn.nextTemp("ceq");
-                fn.emit(eq + " = call i1 @" + mangled + "(ptr " + slot + ", " + right.typed() + ")");
-                if (!negate) {
-                    return new LlvmValue("i1", eq, PrimitiveType.BOOLEAN);
-                }
-                String ne = fn.nextTemp("cne");
-                fn.emit(ne + " = xor i1 " + eq + ", true");
-                return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
+                fn.emit(eq + " = call i1 @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ", " + right.typed() + ")");
+                return negateBooleanIfNeeded(eq, negate, "cne", fn);
             }
             if (comp.isUnion()) {
-                declareMemcmp();
+                runtime.declareMemcmp();
                 String lSlot = spillToTempSlot(left, fn);
                 String rSlot = spillToTempSlot(right, fn);
                 String cmp = fn.nextTemp("ucmp");
@@ -2944,23 +1996,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     acc = combined;
                 }
             }
-            if (!negate) {
-                return new LlvmValue("i1", acc, PrimitiveType.BOOLEAN);
-            }
-            String ne = fn.nextTemp("sne");
-            fn.emit(ne + " = xor i1 " + acc + ", true");
-            return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
+            return negateBooleanIfNeeded(acc, negate, "sne", fn);
         }
+
         if (left.semanticType() == StringSemanticType.INSTANCE && right.semanticType() == StringSemanticType.INSTANCE) {
-            needStrEq = true;
+            runtime.requireStrEq();
             String eq = fn.nextTemp("streq");
-            fn.emit(eq + " = call i1 @" + STR_EQ_FN + "(" + left.typed() + ", " + right.typed() + ")");
-            if (!negate) {
-                return new LlvmValue("i1", eq, PrimitiveType.BOOLEAN);
-            }
-            String ne = fn.nextTemp("strne");
-            fn.emit(ne + " = xor i1 " + eq + ", true");
-            return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
+            fn.emit(eq + " = call i1 @" + LlvmRuntimeEmitter.STR_EQ_FN + "(" + left.typed() + ", " + right.typed() + ")");
+            return negateBooleanIfNeeded(eq, negate, "strne", fn);
         }
 
         if (left.semanticType() instanceof SliceSemanticType && right.semanticType() instanceof SliceSemanticType) {
@@ -2974,12 +2017,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emit(peq + " = icmp eq ptr " + lp + ", " + rp);
             fn.emit(leq + " = icmp eq i64 " + ll + ", " + rl);
             fn.emit(both + " = and i1 " + peq + ", " + leq);
-            if (!negate) {
-                return new LlvmValue("i1", both, PrimitiveType.BOOLEAN);
-            }
-            String ne = fn.nextTemp("sne");
-            fn.emit(ne + " = xor i1 " + both + ", true");
-            return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
+            return negateBooleanIfNeeded(both, negate, "sne", fn);
         }
 
         if (left.semanticType() instanceof ManagedRefSemanticType(SemanticType target)
@@ -3004,18 +2042,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("br i1 " + bIsNull2 + ", label %" + doneLbl + ", label %" + derefLbl);
 
             fn.startBlock(derefLbl);
-            String innerL = LlvmTypeMapper.map(target);
-            String innerR = LlvmTypeMapper.map(target1);
-            String av = fn.nextTemp("a.val");
-            String bv = fn.nextTemp("b.val");
-            fn.emit(av + " = load " + innerL + ", ptr " + left.operand());
-            fn.emit(bv + " = load " + innerR + ", ptr " + right.operand());
-            LlvmValue eqVal = emitEqualityComparison(
-                    new LlvmValue(innerL, av, target),
-                    new LlvmValue(innerR, bv, target1),
-                    false,
-                    fn
-            );
+            LlvmValue av = loadSlot(left.operand(), target, "a.val", fn);
+            LlvmValue bv = loadSlot(right.operand(), target1, "b.val", fn);
+            LlvmValue eqVal = emitEqualityComparison(av, bv, false, fn);
             String derefEnd = fn.currentBlock();
             fn.emitTerminator("br label %" + doneLbl);
 
@@ -3023,12 +2052,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String phi = fn.nextTemp("refeq");
             fn.emit(phi + " = phi i1 [ " + bIsNull1 + ", %" + aNullLbl + " ], [ false, %"
                     + aNonNullLbl + " ], [ " + eqVal.operand() + ", %" + derefEnd + " ]");
-            if (!negate) {
-                return new LlvmValue("i1", phi, PrimitiveType.BOOLEAN);
-            }
-            String ne = fn.nextTemp("refne");
-            fn.emit(ne + " = xor i1 " + phi + ", true");
-            return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
+            return negateBooleanIfNeeded(phi, negate, "refne", fn);
         }
 
         if (left.semanticType().isNullable() || right.semanticType().isNullable()) {
@@ -3036,6 +2060,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String res = fn.nextTemp("peq");
             fn.emit(res + " = icmp " + pred + " ptr " + left.operand() + ", " + right.operand());
             return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+
+        if (isMixedSignedUnsigned(left.semanticType(), right.semanticType())) {
+            return emitMixedSignedUnsignedComparison(negate ? TokenType.DIFF : TokenType.EQ, left, right, fn);
         }
 
         SemanticType common = resolveCommonComparisonType(left.semanticType(), right.semanticType());
@@ -3062,6 +2090,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String res = fn.nextTemp("pcmp");
             fn.emit(res + " = icmp " + pred + " ptr " + left.operand() + ", " + right.operand());
             return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+
+        if (isMixedSignedUnsigned(left.semanticType(), right.semanticType())) {
+            return emitMixedSignedUnsignedComparison(op, left, right, fn);
         }
 
         SemanticType common = resolveCommonComparisonType(left.semanticType(), right.semanticType());
@@ -3092,15 +2124,69 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
     }
 
+    private boolean isMixedSignedUnsigned(SemanticType left, SemanticType right) {
+        return left instanceof PrimitiveType lp && right instanceof PrimitiveType rp
+                && lp.isInteger() && rp.isInteger()
+                && lp.isSignedInteger() != rp.isSignedInteger();
+    }
+
+    private LlvmValue emitMixedSignedUnsignedComparison(
+            TokenType op,
+            LlvmValue left,
+            LlvmValue right,
+            FunctionBuilder fn
+    ) {
+        boolean leftSigned = left.semanticType().isSignedInteger();
+        LlvmValue signedVal = leftSigned ? left : right;
+        LlvmValue unsignedVal = leftSigned ? right : left;
+        TokenType normalizedOp = leftSigned ? op : switch (op) {
+            case LT -> TokenType.GT;
+            case LE -> TokenType.GE;
+            case GT -> TokenType.LT;
+            case GE -> TokenType.LE;
+            case EQ, DIFF -> op;
+            default -> throw new IllegalStateException("Unexpected comparison op: " + op);
+        };
+
+        int sBits = LlvmTypeMapper.intBitWidth((PrimitiveType) signedVal.semanticType());
+        int uBits = LlvmTypeMapper.intBitWidth((PrimitiveType) unsignedVal.semanticType());
+        int wideBits = Math.max(sBits, uBits);
+        String wideType = "i" + wideBits;
+
+        String isNeg = fn.nextTemp("sneg");
+        fn.emit(isNeg + " = icmp slt " + signedVal.typed() + ", 0");
+
+        String sWide = widenInteger(signedVal.operand(), sBits, wideBits, true, fn);
+        String uWide = widenInteger(unsignedVal.operand(), uBits, wideBits, false, fn);
+
+        String pred = switch (normalizedOp) {
+            case EQ -> "eq";
+            case DIFF -> "ne";
+            case LT -> "ult";
+            case LE -> "ule";
+            case GT -> "ugt";
+            case GE -> "uge";
+            default -> throw new IllegalStateException("Unexpected comparison op: " + normalizedOp);
+        };
+        boolean resultWhenNeg = (normalizedOp == TokenType.DIFF || normalizedOp == TokenType.LT || normalizedOp == TokenType.LE);
+
+        String magCmp = fn.nextTemp("sucmp");
+        String res = fn.nextTemp("sures");
+        fn.emit(magCmp + " = icmp " + pred + " " + wideType + " " + sWide + ", " + uWide);
+        fn.emit(res + " = select i1 " + isNeg + ", i1 " + resultWhenNeg + ", i1 " + magCmp);
+        return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+    }
+
+    // ==================== Composites, Globals & Startup ====================
+
     private void emitStaticFieldDeclarations(Statement typeDecl) {
         CompositeSemanticType owner = getCompositeOwner(typeDecl);
         for (FieldSymbol field : owner.staticFields()) {
             String llvmName = "@" + NameMangler.mangleStaticField(owner, field);
             String llvmType = LlvmTypeMapper.map(field.type());
             staticFieldAddresses.put(field, llvmName);
-            module.addGlobalDefinition(
-                    llvmName + " = internal global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type())
-            );
+            String linkage = (field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE)) ? "internal " : "";
+            module.addGlobalDefinition(llvmName + " = " + linkage + "global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
         }
     }
 
@@ -3124,7 +2210,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         hasGlobalInitializer = true;
-        FunctionBuilder fn = new FunctionBuilder("define internal void @" + GLOBAL_INIT_FN + "()");
+        String initFnName = currentGlobalInitFnName();
+        model.setModuleInitFunctionName(initFnName);
+        String linkage = model.moduleId().isAnonymous() ? "internal " : "";
+        FunctionBuilder fn = new FunctionBuilder("define " + linkage + "void @" + initFnName + "()");
         CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), PrimitiveType.VOID);
 
         for (Statement typeDecl : typeDecls) {
@@ -3133,21 +2222,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             for (Statement member : getCompositeMembers(typeDecl)) {
                 if (member instanceof VariableDeclarationStatement fieldDecl) {
                     for (VariableDeclarator declarator : fieldDecl.declarators()) {
-                        Expression init = declarator.initializer();
-                        if (init == null) {
+                        if (declarator.initializer() == null) {
                             continue;
                         }
                         FieldSymbol field = model.getFieldDeclaration(declarator).orElseThrow();
-                        if (!field.isStatic()) {
-                            continue;
-                        }
-                        String ptr = staticFieldAddresses.get(field);
-                        String llvmType = LlvmTypeMapper.map(field.type());
-                        if (model.isZeroInitialized(init)) {
-                            fn.emit("store " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()) + ", ptr " + ptr);
-                        } else {
-                            LlvmValue val = convertValue(eval(init, typeCtx), field.type(), fn);
-                            fn.emit("store " + llvmType + " " + val.operand() + ", ptr " + ptr);
+                        if (field.isStatic()) {
+                            storeInitializedSlot(declarator.initializer(), field.type(), resolveStaticFieldAddress(field), typeCtx);
                         }
                     }
                 }
@@ -3156,19 +2236,65 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         for (VariableDeclarationStatement decl : globalDecls) {
             for (VariableDeclarator declarator : decl.declarators()) {
-                Expression init = declarator.initializer();
-                if (init == null) {
+                if (declarator.initializer() == null) {
                     continue;
                 }
                 VariableSymbol sym = model.getVariableDeclaration(declarator).orElseThrow();
-                String globalPtr = globalAddresses.get(sym);
-                String llvmType = LlvmTypeMapper.map(sym.type());
+                storeInitializedSlot(declarator.initializer(), sym.type(), globalAddresses.get(sym), ctx);
+            }
+        }
 
-                if (model.isZeroInitialized(init)) {
-                    fn.emit("store " + llvmType + " " + LlvmTypeMapper.zeroValue(sym.type()) + ", ptr " + globalPtr);
-                } else {
-                    LlvmValue val = convertValue(eval(init, ctx), sym.type(), fn);
-                    fn.emit("store " + llvmType + " " + val.operand() + ", ptr " + globalPtr);
+        if (!fn.isTerminated()) {
+            fn.emitTerminator("ret void");
+        }
+        module.addFunction(fn);
+    }
+
+    private void emitCompositeMembers(Statement typeDecl) {
+        CompositeSemanticType owner = getCompositeOwner(typeDecl);
+        List<Statement> members = getCompositeMembers(typeDecl);
+
+        emitCompositeFieldInitializer(owner, members);
+
+        for (Statement member : members) {
+            if (member instanceof ConstructorDeclarationStatement ctor) {
+                FunctionSymbol sym = (FunctionSymbol) model.getSymbol(ctor).orElseThrow();
+                boolean priv = sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE);
+                emitCallableDefinition(owner, sym, NameMangler.mangleFunction(sym, model), ctor.parameters(), ctor.body(), true, priv, false);
+            } else if (member instanceof FunctionDeclarationStatement method && method.body() != null) {
+                FunctionSymbol sym = getFunctionSymbol(method);
+                boolean priv = sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE);
+                emitCallableDefinition(owner, sym, NameMangler.mangleFunction(sym, model), method.parameters(), method.body(), !model.isStaticMethod(sym), priv, false);
+            }
+        }
+    }
+
+    private void emitCompositeFieldInitializer(CompositeSemanticType owner, List<Statement> members) {
+        boolean hasInstanceInit = members.stream()
+                .filter(VariableDeclarationStatement.class::isInstance)
+                .map(VariableDeclarationStatement.class::cast)
+                .flatMap(v -> v.declarators().stream())
+                .anyMatch(dec -> dec.initializer() != null
+                        && model.getFieldDeclaration(dec).map(f -> !f.isStatic()).orElse(false));
+        if (!hasInstanceInit) {
+            return;
+        }
+
+        String fnName = NameMangler.mangleFieldInitializer(owner);
+        String linkage = owner.modifiers().contains(TokenType.KW_PRIVATE) ? "internal " : "";
+        FunctionBuilder fn = new FunctionBuilder("define " + linkage + "void @" + fnName + "(ptr %this)");
+        CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), PrimitiveType.VOID, "%this", owner);
+
+        for (Statement member : members) {
+            if (member instanceof VariableDeclarationStatement fieldDecl) {
+                for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                    if (declarator.initializer() == null) {
+                        continue;
+                    }
+                    FieldSymbol field = model.getFieldDeclaration(declarator).orElseThrow();
+                    if (!field.isStatic()) {
+                        storeInitializedSlot(declarator.initializer(), field.type(), emitFieldPtr("%this", owner, field, fn), ctx);
+                    }
                 }
             }
         }
@@ -3179,13 +2305,37 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         module.addFunction(fn);
     }
 
+    private void emitObjectConstruction(
+            ASTNode node,
+            CompositeSemanticType owner,
+            List<Expression> rawArgs,
+            String targetPtr,
+            CodegenContext ctx
+    ) {
+        if (owner.hasInstanceFieldInitializers()) {
+            String initFn = NameMangler.mangleFieldInitializer(owner);
+            if (!owner.ownerModule().equals(model.moduleId())) {
+                module.declareExtern(initFn, "declare void @" + initFn + "(ptr)");
+            }
+            ctx.fn().emit("call void @" + initFn + "(ptr " + targetPtr + ")");
+        }
+        Optional<FunctionSymbol> ctorOpt = model.getResolvedConstructor(node);
+        if (ctorOpt.isPresent()) {
+            List<LlvmValue> args = evalArgs(rawArgs, ctx);
+            CallExpression callNode = (node instanceof CallExpression c) ? c : null;
+            emitInstanceMethodCall(ctorOpt.get(), targetPtr, args, callNode, ctx.fn());
+        }
+    }
+
+    // ==================== LValues, Conversions & Low-Level Utilities ====================
+
     private String emitLValueAddress(Expression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         return switch (expr) {
             case IdentifierExpression id -> switch (model.getSymbol(id).orElseThrow()) {
                 case VariableSymbol sym -> resolveVariableAddress(sym, ctx);
                 case FieldSymbol field -> field.isStatic()
-                        ? staticFieldAddresses.get(field)
+                        ? resolveStaticFieldAddress(field)
                         : emitFieldPtr(ctx.thisPtr, field.owner(), field, fn);
                 default -> throw new IllegalStateException("Identifier is not an addressable lvalue: " + id.token().lexeme());
             };
@@ -3209,9 +2359,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 yield elemAddr;
             }
             case MemberAccessExpression mem -> {
+                if (model.getResolvedMember(mem).map(m -> m.kind() == MemberKind.MODULE_VARIABLE).orElse(false)) {
+                    VariableSymbol sym = (VariableSymbol) model.getSymbol(mem).orElseThrow();
+                    yield resolveVariableAddress(sym, ctx);
+                }
                 FieldSymbol field = model.getResolvedField(mem).orElseThrow();
                 if (field.isStatic()) {
-                    yield staticFieldAddresses.get(field);
+                    yield resolveStaticFieldAddress(field);
                 }
                 ResolvedMember member = model.getResolvedMember(mem).orElseThrow();
                 String basePtr = member.autoDereferenced()
@@ -3223,114 +2377,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         };
     }
 
-    private CompositeSemanticType getCompositeOwner(Statement typeDecl) {
-        return ((TypeSymbol) model.getSymbol(typeDecl).orElseThrow()).type();
-    }
-
-    private List<Statement> getCompositeMembers(Statement typeDecl) {
-        return switch (typeDecl) {
-            case StructDeclarationStatement s -> s.members();
-            case UnionDeclarationStatement u -> u.members();
-            default -> List.of();
-        };
-    }
-
-    private void emitCompositeMembers(Statement typeDecl) {
-        CompositeSemanticType owner = getCompositeOwner(typeDecl);
-        List<Statement> members = getCompositeMembers(typeDecl);
-
-        emitCompositeFieldInitializer(owner, members);
-
-        for (Statement member : members) {
-            if (member instanceof ConstructorDeclarationStatement ctor) {
-                emitConstructorDefinition(owner, ctor);
-            } else if (member instanceof FunctionDeclarationStatement method && method.body() != null) {
-                emitMethodDefinition(owner, method);
-            }
-        }
-    }
-
-    private void emitCompositeFieldInitializer(CompositeSemanticType owner, List<Statement> members) {
-        boolean hasInstanceInit = members.stream()
-                .filter(VariableDeclarationStatement.class::isInstance)
-                .map(VariableDeclarationStatement.class::cast)
-                .flatMap(v -> v.declarators().stream())
-                .anyMatch(dec -> dec.initializer() != null
-                        && model.getFieldDeclaration(dec).map(f -> !f.isStatic()).orElse(false));
-        if (!hasInstanceInit) {
-            return;
-        }
-
-        String fnName = NameMangler.mangleFieldInitializer(owner);
-        fieldInitFunctions.put(owner, fnName);
-
-        FunctionBuilder fn = new FunctionBuilder("define internal void @" + fnName + "(ptr %this)");
-        CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), PrimitiveType.VOID, "%this", owner);
-
-        for (Statement member : members) {
-            if (member instanceof VariableDeclarationStatement fieldDecl) {
-                for (VariableDeclarator declarator : fieldDecl.declarators()) {
-                    Expression init = declarator.initializer();
-                    if (init == null) {
-                        continue;
-                    }
-                    FieldSymbol field = model.getFieldDeclaration(declarator).orElseThrow();
-                    if (field.isStatic()) {
-                        continue;
-                    }
-                    String fPtr = emitFieldPtr("%this", owner, field, fn);
-                    String llvmType = LlvmTypeMapper.map(field.type());
-                    if (model.isZeroInitialized(init)) {
-                        fn.emit("store " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()) + ", ptr " + fPtr);
-                    } else {
-                        LlvmValue val = convertValue(eval(init, ctx), field.type(), fn);
-                        fn.emit("store " + llvmType + " " + val.operand() + ", ptr " + fPtr);
-                    }
-                }
-            }
-        }
-
-        if (!fn.isTerminated()) {
-            fn.emitTerminator("ret void");
-        }
-        module.addFunction(fn);
-    }
-
-    private void emitConstructorDefinition(CompositeSemanticType owner, ConstructorDeclarationStatement ctor) {
-        FunctionSymbol sym = (FunctionSymbol) model.getSymbol(ctor).orElseThrow();
-        String mangled = NameMangler.mangleFunction(sym, model);
-        emitMemberCallable(owner, sym, mangled, ctor.parameters(), ctor.body(), true);
-    }
-
-    private void emitMethodDefinition(CompositeSemanticType owner, FunctionDeclarationStatement method) {
-        FunctionSymbol sym = getFunctionSymbol(method);
-        String mangled = NameMangler.mangleFunction(sym, model);
-        emitMemberCallable(owner, sym, mangled, method.parameters(), method.body(), !model.isStaticMethod(sym));
-    }
-
-    private List<LlvmValue> evalArgs(List<Expression> exprs, CodegenContext ctx) {
-        List<LlvmValue> args = new ArrayList<>(exprs.size());
-        for (Expression arg : exprs) {
-            args.add(eval(arg, ctx));
-        }
-        return args;
-    }
-
-    private String emitFieldPtr(String basePtr, CompositeSemanticType owner, FieldSymbol field, FunctionBuilder fn) {
-        if (owner.isUnion()) {
-            return basePtr;
-        }
-        String ptr = fn.nextTemp("f." + sanitizeHint(field.name()));
-        fn.emit(ptr + " = getelementptr " + owner.llvmTypeName() + ", ptr " + basePtr + ", i32 0, i32 " + field.fieldIndex());
-        return ptr;
-    }
-
-    private String spillToTempSlot(LlvmValue val, FunctionBuilder fn) {
-        String slot = fn.emitEntryAlloca(val.llvmType(), "tmp.comp");
-        fn.emit("store " + val.typed() + ", ptr " + slot);
-        return slot;
-    }
-
     private boolean isAddressableForCodegen(Expression expr) {
         return switch (expr) {
             case IdentifierExpression id -> model.getSymbol(id)
@@ -3338,10 +2384,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     .orElse(false);
             case UnaryExpression u -> u.operator().type() == TokenType.STAR;
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty();
-            case MemberAccessExpression mem -> model.getResolvedField(mem).isPresent()
-                    && (model.getResolvedField(mem).get().isStatic()
-                    || model.getResolvedMember(mem).map(ResolvedMember::autoDereferenced).orElse(false)
-                    || isAddressableForCodegen(mem.object()));
+            case MemberAccessExpression mem -> {
+                Optional<ResolvedMember> rm = model.getResolvedMember(mem);
+                if (rm.isPresent() && rm.get().kind() == MemberKind.MODULE_VARIABLE) {
+                    yield true;
+                }
+                yield model.getResolvedField(mem).isPresent()
+                        && (model.getResolvedField(mem).get().isStatic()
+                        || rm.map(ResolvedMember::autoDereferenced).orElse(false)
+                        || isAddressableForCodegen(mem.object()));
+            }
             default -> false;
         };
     }
@@ -3356,189 +2408,106 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return spillToTempSlot(eval(expr, ctx), ctx.fn());
     }
 
-    private void emitObjectConstruction(
-            com.mar.compiler.ast.ASTNode node,
-            CompositeSemanticType owner,
-            List<Expression> rawArgs,
-            String targetPtr,
+    private LlvmValue emitStackArrayAllocation(
+            SemanticType elemType,
+            SliceSemanticType sliceType,
+            Expression sizeExpr,
             CodegenContext ctx
     ) {
-        String initFn = fieldInitFunctions.get(owner);
-        if (initFn != null) {
-            ctx.fn().emit("call void @" + initFn + "(ptr " + targetPtr + ")");
-        }
-        Optional<FunctionSymbol> ctorOpt = model.getResolvedConstructor(node);
-        if (ctorOpt.isPresent()) {
-            List<LlvmValue> args = evalArgs(rawArgs, ctx);
-            CallExpression callNode = (node instanceof CallExpression c) ? c : null;
-            emitInstanceMethodCall(ctorOpt.get(), targetPtr, args, callNode, ctx.fn());
-        }
+        FunctionBuilder fn = ctx.fn();
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        LlvmValue size = convertValue(eval(sizeExpr, ctx), PrimitiveType.ULONG, fn);
+        String buf = fn.nextTemp("stack.arr");
+        fn.emit(buf + " = alloca " + elemLlvm + ", i64 " + size.operand());
+        String packed = LlvmRuntimeEmitter.packSlice(fn, buf, size.operand(), "slice");
+        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, sliceType);
     }
 
-    private LlvmValue emitInstanceMethodCall(
-            FunctionSymbol target,
-            String thisPtr,
-            List<LlvmValue> args,
-            CallExpression callNode,
-            FunctionBuilder fn
+    private LlvmValue emitSafeNullGuard(
+            LlvmValue receiver,
+            String nonNullLabelHint,
+            FunctionBuilder fn,
+            Supplier<LlvmValue> nonNullAction
     ) {
-        FunctionSemanticType sig = target.signature();
-        String mangled = NameMangler.mangleFunction(target, model);
-        String retLlvm = LlvmTypeMapper.map(sig.returnType());
+        String isNull = fn.nextTemp("safe.isnull");
+        String nonNullLbl = fn.nextLabel(nonNullLabelHint);
+        String doneLbl = fn.nextLabel("safe.done");
+        String startBlock = fn.currentBlock();
 
-        List<LlvmValue> finalArgs = new ArrayList<>();
-        finalArgs.add(new LlvmValue("ptr", thisPtr, TypeCompatibility.VOID_POINTER_TYPE));
+        fn.emit(isNull + " = icmp eq ptr " + receiver.operand() + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
 
-        Optional<MarVariadicCallInfo> marVarOpt = callNode != null ? model.getMarVariadicCall(callNode) : Optional.empty();
-        if (marVarOpt.isPresent()) {
-            MarVariadicCallInfo info = marVarOpt.get();
-            for (int i = 0; i < info.variadicStartIndex(); i++) {
-                finalArgs.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
-            }
-            SliceSemanticType sliceType = new SliceSemanticType(info.elementType());
-            if (info.passSliceDirectly()) {
-                finalArgs.add(convertValue(args.getLast(), sliceType, fn));
-            } else {
-                int count = args.size() - info.variadicStartIndex();
-                if (count == 0) {
-                    finalArgs.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, "zeroinitializer", sliceType));
-                } else {
-                    String elemLlvm = LlvmTypeMapper.map(info.elementType());
-                    String arrPtr = fn.emitEntryAlloca("[" + count + " x " + elemLlvm + "]", "varargs");
-                    for (int i = 0; i < count; i++) {
-                        LlvmValue elemVal = convertValue(args.get(info.variadicStartIndex() + i), info.elementType(), fn);
-                        String elemPtr = fn.nextTemp("va.elem");
-                        fn.emit(elemPtr + " = getelementptr " + elemLlvm + ", ptr " + arrPtr + ", i64 " + i);
-                        fn.emit("store " + elemLlvm + " " + elemVal.operand() + ", ptr " + elemPtr);
-                    }
-                    String s0 = fn.nextTemp("va.0");
-                    String s1 = fn.nextTemp("va");
-                    fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + arrPtr + ", 0");
-                    fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + count + ", 1");
-                    finalArgs.add(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, s1, sliceType));
-                }
-            }
-        } else {
-            for (int i = 0; i < args.size(); i++) {
-                finalArgs.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
-            }
-        }
-
-        String formattedArgs = formatTypedArgs(finalArgs);
-        if (sig.returnType().isVoid()) {
-            fn.emit("call void @" + mangled + "(" + formattedArgs + ")");
-            return LlvmValue.VOID;
-        }
-        String res = fn.nextTemp("mcall");
-        fn.emit(res + " = call " + retLlvm + " @" + mangled + "(" + formattedArgs + ")");
-        return new LlvmValue(retLlvm, res, sig.returnType());
-    }
-
-    private void emitMemberCallable(
-            CompositeSemanticType owner,
-            FunctionSymbol sym,
-            String mangled,
-            List<Parameter> rawParams,
-            BlockStatement body,
-            boolean hasThis
-    ) {
-        FunctionSemanticType sig = sym.signature();
-        String retType = LlvmTypeMapper.map(sig.returnType());
-        String inlineAttr = sym.isInline() ? " inlinehint" : "";
-
-        StringBuilder paramHeader = new StringBuilder();
-        if (hasThis) {
-            paramHeader.append("ptr %this");
-        }
-
-        List<VariableSymbol> paramSymbols = new ArrayList<>(rawParams.size());
-        List<String> paramArgNames = new ArrayList<>(rawParams.size());
-        for (int i = 0; i < rawParams.size(); i++) {
-            Parameter param = rawParams.get(i);
-            VariableSymbol paramSym = model.getParameterDeclaration(param).orElseThrow();
-            String paramLlvmType = LlvmTypeMapper.map(paramSym.type());
-            String argName = "%arg." + sanitizeHint(paramSym.name()) + "." + i;
-
-            if (!paramHeader.isEmpty()) {
-                paramHeader.append(", ");
-            }
-            paramHeader.append(paramLlvmType).append(' ').append(argName);
-            paramSymbols.add(paramSym);
-            paramArgNames.add(argName);
-        }
-
-        FunctionBuilder fn = new FunctionBuilder(
-                "define internal " + retType + " @" + mangled + "(" + paramHeader + ")" + inlineAttr
-        );
-
-        Map<VariableSymbol, String> locals = new IdentityHashMap<>();
-        CodegenContext ctx = new CodegenContext(fn, locals, sig.returnType(), hasThis ? "%this" : null, owner);
-
-        for (int i = 0; i < paramSymbols.size(); i++) {
-            VariableSymbol paramSym = paramSymbols.get(i);
-            String paramLlvmType = LlvmTypeMapper.map(paramSym.type());
-            String slot = fn.emitEntryAlloca(paramLlvmType, sanitizeHint(paramSym.name()));
-            fn.emit("store " + paramLlvmType + " " + paramArgNames.get(i) + ", ptr " + slot);
-            locals.put(paramSym, slot);
-        }
-
-        for (Statement stmt : body.statements()) {
-            stmt.accept(this, ctx);
-        }
-
-        if (!fn.isTerminated()) {
-            if (sig.returnType().isVoid()) {
-                fn.emitTerminator("ret void");
-            } else {
-                fn.emitTerminator("unreachable");
-            }
-        }
-        module.addFunction(fn);
-    }
-
-    private void emitBytesHashHelper() {
-        FunctionBuilder fn = new FunctionBuilder("define internal i64 @" + BYTES_HASH_FN + "(ptr %p, i64 %len)");
-        String hashAddr = fn.emitEntryAlloca("i64", "hash");
-        String idxAddr = fn.emitEntryAlloca("i64", "idx");
-        fn.emit("store i64 " + 0xcbf29ce484222325L + ", ptr " + hashAddr);
-        fn.emit("store i64 0, ptr " + idxAddr);
-
-        String condLbl = fn.nextLabel("bh.cond");
-        String bodyLbl = fn.nextLabel("bh.body");
-        String doneLbl = fn.nextLabel("bh.done");
-        fn.emitTerminator("br label %" + condLbl);
-
-        fn.startBlock(condLbl);
-        String i = fn.nextTemp("i");
-        String cmp = fn.nextTemp("cmp");
-        fn.emit(i + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp ult i64 " + i + ", %len");
-        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + doneLbl);
-
-        fn.startBlock(bodyLbl);
-        String bPtr = fn.nextTemp("bp");
-        String b = fn.nextTemp("b");
-        String b64 = fn.nextTemp("b64");
-        String h = fn.nextTemp("h");
-        String hx = fn.nextTemp("hx");
-        String hm = fn.nextTemp("hm");
-        String nextI = fn.nextTemp("ni");
-        fn.emit(bPtr + " = getelementptr i8, ptr %p, i64 " + i);
-        fn.emit(b + " = load i8, ptr " + bPtr);
-        fn.emit(b64 + " = zext i8 " + b + " to i64");
-        fn.emit(h + " = load i64, ptr " + hashAddr);
-        fn.emit(hx + " = xor i64 " + h + ", " + b64);
-        fn.emit(hm + " = mul i64 " + hx + ", " + 0x100000001b3L);
-        fn.emit("store i64 " + hm + ", ptr " + hashAddr);
-        fn.emit(nextI + " = add i64 " + i + ", 1");
-        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + condLbl);
+        fn.startBlock(nonNullLbl);
+        LlvmValue result = nonNullAction.get();
+        String nonNullEnd = fn.currentBlock();
+        fn.emitTerminator("br label %" + doneLbl);
 
         fn.startBlock(doneLbl);
-        String res = fn.nextTemp("res");
-        fn.emit(res + " = load i64, ptr " + hashAddr);
-        fn.emitTerminator("ret i64 " + res);
-        module.addFunction(fn);
+        String phi = fn.nextTemp("safe.val");
+        fn.emit(phi + " = phi ptr [ null, %" + startBlock + " ], [ " + result.operand() + ", %" + nonNullEnd + " ]");
+        return new LlvmValue("ptr", phi, result.semanticType());
+    }
+
+    private LlvmValue loadSlot(String ptr, SemanticType type, String hint, FunctionBuilder fn) {
+        String llvmType = LlvmTypeMapper.map(type);
+        String val = fn.nextTemp(sanitizeHint(hint));
+        fn.emit(val + " = load " + llvmType + ", ptr " + ptr);
+        return new LlvmValue(llvmType, val, type);
+    }
+
+    private void storeInitializedSlot(Expression init, SemanticType targetType, String slotPtr, CodegenContext ctx) {
+        String llvmType = LlvmTypeMapper.map(targetType);
+        if (model.isZeroInitialized(init)) {
+            ctx.fn().emit("store " + llvmType + " " + LlvmTypeMapper.zeroValue(targetType) + ", ptr " + slotPtr);
+        } else {
+            LlvmValue val = convertValue(eval(init, ctx), targetType, ctx.fn());
+            ctx.fn().emit("store " + llvmType + " " + val.operand() + ", ptr " + slotPtr);
+        }
+    }
+
+    private void emitStatementList(List<Statement> statements, CodegenContext ctx) {
+        for (Statement stmt : statements) {
+            if (ctx.fn().isTerminated()) {
+                break;
+            }
+            stmt.accept(this, ctx);
+        }
+    }
+
+    private void withLoopTargets(
+            CodegenContext ctx,
+            String label,
+            String breakLabel,
+            String continueLabel,
+            Runnable bodyEmitter
+    ) {
+        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(breakLabel);
+        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(continueLabel);
+        ctx.breakTargets.push(breakTarget);
+        ctx.continueTargets.push(contTarget);
+        if (label != null) {
+            ctx.labeledBreakTargets.put(label, breakTarget);
+            ctx.labeledContinueTargets.put(label, contTarget);
+        }
+        try {
+            bodyEmitter.run();
+        } finally {
+            ctx.breakTargets.pop();
+            ctx.continueTargets.pop();
+            if (label != null) {
+                ctx.labeledBreakTargets.remove(label);
+                ctx.labeledContinueTargets.remove(label);
+            }
+        }
+    }
+
+    private LlvmValue negateBooleanIfNeeded(String i1Operand, boolean negate, String hint, FunctionBuilder fn) {
+        if (!negate) {
+            return new LlvmValue("i1", i1Operand, PrimitiveType.BOOLEAN);
+        }
+        String ne = fn.nextTemp(hint);
+        fn.emit(ne + " = xor i1 " + i1Operand + ", true");
+        return new LlvmValue("i1", ne, PrimitiveType.BOOLEAN);
     }
 
     private SemanticType resolveCommonComparisonType(SemanticType left, SemanticType right) {
@@ -3549,7 +2518,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (common.isPresent()) {
             return common.get();
         }
-        // Quando um dos lados era literal inteiro adaptado (ex.: ulong == 0), prefere o tipo de maior largura/unsigned.
         if (left instanceof PrimitiveType lp && right instanceof PrimitiveType rp) {
             if (lp.isUnsignedInteger() && rp.isSignedInteger()) {
                 return lp.rank() >= rp.rank() ? lp : rp;
@@ -3612,7 +2580,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 int srcRank = LlvmTypeMapper.floatRank(sp);
                 int dstRank = LlvmTypeMapper.floatRank(tp);
                 if (srcRank == dstRank) {
-                    // half <-> bfloat passa por float intermediário.
                     String mid = fn.nextTemp("fmid");
                     String out = fn.nextTemp("fconv");
                     fn.emit(mid + " = fpext " + val.typed() + " to float");
@@ -3629,6 +2596,166 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return new LlvmValue(dstLlvm, val.operand(), targetType);
     }
 
+    private String widenInteger(String operand, int srcBits, int dstBits, boolean signed, FunctionBuilder fn) {
+        if (srcBits == dstBits) {
+            return operand;
+        }
+        String ext = signed ? "sext" : "zext";
+        String tmp = fn.nextTemp("wint");
+        fn.emit(tmp + " = " + ext + " i" + srcBits + " " + operand + " to i" + dstBits);
+        return tmp;
+    }
+
+    private LlvmValue eval(Expression expr, CodegenContext ctx) {
+        return expr.accept(this, ctx);
+    }
+
+    private List<LlvmValue> evalArgs(List<Expression> exprs, CodegenContext ctx) {
+        List<LlvmValue> args = new ArrayList<>(exprs.size());
+        for (Expression arg : exprs) {
+            args.add(eval(arg, ctx));
+        }
+        return args;
+    }
+
+    private SemanticType exprType(Expression expr) {
+        return model.getExpressionType(expr).orElseThrow(
+                () -> new IllegalStateException("Missing semantic type for expression at " + expr.pos())
+        );
+    }
+
+    private FunctionSymbol getFunctionSymbol(FunctionDeclarationStatement decl) {
+        return (FunctionSymbol) model.getSymbol(decl).orElseThrow(
+                () -> new IllegalStateException("Missing FunctionSymbol for '" + decl.name().lexeme() + "'")
+        );
+    }
+
+    private CompositeSemanticType getCompositeOwner(Statement typeDecl) {
+        return ((TypeSymbol) model.getSymbol(typeDecl).orElseThrow()).type();
+    }
+
+    private List<Statement> getCompositeMembers(Statement typeDecl) {
+        return switch (typeDecl) {
+            case StructDeclarationStatement s -> s.members();
+            case UnionDeclarationStatement u -> u.members();
+            default -> List.of();
+        };
+    }
+
+    private String emitFieldPtr(String basePtr, CompositeSemanticType owner, FieldSymbol field, FunctionBuilder fn) {
+        if (owner.isUnion()) {
+            return basePtr;
+        }
+        String ptr = fn.nextTemp("f." + sanitizeHint(field.name()));
+        fn.emit(ptr + " = getelementptr " + owner.llvmTypeName() + ", ptr " + basePtr + ", i32 0, i32 " + field.fieldIndex());
+        return ptr;
+    }
+
+    private String spillToTempSlot(LlvmValue val, FunctionBuilder fn) {
+        String slot = fn.emitEntryAlloca(val.llvmType(), "tmp.comp");
+        fn.emit("store " + val.typed() + ", ptr " + slot);
+        return slot;
+    }
+
+    private String resolveVariableAddress(VariableSymbol varSym, CodegenContext ctx) {
+        String local = ctx.localAddresses.get(varSym);
+        if (local != null) {
+            return local;
+        }
+        String global = globalAddresses.get(varSym);
+        if (global != null) {
+            return global;
+        }
+        if (!model.getOwnerModule(varSym).equals(model.moduleId()) || model.isExternalSymbol(varSym)) {
+            String llvmName = "@" + NameMangler.mangleGlobalVariable(varSym, model);
+            module.declareExtern(llvmName, llvmName + " = external global " + LlvmTypeMapper.map(varSym.type()));
+            globalAddresses.put(varSym, llvmName);
+            return llvmName;
+        }
+        throw new IllegalStateException("No address registered for variable '" + varSym.name() + "'.");
+    }
+
+    private String resolveStaticFieldAddress(FieldSymbol field) {
+        String addr = staticFieldAddresses.get(field);
+        if (addr != null) {
+            return addr;
+        }
+        String llvmName = "@" + NameMangler.mangleStaticField(field.owner(), field);
+        String llvmType = LlvmTypeMapper.map(field.type());
+        module.declareExtern(llvmName, llvmName + " = external global " + llvmType);
+        staticFieldAddresses.put(field, llvmName);
+        return llvmName;
+    }
+
+    private void ensureFunctionDeclared(FunctionSymbol target) {
+        ModuleId ownerMod = model.getOwnerModule(target);
+        if (ownerMod.equals(model.moduleId()) && !model.isExternalSymbol(target)) {
+            return;
+        }
+        declareFunctionSignature(target);
+    }
+
+    private void declareFunctionSignature(FunctionSymbol target) {
+        String mangled = NameMangler.mangleFunction(target, model);
+        FunctionSemanticType sig = target.signature();
+        String retType = LlvmTypeMapper.map(sig.returnType());
+        StringBuilder params = new StringBuilder();
+
+        boolean hasThis = model.getMemberOwner(target).isPresent() && !model.isStaticMethod(target);
+        if (hasThis) {
+            params.append("ptr");
+        }
+
+        if (target.isExtern()) {
+            String cParams = formatCVariadicSignatureTypes(sig);
+            if (!cParams.isEmpty()) {
+                if (!params.isEmpty()) params.append(", ");
+                params.append(cParams);
+            }
+        } else {
+            int count = sig.parameterTypes().size();
+            for (int i = 0; i < count; i++) {
+                if (!params.isEmpty()) params.append(", ");
+                if (sig.variadic() && i == count - 1) {
+                    params.append(LlvmTypeMapper.SLICE_LLVM_TYPE);
+                } else {
+                    params.append(LlvmTypeMapper.map(sig.parameterTypes().get(i)));
+                }
+            }
+        }
+        module.declareExtern(mangled, "declare " + retType + " @" + mangled + "(" + params + ")");
+    }
+
+    private String formatCVariadicSignatureTypes(FunctionSemanticType sig) {
+        StringBuilder sb = new StringBuilder();
+        int fixedCount = sig.minArity();
+        for (int i = 0; i < fixedCount; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(LlvmTypeMapper.map(sig.parameterTypes().get(i)));
+        }
+        if (sig.variadic()) {
+            if (fixedCount > 0) sb.append(", ");
+            sb.append("...");
+        }
+        return sb.toString();
+    }
+
+    private String currentGlobalInitFnName() {
+        return model.moduleId().isAnonymous()
+                ? GLOBAL_INIT_FN
+                : NameMangler.mangleModuleInit(model.moduleId());
+    }
+
+    private void emitStartupCalls(FunctionBuilder fn) {
+        for (String depInit : model.dependencyInitFunctions()) {
+            module.declareExtern(depInit, "declare void @" + depInit + "()");
+            fn.emit("call void @" + depInit + "()");
+        }
+        if (hasGlobalInitializer) {
+            fn.emit("call void @" + currentGlobalInitFnName() + "()");
+        }
+    }
+
     private boolean isPostfix(UnaryExpression expr) {
         Position opPos = expr.operator().pos();
         Position operandPos = expr.operand().pos();
@@ -3639,9 +2766,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private String formatTypedArgs(List<LlvmValue> args) {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < args.size(); i++) {
-            if (i > 0) {
-                sb.append(", ");
-            }
+            if (i > 0) sb.append(", ");
             sb.append(args.get(i).typed());
         }
         return sb.toString();

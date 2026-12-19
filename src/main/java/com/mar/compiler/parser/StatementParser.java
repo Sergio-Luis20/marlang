@@ -26,6 +26,7 @@ public class StatementParser {
         TokenType type = token.type();
 
         return switch (type) {
+            case KW_IMPORT -> parseImport();
             case OPEN_BRACE -> parseBlock();
             case KW_IF -> parseIf();
             case KW_WHILE -> parseWhile();
@@ -65,6 +66,34 @@ public class StatementParser {
                 yield parseExpressionStatement();
             }
         };
+    }
+
+    private Statement parseImport() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'import'
+
+        List<Token> segments = new ArrayList<>();
+        segments.add(tokens.consume(TokenType.IDENTIFIER, "Expected module name after 'import'."));
+
+        boolean wildcard = false;
+        while (tokens.match(TokenType.DOT)) {
+            if (tokens.match(TokenType.STAR)) {
+                wildcard = true;
+                break;
+            }
+            segments.add(tokens.consume(TokenType.IDENTIFIER, "Expected identifier or '*' after '.' in import."));
+        }
+
+        Token alias = null;
+        if (tokens.match(TokenType.KW_AS)) {
+            if (wildcard) {
+                throw new SyntaxException(tokens.peek().pos(), "Wildcard import cannot have an 'as' alias.");
+            }
+            alias = tokens.consume(TokenType.IDENTIFIER, "Expected alias identifier after 'as'.");
+        }
+
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after import declaration.");
+        return new ImportDeclarationStatement(keyword, segments, wildcard, alias);
     }
 
     private boolean isTypeDeclarationStart() {

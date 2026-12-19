@@ -28,6 +28,11 @@ public final class DeclarationCollector {
             TokenType.KW_FAMILY
     );
 
+    private static final Set<TokenType> TOP_LEVEL_DISALLOWED_ACCESS = EnumSet.of(
+            TokenType.KW_PROTECTED,
+            TokenType.KW_FAMILY
+    );
+
     private final SemanticModel model;
     private final TypeResolver typeResolver;
 
@@ -65,7 +70,7 @@ public final class DeclarationCollector {
         // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer struct/union).
         for (Statement stmt : topLevelDeclarations) {
             switch (stmt) {
-                case StructDeclarationStatement _, UnionDeclarationStatement _ -> {
+                case ImportDeclarationStatement _, StructDeclarationStatement _, UnionDeclarationStatement _ -> {
                 }
                 case FunctionDeclarationStatement fn -> collectFunction(fn);
                 case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
@@ -84,12 +89,13 @@ public final class DeclarationCollector {
             Token nameToken,
             CompositeSemanticType.Kind kind
     ) {
-        rejectAccessModifiers(modifiers, nameToken.pos());
+        validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
 
         CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
+        composite.setOwnerModule(model.moduleId());
         TypeSymbol sym = new TypeSymbol(composite);
         if (!model.moduleScope().declareType(sym)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
@@ -171,6 +177,9 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordFieldDeclaration(declarator, field);
+            }
+            if (!isStatic && declarator.initializer() != null) {
+                owner.markHasInstanceFieldInitializers();
             }
         }
     }
@@ -297,10 +306,9 @@ public final class DeclarationCollector {
         String name = fn.name().lexeme();
         Position namePos = fn.name().pos();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
-        boolean isStatic = modifiers.contains(TokenType.KW_STATIC);
         boolean isInline = modifiers.contains(TokenType.KW_INLINE);
 
-        rejectAccessModifiers(modifiers, namePos);
+        validateTopLevelModifiers(modifiers, namePos, isExtern);
 
         if (isExtern) {
             if (fn.body() != null) {
@@ -308,9 +316,6 @@ public final class DeclarationCollector {
             }
             if (isInline) {
                 model.diagnostics().error("E2003", namePos, "Extern function '" + name + "' cannot be 'inline'.");
-            }
-            if (isStatic) {
-                model.diagnostics().error("E2004", namePos, "Function '" + name + "' cannot be both 'extern' and 'static'.");
             }
         } else if (fn.body() == null) {
             model.diagnostics().error("E2005", namePos, "Non-extern function '" + name + "' must have a body.");
@@ -449,18 +454,14 @@ public final class DeclarationCollector {
     private void collectGlobalVariable(VariableDeclarationStatement decl) {
         Set<TokenType> modifiers = decl.modifiers();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
-        boolean isStatic = modifiers.contains(TokenType.KW_STATIC);
         boolean isInline = modifiers.contains(TokenType.KW_INLINE);
         boolean isConst = modifiers.contains(TokenType.KW_CONST);
         boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
 
-        rejectAccessModifiers(modifiers, decl.pos());
+        validateTopLevelModifiers(modifiers, decl.pos(), isExtern);
 
         if (isInline) {
             model.diagnostics().error("E2014", decl.pos(), "Variables cannot be declared 'inline'.");
-        }
-        if (isExtern && isStatic) {
-            model.diagnostics().error("E2004", decl.pos(), "Global variable cannot be both 'extern' and 'static'.");
         }
 
         if (isVarType(decl)) {
@@ -528,16 +529,32 @@ public final class DeclarationCollector {
         }
     }
 
-    private void rejectAccessModifiers(Set<TokenType> modifiers, Position pos) {
+    private void validateTopLevelModifiers(Set<TokenType> modifiers, Position pos, boolean isExtern) {
+        int accessCount = 0;
         for (TokenType mod : modifiers) {
             if (ACCESS_MODIFIERS.contains(mod)) {
+                accessCount++;
+            }
+            if (TOP_LEVEL_DISALLOWED_ACCESS.contains(mod)) {
                 model.diagnostics().error(
                         "E2001",
                         pos,
-                        "Access modifier '" + mod.lexeme
-                                + "' is only allowed inside types."
+                        "Access modifier '" + mod.lexeme + "' is only allowed inside types."
                 );
             }
+        }
+        if (accessCount > 1) {
+            model.diagnostics().error("E2034", pos, "A declaration cannot have more than one access modifier.");
+        }
+        if (modifiers.contains(TokenType.KW_STATIC)) {
+            model.diagnostics().error(
+                    "E2004",
+                    pos,
+                    "'static' is only allowed on type members; use 'private' for file-private top-level declarations."
+            );
+        }
+        if (isExtern && modifiers.contains(TokenType.KW_PRIVATE)) {
+            model.diagnostics().error("E2004", pos, "An 'extern' declaration cannot be 'private'.");
         }
     }
 

@@ -53,5 +53,6 @@ public interface ASTVisitor<R, C> {
     R visitStructDeclarationStatement(StructDeclarationStatement structDeclarationStatement, C context);
     R visitUnionDeclarationStatement(UnionDeclarationStatement unionDeclarationStatement, C context);
     R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
+    R visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, C context);
 
 }

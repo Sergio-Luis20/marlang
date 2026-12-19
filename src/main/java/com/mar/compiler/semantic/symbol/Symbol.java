@@ -20,11 +20,15 @@ public sealed interface Symbol permits VariableSymbol, FunctionSymbol, TypeSymbo
         return modifiers().contains(TokenType.KW_EXTERN);
     }
 
-    default boolean isModulePrivate() {
-        return modifiers().contains(TokenType.KW_STATIC);
-    }
-
     default boolean isConst() {
         return modifiers().contains(TokenType.KW_CONST);
+    }
+
+    default boolean isModulePrivate() {
+        return modifiers().contains(TokenType.KW_PRIVATE);
+    }
+
+    default boolean isModuleInternal() {
+        return modifiers().contains(TokenType.KW_INTERNAL);
     }
 }

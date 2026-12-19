@@ -275,6 +275,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (modifiers.contains(TokenType.KW_INLINE)) {
                 model.diagnostics().error("E2014", stmt.pos(), "Variables cannot be declared 'inline'.");
             }
+            if (modifiers.contains(TokenType.KW_STATIC)) {
+                model.diagnostics().error("E2004", stmt.pos(), "'static' is only allowed on type members.");
+            }
         }
 
         if (isVar) {
@@ -650,6 +653,33 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return ErrorType.INSTANCE;
         }
 
+        // 5. Variável global importada (explícito > módulo inteiro).
+        List<VariableSymbol> importedVars = model.resolveImportedVariables(name);
+        if (importedVars.size() == 1) {
+            VariableSymbol sym = importedVars.getFirst();
+            model.recordSymbol(identifierExpression, sym);
+            return sym.type();
+        }
+        if (importedVars.size() > 1) {
+            reportAmbiguousImport(token.pos(), name, importedVars);
+            return ErrorType.INSTANCE;
+        }
+
+        // 6. Função importada como valor (ponteiro de função).
+        List<FunctionSymbol> importedFuncs = model.resolveImportedFunctions(name);
+        if (!importedFuncs.isEmpty()) {
+            if (spansMultipleModules(importedFuncs)) {
+                reportAmbiguousImport(token.pos(), name, importedFuncs);
+                return ErrorType.INSTANCE;
+            }
+            FunctionSymbol selected = selectFunctionValue(importedFuncs, context.expectedType(), token.pos(), name);
+            if (selected != null) {
+                model.recordSymbol(identifierExpression, selected);
+                return selected.signature();
+            }
+            return ErrorType.INSTANCE;
+        }
+
         model.diagnostics().error("E3073", token.pos(), "Undefined identifier '" + name + "'.");
         return ErrorType.INSTANCE;
     }
@@ -944,16 +974,42 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitMemberAccessExpression(MemberAccessExpression expr, AnalysisContext context) {
-        // Caso 1: acesso estático via nome de tipo (ex.: Point.count, Point.origin()).
+        // Caso 0a: qualificador de módulo (ex.: vec.PI, vec.dot(...), vec.Vec2(...)).
         if (expr.object() instanceof IdentifierExpression idExpr
                 && !isValueIdentifierInScope(idExpr.token().lexeme(), context)) {
-            Optional<TypeSymbol> typeOpt = context.scope().resolveType(idExpr.token().lexeme());
+            Optional<SemanticModel> aliasOpt = model.getImportedModuleAlias(idExpr.token().lexeme());
+            if (aliasOpt.isPresent()) {
+                return resolveModuleMemberAccess(expr, idExpr, aliasOpt.get(), context);
+            }
+            Optional<TypeSymbol> typeOpt = resolveTypeSymbol(idExpr.token().lexeme(), idExpr.pos(), context);
             if (typeOpt.isPresent()) {
                 return resolveStaticTypeMemberAccess(expr, idExpr, typeOpt.get(), context);
             }
         }
 
+        // Caso 0b: acesso encadeado sobre qualificador de módulo (ex.: v.Point.origin(), v.globalPt.x).
+        if (expr.object() instanceof MemberAccessExpression objMem
+                && objMem.object() instanceof IdentifierExpression(Token token)
+                && !isValueIdentifierInScope(token.lexeme(), context)
+                && model.getImportedModuleAlias(token.lexeme()).isPresent()) {
+            SemanticType objType = visitExpression(objMem, context.withoutCalleeAndExpectedType());
+            if (model.getResolvedMember(objMem).map(m -> m.kind() == MemberKind.MODULE_TYPE).orElse(false)
+                    && model.getSymbol(objMem).orElse(null) instanceof TypeSymbol typeSym) {
+                return resolveStaticTypeMemberAccess(expr, null, typeSym, context);
+            }
+            return finishMemberAccessOnValue(expr, objType, context);
+        }
+
         SemanticType rawObjectType = visitExpression(expr.object(), context.withoutCalleeAndExpectedType());
+        return finishMemberAccessOnValue(expr, rawObjectType, context);
+    }
+
+    private SemanticType finishMemberAccessOnValue(
+            MemberAccessExpression expr,
+            SemanticType rawObjectType,
+            AnalysisContext context
+    ) {
+        // Caso 1: acesso estático via nome de tipo (ex.: Point.count, Point.origin()).
         if (rawObjectType.isError()) {
             return ErrorType.INSTANCE;
         }
@@ -1077,8 +1133,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             AnalysisContext context
     ) {
         CompositeSemanticType owner = typeSym.type();
-        model.recordSymbol(typeId, typeSym);
-        model.recordExpressionType(typeId, owner);
+        if (typeId != null) {
+            model.recordSymbol(typeId, typeSym);
+            model.recordExpressionType(typeId, owner);
+        }
 
         if (expr.safe()) {
             model.diagnostics().error(
@@ -1219,6 +1277,46 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 return resolveConstructorCall(call, composite, rawArgs, idExpr.pos(), context);
             }
 
+            // 6. Variável global importada (ponteiro de função).
+            List<VariableSymbol> importedVars = model.resolveImportedVariables(name);
+            if (!importedVars.isEmpty()) {
+                if (importedVars.size() > 1) {
+                    reportAmbiguousImport(idExpr.pos(), name, importedVars);
+                    visitArguments(rawArgs, context);
+                    return ErrorType.INSTANCE;
+                }
+                VariableSymbol sym = importedVars.getFirst();
+                model.recordSymbol(idExpr, sym);
+                model.recordExpressionType(idExpr, sym.type());
+                return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
+            }
+
+            // 7. Funções importadas (explícito > módulo inteiro).
+            List<FunctionSymbol> importedFuncs = model.resolveImportedFunctions(name);
+            if (!importedFuncs.isEmpty()) {
+                if (spansMultipleModules(importedFuncs)) {
+                    reportAmbiguousImport(idExpr.pos(), name, importedFuncs);
+                    visitArguments(rawArgs, context);
+                    return ErrorType.INSTANCE;
+                }
+                return resolveAndRecordFunctionCall(call, idExpr, importedFuncs, rawArgs, context);
+            }
+
+            // 8. Construtor de tipo importado.
+            List<TypeSymbol> importedTypes = model.resolveImportedTypes(name);
+            if (!importedTypes.isEmpty()) {
+                if (importedTypes.size() > 1) {
+                    reportAmbiguousImport(idExpr.pos(), name, importedTypes);
+                    visitArguments(rawArgs, context);
+                    return ErrorType.INSTANCE;
+                }
+                TypeSymbol typeSym = importedTypes.getFirst();
+                CompositeSemanticType composite = typeSym.type();
+                model.recordSymbol(idExpr, typeSym);
+                model.recordExpressionType(idExpr, composite);
+                return resolveConstructorCall(call, composite, rawArgs, idExpr.pos(), context);
+            }
+
             model.diagnostics().error("E3073", idExpr.pos(), "Undefined function, variable, or type '" + name + "'.");
             visitArguments(rawArgs, context);
             return ErrorType.INSTANCE;
@@ -1227,12 +1325,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         SemanticType calleeType = visitExpression(callee, context.withExpectingCallee(true));
         if (callee instanceof MemberAccessExpression mem) {
             Optional<ResolvedMember> maybeMember = model.getResolvedMember(mem);
-            if (maybeMember.isPresent() && maybeMember.get().isMethod()) {
+            if (maybeMember.isPresent()) {
                 ResolvedMember member = maybeMember.get();
-                if (member.kind() == MemberKind.USER_METHOD || member.kind() == MemberKind.STATIC_METHOD) {
-                    return resolveUserMethodCall(call, mem, member, rawArgs, context);
+                if (member.kind() == MemberKind.MODULE_FUNCTION) {
+                    return resolveModuleFunctionCall(call, mem, rawArgs, context);
                 }
-                return resolveBuiltInMethodCall(call, mem, member, rawArgs, context);
+                if (member.kind() == MemberKind.MODULE_TYPE) {
+                    TypeSymbol typeSym = (TypeSymbol) model.getSymbol(mem).orElseThrow();
+                    return resolveConstructorCall(call, typeSym.type(), rawArgs, mem.identifier().pos(), context);
+                }
+                if (member.isMethod()) {
+                    if (member.kind() == MemberKind.USER_METHOD || member.kind() == MemberKind.STATIC_METHOD) {
+                        return resolveUserMethodCall(call, mem, member, rawArgs, context);
+                    }
+                    return resolveBuiltInMethodCall(call, mem, member, rawArgs, context);
+                }
             }
         }
 
@@ -1555,7 +1662,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // Desambiguação de 'MyType[n]' (alocação de array na stack de um tipo definido pelo usuário).
         if (expr.target() instanceof IdentifierExpression idExpr
                 && !isValueIdentifierInScope(idExpr.token().lexeme(), context)) {
-            Optional<TypeSymbol> typeOpt = context.scope().resolveType(idExpr.token().lexeme());
+            Optional<TypeSymbol> typeOpt = resolveTypeSymbol(idExpr.token().lexeme(), idExpr.pos(), context);
             if (typeOpt.isPresent()) {
                 CompositeSemanticType elemType = typeOpt.get().type();
                 model.recordSymbol(idExpr, typeOpt.get());
@@ -1564,6 +1671,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 checkAllocationSize(expr.index().pos(), sizeType, extractIntLiteralValue(expr.index()));
                 if (!model.layout().isSized(elemType)) {
                     model.diagnostics().error("E3055", idExpr.pos(), "Cannot allocate stack array of unsized type '" + elemType.displayName() + "'.");
+                    return ErrorType.INSTANCE;
+                }
+                model.recordStackArrayAllocation(expr, elemType);
+                return new SliceSemanticType(elemType);
+            }
+        }
+
+        if (expr.target() instanceof MemberAccessExpression mem
+                && mem.object() instanceof IdentifierExpression(Token token)
+                && !isValueIdentifierInScope(token.lexeme(), context)
+                && model.getImportedModuleAlias(token.lexeme()).isPresent()) {
+            visitExpression(mem, context.withoutCalleeAndExpectedType());
+            if (model.getResolvedMember(mem).map(m -> m.kind() == MemberKind.MODULE_TYPE).orElse(false)
+                    && model.getSymbol(mem).orElse(null) instanceof TypeSymbol(CompositeSemanticType elemType)) {
+                SemanticType sizeType = visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
+                checkAllocationSize(expr.index().pos(), sizeType, extractIntLiteralValue(expr.index()));
+                if (!model.layout().isSized(elemType)) {
+                    model.diagnostics().error("E3055", mem.pos(), "Cannot allocate stack array of unsized type '" + elemType.displayName() + "'.");
                     return ErrorType.INSTANCE;
                 }
                 model.recordStackArrayAllocation(expr, elemType);
@@ -1856,6 +1981,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return PrimitiveType.VOID;
     }
 
+    @Override
+    public SemanticType visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, AnalysisContext context) {
+        return PrimitiveType.VOID;
+    }
+
     // ==================== Helpers ====================
 
     private Optional<VariableSymbol> resolveNonModuleVariable(Scope scope, String name) {
@@ -1875,7 +2005,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (context.currentType() != null && context.currentType().resolveField(name).isPresent()) {
             return true;
         }
-        return model.moduleScope().resolveLocalVariable(name).isPresent();
+        return model.moduleScope().resolveLocalVariable(name).isPresent()
+                || !model.resolveImportedVariables(name).isEmpty();
     }
 
     private CompositeSemanticType extractCompositeOwner(SemanticType rawType) {
@@ -2110,6 +2241,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (right == NullType.INSTANCE) {
             return left.isNullable();
         }
+        if (left.isInteger() && right.isInteger()) {
+            return true;
+        }
         if (left.isNumeric() && right.isNumeric()) {
             return resolveCommonNumericWithLiterals(left, leftLit, right, rightLit).isPresent();
         }
@@ -2123,6 +2257,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private boolean areRelationalCompatible(SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+        if (left.isInteger() && right.isInteger()) {
+            return true;
+        }
         if (left.isNumeric() && right.isNumeric()) {
             return resolveCommonNumericWithLiterals(left, leftLit, right, rightLit).isPresent();
         }
@@ -2174,11 +2311,27 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         if (baseType instanceof SliceSemanticType(SemanticType elementType)) {
             specific = switch (memberName) {
-                case "ptr" -> new ResolvedMember(
-                        MemberKind.SLICE_PTR, "ptr", new PointerSemanticType(elementType), false, true, autoDeref
+                case "buffer" -> new ResolvedMember(
+                        MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref
                 );
                 case "length" -> new ResolvedMember(
                         MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "intLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_INT,
+                        "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "uintLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_UINT,
+                        "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
+                        true,
+                        true,
+                        autoDeref
                 );
                 default -> null;
             };
@@ -2186,6 +2339,22 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             specific = switch (memberName) {
                 case "length" -> new ResolvedMember(
                         MemberKind.STRING_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "intLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_INT,
+                        "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "uintLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_UINT,
+                        "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
+                        true,
+                        true,
+                        autoDeref
                 );
                 case "cString" -> new ResolvedMember(
                         MemberKind.STRING_C_STRING,
@@ -2452,7 +2621,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         if (m.readOnly()) {
                             return false;
                         }
-                        if (m.kind() == MemberKind.STATIC_FIELD) {
+                        if (m.kind() == MemberKind.STATIC_FIELD || m.kind() == MemberKind.MODULE_VARIABLE) {
                             return true;
                         }
                         return m.autoDereferenced() || isModifiableLValue(mem.object(), context);
@@ -2486,7 +2655,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         if (forbidConst && m.readOnly()) {
                             return false;
                         }
-                        if (m.kind() == MemberKind.STATIC_FIELD) {
+                        if (m.kind() == MemberKind.STATIC_FIELD || m.kind() == MemberKind.MODULE_VARIABLE) {
                             return true;
                         }
                         return m.autoDereferenced() || isAddressableLValue(mem.object(), context, forbidConst);
@@ -2541,5 +2710,197 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private String formatArgumentTypes(List<OverloadResolver.CallArgument> args) {
         return String.join(", ", args.stream().map(a -> a.type().displayName()).toList());
+    }
+
+    private SemanticType resolveModuleMemberAccess(
+            MemberAccessExpression expr,
+            IdentifierExpression modId,
+            SemanticModel targetModel,
+            AnalysisContext context
+    ) {
+        model.recordExpressionType(modId, ErrorType.INSTANCE);
+
+        if (expr.safe()) {
+            model.diagnostics().error(
+                    "E3065",
+                    expr.identifier().pos(),
+                    "Safe member access '?.' cannot be used on module '" + modId.token().lexeme() + "'."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        String memberName = expr.identifier().lexeme();
+        ModuleId ownerMod = targetModel.moduleId();
+        ModuleId consumerMod = model.moduleId();
+        boolean sawInaccessible = false;
+
+        Optional<VariableSymbol> varOpt = targetModel.moduleScope().resolveLocalVariable(memberName);
+        if (varOpt.isPresent()) {
+            VariableSymbol varSym = varOpt.get();
+            if (ImportBinder.isVisibleTo(varSym, ownerMod, consumerMod)) {
+                model.registerExternalSymbol(varSym, ownerMod);
+                model.recordSymbol(expr, varSym);
+                model.recordMember(expr, new ResolvedMember(
+                        MemberKind.MODULE_VARIABLE, memberName, varSym.type(), false, varSym.isConst(), false
+                ));
+                return varSym.type();
+            }
+            sawInaccessible = true;
+        }
+
+        List<FunctionSymbol> allFuncs = targetModel.moduleScope().resolveLocalFunctions(memberName).stream()
+                .filter(f -> !"main".equals(f.name()))
+                .toList();
+        if (!allFuncs.isEmpty()) {
+            List<FunctionSymbol> visible = allFuncs.stream()
+                    .filter(f -> ImportBinder.isVisibleTo(f, ownerMod, consumerMod))
+                    .toList();
+            if (!visible.isEmpty()) {
+                for (FunctionSymbol fn : visible) {
+                    model.registerExternalSymbol(fn, ownerMod);
+                }
+                if (context.isExpectingCallee()) {
+                    model.recordMember(expr, new ResolvedMember(
+                            MemberKind.MODULE_FUNCTION, memberName, visible.getFirst().signature(), true, true, false
+                    ));
+                    return visible.getFirst().signature();
+                }
+                FunctionSymbol selected = selectFunctionValue(visible, context.expectedType(), expr.identifier().pos(), memberName);
+                if (selected != null) {
+                    model.recordSymbol(expr, selected);
+                    model.recordMember(expr, new ResolvedMember(
+                            MemberKind.MODULE_FUNCTION, memberName, selected.signature(), true, true, false
+                    ));
+                    return selected.signature();
+                }
+                return ErrorType.INSTANCE;
+            }
+            sawInaccessible = true;
+        }
+
+        Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(memberName);
+        if (typeOpt.isPresent()) {
+            TypeSymbol typeSym = typeOpt.get();
+            if (ImportBinder.isVisibleTo(typeSym, ownerMod, consumerMod)) {
+                model.registerExternalSymbol(typeSym, ownerMod);
+                model.importTypeMetadata(typeSym.type(), targetModel);
+                model.recordSymbol(expr, typeSym);
+                model.recordMember(expr, new ResolvedMember(
+                        MemberKind.MODULE_TYPE, memberName, typeSym.type(), false, true, false
+                ));
+                return typeSym.type();
+            }
+            sawInaccessible = true;
+        }
+
+        if (sawInaccessible) {
+            model.diagnostics().error(
+                    "E2103",
+                    expr.identifier().pos(),
+                    "Symbol '" + memberName + "' in module '" + ownerMod.qualifiedName()
+                            + "' is not accessible from '" + consumerMod.qualifiedName() + "'."
+            );
+        } else {
+            model.diagnostics().error(
+                    "E3066",
+                    expr.identifier().pos(),
+                    "Module '" + ownerMod.qualifiedName() + "' has no member named '" + memberName + "'."
+            );
+        }
+        return ErrorType.INSTANCE;
+    }
+
+    private SemanticType resolveModuleFunctionCall(
+            CallExpression call,
+            MemberAccessExpression mem,
+            List<Expression> rawArgs,
+            AnalysisContext context
+    ) {
+        IdentifierExpression modId = (IdentifierExpression) mem.object();
+        SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
+        String fnName = mem.identifier().lexeme();
+        List<FunctionSymbol> visible = targetModel.moduleScope().resolveLocalFunctions(fnName).stream()
+                .filter(f -> !"main".equals(f.name()) && ImportBinder.isVisibleTo(f, targetModel.moduleId(), model.moduleId()))
+                .toList();
+
+        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
+        for (Expression arg : rawArgs) {
+            SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
+            callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+        }
+
+        OverloadResolver.ResolutionResult result = OverloadResolver.resolve(visible, callArgs);
+        return switch (result) {
+            case OverloadResolver.Resolved resolved -> {
+                FunctionSymbol target = resolved.function();
+                model.registerExternalSymbol(target, targetModel.moduleId());
+                model.recordSymbol(call, target);
+                model.recordSymbol(mem, target);
+                if (target.isVariadic()) {
+                    recordVariadicMetadata(call, target, callArgs);
+                }
+                yield target.signature().returnType();
+            }
+            case OverloadResolver.Ambiguous ambiguous -> {
+                model.diagnostics().error(
+                        "E3071",
+                        mem.identifier().pos(),
+                        "Ambiguous call to '" + modId.token().lexeme() + "." + fnName + "' matching: "
+                                + formatSignatures(ambiguous.candidates()) + "."
+                );
+                yield ErrorType.INSTANCE;
+            }
+            case OverloadResolver.NoMatch noMatch -> {
+                model.diagnostics().error(
+                        "E3072",
+                        mem.identifier().pos(),
+                        "No matching overload for '" + modId.token().lexeme() + "." + fnName + "("
+                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
+                                + formatSignatures(noMatch.candidates()) + "."
+                );
+                yield ErrorType.INSTANCE;
+            }
+        };
+    }
+
+    private Optional<TypeSymbol> resolveTypeSymbol(String name, Position pos, AnalysisContext context) {
+        Optional<TypeSymbol> local = context.scope().resolveType(name);
+        if (local.isPresent()) {
+            return local;
+        }
+        List<TypeSymbol> imported = model.resolveImportedTypes(name);
+        if (imported.size() == 1) {
+            return Optional.of(imported.getFirst());
+        }
+        if (imported.size() > 1) {
+            reportAmbiguousImport(pos, name, imported);
+        }
+        return Optional.empty();
+    }
+
+    private boolean spansMultipleModules(List<? extends Symbol> symbols) {
+        if (symbols.size() <= 1) {
+            return false;
+        }
+        ModuleId first = model.getOwnerModule(symbols.getFirst());
+        for (int i = 1; i < symbols.size(); i++) {
+            if (!model.getOwnerModule(symbols.get(i)).equals(first)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void reportAmbiguousImport(Position pos, String name, List<? extends Symbol> candidates) {
+        List<String> modules = candidates.stream()
+                .map(s -> model.getOwnerModule(s).qualifiedName())
+                .distinct()
+                .toList();
+        model.diagnostics().error(
+                "E3077",
+                pos,
+                "Ambiguous reference to '" + name + "' imported from modules "
+                        + String.join(", ", modules) + "; qualify with module name or alias."
+        );
     }
 }

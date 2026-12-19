@@ -8,10 +8,7 @@ import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.symbol.*;
-import com.mar.compiler.semantic.type.CastKind;
-import com.mar.compiler.semantic.type.CompositeSemanticType;
-import com.mar.compiler.semantic.type.SemanticType;
-import com.mar.compiler.semantic.type.TargetLayout;
+import com.mar.compiler.semantic.type.*;
 
 import java.util.*;
 
@@ -20,6 +17,7 @@ public final class SemanticModel {
     private final TargetLayout layout;
     private final DiagnosticBag diagnostics = new DiagnosticBag();
     private final Scope moduleScope = new Scope(ScopeKind.MODULE, null);
+    private final ModuleId moduleId;
 
     private final Map<Expression, SemanticType> expressionTypes = new IdentityHashMap<>();
     private final Map<MarType, SemanticType> resolvedTypes = new IdentityHashMap<>();
@@ -42,11 +40,27 @@ public final class SemanticModel {
     private final Map<ASTNode, FunctionSymbol> resolvedConstructors = new IdentityHashMap<>();
     private final Map<ASTNode, CompositeSemanticType> implicitDefaultConstructors = new IdentityHashMap<>();
     private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
+    private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
+    private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
+    private final Map<String, List<VariableSymbol>> explicitImportedVariables = new LinkedHashMap<>();
+    private final Map<String, List<FunctionSymbol>> explicitImportedFunctions = new LinkedHashMap<>();
+    private final Map<String, List<TypeSymbol>> explicitImportedTypes = new LinkedHashMap<>();
+    private final Map<String, List<VariableSymbol>> importedVariables = new LinkedHashMap<>();
+    private final Map<String, List<FunctionSymbol>> importedFunctions = new LinkedHashMap<>();
+    private final Map<String, List<TypeSymbol>> importedTypes = new LinkedHashMap<>();
+    private final Set<CompositeSemanticType> importedComposites = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<String> dependencyInitFunctions = new ArrayList<>();
 
     private FunctionSymbol mainFunction;
+    private String moduleInitFunctionName;
+
+    public SemanticModel(TargetLayout layout, ModuleId moduleId) {
+        this.layout = Objects.requireNonNull(layout, "layout cannot be null");
+        this.moduleId = Objects.requireNonNull(moduleId, "moduleId cannot be null");
+    }
 
     public SemanticModel(TargetLayout layout) {
-        this.layout = Objects.requireNonNull(layout, "layout cannot be null");
+        this(layout, ModuleId.ANONYMOUS);
     }
 
     public SemanticModel() {
@@ -63,6 +77,10 @@ public final class SemanticModel {
 
     public Scope moduleScope() {
         return moduleScope;
+    }
+
+    public ModuleId moduleId() {
+        return moduleId;
     }
 
     public boolean hasErrors() {
@@ -243,5 +261,195 @@ public final class SemanticModel {
 
     public Optional<CompositeSemanticType> getStackArrayAllocation(IndexExpression idx) {
         return Optional.ofNullable(stackArrayIndexAllocations.get(idx));
+    }
+
+    public void registerImportedModuleAlias(String qualifier, SemanticModel target) {
+        importedModuleAliases.put(qualifier, target);
+    }
+
+    public Optional<SemanticModel> getImportedModuleAlias(String qualifier) {
+        return Optional.ofNullable(importedModuleAliases.get(qualifier));
+    }
+
+    public void registerExternalSymbol(Symbol symbol, ModuleId ownerModule) {
+        externalSymbolModules.put(symbol, ownerModule);
+    }
+
+    public boolean isExternalSymbol(Symbol symbol) {
+        return externalSymbolModules.containsKey(symbol);
+    }
+
+    public ModuleId getOwnerModule(Symbol symbol) {
+        ModuleId ext = externalSymbolModules.get(symbol);
+        if (ext != null) {
+            return ext;
+        }
+        if (symbol instanceof FieldSymbol field) {
+            return field.owner().ownerModule();
+        }
+        if (symbol instanceof TypeSymbol(CompositeSemanticType type)) {
+            return type.ownerModule();
+        }
+        if (symbol instanceof FunctionSymbol fn) {
+            CompositeSemanticType owner = memberOwners.get(fn);
+            if (owner != null) {
+                return owner.ownerModule();
+            }
+        }
+        return moduleId;
+    }
+
+    public void registerImportedComposite(CompositeSemanticType composite) {
+        registerImportedComposite(composite, null);
+    }
+
+    private void registerImportedComposite(CompositeSemanticType composite, SemanticModel sourceModel) {
+        if (!importedComposites.add(composite)) {
+            return;
+        }
+        if (sourceModel != null) {
+            for (var entry : sourceModel.memberOwners.entrySet()) {
+                if (entry.getValue() == composite) {
+                    FunctionSymbol fn = entry.getKey();
+                    if (sourceModel.constructors.contains(fn)) {
+                        recordConstructorOwner(fn, composite);
+                    } else {
+                        recordMethodOwner(fn, composite, sourceModel.staticMethods.contains(fn));
+                    }
+                    registerExternalSymbol(fn, composite.ownerModule());
+                }
+            }
+        }
+        for (FieldSymbol field : composite.instanceFields()) {
+            registerNestedComposites(field.type(), sourceModel);
+        }
+        for (FieldSymbol field : composite.staticFields()) {
+            registerNestedComposites(field.type(), sourceModel);
+        }
+    }
+
+    private void registerNestedComposites(SemanticType type, SemanticModel sourceModel) {
+        switch (type) {
+            case CompositeSemanticType nested -> registerImportedComposite(nested, sourceModel);
+            case PointerSemanticType p -> registerNestedComposites(p.pointee(), sourceModel);
+            case ManagedRefSemanticType r -> registerNestedComposites(r.target(), sourceModel);
+            case SliceSemanticType s -> registerNestedComposites(s.elementType(), sourceModel);
+            case FunctionSemanticType f -> {
+                registerNestedComposites(f.returnType(), sourceModel);
+                for (SemanticType p : f.parameterTypes()) {
+                    registerNestedComposites(p, sourceModel);
+                }
+            }
+            default -> {
+            }
+        }
+    }
+
+    public Set<CompositeSemanticType> importedComposites() {
+        return Collections.unmodifiableSet(importedComposites);
+    }
+
+    public void importTypeMetadata(CompositeSemanticType composite, SemanticModel sourceModel) {
+        registerImportedComposite(composite, sourceModel);
+    }
+
+    public void addImportedVariable(VariableSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        addUnique(importedVariables.computeIfAbsent(symbol.name(), _ -> new ArrayList<>()), symbol);
+    }
+
+    public void addImportedFunction(FunctionSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        addUnique(importedFunctions.computeIfAbsent(symbol.name(), _ -> new ArrayList<>()), symbol);
+    }
+
+    public void addImportedType(TypeSymbol symbol, SemanticModel sourceModel) {
+        registerExternalSymbol(symbol, symbol.type().ownerModule());
+        importTypeMetadata(symbol.type(), sourceModel);
+        addUnique(importedTypes.computeIfAbsent(symbol.name(), _ -> new ArrayList<>()), symbol);
+    }
+
+    public void addExplicitImportedVariable(String localName, VariableSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        addUnique(explicitImportedVariables.computeIfAbsent(localName, _ -> new ArrayList<>()), symbol);
+    }
+
+    public void addExplicitImportedFunction(String localName, FunctionSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        addUnique(explicitImportedFunctions.computeIfAbsent(localName, _ -> new ArrayList<>()), symbol);
+    }
+
+    public void addExplicitImportedType(String localName, TypeSymbol symbol, SemanticModel sourceModel) {
+        registerExternalSymbol(symbol, symbol.type().ownerModule());
+        importTypeMetadata(symbol.type(), sourceModel);
+        addUnique(explicitImportedTypes.computeIfAbsent(localName, _ -> new ArrayList<>()), symbol);
+    }
+
+    public List<VariableSymbol> resolveExplicitImportedVariables(String name) {
+        List<VariableSymbol> list = explicitImportedVariables.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<FunctionSymbol> resolveExplicitImportedFunctions(String name) {
+        List<FunctionSymbol> list = explicitImportedFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<TypeSymbol> resolveExplicitImportedTypes(String name) {
+        List<TypeSymbol> list = explicitImportedTypes.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<VariableSymbol> resolveImportedVariables(String name) {
+        List<VariableSymbol> explicit = explicitImportedVariables.get(name);
+        if (explicit != null && !explicit.isEmpty()) {
+            return List.copyOf(explicit);
+        }
+        List<VariableSymbol> list = importedVariables.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<FunctionSymbol> resolveImportedFunctions(String name) {
+        List<FunctionSymbol> explicit = explicitImportedFunctions.get(name);
+        if (explicit != null && !explicit.isEmpty()) {
+            return List.copyOf(explicit);
+        }
+        List<FunctionSymbol> list = importedFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<TypeSymbol> resolveImportedTypes(String name) {
+        List<TypeSymbol> explicit = explicitImportedTypes.get(name);
+        if (explicit != null && !explicit.isEmpty()) {
+            return List.copyOf(explicit);
+        }
+        List<TypeSymbol> list = importedTypes.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    private static <T> void addUnique(List<T> list, T item) {
+        for (T existing : list) {
+            if (existing == item) {
+                return;
+            }
+        }
+        list.add(item);
+    }
+
+    public void setModuleInitFunctionName(String name) {
+        this.moduleInitFunctionName = name;
+    }
+
+    public Optional<String> getModuleInitFunctionName() {
+        return Optional.ofNullable(moduleInitFunctionName);
+    }
+
+    public void setDependencyInitFunctions(List<String> initFunctions) {
+        dependencyInitFunctions.clear();
+        dependencyInitFunctions.addAll(initFunctions);
+    }
+
+    public List<String> dependencyInitFunctions() {
+        return Collections.unmodifiableList(dependencyInitFunctions);
     }
 }

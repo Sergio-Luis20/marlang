@@ -448,4 +448,45 @@ class LlvmCodeGeneratorTest {
         assertEquals(0, run.exitCode());
         assertEquals("42|1|1|1|union length: 8|8\n", normalizeNewlines(run.output()));
     }
+
+    @Test
+    @DisplayName("Safe signed vs unsigned comparisons and slice/string intLength/uintLength")
+    void signedUnsignedComparisonsAndNarrowLengths(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileViaNativeLlvmAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int main() {
+                    int neg = -1;
+                    ulong uZero = 0;
+                    ulong uMax = (ulong) -1;
+                    byte bNeg = -5;
+                    ubyte ubHigh = 250;
+
+                    int[] arr = int[4];
+                    int sum = 0;
+                    for (int i = 0; i < arr.length; i++) {
+                        arr[i] = i + 1;
+                    }
+                    for (int i = 0; i < arr.intLength(); i++) {
+                        sum += arr[i];
+                    }
+
+                    string text = "Mar!";
+                    printf(c"%d|%d|%d|%d|%d|%d|%d|%u|%d\\n",
+                           neg < uZero,
+                           neg == uMax,
+                           uZero > neg,
+                           bNeg < ubHigh,
+                           bNeg == ubHigh,
+                           sum,
+                           arr.intLength(),
+                           arr.uintLength(),
+                           text.intLength());
+                    return 0;
+                }
+                """, tempDir, "signed_unsigned_and_lengths", LlvmNativeBackend.OptLevel.O2);
+
+        assertEquals(0, run.exitCode());
+        assertEquals("1|0|1|1|0|10|4|4|4\n", normalizeNewlines(run.output()));
+    }
 }

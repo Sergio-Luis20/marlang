@@ -44,7 +44,14 @@ public class TypeParser {
         }
         tokens.advance();
 
-        MarType type = new SimpleType(typeToken, isPrimitive);
+        Token qualifier = null;
+        if (!isPrimitive && tokens.check(TokenType.DOT) && tokens.peek(1).type() == TokenType.IDENTIFIER) {
+            qualifier = typeToken;
+            tokens.advance(); // consume '.'
+            typeToken = tokens.advance(); // consume type name
+        }
+
+        MarType type = new SimpleType(qualifier, typeToken, isPrimitive);
 
         if (tokens.match(TokenType.LT)) {
             List<MarType> genericParams = new ArrayList<>();
@@ -139,6 +146,12 @@ public class TypeParser {
         }
 
         int offset = baseOffset + 1;
+
+        if (current.type() == TokenType.IDENTIFIER
+                && tokens.peek(offset).type() == TokenType.DOT
+                && tokens.peek(offset + 1).type() == TokenType.IDENTIFIER) {
+            offset += 2;
+        }
 
         if (tokens.peek(offset).type() == TokenType.LT) {
             offset++; // consume '<'

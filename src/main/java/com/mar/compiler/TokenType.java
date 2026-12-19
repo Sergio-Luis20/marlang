@@ -40,7 +40,7 @@ public enum TokenType {
     KW_THIS("this"), KW_SUPER("super"),
     KW_SEALED("sealed"), KW_NONSEALED("nonsealed"), KW_PERMITS("permits"),
     KW_PRIVATE("private"), KW_PROTECTED("protected"), KW_PUBLIC("public"), KW_INTERNAL("internal"), KW_FAMILY("family"),
-    KW_IMPORT("import"), KW_ASM("asm"),
+    KW_IMPORT("import"), KW_AS("as"), KW_ASM("asm"),
 
     INT_LIT, // 123
     INT_BIN_LIT, // 0b101

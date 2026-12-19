@@ -2,6 +2,7 @@ package com.mar.compiler.semantic.type;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 
@@ -30,6 +31,8 @@ public final class CompositeSemanticType implements SemanticType {
     private long alignBytes = -1;
     private boolean layoutComputed = false;
     private boolean layoutInvalid = false;
+    private boolean hasInstanceFieldInitializers = false;
+    private ModuleId ownerModule = ModuleId.ANONYMOUS;
 
     public CompositeSemanticType(String name, Kind kind, Set<TokenType> modifiers, Position declarationPos) {
         this.name = Objects.requireNonNull(name, "name cannot be null");
@@ -64,6 +67,22 @@ public final class CompositeSemanticType implements SemanticType {
         return declarationPos;
     }
 
+    public ModuleId ownerModule() {
+        return ownerModule;
+    }
+
+    public void setOwnerModule(ModuleId ownerModule) {
+        this.ownerModule = Objects.requireNonNull(ownerModule, "ownerModule cannot be null");
+    }
+
+    public boolean hasInstanceFieldInitializers() {
+        return hasInstanceFieldInitializers;
+    }
+
+    public void markHasInstanceFieldInitializers() {
+        this.hasInstanceFieldInitializers = true;
+    }
+
     @Override
     public String displayName() {
         return name;
@@ -76,6 +95,7 @@ public final class CompositeSemanticType implements SemanticType {
 
     public String llvmTypeName() {
         StringBuilder sb = new StringBuilder(isStruct() ? "%struct." : "%union.");
+        sb.append(ownerModule.manglePrefix());
         for (int i = 0; i < name.length(); i++) {
             char ch = name.charAt(i);
             if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')

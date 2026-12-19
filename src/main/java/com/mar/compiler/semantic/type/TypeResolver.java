@@ -4,6 +4,7 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.pass.ImportBinder;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 
 import java.util.ArrayList;
@@ -74,15 +75,65 @@ public final class TypeResolver {
             return ErrorType.INSTANCE;
         }
 
+        if (simple.isQualified()) {
+            String aliasName = simple.qualifier().lexeme();
+            String typeName = simple.type().lexeme();
+            Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(aliasName);
+            if (targetOpt.isEmpty()) {
+                model.diagnostics().error(
+                        "E1004",
+                        simple.qualifier().pos(),
+                        "Unknown module qualifier '" + aliasName + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            SemanticModel targetModel = targetOpt.get();
+            Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(typeName);
+            if (typeOpt.isEmpty()) {
+                model.diagnostics().error(
+                        "E1004",
+                        simple.type().pos(),
+                        "Module '" + targetModel.moduleId().qualifiedName()
+                                + "' has no type named '" + typeName + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            TypeSymbol typeSym = typeOpt.get();
+            if (!ImportBinder.isVisibleTo(typeSym, targetModel.moduleId(), model.moduleId())) {
+                model.diagnostics().error(
+                        "E2103",
+                        simple.type().pos(),
+                        "Type '" + typeName + "' in module '" + targetModel.moduleId().qualifiedName()
+                                + "' is not accessible from '" + model.moduleId().qualifiedName() + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            model.registerExternalSymbol(typeSym, targetModel.moduleId());
+            model.importTypeMetadata(typeSym.type(), targetModel);
+            return typeSym.type();
+        }
+
         Optional<PrimitiveType> primitive = PrimitiveType.fromTokenType(tokenType);
         if (primitive.isPresent()) {
             return primitive.get();
         }
 
         if (tokenType == TokenType.IDENTIFIER) {
-            Optional<TypeSymbol> userType = model.moduleScope().resolveType(token.lexeme());
-            if (userType.isPresent()) {
-                return userType.get().type();
+            Optional<TypeSymbol> localType = model.moduleScope().resolveType(token.lexeme());
+            if (localType.isPresent()) {
+                return localType.get().type();
+            }
+            List<TypeSymbol> importedTypes = model.resolveImportedTypes(token.lexeme());
+            if (importedTypes.size() == 1) {
+                return importedTypes.getFirst().type();
+            }
+            if (importedTypes.size() > 1) {
+                model.diagnostics().error(
+                        "E1008",
+                        token.pos(),
+                        "Ambiguous type '" + token.lexeme() + "' imported from multiple modules."
+                );
+                return ErrorType.INSTANCE;
             }
         }
 
