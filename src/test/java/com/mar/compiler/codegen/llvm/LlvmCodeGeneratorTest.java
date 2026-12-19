@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class LlvmCodeGeneratorTest {
 
+    private final LlvmNativeBackend nativeBackend = new LlvmNativeBackend();
     private final ClangDriver clang = new ClangDriver();
 
     private String emitIr(String source) throws Exception {
@@ -33,6 +34,23 @@ class LlvmCodeGeneratorTest {
                 () -> "Semantic errors: " + model.diagnostics().errors().stream().map(SemanticDiagnostic::format).toList()
         );
         return new LlvmCodeGenerator(model).generate(stmts);
+    }
+
+    private ClangDriver.ProcessResult compileViaNativeLlvmAndRun(
+            String source,
+            Path tempDir,
+            String name,
+            LlvmNativeBackend.OptLevel optLevel,
+            String... args
+    ) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        String ir = emitIr(source);
+        Path objFile = tempDir.resolve(name + (ClangDriver.isWindows() ? ".obj" : ".o"));
+        Path exeFile = tempDir.resolve(name);
+        nativeBackend.emitObjectFile(ir, objFile, optLevel);
+        ClangDriver.ProcessResult link = clang.linkObjectFile(objFile, exeFile);
+        assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- LLVM IR ---\n" + ir);
+        return clang.runExecutable(exeFile, args);
     }
 
     private ClangDriver.ProcessResult compileAndRun(String source, Path tempDir, String name, String... args) throws Exception {
@@ -272,5 +290,162 @@ class LlvmCodeGeneratorTest {
 
         assertEquals(0, run.exitCode());
         assertEquals("-42|true|A|3.5|1|1|1|1|0|0\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Struct with fields, default initializers, constructors, this, static members, stack/heap allocation, and built-in equals/hashCode/toString")
+    void structsEndToEndWithNativeLlvm(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileViaNativeLlvmAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                struct Point {
+                    static int created = 0;
+                    int x = 1;
+                    int y = 2;
+
+                    Point() {
+                        created++;
+                    }
+
+                    Point(int x, int y) {
+                        this.x = x;
+                        this.y = y;
+                        created++;
+                    }
+
+                    int sum() {
+                        return x + y;
+                    }
+
+                    void translate(int dx, int dy) {
+                        this.x += dx;
+                        this.y += dy;
+                    }
+
+                    static Point origin() {
+                        return Point(0, 0);
+                    }
+                }
+
+                int main() {
+                    Point p0 = Point();
+                    Point p1 = Point(3, 4);
+                    Point p2 = Point(3, 4);
+                    p1.translate(1, 2);
+
+                    Point^ hp = new Point(4, 6);
+                    Point orig = Point.origin();
+
+                    Point[] pts = Point[2];
+                    pts[0] = p0;
+                    pts[1] = orig;
+
+                    boolean sameVal = (p1 == *hp);
+                    boolean sameHash = (p1.hashCode() == (*hp).hashCode());
+                    boolean diffVal = (p1 != p2);
+
+                    printf(c"%d|%d|%d|%d|%d|%d|%d|%s|%llu\\n",
+                           p0.sum(),
+                           p1.sum(),
+                           hp.sum(),
+                           Point.created,
+                           sameVal,
+                           sameHash,
+                           diffVal,
+                           p2.toString().cString(),
+                           sizeof(Point));
+                    return 0;
+                }
+                """, tempDir, "structs_e2e", LlvmNativeBackend.OptLevel.O2);
+
+        assertEquals(0, run.exitCode());
+        assertEquals("3|10|10|5|1|1|1|Point{x=3, y=4}|8\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Struct custom overrides of equals, hashCode, and toString work via operators and managed refs")
+    void structCustomOverrides(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileViaNativeLlvmAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                struct UserId {
+                    int id;
+                    int tag;
+
+                    UserId(int id, int tag) {
+                        this.id = id;
+                        this.tag = tag;
+                    }
+
+                    boolean equals(UserId other) {
+                        return this.id == other.id;
+                    }
+
+                    long hashCode() {
+                        return (long) this.id * 100;
+                    }
+
+                    string toString() {
+                        return "User#" + this.id.toString();
+                    }
+                }
+
+                int main() {
+                    UserId a = UserId(7, 1);
+                    UserId b = UserId(7, 99);
+                    UserId^ ra = new UserId(7, 2);
+                    UserId^ rb = new UserId(7, 3);
+
+                    printf(c"%d|%d|%d|%lld|%s\\n",
+                           a == b,
+                           ra == rb,
+                           ra === rb,
+                           a.hashCode(),
+                           ra.toString().cString());
+                    return 0;
+                }
+                """, tempDir, "struct_overrides", LlvmNativeBackend.OptLevel.O1);
+
+        assertEquals(0, run.exitCode());
+        assertEquals("1|1|0|700|User#7\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Non-POD union supports constructors, methods, raw-byte hashCode/equals, and default toString")
+    void unionNonPodAndDefaults(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileViaNativeLlvmAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                union Bits {
+                    int i;
+                    long l;
+
+                    Bits(long v) {
+                        this.l = v;
+                    }
+
+                    int low32() {
+                        return this.i;
+                    }
+                }
+
+                int main() {
+                    Bits u1 = Bits(42);
+                    Bits u2 = Bits(42);
+                    Bits u3 = Bits(99);
+
+                    printf(c"%d|%d|%d|%d|%s|%llu\\n",
+                           u1.low32(),
+                           u1 == u2,
+                           u1.hashCode() == u2.hashCode(),
+                           u1 != u3,
+                           u1.toString().cString(),
+                           sizeof(Bits));
+                    return 0;
+                }
+                """, tempDir, "union_e2e", LlvmNativeBackend.OptLevel.O2);
+
+        assertEquals(0, run.exitCode());
+        assertEquals("42|1|1|1|union length: 8|8\n", normalizeNewlines(run.output()));
     }
 }

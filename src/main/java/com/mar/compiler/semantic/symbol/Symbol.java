@@ -6,7 +6,7 @@ import com.mar.compiler.semantic.type.SemanticType;
 
 import java.util.Set;
 
-public sealed interface Symbol permits VariableSymbol, FunctionSymbol {
+public sealed interface Symbol permits VariableSymbol, FunctionSymbol, TypeSymbol, FieldSymbol {
 
     String name();
 

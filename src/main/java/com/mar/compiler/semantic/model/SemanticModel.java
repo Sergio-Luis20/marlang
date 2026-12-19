@@ -2,17 +2,14 @@ package com.mar.compiler.semantic.model;
 
 import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.concrete.expression.BinaryExpression;
-import com.mar.compiler.ast.concrete.expression.CallExpression;
-import com.mar.compiler.ast.concrete.expression.CastExpression;
-import com.mar.compiler.ast.concrete.expression.LiteralExpression;
-import com.mar.compiler.ast.concrete.expression.MemberAccessExpression;
+import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.CastKind;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.SemanticType;
 import com.mar.compiler.semantic.type.TargetLayout;
 
@@ -36,6 +33,15 @@ public final class SemanticModel {
     private final Set<ASTNode> zeroInitializedTargets = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<VariableDeclarator, VariableSymbol> declaredVariables = new IdentityHashMap<>();
     private final Map<Parameter, VariableSymbol> declaredParameters = new IdentityHashMap<>();
+    private final List<CompositeSemanticType> declaredTypes = new ArrayList<>();
+    private final Map<FunctionSymbol, CompositeSemanticType> memberOwners = new IdentityHashMap<>();
+    private final Set<FunctionSymbol> staticMethods = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<FunctionSymbol> constructors = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<VariableDeclarator, FieldSymbol> declaredFields = new IdentityHashMap<>();
+    private final Map<MemberAccessExpression, FieldSymbol> resolvedFields = new IdentityHashMap<>();
+    private final Map<ASTNode, FunctionSymbol> resolvedConstructors = new IdentityHashMap<>();
+    private final Map<ASTNode, CompositeSemanticType> implicitDefaultConstructors = new IdentityHashMap<>();
+    private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
 
     private FunctionSymbol mainFunction;
 
@@ -165,5 +171,77 @@ public final class SemanticModel {
 
     public Optional<VariableSymbol> getParameterDeclaration(Parameter parameter) {
         return Optional.ofNullable(declaredParameters.get(parameter));
+    }
+
+    public void registerDeclaredType(CompositeSemanticType type) {
+        declaredTypes.add(type);
+    }
+
+    public List<CompositeSemanticType> declaredTypes() {
+        return Collections.unmodifiableList(declaredTypes);
+    }
+
+    public void recordMethodOwner(FunctionSymbol method, CompositeSemanticType owner, boolean isStatic) {
+        memberOwners.put(method, owner);
+        if (isStatic) {
+            staticMethods.add(method);
+        }
+    }
+
+    public void recordConstructorOwner(FunctionSymbol ctor, CompositeSemanticType owner) {
+        memberOwners.put(ctor, owner);
+        constructors.add(ctor);
+    }
+
+    public Optional<CompositeSemanticType> getMemberOwner(FunctionSymbol fn) {
+        return Optional.ofNullable(memberOwners.get(fn));
+    }
+
+    public boolean isStaticMethod(FunctionSymbol fn) {
+        return staticMethods.contains(fn);
+    }
+
+    public boolean isConstructor(FunctionSymbol fn) {
+        return constructors.contains(fn);
+    }
+
+    public void recordFieldDeclaration(VariableDeclarator declarator, FieldSymbol field) {
+        declaredFields.put(declarator, field);
+    }
+
+    public Optional<FieldSymbol> getFieldDeclaration(VariableDeclarator declarator) {
+        return Optional.ofNullable(declaredFields.get(declarator));
+    }
+
+    public void recordResolvedField(MemberAccessExpression expr, FieldSymbol field) {
+        resolvedFields.put(expr, field);
+    }
+
+    public Optional<FieldSymbol> getResolvedField(MemberAccessExpression expr) {
+        return Optional.ofNullable(resolvedFields.get(expr));
+    }
+
+    public void recordResolvedConstructor(ASTNode node, FunctionSymbol ctor) {
+        resolvedConstructors.put(node, ctor);
+    }
+
+    public Optional<FunctionSymbol> getResolvedConstructor(ASTNode node) {
+        return Optional.ofNullable(resolvedConstructors.get(node));
+    }
+
+    public void recordImplicitDefaultConstructor(ASTNode node, CompositeSemanticType type) {
+        implicitDefaultConstructors.put(node, type);
+    }
+
+    public Optional<CompositeSemanticType> getImplicitDefaultConstructor(ASTNode node) {
+        return Optional.ofNullable(implicitDefaultConstructors.get(node));
+    }
+
+    public void recordStackArrayAllocation(IndexExpression idx, CompositeSemanticType elementType) {
+        stackArrayIndexAllocations.put(idx, elementType);
+    }
+
+    public Optional<CompositeSemanticType> getStackArrayAllocation(IndexExpression idx) {
+        return Optional.ofNullable(stackArrayIndexAllocations.get(idx));
     }
 }

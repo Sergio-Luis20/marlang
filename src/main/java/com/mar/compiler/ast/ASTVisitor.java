@@ -33,6 +33,8 @@ public interface ASTVisitor<R, C> {
     R visitSliceExpression(SliceExpression sliceExpression, C context);
     R visitCastExpression(CastExpression castExpression, C context);
     R visitSizeofExpression(SizeofExpression sizeofExpression, C context);
+    R visitThisExpression(ThisExpression thisExpression, C context);
+    R visitSuperExpression(SuperExpression superExpression, C context);
 
     R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
     R visitBlockStatement(BlockStatement blockStatement, C context);
@@ -48,5 +50,8 @@ public interface ASTVisitor<R, C> {
     R visitSwitchStatement(SwitchStatement switchStatement, C context);
     R visitReturnStatement(ReturnStatement returnStatement, C context);
     R visitFunctionDeclarationStatement(FunctionDeclarationStatement functionDeclarationStatement, C context);
+    R visitStructDeclarationStatement(StructDeclarationStatement structDeclarationStatement, C context);
+    R visitUnionDeclarationStatement(UnionDeclarationStatement unionDeclarationStatement, C context);
+    R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
 
 }

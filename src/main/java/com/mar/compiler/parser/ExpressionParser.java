@@ -246,6 +246,10 @@ public class ExpressionParser {
             return parseStackArrayAllocation();
         } else if (token.type().isLiteral() || token.type() == TokenType.KW_NULL) {
             return new LiteralExpression(tokens.advance());
+        } else if (token.type() == TokenType.KW_THIS) {
+            return new ThisExpression(tokens.advance());
+        } else if (token.type() == TokenType.KW_SUPER) {
+            return new SuperExpression(tokens.advance());
         } else if (token.type() == TokenType.IDENTIFIER) {
             return new IdentifierExpression(tokens.advance());
         } else {
@@ -347,6 +351,8 @@ public class ExpressionParser {
     private boolean canStartPrimary(TokenType type) {
         return type.isLiteral()
                 || type == TokenType.KW_NULL
+                || type == TokenType.KW_THIS
+                || type == TokenType.KW_SUPER
                 || type == TokenType.IDENTIFIER
                 || type == TokenType.OPEN_PAREN
                 || type == TokenType.OPEN_BRACE

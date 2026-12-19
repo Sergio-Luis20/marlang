@@ -4,13 +4,15 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
-import com.mar.compiler.ast.concrete.statement.FunctionDeclarationStatement;
-import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
+import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
 import com.mar.compiler.semantic.type.*;
 
@@ -35,17 +37,259 @@ public final class DeclarationCollector {
     }
 
     public void collect(List<Statement> topLevelDeclarations) {
+        List<Statement> typeDecls = new ArrayList<>();
+
+        // Passo 1: registra todos os nomes de struct/union para permitir referências antecipadas e recursivas.
+        for (Statement stmt : topLevelDeclarations) {
+            if (stmt instanceof StructDeclarationStatement s) {
+                registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
+                typeDecls.add(s);
+            } else if (stmt instanceof UnionDeclarationStatement u) {
+                registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
+                typeDecls.add(u);
+            }
+        }
+
+        // Passo 2: coleta campos, construtores e métodos de cada struct/union.
+        for (Statement stmt : typeDecls) {
+            if (stmt instanceof StructDeclarationStatement s) {
+                collectCompositeMembers(s, s.implementedInterfaces(), s.members());
+            } else if (stmt instanceof UnionDeclarationStatement u) {
+                collectCompositeMembers(u, u.implementedInterfaces(), u.members());
+            }
+        }
+
+        // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
+        computeAllCompositeLayouts();
+
+        // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer struct/union).
         for (Statement stmt : topLevelDeclarations) {
             switch (stmt) {
+                case StructDeclarationStatement _, UnionDeclarationStatement _ -> {
+                }
                 case FunctionDeclarationStatement fn -> collectFunction(fn);
                 case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
                 default -> model.diagnostics().error(
                         "E2020",
                         stmt.pos(),
-                        "Only function and variable declarations are allowed at module level."
+                        "Only type, function, and variable declarations are allowed at module level."
                 );
             }
         }
+    }
+
+    private void registerCompositeHeader(
+            Statement declNode,
+            Set<TokenType> modifiers,
+            Token nameToken,
+            CompositeSemanticType.Kind kind
+    ) {
+        rejectAccessModifiers(modifiers, nameToken.pos());
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
+            model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
+        }
+
+        CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
+        TypeSymbol sym = new TypeSymbol(composite);
+        if (!model.moduleScope().declareType(sym)) {
+            model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
+            return;
+        }
+        model.recordSymbol(declNode, sym);
+        model.registerDeclaredType(composite);
+    }
+
+    private void collectCompositeMembers(
+            Statement declNode,
+            List<MarType> implementedInterfaces,
+            List<Statement> members
+    ) {
+        Optional<com.mar.compiler.semantic.symbol.Symbol> maybeSym = model.getSymbol(declNode);
+        if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
+            return;
+        }
+
+        if (!implementedInterfaces.isEmpty()) {
+            model.diagnostics().error(
+                    "E2035",
+                    implementedInterfaces.getFirst().pos(),
+                    "Interfaces in 'implements' are not supported yet."
+            );
+        }
+
+        for (Statement member : members) {
+            switch (member) {
+                case VariableDeclarationStatement fieldDecl -> collectCompositeField(owner, fieldDecl);
+                case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
+                case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
+                default -> model.diagnostics().error(
+                        "E2036",
+                        member.pos(),
+                        "Nested type declarations inside '" + owner.name() + "' are not supported yet."
+                );
+            }
+        }
+    }
+
+    private void collectCompositeField(CompositeSemanticType owner, VariableDeclarationStatement decl) {
+        Set<TokenType> modifiers = decl.modifiers();
+        validateMemberAccessModifiers(modifiers, decl.pos());
+
+        boolean isStatic = modifiers.contains(TokenType.KW_STATIC);
+        boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
+        boolean isConst = modifiers.contains(TokenType.KW_CONST);
+
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
+            model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern' or 'inline'.");
+        }
+
+        if (isVarType(decl)) {
+            model.diagnostics().error("E2031", decl.type().pos(), "Fields cannot use 'var'; declare an explicit type.");
+            return;
+        }
+
+        SemanticType fieldType = typeResolver.resolve(decl.type());
+        if (fieldType.isVoid()) {
+            model.diagnostics().error("E2015", decl.type().pos(), "Field cannot have type 'void'.");
+            fieldType = ErrorType.INSTANCE;
+        }
+        if (isWeak && !(fieldType instanceof ManagedRefSemanticType) && !fieldType.isError()) {
+            model.diagnostics().error("E3045", decl.pos(), "Modifier 'weak' can only be applied to managed ARC references ('T^').");
+        }
+
+        for (VariableDeclarator declarator : decl.declarators()) {
+            Token name = declarator.name();
+            if (isConst && isStatic && declarator.initializer() == null) {
+                model.diagnostics().error("E2017", name.pos(), "Static constant field '" + name.lexeme() + "' must be initialized.");
+            }
+            FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, modifiers, name.pos(), owner, isStatic);
+            if (!owner.addField(field)) {
+                model.diagnostics().error(
+                        "E2031",
+                        name.pos(),
+                        "Field '" + name.lexeme() + "' is already declared in '" + owner.name() + "'."
+                );
+            } else {
+                model.recordFieldDeclaration(declarator, field);
+            }
+        }
+    }
+
+    private void collectCompositeConstructor(CompositeSemanticType owner, ConstructorDeclarationStatement ctor) {
+        Set<TokenType> modifiers = ctor.modifiers();
+        validateMemberAccessModifiers(modifiers, ctor.pos());
+
+        if (modifiers.contains(TokenType.KW_STATIC) || modifiers.contains(TokenType.KW_EXTERN)) {
+            model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static' or 'extern'.");
+        }
+
+        ResolvedParams resolved = resolveParameters(owner.name(), ctor.parameters(), false);
+        FunctionSemanticType signature = new FunctionSemanticType(PrimitiveType.VOID, resolved.types(), resolved.variadic());
+        FunctionSymbol symbol = new FunctionSymbol(
+                owner.name(),
+                signature,
+                resolved.names(),
+                modifiers,
+                ctor.name().pos(),
+                true
+        );
+
+        if (!owner.addConstructor(symbol)) {
+            model.diagnostics().error(
+                    "E2032",
+                    ctor.name().pos(),
+                    "Duplicate constructor '" + owner.name() + "' with the same parameter types."
+            );
+            return;
+        }
+
+        model.recordSymbol(ctor, symbol);
+        model.recordConstructorOwner(symbol, owner);
+    }
+
+    private void collectCompositeMethod(CompositeSemanticType owner, FunctionDeclarationStatement method) {
+        Set<TokenType> modifiers = method.modifiers();
+        validateMemberAccessModifiers(modifiers, method.name().pos());
+
+        String name = method.name().lexeme();
+        Position namePos = method.name().pos();
+        boolean isStatic = modifiers.contains(TokenType.KW_STATIC);
+
+        if (modifiers.contains(TokenType.KW_EXTERN)) {
+            model.diagnostics().error("E2002", namePos, "Methods inside '" + owner.name() + "' cannot be 'extern'.");
+        }
+        if (method.body() == null) {
+            model.diagnostics().error("E2005", namePos, "Method '" + name + "' in '" + owner.name() + "' must have a body.");
+        }
+
+        SemanticType returnType = typeResolver.resolve(method.returnType());
+        ResolvedParams resolved = resolveParameters(name, method.parameters(), false);
+        FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
+        FunctionSymbol symbol = new FunctionSymbol(
+                name,
+                signature,
+                resolved.names(),
+                modifiers,
+                namePos,
+                method.body() != null
+        );
+
+        if (!owner.addMethod(symbol, isStatic)) {
+            model.diagnostics().error(
+                    "E2010",
+                    namePos,
+                    "Method '" + name + "' with signature '" + signature.displayName()
+                            + "' is already declared in '" + owner.name() + "'."
+            );
+            return;
+        }
+
+        model.recordSymbol(method, symbol);
+        model.recordMethodOwner(symbol, owner, isStatic);
+    }
+
+    private void computeAllCompositeLayouts() {
+        Map<CompositeSemanticType, Integer> state = new IdentityHashMap<>(); // 0=unvisited, 1=visiting, 2=done
+        for (CompositeSemanticType composite : model.declaredTypes()) {
+            computeLayoutDfs(composite, state);
+        }
+    }
+
+    private void computeLayoutDfs(CompositeSemanticType composite, Map<CompositeSemanticType, Integer> state) {
+        int current = state.getOrDefault(composite, 0);
+        if (current == 2) {
+            return;
+        }
+        if (current == 1) {
+            composite.markLayoutInvalid();
+            return;
+        }
+
+        state.put(composite, 1);
+        for (FieldSymbol field : composite.instanceFields()) {
+            if (field.type() instanceof CompositeSemanticType nested) {
+                if (state.getOrDefault(nested, 0) == 1) {
+                    model.diagnostics().error(
+                            "E2033",
+                            field.declarationPos(),
+                            "Cyclic by-value field dependency between '" + composite.name() + "' and '" + nested.name()
+                                    + "'; use a pointer ('" + nested.name() + "*') or managed reference ('" + nested.name() + "^')."
+                    );
+                    composite.markLayoutInvalid();
+                    nested.markLayoutInvalid();
+                } else {
+                    computeLayoutDfs(nested, state);
+                    if (nested.isLayoutInvalid()) {
+                        composite.markLayoutInvalid();
+                    }
+                }
+            }
+        }
+
+        if (!composite.isLayoutInvalid()) {
+            model.layout().computeCompositeLayout(composite);
+        }
+        state.put(composite, 2);
     }
 
     private void collectFunction(FunctionDeclarationStatement fn) {
@@ -81,61 +325,12 @@ public final class DeclarationCollector {
             );
         }
 
-        List<Parameter> rawParams = fn.parameters();
-        List<SemanticType> paramTypes = new ArrayList<>(rawParams.size());
-        List<String> paramNames = new ArrayList<>(rawParams.size());
-        Set<String> seenNames = new HashSet<>();
-        boolean variadic = false;
-
-        for (int i = 0; i < rawParams.size(); i++) {
-            Parameter param = rawParams.get(i);
-            String paramName = param.name().lexeme();
-
-            if (!seenNames.add(paramName)) {
-                model.diagnostics().error(
-                        "E2008",
-                        param.name().pos(),
-                        "Duplicate parameter name '" + paramName + "' in function '" + name + "'."
-                );
-            }
-
-            if (param.variadic()) {
-                if (i != rawParams.size() - 1) {
-                    model.diagnostics().error(
-                            "E2018",
-                            param.name().pos(),
-                            "Variadic parameter '" + paramName + "' must be the last parameter."
-                    );
-                } else {
-                    variadic = true;
-                }
-            }
-
-            SemanticType paramType = typeResolver.resolve(param.type());
-            if (paramType.isVoid()) {
-                model.diagnostics().error(
-                        "E2019",
-                        param.type().pos(),
-                        "Parameter '" + paramName + "' cannot have type 'void'."
-                );
-                paramType = ErrorType.INSTANCE;
-            } else if (isExtern && !TypeCompatibility.isCApiCompatible(paramType, false, param.variadic())) {
-                model.diagnostics().error(
-                        "E2007",
-                        param.type().pos(),
-                        "Extern parameter type '" + paramType.displayName() + "' is not compatible with the C ABI."
-                );
-            }
-
-            paramTypes.add(paramType);
-            paramNames.add(paramName);
-        }
-
-        FunctionSemanticType signature = new FunctionSemanticType(returnType, paramTypes, variadic);
+        ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern);
+        FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
-                paramNames,
+                resolved.names(),
                 modifiers,
                 namePos,
                 fn.body() != null
@@ -195,6 +390,62 @@ public final class DeclarationCollector {
         model.recordSymbol(fn, symbol);
     }
 
+    private record ResolvedParams(List<SemanticType> types, List<String> names, boolean variadic) {
+    }
+
+    private ResolvedParams resolveParameters(String fnName, List<Parameter> rawParams, boolean isExtern) {
+        List<SemanticType> paramTypes = new ArrayList<>(rawParams.size());
+        List<String> paramNames = new ArrayList<>(rawParams.size());
+        Set<String> seenNames = new HashSet<>();
+        boolean variadic = false;
+
+        for (int i = 0; i < rawParams.size(); i++) {
+            Parameter param = rawParams.get(i);
+            String paramName = param.name().lexeme();
+
+            if (!seenNames.add(paramName)) {
+                model.diagnostics().error(
+                        "E2008",
+                        param.name().pos(),
+                        "Duplicate parameter name '" + paramName + "' in function '" + fnName + "'."
+                );
+            }
+
+            if (param.variadic()) {
+                if (i != rawParams.size() - 1) {
+                    model.diagnostics().error(
+                            "E2018",
+                            param.name().pos(),
+                            "Variadic parameter '" + paramName + "' must be the last parameter."
+                    );
+                } else {
+                    variadic = true;
+                }
+            }
+
+            SemanticType paramType = typeResolver.resolve(param.type());
+            if (paramType.isVoid()) {
+                model.diagnostics().error(
+                        "E2019",
+                        param.type().pos(),
+                        "Parameter '" + paramName + "' cannot have type 'void'."
+                );
+                paramType = ErrorType.INSTANCE;
+            } else if (isExtern && !TypeCompatibility.isCApiCompatible(paramType, false, param.variadic())) {
+                model.diagnostics().error(
+                        "E2007",
+                        param.type().pos(),
+                        "Extern parameter type '" + paramType.displayName() + "' is not compatible with the C ABI."
+                );
+            }
+
+            paramTypes.add(paramType);
+            paramNames.add(paramName);
+        }
+
+        return new ResolvedParams(paramTypes, paramNames, variadic);
+    }
+
     private void collectGlobalVariable(VariableDeclarationStatement decl) {
         Set<TokenType> modifiers = decl.modifiers();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
@@ -212,7 +463,6 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2004", decl.pos(), "Global variable cannot be both 'extern' and 'static'.");
         }
 
-        // Declarações 'var' globais são inferidas e inseridas no escopo durante o SemanticAnalyzer.
         if (isVarType(decl)) {
             if (isExtern) {
                 model.diagnostics().error("E2016", decl.pos(), "Extern variable cannot use 'var' type inference.");
@@ -285,9 +535,21 @@ public final class DeclarationCollector {
                         "E2001",
                         pos,
                         "Access modifier '" + mod.lexeme
-                                + "' is only allowed inside classes, interfaces, enums, or records."
+                                + "' is only allowed inside types."
                 );
             }
+        }
+    }
+
+    private void validateMemberAccessModifiers(Set<TokenType> modifiers, Position pos) {
+        int accessCount = 0;
+        for (TokenType mod : modifiers) {
+            if (ACCESS_MODIFIERS.contains(mod)) {
+                accessCount++;
+            }
+        }
+        if (accessCount > 1) {
+            model.diagnostics().error("E2034", pos, "A member cannot have more than one access modifier.");
         }
     }
 

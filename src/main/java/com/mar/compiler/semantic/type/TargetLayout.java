@@ -1,5 +1,7 @@
 package com.mar.compiler.semantic.type;
 
+import com.mar.compiler.semantic.symbol.FieldSymbol;
+
 import java.util.OptionalLong;
 
 public final class TargetLayout {
@@ -37,10 +39,13 @@ public final class TargetLayout {
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _ ->
                     OptionalLong.of(pointerSizeBytes);
             case SliceSemanticType _ ->
-                // { T* ptr, ulong length }
                     OptionalLong.of(pointerSizeBytes + 8L);
             case StringSemanticType _ ->
                     OptionalLong.of(stringSizeBytes);
+            case CompositeSemanticType c ->
+                    c.isLayoutComputed() && !c.isLayoutInvalid()
+                            ? OptionalLong.of(c.sizeBytes())
+                            : OptionalLong.empty();
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
@@ -55,8 +60,67 @@ public final class TargetLayout {
                     OptionalLong.of(Math.max(pointerAlignBytes, 8L));
             case StringSemanticType _ ->
                     OptionalLong.of(stringAlignBytes);
+            case CompositeSemanticType c ->
+                    c.isLayoutComputed() && !c.isLayoutInvalid()
+                            ? OptionalLong.of(c.alignBytes())
+                            : OptionalLong.empty();
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
+    }
+
+    public void computeCompositeLayout(CompositeSemanticType composite) {
+        if (composite.isLayoutInvalid()) {
+            return;
+        }
+        var fields = composite.instanceFields();
+        if (fields.isEmpty()) {
+            composite.setLayout(1L, 1L);
+            return;
+        }
+
+        if (composite.isStruct()) {
+            long offset = 0L;
+            long maxAlign = 1L;
+            int idx = 0;
+            for (FieldSymbol field : fields) {
+                OptionalLong fSize = sizeOf(field.type());
+                OptionalLong fAlign = alignOf(field.type());
+                if (fSize.isEmpty() || fAlign.isEmpty()) {
+                    composite.markLayoutInvalid();
+                    return;
+                }
+                long align = fAlign.getAsLong();
+                offset = alignUp(offset, align);
+                field.setLayout(idx++, offset);
+                offset += fSize.getAsLong();
+                maxAlign = Math.max(maxAlign, align);
+            }
+            composite.setLayout(alignUp(offset, maxAlign), maxAlign);
+        } else {
+            long maxSize = 1L;
+            long maxAlign = 1L;
+            int idx = 0;
+            for (FieldSymbol field : fields) {
+                OptionalLong fSize = sizeOf(field.type());
+                OptionalLong fAlign = alignOf(field.type());
+                if (fSize.isEmpty() || fAlign.isEmpty()) {
+                    composite.markLayoutInvalid();
+                    return;
+                }
+                field.setLayout(idx++, 0L);
+                maxSize = Math.max(maxSize, fSize.getAsLong());
+                maxAlign = Math.max(maxAlign, fAlign.getAsLong());
+            }
+            composite.setLayout(alignUp(maxSize, maxAlign), maxAlign);
+        }
+    }
+
+    public static long alignUp(long value, long alignment) {
+        if (alignment <= 1L) {
+            return value;
+        }
+        long rem = value % alignment;
+        return rem == 0L ? value : value + (alignment - rem);
     }
 }

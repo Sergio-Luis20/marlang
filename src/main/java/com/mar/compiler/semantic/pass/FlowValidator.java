@@ -25,8 +25,22 @@ public final class FlowValidator {
 
     public void validate(List<Statement> topLevelDeclarations) {
         for (Statement stmt : topLevelDeclarations) {
-            if (stmt instanceof FunctionDeclarationStatement fn && fn.body() != null) {
-                validateFunction(fn);
+            switch (stmt) {
+                case FunctionDeclarationStatement fn when fn.body() != null -> validateFunction(fn);
+                case StructDeclarationStatement s -> validateTypeMembers(s.members());
+                case UnionDeclarationStatement u -> validateTypeMembers(u.members());
+                default -> {
+                }
+            }
+        }
+    }
+
+    private void validateTypeMembers(List<Statement> members) {
+        for (Statement member : members) {
+            if (member instanceof FunctionDeclarationStatement method && method.body() != null) {
+                validateFunction(method);
+            } else if (member instanceof ConstructorDeclarationStatement ctor && ctor.body() != null) {
+                analyzeStatement(ctor.body(), true);
             }
         }
     }

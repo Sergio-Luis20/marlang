@@ -46,6 +46,10 @@ public class StatementParser {
                     yield new LabeledStatement(label, statement);
                 }
 
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration();
+                }
+
                 if (isDeclarationStart()) {
                     Set<TokenType> modifiers = parser.parseModifiers();
                     MarType declaredType = parser.parseType();
@@ -61,6 +65,79 @@ public class StatementParser {
                 yield parseExpressionStatement();
             }
         };
+    }
+
+    private boolean isTypeDeclarationStart() {
+        TokenStream tokens = parser.getTokens();
+        int modOffset = parser.getModifierParser().skipModifiers();
+        TokenType kw = tokens.peek(modOffset).type();
+        return kw == TokenType.KW_STRUCT || kw == TokenType.KW_UNION;
+    }
+
+    private Statement parseTypeDeclaration() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Set<TokenType> modifiers = parser.parseModifiers();
+        Token keyword = tokens.advance(); // 'struct' or 'union'
+        Token name = tokens.consume(TokenType.IDENTIFIER, "Expected type name after '" + keyword.lexeme() + "'.");
+        List<MarType> implementedInterfaces = parseImplementsList();
+        List<Statement> members = parseTypeMembers(name.lexeme());
+
+        if (keyword.type() == TokenType.KW_STRUCT) {
+            return new StructDeclarationStatement(modifiers, keyword, name, implementedInterfaces, members);
+        }
+        return new UnionDeclarationStatement(modifiers, keyword, name, implementedInterfaces, members);
+    }
+
+    private List<MarType> parseImplementsList() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<MarType> interfaces = new ArrayList<>();
+        if (tokens.match(TokenType.KW_IMPLEMENTS)) {
+            do {
+                interfaces.add(parser.parseType());
+            } while (tokens.match(TokenType.COMMA));
+        }
+        return interfaces;
+    }
+
+    private List<Statement> parseTypeMembers(String ownerName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start body of '" + ownerName + "'.");
+        List<Statement> members = new ArrayList<>();
+
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            if (isTypeDeclarationStart()) {
+                members.add(parseTypeDeclaration());
+            } else if (isConstructorDeclarationStart(ownerName)) {
+                Set<TokenType> mods = parser.parseModifiers();
+                Token ctorName = tokens.advance(); // consume ownerName
+                tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after constructor name.");
+                List<Parameter> params = parseParameterList();
+                tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
+                BlockStatement body = (BlockStatement) parseBlock();
+                members.add(new ConstructorDeclarationStatement(mods, ctorName, params, body));
+            } else {
+                Set<TokenType> mods = parser.parseModifiers();
+                MarType memberType = parser.parseType();
+                Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
+                if (tokens.match(TokenType.OPEN_PAREN)) {
+                    members.add(parseFunctionDeclarationRest(mods, memberType, memberName));
+                } else {
+                    members.add(parseVariableDeclarationRest(mods, memberType, memberName, false));
+                }
+            }
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of '" + ownerName + "'.");
+        return members;
+    }
+
+    private boolean isConstructorDeclarationStart(String ownerName) {
+        TokenStream tokens = parser.getTokens();
+        int modOffset = parser.getModifierParser().skipModifiers();
+        Token tok = tokens.peek(modOffset);
+        return tok.type() == TokenType.IDENTIFIER
+                && tok.lexeme().equals(ownerName)
+                && isFunctionDeclarationHeader(modOffset + 1);
     }
 
     private boolean isDeclarationStart() {
@@ -125,6 +202,31 @@ public class StatementParser {
         return afterParen == TokenType.OPEN_BRACE || afterParen == TokenType.SEMICOLON;
     }
 
+    private List<Parameter> parseParameterList() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<Parameter> parameters = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_PAREN)) {
+            if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
+                tokens.advance(); // consume 'void'
+            } else {
+                do {
+                    MarType paramType = parser.parseType();
+                    boolean variadic = tokens.match(TokenType.ELLIPSIS);
+                    Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
+                    parameters.add(new Parameter(paramType, paramName, variadic));
+
+                    if (variadic) {
+                        if (tokens.check(TokenType.COMMA)) {
+                            throw new SyntaxException(tokens.peek().pos(), "Variadic parameter must be the last parameter.");
+                        }
+                        break;
+                    }
+                } while (tokens.match(TokenType.COMMA));
+            }
+        }
+        return parameters;
+    }
+
     private Statement parseVariableDeclarationRest(
             Set<TokenType> modifiers,
             MarType type,
@@ -165,26 +267,7 @@ public class StatementParser {
 
     private Statement parseFunctionDeclarationRest(Set<TokenType> modifiers, MarType returnType, Token name) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        List<Parameter> parameters = new ArrayList<>();
-        if (!tokens.check(TokenType.CLOSE_PAREN)) {
-            if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
-                tokens.advance(); // consume 'void'
-            } else {
-                do {
-                    MarType paramType = parser.parseType();
-                    boolean variadic = tokens.match(TokenType.ELLIPSIS);
-                    Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
-                    parameters.add(new Parameter(paramType, paramName, variadic));
-
-                    if (variadic) {
-                        if (tokens.check(TokenType.COMMA)) {
-                            throw new SyntaxException(tokens.peek().pos(), "Variadic parameter must be the last parameter.");
-                        }
-                        break;
-                    }
-                } while (tokens.match(TokenType.COMMA));
-            }
-        }
+        List<Parameter> parameters = parseParameterList();
         tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function parameters.");
 
         BlockStatement body = null;

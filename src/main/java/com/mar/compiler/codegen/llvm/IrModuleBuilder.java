@@ -12,6 +12,7 @@ public final class IrModuleBuilder {
     private final List<String> globalDefinitions = new ArrayList<>();
     private final Map<String, String> externDeclarations = new LinkedHashMap<>();
     private final List<String> functionDefinitions = new ArrayList<>();
+    private final List<String> typeDefinitions = new ArrayList<>();
 
     public void addComment(String comment) {
         headerComments.add("; " + comment);
@@ -42,12 +43,23 @@ public final class IrModuleBuilder {
         functionDefinitions.add(fn.build());
     }
 
+    public void addTypeDefinition(String irLine) {
+        typeDefinitions.add(irLine);
+    }
+
     public String build() {
         StringBuilder sb = new StringBuilder();
         for (String comment : headerComments) {
             sb.append(comment).append('\n');
         }
         if (!headerComments.isEmpty()) {
+            sb.append('\n');
+        }
+
+        if (!typeDefinitions.isEmpty()) {
+            for (String td : typeDefinitions) {
+                sb.append(td).append('\n');
+            }
             sb.append('\n');
         }
 

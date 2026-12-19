@@ -176,6 +176,7 @@ public final class TypeCompatibility {
             case PointerSemanticType _, FunctionSemanticType _ -> true;
             case ObjectSemanticType _ -> allowObjectVararg;
             case SliceSemanticType _, ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
+            case CompositeSemanticType composite -> composite.isCApiCompatible();
         };
     }
 

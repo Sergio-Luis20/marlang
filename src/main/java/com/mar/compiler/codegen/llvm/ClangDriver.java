@@ -63,6 +63,16 @@ public final class ClangDriver {
         }
     }
 
+    public ProcessResult linkObjectFile(Path objectFile, Path outputExecutable) throws IOException, InterruptedException {
+        Path finalExe = normalizeExecutablePath(outputExecutable);
+        return runCommand(List.of(
+                clangExecutable,
+                objectFile.toAbsolutePath().toString(),
+                "-o",
+                finalExe.toAbsolutePath().toString()
+        ));
+    }
+
     private ProcessResult runCommand(List<String> command) throws IOException, InterruptedException {
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.redirectErrorStream(true);

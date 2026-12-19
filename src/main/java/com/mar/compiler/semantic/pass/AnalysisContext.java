@@ -2,6 +2,7 @@ package com.mar.compiler.semantic.pass;
 
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.Scope;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.SemanticType;
 
 import java.math.BigInteger;
@@ -34,16 +35,20 @@ public final class AnalysisContext {
 
     private final Scope scope;
     private final FunctionSymbol currentFunction;
+    private final CompositeSemanticType currentType;
+    private final boolean allowThis;
     private final SemanticType expectedType;
     private final boolean expectingCallee;
     private final int loopDepth;
     private final int switchDepth;
-    private final Map<String, Boolean> activeLabels; // nome -> é loop?
+    private final Map<String, Boolean> activeLabels;
     private final YieldCollector yieldCollector;
 
     private AnalysisContext(
             Scope scope,
             FunctionSymbol currentFunction,
+            CompositeSemanticType currentType,
+            boolean allowThis,
             SemanticType expectedType,
             boolean expectingCallee,
             int loopDepth,
@@ -53,6 +58,8 @@ public final class AnalysisContext {
     ) {
         this.scope = scope;
         this.currentFunction = currentFunction;
+        this.currentType = currentType;
+        this.allowThis = allowThis;
         this.expectedType = expectedType;
         this.expectingCallee = expectingCallee;
         this.loopDepth = loopDepth;
@@ -62,7 +69,7 @@ public final class AnalysisContext {
     }
 
     public static AnalysisContext forModule(Scope moduleScope) {
-        return new AnalysisContext(moduleScope, null, null, false, 0, 0, Map.of(), null);
+        return new AnalysisContext(moduleScope, null, null, false, null, false, 0, 0, Map.of(), null);
     }
 
     public Scope scope() {
@@ -71,6 +78,14 @@ public final class AnalysisContext {
 
     public FunctionSymbol currentFunction() {
         return currentFunction;
+    }
+
+    public CompositeSemanticType currentType() {
+        return currentType;
+    }
+
+    public boolean isThisAllowed() {
+        return allowThis && currentType != null;
     }
 
     public SemanticType expectedType() {
@@ -103,43 +118,60 @@ public final class AnalysisContext {
 
     public AnalysisContext withScope(Scope newScope) {
         return new AnalysisContext(
-                newScope, currentFunction, null, false, loopDepth, switchDepth, activeLabels, yieldCollector
+                newScope, currentFunction, currentType, allowThis, null, false, loopDepth, switchDepth, activeLabels, yieldCollector
         );
     }
 
     public AnalysisContext forFunction(Scope functionScope, FunctionSymbol function) {
         return new AnalysisContext(
-                functionScope, function, null, false, 0, 0, Map.of(), null
+                functionScope, function, null, false, null, false, 0, 0, Map.of(), null
+        );
+    }
+
+    public AnalysisContext forMemberFunction(
+            Scope functionScope,
+            FunctionSymbol function,
+            CompositeSemanticType owner,
+            boolean allowThis
+    ) {
+        return new AnalysisContext(
+                functionScope, function, owner, allowThis, null, false, 0, 0, Map.of(), null
+        );
+    }
+
+    public AnalysisContext forType(Scope scope, CompositeSemanticType owner) {
+        return new AnalysisContext(
+                scope, null, owner, false, null, false, 0, 0, Map.of(), null
         );
     }
 
     public AnalysisContext enterLoop(Scope loopScope) {
         return new AnalysisContext(
-                loopScope, currentFunction, null, false, loopDepth + 1, switchDepth, activeLabels, yieldCollector
+                loopScope, currentFunction, currentType, allowThis, null, false, loopDepth + 1, switchDepth, activeLabels, yieldCollector
         );
     }
 
     public AnalysisContext enterSwitch(Scope switchScope) {
         return new AnalysisContext(
-                switchScope, currentFunction, null, false, loopDepth, switchDepth + 1, activeLabels, yieldCollector
+                switchScope, currentFunction, currentType, allowThis, null, false, loopDepth, switchDepth + 1, activeLabels, yieldCollector
         );
     }
 
     public AnalysisContext enterBlockExpression(Scope blockScope, YieldCollector newCollector) {
         return new AnalysisContext(
-                blockScope, currentFunction, null, false, loopDepth, switchDepth, activeLabels, newCollector
+                blockScope, currentFunction, currentType, allowThis, null, false, loopDepth, switchDepth, activeLabels, newCollector
         );
     }
 
     public AnalysisContext withExpectedType(SemanticType newExpectedType) {
         return new AnalysisContext(
-                scope, currentFunction, newExpectedType, false, loopDepth, switchDepth, activeLabels, yieldCollector
+                scope, currentFunction, currentType, allowThis, newExpectedType, false, loopDepth, switchDepth, activeLabels, yieldCollector
         );
     }
 
     public AnalysisContext withExpectingCallee(boolean newExpectingCallee) {
         return new AnalysisContext(
-                scope, currentFunction, expectedType, newExpectingCallee, loopDepth, switchDepth, activeLabels, yieldCollector
+                scope, currentFunction, currentType, allowThis, expectedType, newExpectingCallee, loopDepth, switchDepth, activeLabels, yieldCollector
         );
     }
 
@@ -148,7 +180,7 @@ public final class AnalysisContext {
             return this;
         }
         return new AnalysisContext(
-                scope, currentFunction, null, false, loopDepth, switchDepth, activeLabels, yieldCollector
+                scope, currentFunction, currentType, allowThis, null, false, loopDepth, switchDepth, activeLabels, yieldCollector
         );
     }
 
@@ -156,7 +188,7 @@ public final class AnalysisContext {
         Map<String, Boolean> updated = new LinkedHashMap<>(activeLabels);
         updated.put(labelName, isLoop);
         return new AnalysisContext(
-                scope, currentFunction, null, false, loopDepth, switchDepth, Collections.unmodifiableMap(updated), yieldCollector
+                scope, currentFunction, currentType, allowThis, null, false, loopDepth, switchDepth, Collections.unmodifiableMap(updated), yieldCollector
         );
     }
 }

@@ -8,6 +8,7 @@ public final class Scope {
     private final Scope parent;
     private final Map<String, VariableSymbol> variables = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> functions = new LinkedHashMap<>();
+    private final Map<String, TypeSymbol> types = new LinkedHashMap<>();
 
     public Scope(ScopeKind kind, Scope parent) {
         this.kind = Objects.requireNonNull(kind, "kind cannot be null");
@@ -85,5 +86,27 @@ public final class Scope {
             all.addAll(list);
         }
         return Collections.unmodifiableList(all);
+    }
+
+    public boolean declareType(TypeSymbol symbol) {
+        return types.putIfAbsent(symbol.name(), symbol) == null;
+    }
+
+    public Optional<TypeSymbol> resolveLocalType(String name) {
+        return Optional.ofNullable(types.get(name));
+    }
+
+    public Optional<TypeSymbol> resolveType(String name) {
+        for (Scope current = this; current != null; current = current.parent) {
+            TypeSymbol found = current.types.get(name);
+            if (found != null) {
+                return Optional.of(found);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Collection<TypeSymbol> localTypes() {
+        return Collections.unmodifiableCollection(types.values());
     }
 }

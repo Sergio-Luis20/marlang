@@ -30,6 +30,7 @@ public final class LlvmTypeMapper {
             };
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
+            case CompositeSemanticType c -> c.llvmTypeName();
             case ObjectSemanticType _, ErrorType _ ->
                     throw new IllegalStateException("Cannot lower non-concrete type to LLVM IR: " + type.displayName());
         };
@@ -45,7 +46,7 @@ public final class LlvmTypeMapper {
                 default -> "0";
             };
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _, NullType _ -> "null";
-            case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
+            case SliceSemanticType _, StringSemanticType _, CompositeSemanticType _ -> "zeroinitializer";
             case ObjectSemanticType _, ErrorType _ ->
                     throw new IllegalStateException("No zero value for " + type.displayName());
         };
@@ -80,10 +81,83 @@ public final class LlvmTypeMapper {
                 double widened = (float) value;
                 yield String.format(Locale.ROOT, "0x%016X", Double.doubleToRawLongBits(widened));
             }
-            case HALF, BHALF -> String.format(Locale.ROOT, "0x%016X", Double.doubleToRawLongBits(value));
-            case DECIMAL -> "0xL00000000000000000000000000000000";
+            case HALF -> String.format(Locale.ROOT, "0xH%04X", Float.floatToFloat16((float) value) & 0xFFFF);
+            case BHALF -> String.format(Locale.ROOT, "0xR%04X", floatToBFloat16((float) value) & 0xFFFF);
+            case DECIMAL -> doubleToFp128Hex(value);
             default -> throw new IllegalArgumentException("Not a float type: " + targetType);
         };
+    }
+
+    private static int floatToBFloat16(float value) {
+        int bits = Float.floatToRawIntBits(value);
+        if ((bits & 0x7FFF_FFFF) > 0x7F80_0000) {
+            return (bits >>> 16) | 0x0040;
+        }
+        int roundingBias = 0x7FFF + ((bits >>> 16) & 1);
+        return (bits + roundingBias) >>> 16;
+    }
+
+    private static String doubleToFp128Hex(double value) {
+        long bits = Double.doubleToRawLongBits(value);
+        long sign = (bits >>> 63) & 1L;
+        int exp64 = (int) ((bits >>> 52) & 0x7FFL);
+        long frac64 = bits & 0x000F_FFFF_FFFF_FFFFL;
+
+        long hi;
+        long lo;
+        if (exp64 == 0) {
+            if (frac64 == 0) {
+                hi = sign << 63;
+                lo = 0L;
+            } else {
+                // Todo subnormal binary64 cabe como normal em binary128.
+                int shift = Long.numberOfLeadingZeros(frac64) - 11;
+                long normFrac = (frac64 << shift) & 0x000F_FFFF_FFFF_FFFFL;
+                int exp128 = 15361 - shift;
+                hi = (sign << 63) | ((long) exp128 << 48) | (normFrac >>> 4);
+                lo = (normFrac & 0xFL) << 60;
+            }
+        } else if (exp64 == 0x7FF) {
+            hi = (sign << 63) | (0x7FFFL << 48) | (frac64 >>> 4);
+            lo = (frac64 & 0xFL) << 60;
+        } else {
+            int exp128 = exp64 + 15360;
+            hi = (sign << 63) | ((long) exp128 << 48) | (frac64 >>> 4);
+            lo = (frac64 & 0xFL) << 60;
+        }
+        return String.format(Locale.ROOT, "0xL%016X%016X", lo, hi);
+    }
+
+    public static String defineCompositeType(CompositeSemanticType composite) {
+        if (composite.isStruct()) {
+            var fields = composite.instanceFields();
+            if (fields.isEmpty()) {
+                return composite.llvmTypeName() + " = type { i8 }";
+            }
+            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(" = type { ");
+            for (int i = 0; i < fields.size(); i++) {
+                if (i > 0) {
+                    sb.append(", ");
+                }
+                sb.append(map(fields.get(i).type()));
+            }
+            sb.append(" }");
+            return sb.toString();
+        }
+
+        // Union: usa array da unidade de maior alinhamento para preservar tamanho e alinhamento exatos no LLVM.
+        long align = composite.alignBytes();
+        long size = composite.sizeBytes();
+        String unitType = switch ((int) align) {
+            case 16 -> "i128";
+            case 8 -> "i64";
+            case 4 -> "i32";
+            case 2 -> "i16";
+            default -> "i8";
+        };
+        long unitBytes = (align == 16 || align == 8 || align == 4 || align == 2) ? align : 1L;
+        long count = Math.max(1L, size / unitBytes);
+        return composite.llvmTypeName() + " = type { [" + count + " x " + unitType + "] }";
     }
 
     public record EncodedBytes(String llvmLiteral, int arrayLength, int utf8ByteLength) {
@@ -104,4 +178,5 @@ public final class LlvmTypeMapper {
         sb.append("\\00\"");
         return new EncodedBytes(sb.toString(), bytes.length + 1, bytes.length);
     }
+
 }

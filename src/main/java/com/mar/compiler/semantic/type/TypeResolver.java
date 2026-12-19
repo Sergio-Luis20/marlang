@@ -4,6 +4,7 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.symbol.TypeSymbol;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -78,7 +79,13 @@ public final class TypeResolver {
             return primitive.get();
         }
 
-        // Lookup de struct/union/class/interface/enum será plugado aqui futuramente.
+        if (tokenType == TokenType.IDENTIFIER) {
+            Optional<TypeSymbol> userType = model.moduleScope().resolveType(token.lexeme());
+            if (userType.isPresent()) {
+                return userType.get().type();
+            }
+        }
+
         model.diagnostics().error(
                 "E1004",
                 token.pos(),

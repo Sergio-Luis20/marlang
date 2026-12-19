@@ -1,10 +1,13 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.SemanticModel;
+import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
 import com.mar.compiler.semantic.type.*;
 
 import java.util.List;
+import java.util.Optional;
 
 public final class NameMangler {
 
@@ -13,7 +16,15 @@ public final class NameMangler {
     private NameMangler() {
     }
 
-    public static String mangleFunction(FunctionSymbol fn) {
+    public static String mangleFunction(FunctionSymbol fn, SemanticModel model) {
+        Optional<CompositeSemanticType> owner = model.getMemberOwner(fn);
+        if (owner.isPresent()) {
+            return mangleMemberFunction(owner.get(), fn, model.isConstructor(fn), model.isStaticMethod(fn));
+        }
+        return mangleFunction(fn);
+    }
+
+    private static String mangleFunction(FunctionSymbol fn) {
         if (fn.isExtern()) {
             return fn.name();
         }
@@ -27,7 +38,45 @@ public final class NameMangler {
 
         StringBuilder sb = new StringBuilder("mar_");
         sb.append(sanitize(fn.name()));
-        FunctionSemanticType sig = fn.signature();
+        appendParamSignature(sb, fn.signature());
+        return sb.toString();
+    }
+
+    public static String mangleMemberFunction(
+            CompositeSemanticType owner,
+            FunctionSymbol fn,
+            boolean isConstructor,
+            boolean isStatic
+    ) {
+        StringBuilder sb = new StringBuilder("mar_");
+        sb.append(sanitize(owner.name())).append("__");
+        if (isConstructor) {
+            sb.append("ctor");
+        } else if (isStatic) {
+            sb.append("s_").append(sanitize(fn.name()));
+        } else {
+            sb.append("m_").append(sanitize(fn.name()));
+        }
+        appendParamSignature(sb, fn.signature());
+        return sb.toString();
+    }
+
+    public static String mangleFieldInitializer(CompositeSemanticType owner) {
+        return "__mar_field_init_" + sanitize(owner.name());
+    }
+
+    public static String mangleStaticField(CompositeSemanticType owner, FieldSymbol field) {
+        return "mar_sf_" + sanitize(owner.name()) + "_" + sanitize(field.name());
+    }
+
+    public static String mangleGlobalVariable(VariableSymbol var) {
+        if (var.isExtern()) {
+            return var.name();
+        }
+        return "mar_g_" + sanitize(var.name());
+    }
+
+    private static void appendParamSignature(StringBuilder sb, FunctionSemanticType sig) {
         List<SemanticType> params = sig.parameterTypes();
         if (params.isEmpty()) {
             sb.append("__v");
@@ -43,14 +92,6 @@ public final class NameMangler {
                 }
             }
         }
-        return sb.toString();
-    }
-
-    public static String mangleGlobalVariable(VariableSymbol var) {
-        if (var.isExtern()) {
-            return var.name();
-        }
-        return "mar_g_" + sanitize(var.name());
     }
 
     private static String encodeType(SemanticType type) {
@@ -58,6 +99,7 @@ public final class NameMangler {
             case PrimitiveType p -> p.displayName();
             case StringSemanticType _ -> "str";
             case ObjectSemanticType _ -> "obj";
+            case CompositeSemanticType c -> "T" + sanitize(c.name());
             case PointerSemanticType ptr -> "P" + encodeType(ptr.pointee());
             case ManagedRefSemanticType ref -> "R" + encodeType(ref.target());
             case SliceSemanticType slice -> "S" + encodeType(slice.elementType());

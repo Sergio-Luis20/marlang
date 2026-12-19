@@ -9,7 +9,8 @@ public sealed interface SemanticType permits
         PointerSemanticType,
         ManagedRefSemanticType,
         SliceSemanticType,
-        FunctionSemanticType {
+        FunctionSemanticType,
+        CompositeSemanticType {
 
     String displayName();
 
