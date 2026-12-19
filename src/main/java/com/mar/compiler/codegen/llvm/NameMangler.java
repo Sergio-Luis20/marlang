@@ -1,0 +1,90 @@
+package com.mar.compiler.codegen.llvm;
+
+import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.VariableSymbol;
+import com.mar.compiler.semantic.type.*;
+
+import java.util.List;
+
+public final class NameMangler {
+
+    public static final String USER_MAIN_SYMBOL = "__mar_user_main";
+
+    private NameMangler() {
+    }
+
+    public static String mangleFunction(FunctionSymbol fn) {
+        if (fn.isExtern()) {
+            return fn.name();
+        }
+        if ("main".equals(fn.name())) {
+            FunctionSemanticType sig = fn.signature();
+            if (sig.returnType() == PrimitiveType.INT && sig.parameterTypes().isEmpty()) {
+                return "main";
+            }
+            return USER_MAIN_SYMBOL;
+        }
+
+        StringBuilder sb = new StringBuilder("mar_");
+        sb.append(sanitize(fn.name()));
+        FunctionSemanticType sig = fn.signature();
+        List<SemanticType> params = sig.parameterTypes();
+        if (params.isEmpty()) {
+            sb.append("__v");
+        } else {
+            sb.append("__");
+            for (int i = 0; i < params.size(); i++) {
+                if (i > 0) {
+                    sb.append('_');
+                }
+                sb.append(encodeType(params.get(i)));
+                if (sig.variadic() && i == params.size() - 1) {
+                    sb.append("var");
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String mangleGlobalVariable(VariableSymbol var) {
+        if (var.isExtern()) {
+            return var.name();
+        }
+        return "mar_g_" + sanitize(var.name());
+    }
+
+    private static String encodeType(SemanticType type) {
+        return switch (type) {
+            case PrimitiveType p -> p.displayName();
+            case StringSemanticType _ -> "str";
+            case ObjectSemanticType _ -> "obj";
+            case PointerSemanticType ptr -> "P" + encodeType(ptr.pointee());
+            case ManagedRefSemanticType ref -> "R" + encodeType(ref.target());
+            case SliceSemanticType slice -> "S" + encodeType(slice.elementType());
+            case FunctionSemanticType fn -> {
+                StringBuilder sb = new StringBuilder("F").append(encodeType(fn.returnType()));
+                for (SemanticType p : fn.parameterTypes()) {
+                    sb.append('_').append(encodeType(p));
+                }
+                sb.append('E');
+                yield sb.toString();
+            }
+            case NullType _ -> "null";
+            case ErrorType _ -> "err";
+        };
+    }
+
+    private static String sanitize(String identifier) {
+        StringBuilder sb = new StringBuilder(identifier.length());
+        for (int i = 0; i < identifier.length(); i++) {
+            char ch = identifier.charAt(i);
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+                    || (ch >= '0' && ch <= '9') || ch == '_') {
+                sb.append(ch);
+            } else {
+                sb.append(String.format("u%04x", (int) ch));
+            }
+        }
+        return sb.toString();
+    }
+}

@@ -65,7 +65,7 @@ public final class TypeCompatibility {
             case DOUBLE -> source == PrimitiveType.BYTE || source == PrimitiveType.UBYTE
                     || source == PrimitiveType.SHORT || source == PrimitiveType.USHORT
                     || source == PrimitiveType.INT || source == PrimitiveType.UINT;
-            case DECIMAL -> source != PrimitiveType.EXTREME && source != PrimitiveType.UEXTREME;
+            case DECIMAL -> source != PrimitiveType.CENT && source != PrimitiveType.UCENT;
             default -> false;
         };
     }

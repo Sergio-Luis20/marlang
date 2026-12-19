@@ -7,12 +7,11 @@ import com.mar.compiler.ast.concrete.expression.CallExpression;
 import com.mar.compiler.ast.concrete.expression.CastExpression;
 import com.mar.compiler.ast.concrete.expression.LiteralExpression;
 import com.mar.compiler.ast.concrete.expression.MemberAccessExpression;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
-import com.mar.compiler.semantic.symbol.FunctionSymbol;
-import com.mar.compiler.semantic.symbol.Scope;
-import com.mar.compiler.semantic.symbol.ScopeKind;
-import com.mar.compiler.semantic.symbol.Symbol;
+import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.CastKind;
 import com.mar.compiler.semantic.type.SemanticType;
 import com.mar.compiler.semantic.type.TargetLayout;
@@ -35,6 +34,8 @@ public final class SemanticModel {
     private final Map<CallExpression, CVariadicCallInfo> cVariadicCalls = new IdentityHashMap<>();
     private final Map<CallExpression, MarVariadicCallInfo> marVariadicCalls = new IdentityHashMap<>();
     private final Set<ASTNode> zeroInitializedTargets = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<VariableDeclarator, VariableSymbol> declaredVariables = new IdentityHashMap<>();
+    private final Map<Parameter, VariableSymbol> declaredParameters = new IdentityHashMap<>();
 
     private FunctionSymbol mainFunction;
 
@@ -148,5 +149,21 @@ public final class SemanticModel {
 
     public Optional<FunctionSymbol> getMainFunction() {
         return Optional.ofNullable(mainFunction);
+    }
+
+    public void recordVariableDeclaration(VariableDeclarator declarator, VariableSymbol symbol) {
+        declaredVariables.put(declarator, symbol);
+    }
+
+    public Optional<VariableSymbol> getVariableDeclaration(VariableDeclarator declarator) {
+        return Optional.ofNullable(declaredVariables.get(declarator));
+    }
+
+    public void recordParameterDeclaration(Parameter parameter, VariableSymbol symbol) {
+        declaredParameters.put(parameter, symbol);
+    }
+
+    public Optional<VariableSymbol> getParameterDeclaration(Parameter parameter) {
+        return Optional.ofNullable(declaredParameters.get(parameter));
     }
 }

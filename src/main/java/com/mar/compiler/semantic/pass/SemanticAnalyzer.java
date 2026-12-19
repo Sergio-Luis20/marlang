@@ -134,6 +134,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     param.variadic()
             );
             functionScope.declareVariable(paramSym);
+            model.recordParameterDeclaration(param, paramSym);
         }
 
         AnalysisContext fnContext = context.forFunction(functionScope, fnSym);
@@ -196,6 +197,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 if (!context.scope().declareVariable(sym)) {
                     model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
+                } else {
+                    model.recordVariableDeclaration(declarator, sym);
                 }
             }
             return PrimitiveType.VOID;
@@ -227,6 +230,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 if (!context.scope().declareVariable(sym)) {
                     model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
+                } else {
+                    model.recordVariableDeclaration(declarator, sym);
                 }
             }
 

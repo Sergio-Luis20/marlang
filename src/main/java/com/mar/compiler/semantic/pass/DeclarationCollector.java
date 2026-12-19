@@ -272,6 +272,8 @@ public final class DeclarationCollector {
                         name.pos(),
                         "Global variable '" + name.lexeme() + "' is already declared."
                 );
+            } else {
+                model.recordVariableDeclaration(declarator, symbol);
             }
         }
     }

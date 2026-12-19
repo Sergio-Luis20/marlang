@@ -205,7 +205,7 @@ class SemanticCheckerTest {
             assertEquals(8, layout.pointerSizeBytes());
             assertEquals(1, layout.sizeOf(PrimitiveType.BYTE).orElseThrow());
             assertEquals(4, layout.sizeOf(PrimitiveType.CHAR).orElseThrow());
-            assertEquals(16, layout.sizeOf(PrimitiveType.EXTREME).orElseThrow());
+            assertEquals(16, layout.sizeOf(PrimitiveType.CENT).orElseThrow());
             assertEquals(16, layout.sizeOf(PrimitiveType.DECIMAL).orElseThrow());
             assertEquals(8, layout.sizeOf(new PointerSemanticType(PrimitiveType.BYTE)).orElseThrow());
             assertEquals(8, layout.sizeOf(new ManagedRefSemanticType(PrimitiveType.INT)).orElseThrow());
@@ -569,7 +569,7 @@ class SemanticCheckerTest {
     class LiteralDecodingTests {
 
         @Test
-        @DisplayName("Decode integer bases, underscores, extreme bounds, and negative minimum literals")
+        @DisplayName("Decode integer bases, underscores, cent bounds, and negative minimum literals")
         void decodeIntegersAndBounds() throws Exception {
             String src = """
                     void f() {
@@ -578,7 +578,7 @@ class SemanticCheckerTest {
                         var bin = 0b1010;
                         var oct = 077;
                         var minLong = -9223372036854775808;
-                        var minExtreme = -170141183460469231731687303715884105728;
+                        var minCent = -170141183460469231731687303715884105728;
                     }
                     """;
             List<Statement> stmts = parseProgram(src);
@@ -590,7 +590,7 @@ class SemanticCheckerTest {
             assertEquals(new BigInteger("10"), ((DecodedLiteral.IntLiteral) model.getDecodedLiteral((LiteralExpression) bodyVarInit(stmts, 0, 2)).orElseThrow()).value());
             assertEquals(new BigInteger("63"), ((DecodedLiteral.IntLiteral) model.getDecodedLiteral((LiteralExpression) bodyVarInit(stmts, 0, 3)).orElseThrow()).value());
             assertEquals(PrimitiveType.LONG, model.getExpressionType(bodyVarInit(stmts, 0, 4)).orElseThrow());
-            assertEquals(PrimitiveType.EXTREME, model.getExpressionType(bodyVarInit(stmts, 0, 5)).orElseThrow());
+            assertEquals(PrimitiveType.CENT, model.getExpressionType(bodyVarInit(stmts, 0, 5)).orElseThrow());
 
             assertHasError(analyze("void f() { var big = 340282366920938463463374607431768211456; }"), "E3003");
             assertHasError(analyze("void f() { var tooNeg = -170141183460469231731687303715884105729; }"), "E3003");

@@ -59,11 +59,11 @@ public final class LiteralDecoder {
         if (PrimitiveType.ULONG.fitsIn(value)) {
             return PrimitiveType.ULONG;
         }
-        if (PrimitiveType.EXTREME.fitsIn(value)) {
-            return PrimitiveType.EXTREME;
+        if (PrimitiveType.CENT.fitsIn(value)) {
+            return PrimitiveType.CENT;
         }
-        if (PrimitiveType.UEXTREME.fitsIn(value)) {
-            return PrimitiveType.UEXTREME;
+        if (PrimitiveType.UCENT.fitsIn(value)) {
+            return PrimitiveType.UCENT;
         }
         return ErrorType.INSTANCE;
     }
@@ -75,8 +75,8 @@ public final class LiteralDecoder {
         if (PrimitiveType.LONG.fitsIn(value)) {
             return PrimitiveType.LONG;
         }
-        if (PrimitiveType.EXTREME.fitsIn(value)) {
-            return PrimitiveType.EXTREME;
+        if (PrimitiveType.CENT.fitsIn(value)) {
+            return PrimitiveType.CENT;
         }
         return ErrorType.INSTANCE;
     }

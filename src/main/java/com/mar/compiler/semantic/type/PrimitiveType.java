@@ -17,8 +17,8 @@ public enum PrimitiveType implements SemanticType {
     UINT("uint", TokenType.KW_UINT, Kind.UNSIGNED_INT, 4, 4, 3, BigInteger.ZERO, unsignedMax(32)),
     LONG("long", TokenType.KW_LONG, Kind.SIGNED_INT, 8, 8, 4, signedMin(64), signedMax(64)),
     ULONG("ulong", TokenType.KW_ULONG, Kind.UNSIGNED_INT, 8, 8, 4, BigInteger.ZERO, unsignedMax(64)),
-    EXTREME("extreme", TokenType.KW_EXTREME, Kind.SIGNED_INT, 16, 16, 5, signedMin(128), signedMax(128)),
-    UEXTREME("uextreme", TokenType.KW_UEXTREME, Kind.UNSIGNED_INT, 16, 16, 5, BigInteger.ZERO, unsignedMax(128)),
+    CENT("cent", TokenType.KW_CENT, Kind.SIGNED_INT, 16, 16, 5, signedMin(128), signedMax(128)),
+    UCENT("ucent", TokenType.KW_UCENT, Kind.UNSIGNED_INT, 16, 16, 5, BigInteger.ZERO, unsignedMax(128)),
 
     HALF("half", TokenType.KW_HALF, Kind.FLOAT, 2, 2, 1, null, null),
     BHALF("bhalf", TokenType.KW_BHALF, Kind.FLOAT, 2, 2, 1, null, null),

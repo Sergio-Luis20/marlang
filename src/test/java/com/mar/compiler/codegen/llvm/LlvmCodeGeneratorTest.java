@@ -1,0 +1,234 @@
+package com.mar.compiler.codegen.llvm;
+
+import com.mar.compiler.Token;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.lexer.Lexer;
+import com.mar.compiler.parser.Parser;
+import com.mar.compiler.semantic.SemanticChecker;
+import com.mar.compiler.semantic.diagnostic.SemanticDiagnostic;
+import com.mar.compiler.semantic.model.SemanticModel;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LlvmCodeGeneratorTest {
+
+    private final ClangDriver clang = new ClangDriver();
+
+    private String emitIr(String source) throws Exception {
+        List<Statement> stmts;
+        try (Lexer lexer = new Lexer(source)) {
+            List<Token> tokens = lexer.getTokens();
+            stmts = new Parser(tokens).parseStatements(t -> !t.isAtEnd());
+        }
+        SemanticModel model = new SemanticChecker().analyze(stmts);
+        assertFalse(
+                model.hasErrors(),
+                () -> "Semantic errors: " + model.diagnostics().errors().stream().map(SemanticDiagnostic::format).toList()
+        );
+        return new LlvmCodeGenerator(model).generate(stmts);
+    }
+
+    private ClangDriver.ProcessResult compileAndRun(String source, Path tempDir, String name, String... args) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        String ir = emitIr(source);
+        Path llFile = tempDir.resolve(name + ".ll");
+        Path exeFile = tempDir.resolve(name);
+        ClangDriver.ProcessResult build = clang.compileIr(ir, llFile, exeFile);
+        assertTrue(build.succeeded(), () -> "clang failed:\n" + build.output() + "\n--- LLVM IR ---\n" + ir);
+        return clang.runExecutable(exeFile, args);
+    }
+
+    private static String normalizeNewlines(String s) {
+        return s.replace("\r\n", "\n");
+    }
+
+    @Test
+    @DisplayName("Hello, World! with extern puts compiles and executes natively")
+    void helloWorldPuts(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int puts(byte* s);
+
+                int main() {
+                    puts(c"Hello, World!");
+                    return 0;
+                }
+                """, tempDir, "hello_puts");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("Hello, World!\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("void main() returns exit code 0 and prints string with cString(), concatenation, and zero-init")
+    void voidMainAndStrings(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                void main() {
+                    string folded = "Hello" + ", " + "Mar";
+                    string suffix = "!";
+                    string dyn = folded + suffix;
+                    string empty = null;
+                    printf(c"%s|%llu|%s|%d\\n",
+                           dyn.cString(),
+                           dyn.length,
+                           empty.cString(),
+                           dyn.isNullTerminated());
+                }
+                """, tempDir, "void_main_strings");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("Hello, Mar!|11||1\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("int main(string[] args) receives command-line arguments as a Mar string slice")
+    void mainWithArgs(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int main(string[] args) {
+                    printf(c"count=%llu first=%s second=%s\\n",
+                           args.length,
+                           args[1].cString(),
+                           args[2].cString());
+                    return 7;
+                }
+                """, tempDir, "main_args", "alpha", "beta");
+
+        assertEquals(7, run.exitCode());
+        assertEquals("count=3 first=alpha second=beta\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Function overloading, pipelines, varargs, and global variables")
+    void overloadingPipelinesAndVarargs(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int factor = 10;
+
+                int scale(int x) { return x * factor; }
+                double scale(double x) { return x * 2.5; }
+
+                int add(int a, int b) { return a + b; }
+
+                int sum(int... nums) {
+                    int total = 0;
+                    for (ulong i = 0; i < nums.length; i++) {
+                        total += nums[i];
+                    }
+                    return total;
+                }
+
+                int main() {
+                    int piped = 3 |> scale |> add(5);
+                    double d = scale(4.0);
+                    int s1 = sum(1, 2, 3, 4);
+                    int[] arr = int[2];
+                    arr[0] = 20;
+                    arr[1] = 22;
+                    int s2 = sum(arr);
+                    printf(c"%d %.1f %d %d\\n", piped, d, s1, s2);
+                    return 0;
+                }
+                """, tempDir, "overloads_varargs");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("35 10.0 10 42\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Control flow: if, while-else, do-while, labeled break/continue, switch, and block yield")
+    void controlFlowAndYield(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int classify(int x) {
+                    switch (x) {
+                        case 1:
+                        case 2:
+                            return 100;
+                        case 3 -> return 300;
+                        default -> return -1;
+                    }
+                }
+
+                int main() {
+                    int w = 0;
+                    int elseRan = 0;
+                    while (w < 3) {
+                        w++;
+                    } else {
+                        elseRan = 1;
+                    }
+
+                    int breakSkippedElse = 1;
+                    while (true) {
+                        break;
+                    } else {
+                        breakSkippedElse = 0;
+                    }
+
+                    int hits = 0;
+                    outer: for (int i = 0; i < 4; i++) {
+                        for (int j = 0; j < 4; j++) {
+                            if (j == 2) continue outer;
+                            hits++;
+                        }
+                    }
+
+                    int yielded = {
+                        if (hits == 8) yield 99;
+                        else yield 0;
+                    }
+
+                    printf(c"%d %d %d %d %d %d\\n",
+                           classify(1), classify(3), elseRan, breakSkippedElse, hits, yielded);
+                    return 0;
+                }
+                """, tempDir, "control_flow");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("100 300 1 1 8 99\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Pointers, slices, heap new int[n], slice reinterpret cast, sizeof, and null coalescing")
+    void memorySlicesAndCasts(@TempDir Path tempDir) throws Exception {
+        ClangDriver.ProcessResult run = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int main() {
+                    int[]^ heapArr = new int[3];
+                    (*heapArr)[0] = 10;
+                    (*heapArr)[1] = 20;
+                    (*heapArr)[2] = 30;
+                    var sub = (*heapArr)[1..3];
+
+                    byte[] bytes = (byte[]) sub;
+                    int* pNull = null;
+                    int fallback = 77;
+                    int* chosen = pNull ?? &fallback;
+
+                    printf(c"%llu %d %llu %llu %d\\n",
+                           heapArr.length,
+                           sub[0],
+                           bytes.length,
+                           sizeof(string),
+                           *chosen);
+                    return 0;
+                }
+                """, tempDir, "memory_slices");
+
+        assertEquals(0, run.exitCode());
+        assertEquals("3 20 8 16 77\n", normalizeNewlines(run.output()));
+    }
+}

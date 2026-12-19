@@ -1,0 +1,151 @@
+package com.mar.compiler.codegen.llvm;
+
+import java.util.*;
+
+public final class IrModuleBuilder {
+
+    public record StringGlobal(String globalName, int arrayLength, int utf8ByteLength) {
+    }
+
+    private final List<String> headerComments = new ArrayList<>();
+    private final Map<String, StringGlobal> stringLiterals = new LinkedHashMap<>();
+    private final List<String> globalDefinitions = new ArrayList<>();
+    private final Map<String, String> externDeclarations = new LinkedHashMap<>();
+    private final List<String> functionDefinitions = new ArrayList<>();
+
+    public void addComment(String comment) {
+        headerComments.add("; " + comment);
+    }
+
+    public StringGlobal internString(String value) {
+        return stringLiterals.computeIfAbsent(value, text -> {
+            int id = stringLiterals.size();
+            String name = "@.str." + id;
+            LlvmTypeMapper.EncodedBytes encoded = LlvmTypeMapper.encodeUtf8NullTerminated(text);
+            globalDefinitions.add(
+                    name + " = private unnamed_addr constant ["
+                            + encoded.arrayLength() + " x i8] " + encoded.llvmLiteral() + ", align 1"
+            );
+            return new StringGlobal(name, encoded.arrayLength(), encoded.utf8ByteLength());
+        });
+    }
+
+    public void addGlobalDefinition(String irLine) {
+        globalDefinitions.add(irLine);
+    }
+
+    public void declareExtern(String symbolName, String fullDeclaration) {
+        externDeclarations.putIfAbsent(symbolName, fullDeclaration);
+    }
+
+    public void addFunction(FunctionBuilder fn) {
+        functionDefinitions.add(fn.build());
+    }
+
+    public String build() {
+        StringBuilder sb = new StringBuilder();
+        for (String comment : headerComments) {
+            sb.append(comment).append('\n');
+        }
+        if (!headerComments.isEmpty()) {
+            sb.append('\n');
+        }
+
+        if (!globalDefinitions.isEmpty()) {
+            for (String g : globalDefinitions) {
+                sb.append(g).append('\n');
+            }
+            sb.append('\n');
+        }
+
+        if (!externDeclarations.isEmpty()) {
+            for (String decl : externDeclarations.values()) {
+                sb.append(decl).append('\n');
+            }
+            sb.append('\n');
+        }
+
+        for (int i = 0; i < functionDefinitions.size(); i++) {
+            if (i > 0) {
+                sb.append('\n');
+            }
+            sb.append(functionDefinitions.get(i));
+        }
+        return sb.toString();
+    }
+
+    public static final class FunctionBuilder {
+        private final String header;
+        private final List<String> entryAllocas = new ArrayList<>();
+        private final List<String> bodyLines = new ArrayList<>();
+        private int tempCounter = 0;
+        private int labelCounter = 0;
+        private String currentBlock = "entry";
+        private boolean terminated = false;
+
+        public FunctionBuilder(String header) {
+            this.header = header;
+        }
+
+        public String nextTemp() {
+            return "%t" + (tempCounter++);
+        }
+
+        public String nextTemp(String hint) {
+            return "%" + hint + "." + (tempCounter++);
+        }
+
+        public String nextLabel(String hint) {
+            return hint + "." + (labelCounter++);
+        }
+
+        public String currentBlock() {
+            return currentBlock;
+        }
+
+        public boolean isTerminated() {
+            return terminated;
+        }
+
+        public String emitEntryAlloca(String llvmType, String hint) {
+            String ptr = nextTemp(hint + ".addr");
+            entryAllocas.add("  " + ptr + " = alloca " + llvmType);
+            return ptr;
+        }
+
+        public void emit(String instruction) {
+            if (terminated) {
+                return;
+            }
+            bodyLines.add("  " + instruction);
+        }
+
+        public void emitTerminator(String instruction) {
+            if (terminated) {
+                return;
+            }
+            bodyLines.add("  " + instruction);
+            terminated = true;
+        }
+
+        public void startBlock(String label) {
+            bodyLines.add(label + ":");
+            currentBlock = label;
+            terminated = false;
+        }
+
+        public String build() {
+            StringBuilder sb = new StringBuilder();
+            sb.append(header).append(" {\n");
+            sb.append("entry:\n");
+            for (String alloca : entryAllocas) {
+                sb.append(alloca).append('\n');
+            }
+            for (String line : bodyLines) {
+                sb.append(line).append('\n');
+            }
+            sb.append("}\n");
+            return sb.toString();
+        }
+    }
+}
