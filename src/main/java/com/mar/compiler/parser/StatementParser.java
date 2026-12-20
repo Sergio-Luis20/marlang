@@ -6,6 +6,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
@@ -119,7 +120,8 @@ public class StatementParser {
                 || kw == TokenType.KW_UNION
                 || kw == TokenType.KW_CLASS
                 || kw == TokenType.KW_INTERFACE
-                || kw == TokenType.KW_ANNOTATION;
+                || kw == TokenType.KW_ANNOTATION
+                || kw == TokenType.KW_ENUM;
     }
 
     private Statement parseTypeDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
@@ -160,6 +162,7 @@ public class StatementParser {
                 List<VariableDeclarationStatement> fields = parseAnnotationFields(name.lexeme());
                 yield new AnnotationDeclarationStatement(annotations, modifiers, keyword, name, fields);
             }
+            case KW_ENUM -> parseEnumDeclarationRest(annotations, modifiers, keyword, name);
             default -> throw new SyntaxException(keyword.pos(), "Unexpected type declaration keyword '" + keyword.lexeme() + "'.");
         };
     }
@@ -204,31 +207,100 @@ public class StatementParser {
         List<Statement> members = new ArrayList<>();
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
-            List<AnnotationUse> memberAnnos = parser.getModifierParser().parseAnnotations();
-            if (isTypeDeclarationStart()) {
-                members.add(parseTypeDeclaration(memberAnnos));
-            } else if (isConstructorDeclarationStart(ownerName)) {
-                Set<TokenType> mods = parser.parseModifiers();
-                Token ctorName = tokens.advance(); // consume ownerName
-                tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after constructor name.");
-                List<Parameter> params = parseParameterList();
-                tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
-                BlockStatement body = (BlockStatement) parseBlock();
-                members.add(new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, body));
-            } else {
-                Set<TokenType> mods = parser.parseModifiers();
-                MarType memberType = parser.parseType();
-                Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
-                if (tokens.match(TokenType.OPEN_PAREN)) {
-                    members.add(parseFunctionDeclarationRest(memberAnnos, mods, memberType, memberName));
-                } else {
-                    members.add(parseVariableDeclarationRest(memberAnnos, mods, memberType, memberName, false));
-                }
-            }
+            members.add(parseSingleTypeMember(ownerName));
         }
 
         tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of '" + ownerName + "'.");
         return members;
+    }
+
+    private Statement parseSingleTypeMember(String ownerName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<AnnotationUse> memberAnnos = parser.getModifierParser().parseAnnotations();
+        if (isTypeDeclarationStart()) {
+            return parseTypeDeclaration(memberAnnos);
+        }
+        if (isConstructorDeclarationStart(ownerName)) {
+            Set<TokenType> mods = parser.parseModifiers();
+            Token ctorName = tokens.advance(); // consume ownerName
+            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after constructor name.");
+            List<Parameter> params = parseParameterList();
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
+            BlockStatement body = (BlockStatement) parseBlock();
+            return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, body);
+        }
+        Set<TokenType> mods = parser.parseModifiers();
+        MarType memberType = parser.parseType();
+        Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            return parseFunctionDeclarationRest(memberAnnos, mods, memberType, memberName);
+        }
+        return parseVariableDeclarationRest(memberAnnos, mods, memberType, memberName, false);
+    }
+
+    private Statement parseEnumDeclarationRest(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            Token keyword,
+            Token name
+    ) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        MarType backingType = tokens.match(TokenType.COLON) ? parser.parseType() : null;
+        List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
+
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start body of enum '" + name.lexeme() + "'.");
+        List<EnumVariant> variants = new ArrayList<>();
+
+        if (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.check(TokenType.SEMICOLON)) {
+            do {
+                if (tokens.check(TokenType.CLOSE_BRACE) || tokens.check(TokenType.SEMICOLON)) {
+                    break; // allow trailing comma before '}' or ';'
+                }
+                variants.add(parseEnumVariant(name.lexeme()));
+            } while (tokens.match(TokenType.COMMA));
+        }
+
+        List<Statement> members = new ArrayList<>();
+        if (tokens.match(TokenType.SEMICOLON)) {
+            while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+                members.add(parseSingleTypeMember(name.lexeme()));
+            }
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of enum '" + name.lexeme() + "'.");
+        return new EnumDeclarationStatement(
+                annotations, modifiers, keyword, name, backingType, implementedInterfaces, variants, members
+        );
+    }
+
+    private EnumVariant parseEnumVariant(String enumName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<AnnotationUse> varAnnos = parser.getModifierParser().parseAnnotations();
+        Token varName = tokens.consume(TokenType.IDENTIFIER, "Expected enum variant name in '" + enumName + "'.");
+
+        List<Expression> arguments = new ArrayList<>();
+        boolean hasArguments = false;
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            hasArguments = true;
+            if (!tokens.check(TokenType.CLOSE_PAREN)) {
+                do {
+                    arguments.add(parser.parseExpression());
+                } while (tokens.match(TokenType.COMMA));
+            }
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after enum variant arguments.");
+        }
+
+        Expression explicitValue = null;
+        if (tokens.match(TokenType.ASSIGN)) {
+            explicitValue = parser.parseExpression();
+        }
+
+        List<Statement> bodyMembers = List.of();
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            bodyMembers = parseTypeMembers(varName.lexeme());
+        }
+
+        return new EnumVariant(varAnnos, varName, explicitValue, arguments, hasArguments, bodyMembers);
     }
 
     private boolean isConstructorDeclarationStart(String ownerName) {

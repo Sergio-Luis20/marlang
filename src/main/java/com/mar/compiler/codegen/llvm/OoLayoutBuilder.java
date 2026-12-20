@@ -173,6 +173,10 @@ final class OoLayoutBuilder {
             cur = cur.superClass().orElse(null);
         }
 
+        if (concreteType.isEnum() && concreteType.hasVariantOverrideFor(requiredMethod)) {
+            return Optional.of(new ResolvedImpl(requiredMethod, concreteType, false));
+        }
+
         return concreteType.findMaximallySpecificInterfaceMethods(requiredMethod).stream()
                 .filter(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT))
                 .findFirst()

@@ -10,6 +10,7 @@ import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
@@ -35,6 +36,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     private enum AnnotationTarget {
         TYPE,
         ANNOTATION_TYPE,
+        ENUM_VARIANT,
         FIELD,
         METHOD,
         CONSTRUCTOR,
@@ -74,7 +76,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (stmt instanceof StructDeclarationStatement
                     || stmt instanceof UnionDeclarationStatement
                     || stmt instanceof ClassDeclarationStatement
-                    || stmt instanceof InterfaceDeclarationStatement) {
+                    || stmt instanceof InterfaceDeclarationStatement
+                    || stmt instanceof EnumDeclarationStatement) {
                 stmt.accept(this, moduleContext);
             }
         }
@@ -169,6 +172,70 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitEnumDeclarationStatement(EnumDeclarationStatement stmt, AnalysisContext context) {
+        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        Optional<Symbol> maybeSym = model.getSymbol(stmt);
+        if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
+            return PrimitiveType.VOID;
+        }
+
+        // Analisa campos, construtores e métodos do corpo do enum.
+        analyzeCompositeDeclaration(stmt, stmt.members(), context);
+
+        // Analisa anotações, valores explícitos, argumentos de construtor e corpos das variantes.
+        AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
+        for (EnumVariant variant : stmt.variants()) {
+            validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
+
+            if (variant.explicitValue() != null) {
+                visitExpression(variant.explicitValue(), typeCtx.withExpectedType(owner.enumBackingType()));
+            }
+
+            List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(variant.arguments().size());
+            for (Expression arg : variant.arguments()) {
+                SemanticType argType = visitExpression(arg, typeCtx.withoutCalleeAndExpectedType());
+                callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+            }
+
+            List<FunctionSymbol> ctors = owner.constructors();
+            if (ctors.isEmpty()) {
+                if (!callArgs.isEmpty()) {
+                    model.diagnostics().error(
+                            "E3072",
+                            variant.pos(),
+                            "Enum '" + owner.name() + "' has no constructor matching (" + formatArgumentTypes(callArgs) + ")."
+                    );
+                }
+            } else {
+                OverloadResolver.ResolutionResult res = OverloadResolver.resolve(ctors, callArgs);
+                switch (res) {
+                    case OverloadResolver.Resolved resolved -> model.recordVariantConstructor(variant, resolved.function());
+                    case OverloadResolver.Ambiguous ambiguous -> model.diagnostics().error(
+                            "E3071",
+                            variant.pos(),
+                            "Ambiguous constructor call for enum variant '" + variant.name().lexeme()
+                                    + "' in '" + owner.name() + "': " + formatSignatures(ambiguous.candidates()) + "."
+                    );
+                    case OverloadResolver.NoMatch noMatch -> model.diagnostics().error(
+                            "E3072",
+                            variant.pos(),
+                            "No matching constructor for enum variant '" + variant.name().lexeme()
+                                    + "(" + formatArgumentTypes(callArgs) + ")' in '" + owner.name()
+                                    + "'. Candidates: " + formatSignatures(noMatch.candidates()) + "."
+                    );
+                }
+            }
+
+            for (Statement vm : variant.members()) {
+                if (vm instanceof FunctionDeclarationStatement methodDecl) {
+                    methodDecl.accept(this, typeCtx);
+                }
+            }
+        }
+        return PrimitiveType.VOID;
+    }
+
+    @Override
     public SemanticType visitAnnotationDeclarationStatement(AnnotationDeclarationStatement stmt, AnalysisContext context) {
         validateAnnotations(stmt.annotations(), AnnotationTarget.ANNOTATION_TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
@@ -251,7 +318,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(fieldType);
                     SemanticType initType = visitExpression(init, initCtx);
                     BigInteger litVal = extractIntLiteralValue(init);
-                    if (initType == NullType.INSTANCE && !fieldType.isVoid()) {
+                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
                         model.markZeroInitialized(init);
                     } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
                         model.diagnostics().error(
@@ -460,6 +527,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (modifiers.contains(TokenType.KW_STATIC)) {
                 model.diagnostics().error("E2004", stmt.pos(), "'static' is only allowed on type members.");
             }
+            if (modifiers.contains(TokenType.KW_RECORD)) {
+                model.diagnostics().error("E2030", stmt.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+            }
         }
 
         if (isVar) {
@@ -544,7 +614,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 SemanticType initType = visitExpression(init, initCtx);
                 BigInteger initLitVal = extractIntLiteralValue(init);
 
-                if (initType == NullType.INSTANCE && !declaredType.isVoid()) {
+                if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, true)) {
                     model.markZeroInitialized(init);
                 } else if (!TypeCompatibility.isAssignable(declaredType, initType, initLitVal, true)) {
                     model.diagnostics().error(
@@ -690,7 +760,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 seenDefault = true;
             } else {
                 for (Expression expr : switchCase.expressions()) {
-                    SemanticType caseType = visitExpression(expr, switchCtx);
+                    SemanticType caseType;
+                    if (condType instanceof CompositeSemanticType enumType && enumType.isEnum()
+                            && expr instanceof IdentifierExpression idExpr
+                            && resolveNonModuleVariable(switchCtx.scope(), idExpr.token().lexeme()).isEmpty()
+                            && enumType.resolveEnumVariant(idExpr.token().lexeme()).isPresent()) {
+                        CompositeSemanticType.EnumVariantInfo variantInfo =
+                                enumType.resolveEnumVariant(idExpr.token().lexeme()).orElseThrow();
+                        model.recordExpressionType(idExpr, enumType);
+                        model.recordResolvedEnumVariant(idExpr, variantInfo);
+                        caseType = enumType;
+                    } else {
+                        caseType = visitExpression(expr, switchCtx);
+                    }
                     if (caseType == NullType.INSTANCE) {
                         if (!condType.isNullable() && !condType.isError()) {
                             model.diagnostics().error(
@@ -772,7 +854,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return ErrorType.INSTANCE;
         }
         CompositeSemanticType owner = context.currentType();
-        if (owner.isReferenceType()) {
+        if (owner.isReferenceType() || owner.isEnum()) {
             return owner;
         }
         return new PointerSemanticType(owner);
@@ -810,8 +892,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return sym.type();
         }
 
-        // 2. Campo do tipo atual ou herdado (implícito via 'this' ou campo estático).
+        // 2. Campo ou variante de enum do tipo atual ou herdado (implícito via 'this' ou estático).
         if (context.currentType() != null) {
+            if (context.currentType().isEnum()) {
+                Optional<CompositeSemanticType.EnumVariantInfo> varOpt =
+                        context.currentType().resolveEnumVariant(name);
+                if (varOpt.isPresent()) {
+                    model.recordResolvedEnumVariant(identifierExpression, varOpt.get());
+                    return context.currentType();
+                }
+            }
             Optional<FieldSymbol> fieldOpt = context.currentType().resolveFieldInHierarchy(name);
             if (fieldOpt.isPresent()) {
                 FieldSymbol field = fieldOpt.get();
@@ -1119,7 +1209,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         BigInteger valueLit = extractIntLiteralValue(expr.value());
 
         if (op == TokenType.ASSIGN) {
-            if (valueType == NullType.INSTANCE && !targetType.isVoid()) {
+            if (valueType == NullType.INSTANCE && TypeCompatibility.isAssignable(targetType, valueType, valueLit, true)) {
                 model.markZeroInitialized(expr);
                 return targetType;
             }
@@ -1253,6 +1343,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         model.recordExpressionType(superExpr, superCls);
         String memberName = expr.identifier().lexeme();
 
+        List<FunctionSymbol> superMethods = superCls.resolveInstanceMethodsInHierarchy(memberName);
+        if (context.isExpectingCallee() && !superMethods.isEmpty()) {
+            ResolvedMember member = new ResolvedMember(
+                    MemberKind.USER_METHOD, memberName, superMethods.getFirst().signature(), true, true, false
+            );
+            model.recordMember(expr, member);
+            return member.type();
+        }
+
         Optional<FieldSymbol> fieldOpt = superCls.resolveFieldInHierarchy(memberName);
         if (fieldOpt.isPresent()) {
             FieldSymbol field = fieldOpt.get();
@@ -1267,7 +1366,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return field.type();
         }
 
-        List<FunctionSymbol> superMethods = superCls.resolveInstanceMethodsInHierarchy(memberName);
         if (!superMethods.isEmpty()) {
             if (!context.isExpectingCallee()) {
                 model.diagnostics().error(
@@ -1338,6 +1436,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface.
         if (baseType instanceof CompositeSemanticType composite) {
+            List<FunctionSymbol> userMethods = composite.resolveInstanceMethodsInHierarchy(memberName);
+            if (context.isExpectingCallee() && !userMethods.isEmpty()) {
+                ResolvedMember member = new ResolvedMember(
+                        MemberKind.USER_METHOD, memberName, userMethods.getFirst().signature(), true, true, autoDeref
+                );
+                model.recordMember(expr, member);
+                return member.type();
+            }
+
             Optional<FieldSymbol> fieldOpt = composite.resolveFieldInHierarchy(memberName);
             if (fieldOpt.isPresent()) {
                 FieldSymbol field = fieldOpt.get();
@@ -1350,6 +1457,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         : switch (composite.kind()) {
                     case CLASS -> MemberKind.CLASS_FIELD;
                     case STRUCT -> MemberKind.STRUCT_FIELD;
+                    case ENUM -> MemberKind.ENUM_FIELD;
                     default -> MemberKind.UNION_FIELD;
                 };
                 ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, field.isConst(), autoDeref);
@@ -1366,7 +1474,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 return field.type();
             }
 
-            List<FunctionSymbol> userMethods = composite.resolveInstanceMethodsInHierarchy(memberName);
             if (!userMethods.isEmpty()) {
                 if (!context.isExpectingCallee()) {
                     model.diagnostics().error(
@@ -1457,6 +1564,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         String memberName = expr.identifier().lexeme();
+        if (owner.isEnum()) {
+            Optional<CompositeSemanticType.EnumVariantInfo> variantOpt = owner.resolveEnumVariant(memberName);
+            if (variantOpt.isPresent()) {
+                ResolvedMember member = new ResolvedMember(
+                        MemberKind.ENUM_VARIANT, memberName, owner, false, true, false
+                );
+                model.recordMember(expr, member);
+                model.recordResolvedEnumVariant(expr, variantOpt.get());
+                return owner;
+            }
+        }
         Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(memberName);
         if (fieldOpt.isPresent()) {
             FieldSymbol field = fieldOpt.get();
@@ -1544,8 +1662,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             // 2. Membro do tipo atual ou herdado (campo funcional ou método sem 'this.').
             if (context.currentType() != null) {
                 CompositeSemanticType owner = context.currentType();
+                List<FunctionSymbol> memberMethods = new ArrayList<>();
+                if (context.isThisAllowed()) {
+                    memberMethods.addAll(owner.resolveInstanceMethodsInHierarchy(name));
+                }
+                memberMethods.addAll(owner.resolveStaticMethodsInHierarchy(name));
+
                 Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(name);
-                if (fieldOpt.isPresent()) {
+                if (fieldOpt.isPresent()
+                        && (fieldOpt.get().type() instanceof FunctionSemanticType || memberMethods.isEmpty())) {
                     FieldSymbol field = fieldOpt.get();
                     if (!field.isStatic() && !context.isThisAllowed()) {
                         model.diagnostics().error("E3083", idExpr.pos(), "Cannot access instance field '" + name + "' from a static context.");
@@ -1561,12 +1686,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     model.recordExpressionType(idExpr, field.type());
                     return checkCallableValueCall(field.type(), rawArgs, callee.pos(), context);
                 }
-
-                List<FunctionSymbol> memberMethods = new ArrayList<>();
-                if (context.isThisAllowed()) {
-                    memberMethods.addAll(owner.resolveInstanceMethodsInHierarchy(name));
-                }
-                memberMethods.addAll(owner.resolveStaticMethodsInHierarchy(name));
                 if (!memberMethods.isEmpty()) {
                     List<FunctionSymbol> accessible = filterAccessibleMethods(memberMethods, owner, context);
                     List<FunctionSymbol> pool = accessible.isEmpty() ? memberMethods : accessible;
@@ -1687,6 +1806,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (composite.isAnnotation()) {
             visitArguments(rawArgs, context);
             model.diagnostics().error("E1009", pos, "Annotation type '" + composite.name() + "' cannot be instantiated.");
+            return ErrorType.INSTANCE;
+        }
+        if (composite.isEnum()) {
+            visitArguments(rawArgs, context);
+            model.diagnostics().error("E3058", pos, "Enum type '" + composite.name() + "' cannot be instantiated directly.");
             return ErrorType.INSTANCE;
         }
         if (composite.isReferenceType()) {
@@ -2204,6 +2328,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.diagnostics().error("E3058", expr.pos(), "Cannot instantiate abstract class '" + composite.name() + "' with 'new'.");
                 return ErrorType.INSTANCE;
             }
+            if (composite.isEnum()) {
+                visitArguments(expr.arguments(), context);
+                model.diagnostics().error("E3058", expr.pos(), "Enum type '" + composite.name() + "' cannot be instantiated with 'new'.");
+                return ErrorType.INSTANCE;
+            }
             if (!model.layout().isSized(composite)) {
                 visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3055", expr.targetType().pos(), "Cannot allocate unsized type '" + composite.displayName() + "'.");
@@ -2640,7 +2769,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     })
                     .orElse(false);
             case MemberAccessExpression mem -> model.getResolvedMember(mem)
-                    .map(m -> m.readOnly() && (m.kind() == MemberKind.STATIC_FIELD || m.kind() == MemberKind.MODULE_VARIABLE))
+                    .map(m -> m.readOnly() && (m.kind() == MemberKind.STATIC_FIELD
+                            || m.kind() == MemberKind.MODULE_VARIABLE
+                            || m.kind() == MemberKind.ENUM_VARIANT))
                     .orElse(false);
             default -> false;
         };
@@ -2723,8 +2854,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (resolveNonModuleVariable(context.scope(), name).isPresent()) {
             return true;
         }
-        if (context.currentType() != null && context.currentType().resolveFieldInHierarchy(name).isPresent()) {
-            return true;
+        if (context.currentType() != null) {
+            if (context.currentType().resolveFieldInHierarchy(name).isPresent()) {
+                return true;
+            }
+            if (context.currentType().isEnum() && context.currentType().resolveEnumVariant(name).isPresent()) {
+                return true;
+            }
         }
         return model.moduleScope().resolveLocalVariable(name).isPresent()
                 || !model.resolveImportedVariables(name).isEmpty();
@@ -3362,12 +3498,20 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
+    private boolean isWritableOwnConstFieldInConstructor(FieldSymbol field, AnalysisContext context) {
+        return !field.isStatic()
+                && context.currentFunction() != null
+                && model.isConstructor(context.currentFunction())
+                && context.currentType() == field.owner()
+                && (!model.hasFieldDefault(field) || field.owner().isEnum() || field.owner().isRecord());
+    }
+
     private boolean isModifiableLValue(Expression expr, AnalysisContext context) {
         return switch (expr) {
             case IdentifierExpression id -> model.getSymbol(id)
                     .map(sym -> switch (sym) {
                         case VariableSymbol v -> !v.isConst();
-                        case FieldSymbol f -> !f.isConst();
+                        case FieldSymbol f -> !f.isConst() || isWritableOwnConstFieldInConstructor(f, context);
                         default -> false;
                     })
                     .orElse(false);
@@ -3384,7 +3528,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case MemberAccessExpression mem -> model.getResolvedMember(mem)
                     .map(m -> {
                         if (m.readOnly()) {
-                            return false;
+                            return mem.object() instanceof ThisExpression
+                                    && model.getResolvedField(mem)
+                                    .map(f -> isWritableOwnConstFieldInConstructor(f, context))
+                                    .orElse(false);
                         }
                         if (m.kind() == MemberKind.STATIC_FIELD
                                 || m.kind() == MemberKind.MODULE_VARIABLE

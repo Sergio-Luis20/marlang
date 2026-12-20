@@ -52,10 +52,11 @@ public interface ASTVisitor<R, C> {
     R visitFunctionDeclarationStatement(FunctionDeclarationStatement functionDeclarationStatement, C context);
     R visitStructDeclarationStatement(StructDeclarationStatement structDeclarationStatement, C context);
     R visitUnionDeclarationStatement(UnionDeclarationStatement unionDeclarationStatement, C context);
-    R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
-    R visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, C context);
     R visitClassDeclarationStatement(ClassDeclarationStatement classDeclarationStatement, C context);
     R visitInterfaceDeclarationStatement(InterfaceDeclarationStatement interfaceDeclarationStatement, C context);
     R visitAnnotationDeclarationStatement(AnnotationDeclarationStatement annotationDeclarationStatement, C context);
+    R visitEnumDeclarationStatement(EnumDeclarationStatement enumDeclarationStatement, C context);
+    R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
+    R visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, C context);
 
 }

@@ -25,6 +25,9 @@ public final class TypeCompatibility {
             return false;
         }
         if (source == NullType.INSTANCE) {
+            if (target instanceof CompositeSemanticType comp && comp.isEnum()) {
+                return false;
+            }
             return target.isNullable() || allowNullZeroInit;
         }
         if (target.equals(source)) {
@@ -263,6 +266,10 @@ public final class TypeCompatibility {
         return type;
     }
 
+    /**
+     * Aceita as 4 variações válidas de main:
+     * int main(), void main(), int main(string[] args), void main(string[] args).
+     */
     public static boolean isValidMainSignature(FunctionSemanticType sig) {
         if (sig.variadic()) {
             return false;

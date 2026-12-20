@@ -47,6 +47,7 @@ public final class TargetLayout {
                 case CLASS -> OptionalLong.of(pointerSizeBytes);
                 case INTERFACE -> OptionalLong.of(pointerSizeBytes * 2L);
                 case ANNOTATION -> OptionalLong.empty();
+                case ENUM -> OptionalLong.of(c.enumBackingType().sizeBytes());
                 case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.sizeBytes())
                         : OptionalLong.empty();
@@ -68,6 +69,7 @@ public final class TargetLayout {
             case CompositeSemanticType c -> switch (c.kind()) {
                 case CLASS, INTERFACE -> OptionalLong.of(pointerAlignBytes);
                 case ANNOTATION -> OptionalLong.empty();
+                case ENUM -> OptionalLong.of(c.enumBackingType().alignBytes());
                 case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.alignBytes())
                         : OptionalLong.empty();
@@ -88,6 +90,11 @@ public final class TargetLayout {
 
         if (composite.isClass()) {
             computeClassHeapLayout(composite);
+            return;
+        }
+
+        if (composite.isEnum()) {
+            computeEnumLayout(composite);
             return;
         }
 
@@ -166,6 +173,32 @@ public final class TargetLayout {
             maxAlign = Math.max(maxAlign, align);
         }
         cls.setLayout(alignUp(offset, maxAlign), maxAlign);
+    }
+
+
+    /**
+     * Enum value layout equals its backing integer type.
+     * Enum per-variant data table entries (%enum_data.<Name>) reserve index 0 for the backing value,
+     * followed by instance fields at indices 1..k.
+     */
+    private void computeEnumLayout(CompositeSemanticType enumType) {
+        PrimitiveType backing = enumType.enumBackingType();
+        enumType.setLayout(backing.sizeBytes(), backing.alignBytes());
+
+        long offset = backing.sizeBytes();
+        int idx = 1;
+        for (FieldSymbol field : enumType.instanceFields()) {
+            OptionalLong fSize = sizeOf(field.type());
+            OptionalLong fAlign = alignOf(field.type());
+            if (fSize.isEmpty() || fAlign.isEmpty()) {
+                enumType.markLayoutInvalid();
+                return;
+            }
+            long align = fAlign.getAsLong();
+            offset = alignUp(offset, align);
+            field.setLayout(idx++, offset);
+            offset += fSize.getAsLong();
+        }
     }
 
     public static long alignUp(long value, long alignment) {

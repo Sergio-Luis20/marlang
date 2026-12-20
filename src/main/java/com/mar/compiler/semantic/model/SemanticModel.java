@@ -5,6 +5,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
@@ -45,6 +46,9 @@ public final class SemanticModel {
     private final Set<CallExpression> superCalls = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<AnnotationUse, CompositeSemanticType> resolvedAnnotations = new IdentityHashMap<>();
     private final Set<FieldSymbol> fieldsWithDefaultValue = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<EnumVariant, FunctionSymbol> resolvedVariantConstructors = new IdentityHashMap<>();
+    private final Map<Expression, CompositeSemanticType.EnumVariantInfo> resolvedEnumVariants = new IdentityHashMap<>();
+    private final Map<ASTNode, CompositeSemanticType.EnumVariantInfo> variantMethodOwners = new IdentityHashMap<>();
     private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
@@ -300,6 +304,30 @@ public final class SemanticModel {
 
     public boolean hasFieldDefault(FieldSymbol field) {
         return fieldsWithDefaultValue.contains(field);
+    }
+
+    public void recordVariantConstructor(EnumVariant variant, FunctionSymbol ctor) {
+        resolvedVariantConstructors.put(variant, ctor);
+    }
+
+    public Optional<FunctionSymbol> getVariantConstructor(EnumVariant variant) {
+        return Optional.ofNullable(resolvedVariantConstructors.get(variant));
+    }
+
+    public void recordResolvedEnumVariant(Expression expr, CompositeSemanticType.EnumVariantInfo variant) {
+        resolvedEnumVariants.put(expr, variant);
+    }
+
+    public Optional<CompositeSemanticType.EnumVariantInfo> getResolvedEnumVariant(Expression expr) {
+        return Optional.ofNullable(resolvedEnumVariants.get(expr));
+    }
+
+    public void recordVariantMethodOwner(ASTNode methodDecl, CompositeSemanticType.EnumVariantInfo variant) {
+        variantMethodOwners.put(methodDecl, variant);
+    }
+
+    public Optional<CompositeSemanticType.EnumVariantInfo> getVariantMethodOwner(ASTNode methodDecl) {
+        return Optional.ofNullable(variantMethodOwners.get(methodDecl));
     }
 
     public void recordStackArrayAllocation(IndexExpression idx, CompositeSemanticType elementType) {

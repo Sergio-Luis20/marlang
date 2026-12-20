@@ -5,7 +5,12 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.concrete.expression.BinaryExpression;
+import com.mar.compiler.ast.concrete.expression.LiteralExpression;
+import com.mar.compiler.ast.concrete.expression.UnaryExpression;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
@@ -18,6 +23,7 @@ import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
 import com.mar.compiler.semantic.type.*;
 
+import java.math.BigInteger;
 import java.util.*;
 
 public final class DeclarationCollector {
@@ -76,6 +82,10 @@ public final class DeclarationCollector {
                     registerCompositeHeader(a, a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION);
                     typeDecls.add(a);
                 }
+                case EnumDeclarationStatement e -> {
+                    registerCompositeHeader(e, e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM);
+                    typeDecls.add(e);
+                }
                 default -> {
                 }
             }
@@ -95,6 +105,7 @@ public final class DeclarationCollector {
                 case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
                 case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
                 case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
+                case EnumDeclarationStatement e -> collectEnumDeclaration(e);
                 default -> {
                 }
             }
@@ -116,7 +127,8 @@ public final class DeclarationCollector {
                      UnionDeclarationStatement _,
                      ClassDeclarationStatement _,
                      InterfaceDeclarationStatement _,
-                     AnnotationDeclarationStatement _ -> {
+                     AnnotationDeclarationStatement _,
+                     EnumDeclarationStatement _ -> {
                 }
                 case FunctionDeclarationStatement fn -> collectFunction(fn);
                 case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
@@ -161,6 +173,26 @@ public final class DeclarationCollector {
             );
         }
 
+        if (modifiers.contains(TokenType.KW_RECORD)) {
+            if (kind != CompositeSemanticType.Kind.STRUCT && kind != CompositeSemanticType.Kind.CLASS) {
+                model.diagnostics().error(
+                        "E2030",
+                        nameToken.pos(),
+                        "Modifier 'record' is only allowed on 'struct' or 'class' declarations."
+                );
+            } else if (kind == CompositeSemanticType.Kind.CLASS) {
+                for (TokenType mod : OO_TYPE_MODIFIERS) {
+                    if (modifiers.contains(mod)) {
+                        model.diagnostics().error(
+                                "E2060",
+                                nameToken.pos(),
+                                "Record class '" + nameToken.lexeme() + "' cannot be '" + mod.lexeme + "'."
+                        );
+                    }
+                }
+            }
+        }
+
         CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
         composite.setOwnerModule(model.moduleId());
         TypeSymbol sym = new TypeSymbol(composite);
@@ -184,22 +216,36 @@ public final class DeclarationCollector {
         switch (declNode) {
             case ClassDeclarationStatement c -> {
                 if (c.superClass() != null) {
-                    SemanticType resolved = typeResolver.resolve(c.superClass());
-                    if (!resolved.isError()) {
-                        if (!(resolved instanceof CompositeSemanticType superCls) || !superCls.isClass()) {
-                            model.diagnostics().error(
-                                    "E2041",
-                                    c.superClass().pos(),
-                                    "Class '" + owner.name() + "' can only extend another class, not '" + resolved.displayName() + "'."
-                            );
-                        } else if (superCls == owner || superCls.isSubtypeOf(owner)) {
-                            model.diagnostics().error(
-                                    "E2040",
-                                    c.superClass().pos(),
-                                    "Cyclic inheritance detected involving class '" + owner.name() + "' and '" + superCls.name() + "'."
-                            );
-                        } else {
-                            owner.setSuperClass(superCls);
+                    if (owner.isRecord()) {
+                        model.diagnostics().error(
+                                "E2060",
+                                c.superClass().pos(),
+                                "Record class '" + owner.name() + "' cannot extend another class."
+                        );
+                    } else {
+                        SemanticType resolved = typeResolver.resolve(c.superClass());
+                        if (!resolved.isError()) {
+                            if (!(resolved instanceof CompositeSemanticType superCls) || !superCls.isClass()) {
+                                model.diagnostics().error(
+                                        "E2041",
+                                        c.superClass().pos(),
+                                        "Class '" + owner.name() + "' can only extend another class, not '" + resolved.displayName() + "'."
+                                );
+                            } else if (superCls.isRecord()) {
+                                model.diagnostics().error(
+                                        "E2060",
+                                        c.superClass().pos(),
+                                        "Class '" + owner.name() + "' cannot extend record class '" + superCls.name() + "'."
+                                );
+                            } else if (superCls == owner || superCls.isSubtypeOf(owner)) {
+                                model.diagnostics().error(
+                                        "E2040",
+                                        c.superClass().pos(),
+                                        "Cyclic inheritance detected involving class '" + owner.name() + "' and '" + superCls.name() + "'."
+                                );
+                            } else {
+                                owner.setSuperClass(superCls);
+                            }
                         }
                     }
                 }
@@ -212,6 +258,23 @@ public final class DeclarationCollector {
             }
             case StructDeclarationStatement s -> bindInterfaceList(owner, s.implementedInterfaces(), "implement");
             case UnionDeclarationStatement u -> bindInterfaceList(owner, u.implementedInterfaces(), "implement");
+            case EnumDeclarationStatement e -> {
+                if (e.backingType() != null) {
+                    SemanticType resolved = typeResolver.resolve(e.backingType());
+                    if (!resolved.isError()) {
+                        if (resolved instanceof PrimitiveType pt && pt.isInteger()) {
+                            owner.setEnumBackingType(pt);
+                        } else {
+                            model.diagnostics().error(
+                                    "E2062",
+                                    e.backingType().pos(),
+                                    "Enum backing type must be a primitive integer type (got '" + resolved.displayName() + "')."
+                            );
+                        }
+                    }
+                }
+                bindInterfaceList(owner, e.implementedInterfaces(), "implement");
+            }
             default -> {
             }
         }
@@ -415,6 +478,340 @@ public final class DeclarationCollector {
         return false;
     }
 
+
+    private void collectEnumDeclaration(EnumDeclarationStatement enumDecl) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(enumDecl);
+        if (ownerOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType owner = ownerOpt.get();
+        PrimitiveType backing = owner.enumBackingType();
+
+        // 1. Coleta e valida variantes (nomes únicos, valores constantes inteiros, faixa e unicidade).
+        BigInteger nextValue = BigInteger.ZERO;
+        Set<BigInteger> usedValues = new HashSet<>();
+        List<CompositeSemanticType.EnumVariantInfo> registeredVariants = new ArrayList<>();
+
+        for (int i = 0; i < enumDecl.variants().size(); i++) {
+            EnumVariant variant = enumDecl.variants().get(i);
+            BigInteger value = nextValue;
+            if (variant.explicitValue() != null) {
+                Optional<BigInteger> evalOpt = evalCompileTimeInt(variant.explicitValue());
+                if (evalOpt.isEmpty()) {
+                    model.diagnostics().error(
+                            "E2063",
+                            variant.explicitValue().pos(),
+                            "Explicit value for enum variant '" + variant.name().lexeme()
+                                    + "' must be a compile-time integer constant expression."
+                    );
+                } else {
+                    value = evalOpt.get();
+                }
+            }
+
+            if (!backing.fitsIn(value)) {
+                Position errPos = variant.explicitValue() != null ? variant.explicitValue().pos() : variant.pos();
+                model.diagnostics().error(
+                        "E2063",
+                        errPos,
+                        "Enum variant '" + variant.name().lexeme() + "' value " + value
+                                + " is out of range for backing type '" + backing.displayName() + "'."
+                );
+            } else if (!usedValues.add(value)) {
+                Position errPos = variant.explicitValue() != null ? variant.explicitValue().pos() : variant.pos();
+                model.diagnostics().error(
+                        "E2063",
+                        errPos,
+                        "Duplicate value " + value + " for enum variant '" + variant.name().lexeme()
+                                + "' in enum '" + owner.name() + "'."
+                );
+            }
+            nextValue = value.add(BigInteger.ONE);
+
+            CompositeSemanticType.EnumVariantInfo info = new CompositeSemanticType.EnumVariantInfo(
+                    variant.name().lexeme(), i, value, variant.pos()
+            );
+            if (!owner.addEnumVariant(info)) {
+                model.diagnostics().error(
+                        "E2031",
+                        variant.pos(),
+                        "Duplicate enum variant '" + variant.name().lexeme() + "' in enum '" + owner.name() + "'."
+                );
+            } else {
+                registeredVariants.add(info);
+            }
+        }
+
+        // 2. Coleta membros do corpo do enum (campos, construtores privados e métodos).
+        for (Statement member : enumDecl.members()) {
+            switch (member) {
+                case VariableDeclarationStatement fieldDecl -> collectCompositeField(owner, fieldDecl);
+                case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
+                case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
+                default -> model.diagnostics().error(
+                        "E2036",
+                        member.pos(),
+                        "Nested type declarations inside '" + owner.name() + "' are not supported yet."
+                );
+            }
+        }
+
+        // 3. Sintetiza métodos embutidos finais do enum (+ toString padrão caso não declarado no corpo).
+        synthesizeEnumBuiltInMembers(owner);
+
+        // 4. Coleta sobrescritas de métodos nos corpos individuais de cada variante.
+        for (EnumVariant variant : enumDecl.variants()) {
+            if (variant.members().isEmpty()) {
+                continue;
+            }
+            Optional<CompositeSemanticType.EnumVariantInfo> infoOpt = owner.resolveEnumVariant(variant.name().lexeme());
+            if (infoOpt.isEmpty()) {
+                continue;
+            }
+            collectEnumVariantMembers(owner, variant, infoOpt.get());
+        }
+    }
+
+    private void synthesizeEnumBuiltInMembers(CompositeSemanticType owner) {
+        Set<TokenType> pubMod = Set.of(TokenType.KW_PUBLIC);
+        Set<TokenType> pubStaticMod = Set.of(TokenType.KW_PUBLIC, TokenType.KW_STATIC);
+        Position pos = owner.declarationPos();
+
+        FunctionSymbol nameFn = new FunctionSymbol(
+                "name", new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()), List.of(), pubMod, pos, true
+        );
+        FunctionSymbol ordinalFn = new FunctionSymbol(
+                "ordinal", new FunctionSemanticType(PrimitiveType.INT, List.of()), List.of(), pubMod, pos, true
+        );
+        FunctionSymbol valueFn = new FunctionSymbol(
+                "value", new FunctionSemanticType(owner.enumBackingType(), List.of()), List.of(), pubMod, pos, true
+        );
+        FunctionSymbol compareToFn = new FunctionSymbol(
+                "compareTo", new FunctionSemanticType(PrimitiveType.INT, List.of(owner)), List.of("other"), pubMod, pos, true
+        );
+        FunctionSymbol equalsFn = new FunctionSymbol(
+                "equals", new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(owner)), List.of("other"), pubMod, pos, true
+        );
+        FunctionSymbol hashCodeFn = new FunctionSymbol(
+                "hashCode", new FunctionSemanticType(PrimitiveType.LONG, List.of()), List.of(), pubMod, pos, true
+        );
+
+        FunctionSymbol toStringFn = null;
+        if (findDeclaredExactInstanceMethod(owner, "toString", List.of()).isEmpty()) {
+            toStringFn = new FunctionSymbol(
+                    "toString", new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()), List.of(), pubMod, pos, true
+            );
+            if (owner.addMethod(toStringFn, false)) {
+                model.recordMethodOwner(toStringFn, owner, false);
+            }
+        }
+
+        FunctionSymbol valuesFn = new FunctionSymbol(
+                "values", new FunctionSemanticType(new SliceSemanticType(owner), List.of()), List.of(), pubStaticMod, pos, true
+        );
+        FunctionSymbol valueOfFn = new FunctionSymbol(
+                "valueOf", new FunctionSemanticType(owner, List.of(StringSemanticType.INSTANCE)), List.of("name"), pubStaticMod, pos, true
+        );
+
+        for (FunctionSymbol instFn : List.of(nameFn, ordinalFn, valueFn, compareToFn, equalsFn, hashCodeFn)) {
+            if (owner.addMethod(instFn, false)) {
+                model.recordMethodOwner(instFn, owner, false);
+            }
+        }
+        for (FunctionSymbol staticFn : List.of(valuesFn, valueOfFn)) {
+            if (owner.addMethod(staticFn, true)) {
+                model.recordMethodOwner(staticFn, owner, true);
+            }
+        }
+
+        owner.setSynthesizedEnumBuiltIns(
+                nameFn, ordinalFn, valueFn, compareToFn, equalsFn, hashCodeFn, toStringFn, valuesFn, valueOfFn
+        );
+    }
+
+    private void collectEnumVariantMembers(
+            CompositeSemanticType owner,
+            EnumVariant variant,
+            CompositeSemanticType.EnumVariantInfo variantInfo
+    ) {
+        for (Statement member : variant.members()) {
+            if (!(member instanceof FunctionDeclarationStatement method)) {
+                model.diagnostics().error(
+                        "E2065",
+                        member.pos(),
+                        "Enum variant '" + variant.name().lexeme() + "' can only declare methods."
+                );
+                continue;
+            }
+            Set<TokenType> mods = method.modifiers();
+            Position namePos = method.name().pos();
+            String name = method.name().lexeme();
+            validateMemberAccessModifiers(mods, namePos);
+
+            if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_ABSTRACT)
+                    || mods.contains(TokenType.KW_EXTERN)) {
+                model.diagnostics().error(
+                        "E2065",
+                        namePos,
+                        "Method '" + name + "' in enum variant '" + variant.name().lexeme()
+                                + "' cannot be 'static', 'abstract', or 'extern'."
+                );
+            }
+            if (method.body() == null) {
+                model.diagnostics().error(
+                        "E2005",
+                        namePos,
+                        "Method '" + name + "' in enum variant '" + variant.name().lexeme() + "' must have a body."
+                );
+            }
+
+            SemanticType returnType = typeResolver.resolve(method.returnType());
+            ResolvedParams resolved = resolveParameters(name, method.parameters(), false);
+            FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
+
+            if (isFinalEnumBuiltIn(owner, name, signature, false)) {
+                model.diagnostics().error(
+                        "E2064",
+                        namePos,
+                        "Built-in enum method '" + name + "' cannot be overridden; only 'toString()' is overridable."
+                );
+                continue;
+            }
+
+            FunctionSymbol symbol = new FunctionSymbol(name, signature, resolved.names(), mods, namePos, method.body() != null);
+            Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
+
+            // Verifica correspondência com método do enum ou das superinterfaces.
+            FunctionSymbol matchingBase = null;
+            for (FunctionSymbol base : owner.resolveInstanceMethodsInHierarchy(name)) {
+                if (!base.modifiers().contains(TokenType.KW_PRIVATE) && base.hasSameParameterSignature(symbol)) {
+                    matchingBase = base;
+                    break;
+                }
+            }
+
+            if (matchingBase == null) {
+                if (overrideAnno.isPresent()) {
+                    model.diagnostics().error(
+                            "E2052",
+                            overrideAnno.get().pos(),
+                            "Method '" + name + "' in enum variant '" + variant.name().lexeme()
+                                    + "' is marked '@Override' but does not override any method of '" + owner.name() + "'."
+                    );
+                } else if (!mods.contains(TokenType.KW_PRIVATE)) {
+                    model.diagnostics().error(
+                            "E2065",
+                            namePos,
+                            "Method '" + name + "' in enum variant '" + variant.name().lexeme()
+                                    + "' does not override any method of enum '" + owner.name()
+                                    + "' or its interfaces; declare it 'private' or add it to the enum."
+                    );
+                }
+            } else {
+                if (!TypeCompatibility.isCovariantReturnCompatible(returnType, matchingBase.signature().returnType())) {
+                    model.diagnostics().error(
+                            "E2049",
+                            namePos,
+                            "Method '" + name + "' in enum variant '" + variant.name().lexeme()
+                                    + "' has incompatible return type '" + returnType.displayName()
+                                    + "' (expected '" + matchingBase.signature().returnType().displayName() + "')."
+                    );
+                }
+                if (accessLevelRank(mods) < accessLevelRank(matchingBase.modifiers())) {
+                    model.diagnostics().error(
+                            "E2050",
+                            namePos,
+                            "Method '" + name + "' in enum variant '" + variant.name().lexeme()
+                                    + "' cannot reduce the visibility of '" + matchingBase.name() + "'."
+                    );
+                }
+            }
+
+            if (!variantInfo.addMethodOverride(symbol)) {
+                model.diagnostics().error(
+                        "E2010",
+                        namePos,
+                        "Method '" + name + "' with signature '" + signature.displayName()
+                                + "' is already declared in enum variant '" + variant.name().lexeme() + "'."
+                );
+                continue;
+            }
+            model.recordSymbol(method, symbol);
+            model.recordMethodOwner(symbol, owner, false);
+            model.recordVariantMethodOwner(method, variantInfo);
+        }
+    }
+
+    private static boolean isFinalEnumBuiltIn(
+            CompositeSemanticType owner,
+            String name,
+            FunctionSemanticType sig,
+            boolean isStatic
+    ) {
+        if (sig.variadic()) {
+            return false;
+        }
+        List<SemanticType> params = sig.parameterTypes();
+        if (isStatic) {
+            return ("values".equals(name) && params.isEmpty())
+                    || ("valueOf".equals(name) && params.size() == 1 && params.getFirst() == StringSemanticType.INSTANCE);
+        }
+        return switch (name) {
+            case "name", "ordinal", "value", "hashCode" -> params.isEmpty();
+            case "compareTo" -> params.size() == 1 && params.getFirst().equals(owner);
+            case "equals" -> params.size() == 1
+                    && (params.getFirst().equals(owner) || params.getFirst() == ObjectSemanticType.INSTANCE);
+            default -> false;
+        };
+    }
+
+    private Optional<BigInteger> evalCompileTimeInt(Expression expr) {
+        if (expr instanceof LiteralExpression lit) {
+            LiteralDecoder.DecodeResult res = LiteralDecoder.decode(lit.token(), new com.mar.compiler.semantic.diagnostic.DiagnosticBag());
+            if (res.decoded() instanceof com.mar.compiler.semantic.model.DecodedLiteral.IntLiteral(BigInteger value)) {
+                return Optional.of(value);
+            }
+            return Optional.empty();
+        }
+        if (expr instanceof UnaryExpression u) {
+            Optional<BigInteger> inner = evalCompileTimeInt(u.operand());
+            if (inner.isEmpty()) {
+                return Optional.empty();
+            }
+            return switch (u.operator().type()) {
+                case PLUS -> inner;
+                case DASH -> Optional.of(inner.get().negate());
+                case BIT_NOT -> Optional.of(inner.get().not());
+                default -> Optional.empty();
+            };
+        }
+        if (expr instanceof BinaryExpression b) {
+            Optional<BigInteger> l = evalCompileTimeInt(b.left());
+            Optional<BigInteger> r = evalCompileTimeInt(b.right());
+            if (l.isEmpty() || r.isEmpty()) {
+                return Optional.empty();
+            }
+            BigInteger lv = l.get();
+            BigInteger rv = r.get();
+            return switch (b.operator().type()) {
+                case PLUS -> Optional.of(lv.add(rv));
+                case DASH -> Optional.of(lv.subtract(rv));
+                case STAR -> Optional.of(lv.multiply(rv));
+                case SLASH -> rv.signum() == 0 ? Optional.empty() : Optional.of(lv.divide(rv));
+                case PERCENT -> rv.signum() == 0 ? Optional.empty() : Optional.of(lv.remainder(rv));
+                case AMPERSAND -> Optional.of(lv.and(rv));
+                case BAR -> Optional.of(lv.or(rv));
+                case XOR -> Optional.of(lv.xor(rv));
+                case BIT_LSHIFT -> (rv.signum() < 0 || rv.compareTo(BigInteger.valueOf(128)) > 0)
+                        ? Optional.empty() : Optional.of(lv.shiftLeft(rv.intValue()));
+                case BIT_RSHIFT -> (rv.signum() < 0 || rv.compareTo(BigInteger.valueOf(128)) > 0)
+                        ? Optional.empty() : Optional.of(lv.shiftRight(rv.intValue()));
+                default -> Optional.empty();
+            };
+        }
+        return Optional.empty();
+    }
+
     private void collectCompositeMembers(Statement declNode, List<Statement> members) {
         Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(declNode);
         if (ownerOpt.isEmpty()) {
@@ -432,6 +829,119 @@ public final class DeclarationCollector {
                         member.pos(),
                         "Nested type declarations inside '" + owner.name() + "' are not supported yet."
                 );
+            }
+        }
+
+        if (owner.isRecord()) {
+            synthesizeRecordMembers(owner);
+        }
+    }
+
+    private void synthesizeRecordMembers(CompositeSemanticType owner) {
+        List<FieldSymbol> components = owner.instanceFields();
+
+        // 1. Accessor methods: <type> <fieldName>() (unless overridden by user).
+        for (FieldSymbol comp : components) {
+            Optional<FunctionSymbol> userAccessor = findDeclaredExactInstanceMethod(owner, comp.name(), List.of());
+            if (userAccessor.isPresent()) {
+                SemanticType userRet = userAccessor.get().signature().returnType();
+                if (!TypeCompatibility.isCovariantReturnCompatible(userRet, comp.type())) {
+                    model.diagnostics().error(
+                            "E2061",
+                            userAccessor.get().declarationPos(),
+                            "Record accessor '" + comp.name() + "()' in '" + owner.name()
+                                    + "' must return '" + comp.type().displayName()
+                                    + "' (got '" + userRet.displayName() + "')."
+                    );
+                }
+            } else {
+                Set<TokenType> accMods = owner.recordComponentAccessorModifiers(comp);
+                FunctionSymbol accessor = new FunctionSymbol(
+                        comp.name(),
+                        new FunctionSemanticType(comp.type(), List.of()),
+                        List.of(),
+                        accMods,
+                        comp.declarationPos(),
+                        true
+                );
+                if (owner.addMethod(accessor, false)) {
+                    model.recordMethodOwner(accessor, owner, false);
+                    owner.registerSynthesizedAccessor(accessor, comp);
+                }
+            }
+        }
+
+        // 2. Canonical constructor: Owner(T1 f1, T2 f2, ...) (unless already declared by user).
+        List<SemanticType> compTypes = new ArrayList<>(components.size());
+        List<String> compNames = new ArrayList<>(components.size());
+        for (FieldSymbol comp : components) {
+            compTypes.add(comp.type());
+            compNames.add(comp.name());
+        }
+        boolean hasCanonicalCtor = owner.constructors().stream()
+                .anyMatch(c -> !c.isVariadic() && c.signature().parameterTypes().equals(compTypes));
+        if (!hasCanonicalCtor) {
+            FunctionSymbol canonicalCtor = new FunctionSymbol(
+                    owner.name(),
+                    new FunctionSemanticType(PrimitiveType.VOID, compTypes, false),
+                    compNames,
+                    Set.of(TokenType.KW_PUBLIC),
+                    owner.declarationPos(),
+                    true
+            );
+            if (owner.addConstructor(canonicalCtor)) {
+                model.recordConstructorOwner(canonicalCtor, owner);
+                owner.setSynthesizedCanonicalConstructor(canonicalCtor);
+            }
+        }
+
+        // 3. Structural equals(Owner other) (unless user declared equals(Owner) or equals(object)).
+        boolean hasEquals = findDeclaredExactInstanceMethod(owner, "equals", List.of(owner)).isPresent()
+                || findDeclaredExactInstanceMethod(owner, "equals", List.of(ObjectSemanticType.INSTANCE)).isPresent();
+        if (!hasEquals) {
+            FunctionSymbol eqSym = new FunctionSymbol(
+                    "equals",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(owner)),
+                    List.of("other"),
+                    Set.of(TokenType.KW_PUBLIC),
+                    owner.declarationPos(),
+                    true
+            );
+            if (owner.addMethod(eqSym, false)) {
+                model.recordMethodOwner(eqSym, owner, false);
+                owner.setSynthesizedEquals(eqSym);
+            }
+        }
+
+        // 4. Structural hashCode() (unless overridden by user).
+        if (findDeclaredExactInstanceMethod(owner, "hashCode", List.of()).isEmpty()) {
+            FunctionSymbol hashSym = new FunctionSymbol(
+                    "hashCode",
+                    new FunctionSemanticType(PrimitiveType.LONG, List.of()),
+                    List.of(),
+                    Set.of(TokenType.KW_PUBLIC),
+                    owner.declarationPos(),
+                    true
+            );
+            if (owner.addMethod(hashSym, false)) {
+                model.recordMethodOwner(hashSym, owner, false);
+                owner.setSynthesizedHashCode(hashSym);
+            }
+        }
+
+        // 5. Structural toString() (unless overridden by user).
+        if (findDeclaredExactInstanceMethod(owner, "toString", List.of()).isEmpty()) {
+            FunctionSymbol strSym = new FunctionSymbol(
+                    "toString",
+                    new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                    List.of(),
+                    Set.of(TokenType.KW_PUBLIC),
+                    owner.declarationPos(),
+                    true
+            );
+            if (owner.addMethod(strSym, false)) {
+                model.recordMethodOwner(strSym, owner, false);
+                owner.setSynthesizedToString(strSym);
             }
         }
     }
@@ -485,12 +995,60 @@ public final class DeclarationCollector {
             );
         }
 
+        boolean isRecordComponent = owner.isRecord() && !isStatic;
+        boolean isEnumInstanceField = owner.isEnum() && !isStatic;
+        Set<TokenType> effectiveFieldMods = modifiers;
+        Set<TokenType> recordAccessorMods = Set.of(TokenType.KW_PUBLIC);
+        if (isEnumInstanceField) {
+            EnumSet<TokenType> enumMods = modifiers.isEmpty()
+                    ? EnumSet.noneOf(TokenType.class)
+                    : EnumSet.copyOf(modifiers);
+            enumMods.add(TokenType.KW_CONST);
+            effectiveFieldMods = enumMods;
+        }
+        if (isRecordComponent) {
+            EnumSet<TokenType> accMods = EnumSet.noneOf(TokenType.class);
+            for (TokenType mod : modifiers) {
+                if (ACCESS_MODIFIERS.contains(mod)) {
+                    accMods.add(mod);
+                }
+            }
+            if (accMods.isEmpty()) {
+                accMods.add(TokenType.KW_PUBLIC);
+            }
+            recordAccessorMods = accMods;
+
+            EnumSet<TokenType> backingMods = modifiers.isEmpty()
+                    ? EnumSet.noneOf(TokenType.class)
+                    : EnumSet.copyOf(modifiers);
+            backingMods.removeAll(ACCESS_MODIFIERS);
+            backingMods.add(TokenType.KW_PRIVATE);
+            backingMods.add(TokenType.KW_CONST);
+            effectiveFieldMods = backingMods;
+        }
+
         for (VariableDeclarator declarator : decl.declarators()) {
             Token name = declarator.name();
+            if (isRecordComponent && ("equals".equals(name.lexeme())
+                    || "hashCode".equals(name.lexeme()) || "toString".equals(name.lexeme()))) {
+                model.diagnostics().error(
+                        "E2061",
+                        name.pos(),
+                        "Record component cannot be named '" + name.lexeme() + "'."
+                );
+            }
             if (isConst && isStatic && declarator.initializer() == null) {
                 model.diagnostics().error("E2017", name.pos(), "Static constant field '" + name.lexeme() + "' must be initialized.");
             }
-            FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, modifiers, name.pos(), owner, isStatic);
+            if (owner.isEnum() && owner.resolveEnumVariant(name.lexeme()).isPresent()) {
+                model.diagnostics().error(
+                        "E2031",
+                        name.pos(),
+                        "Field '" + name.lexeme() + "' conflicts with enum variant of the same name in '" + owner.name() + "'."
+                );
+                continue;
+            }
+            FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, effectiveFieldMods, name.pos(), owner, isStatic);
             if (!owner.addField(field)) {
                 model.diagnostics().error(
                         "E2031",
@@ -499,6 +1057,12 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordFieldDeclaration(declarator, field);
+                if (isRecordComponent) {
+                    owner.setRecordComponentAccessorModifiers(field, recordAccessorMods);
+                }
+                if (declarator.initializer() != null) {
+                    model.markFieldHasDefault(field);
+                }
             }
             if (!isStatic && declarator.initializer() != null) {
                 owner.markHasInstanceFieldInitializers();
@@ -524,13 +1088,31 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', or 'abstract'.");
         }
 
+        Set<TokenType> effectiveCtorMods = modifiers;
+        if (owner.isEnum()) {
+            if (modifiers.contains(TokenType.KW_PUBLIC) || modifiers.contains(TokenType.KW_PROTECTED)
+                    || modifiers.contains(TokenType.KW_FAMILY) || modifiers.contains(TokenType.KW_INTERNAL)) {
+                model.diagnostics().error(
+                        "E2032",
+                        ctor.pos(),
+                        "Constructors in enum '" + owner.name() + "' cannot have public/protected/family/internal visibility; they are implicitly private."
+                );
+            }
+            EnumSet<TokenType> privMods = modifiers.isEmpty()
+                    ? EnumSet.noneOf(TokenType.class)
+                    : EnumSet.copyOf(modifiers);
+            privMods.removeAll(ACCESS_MODIFIERS);
+            privMods.add(TokenType.KW_PRIVATE);
+            effectiveCtorMods = privMods;
+        }
+
         ResolvedParams resolved = resolveParameters(owner.name(), ctor.parameters(), false);
         FunctionSemanticType signature = new FunctionSemanticType(PrimitiveType.VOID, resolved.types(), resolved.variadic());
         FunctionSymbol symbol = new FunctionSymbol(
                 owner.name(),
                 signature,
                 resolved.names(),
-                modifiers,
+                effectiveCtorMods,
                 ctor.name().pos(),
                 true
         );
@@ -581,11 +1163,11 @@ public final class DeclarationCollector {
         }
 
         if (isAbstract) {
-            if (!owner.isAbstract()) {
+            if (!owner.isAbstract() && !owner.isEnum()) {
                 model.diagnostics().error(
                         "E2046",
                         namePos,
-                        "Abstract method '" + name + "' can only be declared in an abstract class or interface."
+                        "Abstract method '" + name + "' can only be declared in an abstract class, interface, or enum."
                 );
             }
             if (hasBody) {
@@ -609,6 +1191,23 @@ public final class DeclarationCollector {
         SemanticType returnType = typeResolver.resolve(method.returnType());
         ResolvedParams resolved = resolveParameters(name, method.parameters(), false);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
+        if (owner.isEnum() && isFinalEnumBuiltIn(owner, name, signature, isStatic)) {
+            model.diagnostics().error(
+                    "E2064",
+                    namePos,
+                    "Built-in enum method '" + name + "' cannot be overridden; only 'toString()' is overridable."
+            );
+            return;
+        }
+        if (owner.isEnum() && !isStatic && "toString".equals(name) && !signature.variadic()
+                && signature.parameterTypes().isEmpty() && !returnType.isError()
+                && returnType != StringSemanticType.INSTANCE) {
+            model.diagnostics().error(
+                    "E2049",
+                    namePos,
+                    "Overridden 'toString()' in enum '" + owner.name() + "' must return 'string'."
+            );
+        }
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
@@ -663,7 +1262,11 @@ public final class DeclarationCollector {
             Position overrideAnnoPos = overrideMarkedMethods.get(method);
 
             if (inheritedMatches.isEmpty()) {
-                if (overrideAnnoPos != null && !isBuiltInObjectMethod(owner, method)) {
+                boolean overridesRecordComponent = owner.isRecord()
+                        && !method.isVariadic()
+                        && method.signature().parameterTypes().isEmpty()
+                        && owner.resolveField(method.name()).filter(f -> !f.isStatic()).isPresent();
+                if (overrideAnnoPos != null && !isBuiltInObjectMethod(owner, method) && !overridesRecordComponent) {
                     model.diagnostics().error(
                             "E2052",
                             overrideAnnoPos,
@@ -770,9 +1373,16 @@ public final class DeclarationCollector {
             }
         }
 
-        // 4. Se o tipo for concreto (não abstract e não interface), todos os métodos abstratos herdados devem ser implementados.
+        // 4. Se o tipo for concreto (não abstract e não interface), todos os métodos abstratos devem ser implementados.
         if (!owner.isAbstract()) {
             Map<String, List<FunctionSymbol>> requiredAbstracts = new LinkedHashMap<>();
+            if (owner.isEnum()) {
+                for (FunctionSymbol m : owner.allDeclaredInstanceMethods()) {
+                    if (m.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                        addUniqueSignature(requiredAbstracts, m);
+                    }
+                }
+            }
             collectInheritedAbstractMethods(owner, requiredAbstracts);
 
             for (List<FunctionSymbol> group : requiredAbstracts.values()) {
@@ -782,15 +1392,30 @@ public final class DeclarationCollector {
                     if (alreadyConflicted) {
                         continue;
                     }
-                    boolean implemented = false;
+                    boolean implementedAtTypeLevel = false;
                     for (FunctionSymbol candidate : owner.resolveInstanceMethodsInHierarchy(abstractReq.name())) {
                         if (candidate.hasSameParameterSignature(abstractReq)
                                 && !candidate.modifiers().contains(TokenType.KW_ABSTRACT)) {
-                            implemented = true;
+                            implementedAtTypeLevel = true;
                             break;
                         }
                     }
-                    if (!implemented) {
+                    if (implementedAtTypeLevel) {
+                        continue;
+                    }
+                    if (owner.isEnum() && !owner.enumVariants().isEmpty()) {
+                        for (CompositeSemanticType.EnumVariantInfo variant : owner.enumVariants()) {
+                            if (variant.findMethodOverride(abstractReq).isEmpty()) {
+                                model.diagnostics().error(
+                                        "E2048",
+                                        variant.declarationPos(),
+                                        "Enum variant '" + variant.name() + "' of '" + owner.name()
+                                                + "' must implement abstract method '"
+                                                + abstractReq.name() + "(" + formatParamTypes(abstractReq.signature()) + ")'."
+                                );
+                            }
+                        }
+                    } else {
                         model.diagnostics().error(
                                 "E2048",
                                 owner.declarationPos(),
@@ -900,7 +1525,7 @@ public final class DeclarationCollector {
         }
 
         for (FieldSymbol field : composite.instanceFields()) {
-            if (field.type() instanceof CompositeSemanticType nested && nested.isValueType()) {
+            if (field.type() instanceof CompositeSemanticType nested && nested.isValueType() && !nested.isEnum()) {
                 if (state.getOrDefault(nested, 0) == 1) {
                     model.diagnostics().error(
                             "E2033",
@@ -935,6 +1560,9 @@ public final class DeclarationCollector {
         boolean isInline = modifiers.contains(TokenType.KW_INLINE);
 
         validateTopLevelModifiers(modifiers, namePos, isExtern);
+        if (modifiers.contains(TokenType.KW_RECORD)) {
+            model.diagnostics().error("E2030", namePos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
 
         Optional<AnnotationUse> overrideAnno = findAnnotation(fn.annotations(), "Override");
         if (overrideAnno.isPresent()) {
@@ -1094,6 +1722,9 @@ public final class DeclarationCollector {
         boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
 
         validateTopLevelModifiers(modifiers, decl.pos(), isExtern);
+        if (modifiers.contains(TokenType.KW_RECORD)) {
+            model.diagnostics().error("E2030", decl.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
 
         if (isInline) {
             model.diagnostics().error("E2014", decl.pos(), "Variables cannot be declared 'inline'.");
@@ -1238,9 +1869,25 @@ public final class DeclarationCollector {
         if (accessCount > 1) {
             model.diagnostics().error("E2034", pos, "A member cannot have more than one access modifier.");
         }
+        if (modifiers.contains(TokenType.KW_RECORD)) {
+            model.diagnostics().error("E2030", pos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
     }
 
     static boolean isVarType(VariableDeclarationStatement decl) {
         return decl.type() instanceof SimpleType simple && simple.type().type() == TokenType.KW_VAR;
+    }
+
+    private static Optional<FunctionSymbol> findDeclaredExactInstanceMethod(
+            CompositeSemanticType owner,
+            String methodName,
+            List<SemanticType> paramTypes
+    ) {
+        for (FunctionSymbol fn : owner.resolveInstanceMethods(methodName)) {
+            if (!fn.isVariadic() && fn.signature().parameterTypes().equals(paramTypes)) {
+                return Optional.of(fn);
+            }
+        }
+        return Optional.empty();
     }
 }

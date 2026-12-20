@@ -164,6 +164,49 @@ public final class NameMangler {
         return sb.toString();
     }
 
+
+    // ==================== Enum Metadata & Dispatch Symbols ====================
+
+    public static String mangleEnumData(CompositeSemanticType enumType) {
+        return "__mar_enum_data_" + enumType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(enumType.name());
+    }
+
+    public static String mangleEnumValues(CompositeSemanticType enumType) {
+        return "__mar_enum_values_" + enumType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(enumType.name());
+    }
+
+    public static String mangleEnumNames(CompositeSemanticType enumType) {
+        return "__mar_enum_names_" + enumType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(enumType.name());
+    }
+
+    public static String mangleEnumOrdHelper(CompositeSemanticType enumType) {
+        return "__mar_enum_ord_" + enumType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(enumType.name());
+    }
+
+    public static String mangleEnumVariantMethod(
+            CompositeSemanticType enumType,
+            CompositeSemanticType.EnumVariantInfo variant,
+            FunctionSymbol method
+    ) {
+        StringBuilder sb = new StringBuilder("__mar_ev_");
+        sb.append(enumType.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(enumType.name()));
+        sb.append('_').append(MangleCodec.encodeIdent(variant.name()));
+        sb.append('_').append(MangleCodec.encodeIdent(method.name()));
+        appendParamSignature(sb, method.signature());
+        return sb.toString();
+    }
+
+    public static String mangleEnumDefaultMethod(
+            CompositeSemanticType enumType,
+            FunctionSymbol method
+    ) {
+        StringBuilder sb = new StringBuilder("__mar_edef_");
+        sb.append(enumType.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(enumType.name()));
+        sb.append('_').append(MangleCodec.encodeIdent(method.name()));
+        appendParamSignature(sb, method.signature());
+        return sb.toString();
+    }
+
     private static void appendParamSignature(StringBuilder sb, FunctionSemanticType sig) {
         List<SemanticType> params = sig.parameterTypes();
         sb.append("__").append(params.size()).append(sig.variadic() ? "V_" : "F_");

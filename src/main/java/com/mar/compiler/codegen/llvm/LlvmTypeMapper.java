@@ -40,6 +40,7 @@ public final class LlvmTypeMapper {
                 case CLASS -> "ptr";
                 case INTERFACE -> IFACE_LLVM_TYPE;
                 case STRUCT, UNION -> c.llvmTypeName();
+                case ENUM -> map(c.enumBackingType());
                 case ANNOTATION -> throw new IllegalStateException(
                         "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
                 );
@@ -61,7 +62,7 @@ public final class LlvmTypeMapper {
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "null";
             case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
-            case CompositeSemanticType c -> c.isClass() ? "null" : "zeroinitializer";
+            case CompositeSemanticType c -> c.isClass() ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
             case ErrorType _ ->
                     throw new IllegalStateException("No zero value for error type");
         };
@@ -140,6 +141,17 @@ public final class LlvmTypeMapper {
             lo = (frac64 & 0xFL) << 60;
         }
         return String.format(Locale.ROOT, "0xL%016X%016X", lo, hi);
+    }
+
+    public static String defineEnumDataType(CompositeSemanticType enumType) {
+        StringBuilder sb = new StringBuilder(enumType.enumDataLlvmTypeName())
+                .append(" = type { ")
+                .append(map(enumType.enumBackingType()));
+        for (FieldSymbol field : enumType.instanceFields()) {
+            sb.append(", ").append(map(field.type()));
+        }
+        sb.append(" }");
+        return sb.toString();
     }
 
     public static String defineCompositeType(CompositeSemanticType composite) {

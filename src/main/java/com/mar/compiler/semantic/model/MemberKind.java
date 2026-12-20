@@ -15,6 +15,8 @@ public enum MemberKind {
     STRUCT_FIELD,
     UNION_FIELD,
     CLASS_FIELD,
+    ENUM_FIELD,
+    ENUM_VARIANT,
     STATIC_FIELD,
     USER_METHOD,
     STATIC_METHOD,

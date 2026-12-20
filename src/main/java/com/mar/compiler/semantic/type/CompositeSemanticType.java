@@ -7,6 +7,7 @@ import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 
+import java.math.BigInteger;
 import java.util.*;
 
 public final class CompositeSemanticType implements SemanticType {
@@ -16,7 +17,60 @@ public final class CompositeSemanticType implements SemanticType {
         UNION,
         CLASS,
         INTERFACE,
-        ANNOTATION
+        ANNOTATION,
+        ENUM
+    }
+
+    public static final class EnumVariantInfo {
+        private final String name;
+        private final int ordinal;
+        private final BigInteger value;
+        private final Position declarationPos;
+        private final Map<String, List<FunctionSymbol>> methodOverrides = new LinkedHashMap<>();
+
+        public EnumVariantInfo(String name, int ordinal, BigInteger value, Position declarationPos) {
+            this.name = Objects.requireNonNull(name, "name cannot be null");
+            this.ordinal = ordinal;
+            this.value = Objects.requireNonNull(value, "value cannot be null");
+            this.declarationPos = Objects.requireNonNull(declarationPos, "declarationPos cannot be null");
+        }
+
+        public String name() { return name; }
+        public int ordinal() { return ordinal; }
+        public BigInteger value() { return value; }
+        public Position declarationPos() { return declarationPos; }
+
+        public boolean addMethodOverride(FunctionSymbol method) {
+            List<FunctionSymbol> overloads = methodOverrides.computeIfAbsent(method.name(), _ -> new ArrayList<>());
+            for (FunctionSymbol existing : overloads) {
+                if (existing.hasSameParameterSignature(method)) {
+                    return false;
+                }
+            }
+            overloads.add(method);
+            return true;
+        }
+
+        public Optional<FunctionSymbol> findMethodOverride(FunctionSymbol baseMethod) {
+            List<FunctionSymbol> list = methodOverrides.get(baseMethod.name());
+            if (list == null) {
+                return Optional.empty();
+            }
+            for (FunctionSymbol m : list) {
+                if (m.hasSameParameterSignature(baseMethod)) {
+                    return Optional.of(m);
+                }
+            }
+            return Optional.empty();
+        }
+
+        public List<FunctionSymbol> allMethodOverrides() {
+            List<FunctionSymbol> all = new ArrayList<>();
+            for (List<FunctionSymbol> group : methodOverrides.values()) {
+                all.addAll(group);
+            }
+            return Collections.unmodifiableList(all);
+        }
     }
 
     private final String name;
@@ -34,6 +88,24 @@ public final class CompositeSemanticType implements SemanticType {
     private final List<FunctionSymbol> constructors = new ArrayList<>();
     private final Map<String, List<FunctionSymbol>> instanceMethods = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> staticMethods = new LinkedHashMap<>();
+
+    private final Map<FieldSymbol, Set<TokenType>> recordComponentAccessorModifiers = new IdentityHashMap<>();
+    private FunctionSymbol synthesizedCanonicalConstructor;
+    private final Map<FunctionSymbol, FieldSymbol> synthesizedAccessors = new LinkedHashMap<>();
+    private FunctionSymbol synthesizedEquals;
+    private FunctionSymbol synthesizedHashCode;
+    private FunctionSymbol synthesizedToString;
+
+    private PrimitiveType enumBackingType = PrimitiveType.INT;
+    private final List<EnumVariantInfo> enumVariants = new ArrayList<>();
+    private final Map<String, EnumVariantInfo> enumVariantsByName = new LinkedHashMap<>();
+    private boolean enumValuesSequential = true;
+    private FunctionSymbol synthesizedEnumName;
+    private FunctionSymbol synthesizedEnumOrdinal;
+    private FunctionSymbol synthesizedEnumValue;
+    private FunctionSymbol synthesizedEnumCompareTo;
+    private FunctionSymbol synthesizedEnumValues;
+    private FunctionSymbol synthesizedEnumValueOf;
 
     private long sizeBytes = -1;
     private long alignBytes = -1;
@@ -79,12 +151,16 @@ public final class CompositeSemanticType implements SemanticType {
         return kind == Kind.ANNOTATION;
     }
 
+    public boolean isEnum() {
+        return kind == Kind.ENUM;
+    }
+
     public boolean isReferenceType() {
         return kind == Kind.CLASS || kind == Kind.INTERFACE;
     }
 
     public boolean isValueType() {
-        return kind == Kind.STRUCT || kind == Kind.UNION;
+        return kind == Kind.STRUCT || kind == Kind.UNION || kind == Kind.ENUM;
     }
 
     public boolean isAbstract() {
@@ -97,6 +173,10 @@ public final class CompositeSemanticType implements SemanticType {
 
     public boolean isNonSealed() {
         return modifiers.contains(TokenType.KW_NONSEALED);
+    }
+
+    public boolean isRecord() {
+        return modifiers.contains(TokenType.KW_RECORD);
     }
 
     public Set<TokenType> modifiers() {
@@ -227,8 +307,13 @@ public final class CompositeSemanticType implements SemanticType {
             case CLASS -> "%class.";
             case INTERFACE -> "%iface.";
             case ANNOTATION -> "%anno.";
+            case ENUM -> "%enum.";
         };
         return prefix + ownerModule.manglePrefix() + MangleCodec.encodeIdent(name);
+    }
+
+    public String enumDataLlvmTypeName() {
+        return "%enum_data." + ownerModule.manglePrefix() + MangleCodec.encodeIdent(name);
     }
 
     // ==================== Fields, Constructors & Methods ====================
@@ -544,6 +629,134 @@ public final class CompositeSemanticType implements SemanticType {
         return Optional.empty();
     }
 
+
+    // ==================== Record Synthesized Metadata ====================
+
+    public void setRecordComponentAccessorModifiers(FieldSymbol field, Set<TokenType> accessorMods) {
+        recordComponentAccessorModifiers.put(
+                field,
+                Collections.unmodifiableSet(
+                        accessorMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(accessorMods)
+                )
+        );
+    }
+
+    public Set<TokenType> recordComponentAccessorModifiers(FieldSymbol field) {
+        return recordComponentAccessorModifiers.getOrDefault(field, Set.of(TokenType.KW_PUBLIC));
+    }
+
+    public void setSynthesizedCanonicalConstructor(FunctionSymbol ctor) {
+        this.synthesizedCanonicalConstructor = ctor;
+    }
+
+    public Optional<FunctionSymbol> synthesizedCanonicalConstructor() {
+        return Optional.ofNullable(synthesizedCanonicalConstructor);
+    }
+
+    public void registerSynthesizedAccessor(FunctionSymbol accessor, FieldSymbol field) {
+        synthesizedAccessors.put(accessor, field);
+    }
+
+    public Map<FunctionSymbol, FieldSymbol> synthesizedAccessors() {
+        return Collections.unmodifiableMap(synthesizedAccessors);
+    }
+
+    public void setSynthesizedEquals(FunctionSymbol equalsMethod) {
+        this.synthesizedEquals = equalsMethod;
+    }
+
+    public Optional<FunctionSymbol> synthesizedEquals() {
+        return Optional.ofNullable(synthesizedEquals);
+    }
+
+    public void setSynthesizedHashCode(FunctionSymbol hashCodeMethod) {
+        this.synthesizedHashCode = hashCodeMethod;
+    }
+
+    public Optional<FunctionSymbol> synthesizedHashCode() {
+        return Optional.ofNullable(synthesizedHashCode);
+    }
+
+    public void setSynthesizedToString(FunctionSymbol toStringMethod) {
+        this.synthesizedToString = toStringMethod;
+    }
+
+    public Optional<FunctionSymbol> synthesizedToString() {
+        return Optional.ofNullable(synthesizedToString);
+    }
+
+
+    // ==================== Enum Metadata ====================
+
+    public PrimitiveType enumBackingType() {
+        return enumBackingType;
+    }
+
+    public void setEnumBackingType(PrimitiveType backingType) {
+        this.enumBackingType = Objects.requireNonNull(backingType, "backingType cannot be null");
+    }
+
+    public boolean addEnumVariant(EnumVariantInfo variant) {
+        if (enumVariantsByName.putIfAbsent(variant.name(), variant) != null) {
+            return false;
+        }
+        enumVariants.add(variant);
+        if (!variant.value().equals(BigInteger.valueOf(variant.ordinal()))) {
+            enumValuesSequential = false;
+        }
+        return true;
+    }
+
+    public List<EnumVariantInfo> enumVariants() {
+        return Collections.unmodifiableList(enumVariants);
+    }
+
+    public Optional<EnumVariantInfo> resolveEnumVariant(String variantName) {
+        return Optional.ofNullable(enumVariantsByName.get(variantName));
+    }
+
+    public boolean areEnumValuesSequential() {
+        return enumValuesSequential;
+    }
+
+    public boolean hasVariantOverrideFor(FunctionSymbol method) {
+        for (EnumVariantInfo variant : enumVariants) {
+            if (variant.findMethodOverride(method).isPresent()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public void setSynthesizedEnumBuiltIns(
+            FunctionSymbol nameFn,
+            FunctionSymbol ordinalFn,
+            FunctionSymbol valueFn,
+            FunctionSymbol compareToFn,
+            FunctionSymbol equalsFn,
+            FunctionSymbol hashCodeFn,
+            FunctionSymbol toStringFn,
+            FunctionSymbol valuesFn,
+            FunctionSymbol valueOfFn
+    ) {
+        this.synthesizedEnumName = nameFn;
+        this.synthesizedEnumOrdinal = ordinalFn;
+        this.synthesizedEnumValue = valueFn;
+        this.synthesizedEnumCompareTo = compareToFn;
+        this.synthesizedEquals = equalsFn;
+        this.synthesizedHashCode = hashCodeFn;
+        this.synthesizedToString = toStringFn;
+        this.synthesizedEnumValues = valuesFn;
+        this.synthesizedEnumValueOf = valueOfFn;
+    }
+
+    public Optional<FunctionSymbol> synthesizedEnumName() { return Optional.ofNullable(synthesizedEnumName); }
+    public Optional<FunctionSymbol> synthesizedEnumOrdinal() { return Optional.ofNullable(synthesizedEnumOrdinal); }
+    public Optional<FunctionSymbol> synthesizedEnumValue() { return Optional.ofNullable(synthesizedEnumValue); }
+    public Optional<FunctionSymbol> synthesizedEnumCompareTo() { return Optional.ofNullable(synthesizedEnumCompareTo); }
+    public Optional<FunctionSymbol> synthesizedEnumValues() { return Optional.ofNullable(synthesizedEnumValues); }
+    public Optional<FunctionSymbol> synthesizedEnumValueOf() { return Optional.ofNullable(synthesizedEnumValueOf); }
+
     // ==================== Layout ====================
 
     public void setLayout(long sizeBytes, long alignBytes) {
@@ -582,6 +795,9 @@ public final class CompositeSemanticType implements SemanticType {
         if (!isValueType() || layoutInvalid) {
             return false;
         }
+        if (isEnum()) {
+            return true;
+        }
         for (FieldSymbol field : instanceFields) {
             if (!TypeCompatibility.isCApiCompatible(field.type(), false, false)) {
                 return false;
@@ -598,6 +814,7 @@ public final class CompositeSemanticType implements SemanticType {
             case CLASS -> "class ";
             case INTERFACE -> "interface ";
             case ANNOTATION -> "annotation ";
+            case ENUM -> "enum ";
         };
         return kw + name;
     }

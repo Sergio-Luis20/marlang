@@ -2,11 +2,17 @@ package com.mar.compiler.semantic.pass;
 
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
+import com.mar.compiler.semantic.type.SemanticType;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.Optional;
 
 public final class FlowValidator {
@@ -31,9 +37,17 @@ public final class FlowValidator {
                 case UnionDeclarationStatement u -> validateTypeMembers(u.members());
                 case ClassDeclarationStatement cls -> validateTypeMembers(cls.members());
                 case InterfaceDeclarationStatement iface -> validateTypeMembers(iface.members());
+                case EnumDeclarationStatement en -> validateEnum(en);
                 default -> {
                 }
             }
+        }
+    }
+
+    private void validateEnum(EnumDeclarationStatement enumDecl) {
+        validateTypeMembers(enumDecl.members());
+        for (EnumVariant variant : enumDecl.variants()) {
+            validateTypeMembers(variant.members());
         }
     }
 
@@ -167,7 +181,29 @@ public final class FlowValidator {
             }
         }
 
-        return hasDefault && allBranchesReturn ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+        boolean exhaustive = hasDefault || isEnumSwitchExhaustive(switchStmt);
+        return exhaustive && allBranchesReturn ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private boolean isEnumSwitchExhaustive(SwitchStatement switchStmt) {
+        Optional<SemanticType> condTypeOpt = model.getExpressionType(switchStmt.condition());
+        if (condTypeOpt.isEmpty() || !(condTypeOpt.get() instanceof CompositeSemanticType enumType) || !enumType.isEnum()) {
+            return false;
+        }
+        List<CompositeSemanticType.EnumVariantInfo> allVariants = enumType.enumVariants();
+        if (allVariants.isEmpty()) {
+            return false;
+        }
+        Set<Integer> coveredOrdinals = new HashSet<>();
+        for (SwitchCase switchCase : switchStmt.cases()) {
+            if (switchCase.isDefault()) {
+                return true;
+            }
+            for (Expression caseExpr : switchCase.expressions()) {
+                model.getResolvedEnumVariant(caseExpr).ifPresent(v -> coveredOrdinals.add(v.ordinal()));
+            }
+        }
+        return coveredOrdinals.size() == allVariants.size();
     }
 
     private static FlowOutcome analyzeSequenceStatic(List<Statement> statements) {
