@@ -8,7 +8,9 @@ import com.mar.compiler.TokenType;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.*;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.function.IntPredicate;
 
@@ -24,6 +26,18 @@ public class Lexer implements AutoCloseable {
 
     private int row;
     private int col;
+
+    private static final class InterpFrame {
+        final boolean multiline;
+        int braceDepth;
+
+        InterpFrame(boolean multiline) {
+            this.multiline = multiline;
+            this.braceDepth = 0;
+        }
+    }
+
+    private final Deque<InterpFrame> interpStack = new ArrayDeque<>();
 
     public Lexer(Reader reader) {
         this.reader = reader;
@@ -193,7 +207,9 @@ public class Lexer implements AutoCloseable {
             return charLit(pos);
         }
 
-        if (c == '"' || ((c == 'c' || c == 'r') && peekNext() == '"')) {
+        if (c == '"'
+                || ((c == 'c' || c == 'r') && peekNext() == '"')
+                || (c == 'c' && peekNext() == 'r' && peekThird() == '"')) {
             return string(c, pos);
         }
 
@@ -217,7 +233,7 @@ public class Lexer implements AutoCloseable {
         return symbol(c, pos);
     }
 
-    private Token symbol(int c, Position pos) {
+    private Token symbol(int c, Position pos) throws LexicalException {
         switch (c) {
             case '+' -> {
                 advance();
@@ -290,9 +306,21 @@ public class Lexer implements AutoCloseable {
             }
             case '{' -> {
                 advance();
+                if (!interpStack.isEmpty()) {
+                    interpStack.peek().braceDepth++;
+                }
                 return new Token(TokenType.OPEN_BRACE, pos);
             }
             case '}' -> {
+                if (!interpStack.isEmpty()) {
+                    InterpFrame frame = interpStack.peek();
+                    if (frame.braceDepth > 0) {
+                        frame.braceDepth--;
+                        advance();
+                        return new Token(TokenType.CLOSE_BRACE, pos);
+                    }
+                    return resumeInterpolatedString(pos);
+                }
                 advance();
                 return new Token(TokenType.CLOSE_BRACE, pos);
             }
@@ -494,13 +522,17 @@ public class Lexer implements AutoCloseable {
                 throw lexicalError("Incomplete escape sequence in char literal.");
             }
 
-            // Unicode escape: \\u...
+            // Unicode escape: \\u..., \\u{...}, or \\UXXXXXXXX
             if (escape == 'u') {
                 type = TokenType.CHAR_UNICODE_LIT;
                 sb.appendCodePoint(advance());
 
-                int hexCount = 0;
+                boolean braced = (peek() == '{');
+                if (braced) {
+                    sb.appendCodePoint(advance());
+                }
 
+                int hexCount = 0;
                 while (isHexDigit(peek()) && hexCount < 8) {
                     sb.appendCodePoint(advance());
                     hexCount++;
@@ -512,6 +544,26 @@ public class Lexer implements AutoCloseable {
 
                 if (isHexDigit(peek())) {
                     throw lexicalError("Unicode escape sequence cannot exceed 8 hexadecimal digits.");
+                }
+
+                if (braced) {
+                    if (peek() != '}') {
+                        throw lexicalError("Expected '}' to close Unicode escape sequence.");
+                    }
+                    sb.appendCodePoint(advance());
+                }
+            } else if (escape == 'U') {
+                type = TokenType.CHAR_UNICODE_LIT;
+                sb.appendCodePoint(advance());
+
+                int hexCount = 0;
+                while (isHexDigit(peek()) && hexCount < 8) {
+                    sb.appendCodePoint(advance());
+                    hexCount++;
+                }
+
+                if (hexCount != 8) {
+                    throw lexicalError("Expected 8 hexadecimal digits after '\\U' in char literal.");
                 }
             } else {
                 // Common escape sequence like \n, \t, \\, \', \0
@@ -534,69 +586,99 @@ public class Lexer implements AutoCloseable {
 
     private Token string(int c, Position pos) throws LexicalException {
         StringBuilder sb = new StringBuilder();
-        boolean isRaw = (c == 'r');
+        boolean isRaw = false;
+        boolean isCString = false;
 
-        // Capture prefix: 'c' (null-terminated C string) or 'r' (raw string)
-        if (c != '"') {
-            sb.appendCodePoint(advance());
+        // Capture prefix: 'cr' (raw C string), 'c' (null-terminated C string), or 'r' (raw string)
+        if (c == 'c' && peekNext() == 'r' && peekThird() == '"') {
+            isRaw = true;
+            isCString = true;
+            sb.appendCodePoint(advance()); // 'c'
+            sb.appendCodePoint(advance()); // 'r'
+        } else if (c == 'c') {
+            isCString = true;
+            sb.appendCodePoint(advance()); // 'c'
+        } else if (c == 'r') {
+            isRaw = true;
+            sb.appendCodePoint(advance()); // 'r'
         }
+
+        boolean allowInterpolation = !isRaw && !isCString;
 
         // Check if a multiline text block (""") follows
         if (peek() == '"' && peekNext() == '"' && peekThird() == '"') {
-            // Consume opening triple quotes """
             sb.appendCodePoint(advance());
             sb.appendCodePoint(advance());
             sb.appendCodePoint(advance());
+            return scanStringBody(sb, pos, true, isRaw, allowInterpolation, false);
+        }
 
-            // Body capture loop for the text block
-            while (true) {
-                int p = peek();
-                if (p == 0) {
-                    throw lexicalErrorAt(pos, "multiline string literal not closed.");
-                }
+        // Normal single-line string
+        sb.appendCodePoint(advance());
+        return scanStringBody(sb, pos, false, isRaw, allowInterpolation, false);
+    }
 
-                // Closing condition: found """
+    private Token resumeInterpolatedString(Position pos) throws LexicalException {
+        InterpFrame frame = interpStack.peek();
+        StringBuilder sb = new StringBuilder();
+        sb.appendCodePoint(advance()); // consume '}'
+        return scanStringBody(sb, pos, frame.multiline, false, true, true);
+    }
+
+    private Token scanStringBody(
+            StringBuilder sb,
+            Position pos,
+            boolean multiline,
+            boolean isRaw,
+            boolean allowInterpolation,
+            boolean resuming
+    ) throws LexicalException {
+        while (true) {
+            int p = peek();
+            if (p == 0) {
+                throw lexicalErrorAt(pos, multiline ? "multiline string literal not closed." : "string literal not closed.");
+            }
+
+            if (multiline) {
                 if (p == '"' && peekNext() == '"' && peekThird() == '"') {
                     sb.appendCodePoint(advance());
                     sb.appendCodePoint(advance());
                     sb.appendCodePoint(advance());
-                    break;
-                }
-
-                // Process escapes only in non-raw strings
-                if (!isRaw && p == '\\') {
-                    sb.appendCodePoint(advance());
-                    if (peek() == 0) {
-                        throw lexicalErrorAt(pos, "multiline string literal not closed.");
+                    if (resuming) {
+                        interpStack.pop();
+                        return new Token(TokenType.STRING_INTERP_END, sb.toString(), pos);
                     }
+                    return new Token(TokenType.STRING_LIT, sb.toString(), pos);
                 }
-                sb.appendCodePoint(advance());
+            } else {
+                if (p == '"') {
+                    sb.appendCodePoint(advance());
+                    if (resuming) {
+                        interpStack.pop();
+                        return new Token(TokenType.STRING_INTERP_END, sb.toString(), pos);
+                    }
+                    return new Token(TokenType.STRING_LIT, sb.toString(), pos);
+                }
             }
 
-            return new Token(TokenType.STRING_LIT, sb.toString(), pos);
-        }
-
-        // Fallback: Normal single-line string
-        sb.appendCodePoint(advance());
-
-        int p;
-        while ((p = peek()) != '"' && p != 0) {
             if (!isRaw && p == '\\') {
+                if (allowInterpolation && peekNext() == '{') {
+                    sb.appendCodePoint(advance()); // '\\'
+                    sb.appendCodePoint(advance()); // '{'
+                    if (!resuming) {
+                        interpStack.push(new InterpFrame(multiline));
+                        return new Token(TokenType.STRING_INTERP_START, sb.toString(), pos);
+                    }
+                    return new Token(TokenType.STRING_INTERP_MID, sb.toString(), pos);
+                }
                 sb.appendCodePoint(advance());
                 if (peek() == 0) {
-                    throw lexicalErrorAt(pos, "string literal not closed.");
+                    throw lexicalErrorAt(pos, multiline ? "multiline string literal not closed." : "string literal not closed.");
                 }
             }
+
             sb.appendCodePoint(advance());
         }
-
-        if (peek() == '"') {
-            sb.appendCodePoint(advance());
-        } else {
-            throw lexicalErrorAt(pos, "string literal not closed.");
-        }
-
-        return new Token(TokenType.STRING_LIT, sb.toString(), pos);
     }
 
     private Token letterOrUnderscore(Position pos) {

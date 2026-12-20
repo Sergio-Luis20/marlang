@@ -668,7 +668,12 @@ class LexerTest {
         @Test
         @DisplayName("String literal with interpolation syntax should be a single token")
         void stringInterpolation() throws LexicalException {
-            testSingleToken("\"hi \\{name}\"", TokenType.STRING_LIT);
+            List<Token> tokens = parse("\"hi \\{name}\"");
+            assertEquals(
+                    List.of(TokenType.STRING_INTERP_START, TokenType.IDENTIFIER, TokenType.STRING_INTERP_END, TokenType.EOF),
+                    tokens.stream().map(Token::type).toList()
+            );
+
             testSingleToken("c\"hello \\{user_name}, how are you?\"", TokenType.STRING_LIT);
             testSingleToken("r\"\"\"block with \\{varName}\"\"\"", TokenType.STRING_LIT);
         }

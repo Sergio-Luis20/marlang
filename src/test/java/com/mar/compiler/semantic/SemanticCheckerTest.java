@@ -675,7 +675,7 @@ class SemanticCheckerTest {
             DecodedLiteral.StringLiteral multi = (DecodedLiteral.StringLiteral) model.getDecodedLiteral((LiteralExpression) bodyVarInit(stmts, 0, 3)).orElseThrow();
             assertEquals("line1\nline2", multi.value());
 
-            assertHasError(analyze("void f() { var s = \"hi \\{name}\"; }"), "E3010");
+            assertHasError(analyze("void f() { var s = c\"hi \\{name}\"; }"), "E3010");
             assertHasError(analyze("void f() { var s = \"\\uD800\"; }"), "E3008");
             assertHasError(analyze("void f() { var s = \"\\u12\"; }"), "E3007");
             assertHasError(analyze("void f() { var s = \"\\u12GZ\"; }"), "E3007");

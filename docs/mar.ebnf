@@ -1,499 +1,580 @@
-(* ========================================================================== )
-(                       MAR GRAMMAR SPECIFICATION                            )
-( ========================================================================== )
-( EBNF Notation:                                                             )
-(   =        rule definition                                                 )
-(   |        alternation                                                     )
-(   [ ... ]  optional (0 or 1 occurrence)                                    )
-(   { ... }  repetition (0 or more occurrences)                              )
-(   ( ... )  grouping                                                        )
-(   '...'    literal terminal token                                          )
-(   (...)  comment / implementation status or contextual rule              )
-(                                                                            )
-( Language naming conventions:                                               )
-(   - Free functions and FFI: snake_case                                     )
-(   - Methods inside types: camelCase                                        )
-(   - User-defined types: PascalCase                                         )
-( ========================================================================== *)
+(* ========================================================================== *)
+(*                       MAR GRAMMAR SPECIFICATION                            *)
+(* ========================================================================== *)
+(* EBNF Notation:                                                             *)
+(*   =        rule definition                                                 *)
+(*   |        alternation                                                     *)
+(*   [ ... ]  optional (0 or 1 occurrence)                                    *)
+(*   { ... }  repetition (0 or more occurrences)                              *)
+(*   ( ... )  grouping                                                        *)
+(*   '...'    literal terminal token                                          *)
+(*   (*...*)  comment / implementation status or contextual rule              *)
+(*                                                                            *)
+(* Language naming conventions:                                               *)
+(*   - Free functions and FFI: snake_case                                     *)
+(*   - Methods inside types: camelCase                                        *)
+(*   - User-defined types: PascalCase                                         *)
+(* ========================================================================== *)
 
-(* ========================================================================== )
-( 1. COMPILATION UNIT AND MODULES                                            )
-( ========================================================================== )
-( Note: there is no package directive at the top of a file; hierarchical     )
-(       grouping is inferred from the directory structure.                   )
-(       Directory-level access is strictly one-way (top-down):               )
-(       subdirectories can access 'internal'/'family' members declared in    )
-(       ancestor directories, while parent directories cannot access         )
-(       internal members of child directories.                               )
-(                                                                            )
-( Import resolution priority (highest to lowest):                            )
-(   1. Local declarations in the current file / lexical scope                )
-(   2. Explicit single-symbol imports ('import a.b.sym;' / '... as alias;')  )
-(   3. Whole-module and wildcard imports ('import a.b;', 'import a.*;')      )
-(                                                                            )
-( Note: 'import a.b as alias;' isolates all symbols under 'alias.' without   )
-(       polluting the unqualified scope.                                     *)
+
+(* ========================================================================== *)
+(* 1. COMPILATION UNIT AND MODULES                                            *)
+(* ========================================================================== *)
+(* Note: there is no package directive at the top of a file; hierarchical     *)
+(*       grouping is inferred from the directory structure.                   *)
+(*       Directory-level access is strictly one-way (top-down):               *)
+(*       subdirectories can access 'internal'/'family' members declared in    *)
+(*       ancestor directories, while parent directories cannot access         *)
+(*       internal members of child directories.                               *)
+(*                                                                            *)
+(* Import resolution priority (highest to lowest):                            *)
+(*   1. Local declarations in the current file / lexical scope                *)
+(*   2. Explicit single-symbol imports ('import a.b.sym;' / '... as alias;')  *)
+(*   3. Whole-module and wildcard imports ('import a.b;', 'import a.*;')      *)
+(*                                                                            *)
+(* Note: 'import a.b as alias;' isolates all symbols under 'alias.' without   *)
+(*       polluting the unqualified scope.                                     *)
+
 CompilationUnit
-= { ImportDecl }
-{ TopLevelDecl }
-EOF
-;
+    = { ImportDecl }
+      { TopLevelDecl }
+      EOF
+    ;
+
 ImportDecl
-= 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
-;
+    = 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
+    ;
+
 QualifiedName
-= IDENTIFIER { '.' IDENTIFIER }
-;
+    = IDENTIFIER { '.' IDENTIFIER }
+    ;
+
 TopLevelDecl
-= FunctionDecl
-| VariableDecl
-| StructDecl
-| UnionDecl
-| ClassDecl
-| InterfaceDecl
-| AnnotationDecl
-| EnumDecl
-| DummyDecl                    (* [PLANNED] )
-;
-( Default union methods:                                                     )
-(   - hashCode() : hashes raw storage bytes (64-bit)                         )
-(   - toString() : returns "union length: <size_in_bytes>"                   *)
+    = FunctionDecl
+    | VariableDecl
+    | StructDecl
+    | UnionDecl
+    | ClassDecl
+    | InterfaceDecl
+    | AnnotationDecl
+    | EnumDecl
+    | DummyDecl                    (* [PLANNED] *)
+    ;
+(* Default union methods:                                                     *)
+(*   - hashCode() : hashes raw storage bytes (64-bit)                         *)
+(*   - toString() : returns "union length: <size_in_bytes>"                   *)
 
-(* ========================================================================== )
-( 2. ANNOTATIONS AND MODIFIERS                                               )
-( ========================================================================== )
-( Note: duplicate modifiers are a syntax error.                              )
-(       Top-level declarations allow 'public' (default), 'internal'          )
-(       (top-down directory visibility), and 'private' (file-private,        )
-(       emitted as LLVM 'internal' linkage). 'protected' and 'family' are    )
-(       restricted to type members.                                          )
-(       'static' is reserved exclusively for type members (forbidden at top  )
-(       level and on local variables).                                       )
-(       'record' is restricted exclusively to 'struct' and 'class'           )
-(       declarations ('record struct', 'record class').                      )
-(       'pack' is restricted exclusively to type declarations                )
-(       (struct/union/class), never on fields, parameters, or variables.     )
-(                                                                            )
-( Built-in compiler annotations (when not shadowed by a user annotation):    )
-(   @Override         : validates method or property override                )
-(   @Expose           : disambiguates an instance field, property, or method )
-(                       for 'has' / 'has set' (at most one per attribute     )
-(                       type within the same type declaration)               )
-(   @Deprecated       : marks a declaration as deprecated (optional message/ )
-(                       since string arguments)                              )
-(   @SuppressWarnings : suppresses compiler warnings by string key           )
-(                                                                            )
-( Access modifier scopes:                                                    )
-(   public    : unrestricted access (default at top level)                   )
-(   family    : declaring type + subclasses + same directory and             )
-(               subdirectories                                               )
-(   internal  : declaring type/file + same directory and subdirectories      )
-(   protected : declaring type + subclasses                                  )
-(   private   : declaring type or file only                                  *)
+
+(* ========================================================================== *)
+(* 2. ANNOTATIONS AND MODIFIERS                                               *)
+(* ========================================================================== *)
+(* Note: duplicate modifiers are a syntax error.                              *)
+(*       Top-level declarations allow 'public' (default), 'internal'          *)
+(*       (top-down directory visibility), and 'private' (file-private,        *)
+(*       emitted as LLVM 'internal' linkage). 'protected' and 'family' are    *)
+(*       restricted to type members.                                          *)
+(*       'static' is reserved exclusively for type members (forbidden at top  *)
+(*       level and on local variables).                                       *)
+(*       'record' is restricted exclusively to 'struct' and 'class'           *)
+(*       declarations ('record struct', 'record class').                      *)
+(*       'pack' is restricted exclusively to type declarations                *)
+(*       (struct/union/class), never on fields, parameters, or variables.     *)
+(*                                                                            *)
+(* Built-in compiler annotations (when not shadowed by a user annotation):    *)
+(*   @Override         : validates method or property override                *)
+(*   @Expose           : disambiguates an instance field, property, or method *)
+(*                       for 'has' / 'has set' (at most one per attribute     *)
+(*                       type within the same type declaration)               *)
+(*   @Deprecated       : marks a declaration as deprecated (optional message/ *)
+(*                       since string arguments)                              *)
+(*   @SuppressWarnings : suppresses compiler warnings by string key           *)
+(*                                                                            *)
+(* Access modifier scopes:                                                    *)
+(*   public    : unrestricted access (default at top level)                   *)
+(*   family    : declaring type + subclasses + same directory and             *)
+(*               subdirectories                                               *)
+(*   internal  : declaring type/file + same directory and subdirectories      *)
+(*   protected : declaring type + subclasses                                  *)
+(*   private   : declaring type or file only                                  *)
+
 Annotation
-= '@' QualifiedName [ '(' [ AnnotationArgs ] ')' ]
-;
-AnnotationArgs
-= Expression
-| AnnotationArg { ',' AnnotationArg } [ ',' ]
-;
-AnnotationArg
-= IDENTIFIER '=' Expression
-;
-Modifier
-= AccessModifier
-| 'static'
-| 'const'
-| 'extern'
-| 'inline'
-| 'weak'
-| 'abstract'
-| 'sealed'
-| 'nonsealed'
-| 'record'                     (* 'struct' and 'class' declarations only )
-| 'pack'                       ( [PLANNED] type declarations only )
-| 'volatile'                   ( [PLANNED] for variables; already used in 'asm volatile' )
-| 'synchronized'               ( [PLANNED] *)
-;
-AccessModifier
-= 'public'
-| 'family'
-| 'internal'
-| 'protected'
-| 'private'
-;
+    = '@' QualifiedName [ '(' [ AnnotationArgs ] ')' ]
+    ;
 
-(* ========================================================================== )
-( 3. DECLARATIONS                                                            )
-( ========================================================================== *)
-(* Prefix generic syntax (Java-style):                                        )
-(   public <T extends A, U super B> T doSomething(T t, List<U> list) { ... } *)
+AnnotationArgs
+    = Expression
+    | AnnotationArg { ',' AnnotationArg } [ ',' ]
+    ;
+
+AnnotationArg
+    = IDENTIFIER '=' Expression
+    ;
+
+Modifier
+    = AccessModifier
+    | 'static'
+    | 'const'
+    | 'extern'
+    | 'inline'
+    | 'weak'
+    | 'abstract'
+    | 'sealed'
+    | 'nonsealed'
+    | 'record'                     (* 'struct' and 'class' declarations only *)
+    | 'pack'                       (* [PLANNED] type declarations only *)
+    | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
+    | 'synchronized'               (* [PLANNED] *)
+    ;
+
+AccessModifier
+    = 'public'
+    | 'family'
+    | 'internal'
+    | 'protected'
+    | 'private'
+    ;
+
+
+(* ========================================================================== *)
+(* 3. DECLARATIONS                                                            *)
+(* ========================================================================== *)
+
+(* Prefix generic syntax (Java-style):                                        *)
+(*   public <T extends A, U super B> T doSomething(T t, List<U> list) { ... } *)
 FunctionDecl
-= { Annotation } { Modifier } [ TypeParamList ] Type IDENTIFIER
-'(' [ ParameterList ] ')' ( BlockStmt | ';' )
-;
+    = { Annotation } { Modifier } [ TypeParamList ] Type IDENTIFIER
+      '(' [ ParameterList ] ')' ( BlockStmt | ';' )
+    ;
+
 ParameterList
-= 'void'
-| Parameter { ',' Parameter }
-;
-(* Only the last parameter may use '...' (typed varargs in Mar functions, or  )
-( C variadic ABI when the function is declared 'extern').                    )
-( Destructuring parameters are used with static/dynamic 'dummy' values.      )
+    = 'void'
+    | Parameter { ',' Parameter }
+    ;
+
+(* Only the last parameter may use '...' (typed varargs in Mar functions, or  *)
+(* C variadic ABI when the function is declared 'extern').                    *)
+(* Destructuring parameters are used with static/dynamic 'dummy' values.      *)
 Parameter
-= { Annotation } { Modifier } Type [ '...' ] IDENTIFIER    ( modifiers on params: [PLANNED] )
-| DummyDestructureParam                                    ( [PLANNED] *)
-;
+    = { Annotation } { Modifier } Type [ '...' ] IDENTIFIER    (* modifiers on params: [PLANNED] *)
+    | DummyDestructureParam                                    (* [PLANNED] *)
+    ;
+
 DummyDestructureParam              (* [PLANNED] *)
-= [ SimpleType | 'dummy' ] '{' DestructureField { ',' DestructureField } [ ',' ] '}'
-;
+    = [ SimpleType | 'dummy' ] '{' DestructureField { ',' DestructureField } [ ',' ] '}'
+    ;
+
 DestructureField                   (* [PLANNED] *)
-= [ Type ] IDENTIFIER
-;
-(* The trailing ';' is optional only when the last initializer ends with a    )
-( block-terminated expression (BlockExpr, SwapExpr, AsmExpr) outside a       )
-( 'for' loop header.                                                         *)
+    = [ Type ] IDENTIFIER
+    ;
+
+(* The trailing ';' is optional only when the last initializer ends with a    *)
+(* block-terminated expression (BlockExpr, SwapExpr, AsmExpr) outside a       *)
+(* 'for' loop header.                                                         *)
 VariableDecl
-= { Annotation } { Modifier } Type VariableDeclarator { ',' VariableDeclarator } [ ';' ]
-;
+    = { Annotation } { Modifier } Type VariableDeclarator { ',' VariableDeclarator } [ ';' ]
+    ;
+
 VariableDeclarator
-= IDENTIFIER [ '=' Expression ]
-;
+    = IDENTIFIER [ '=' Expression ]
+    ;
+
 (* ----------------- User-Defined Type Declarations ------------------------- *)
-(* Monomorphized generics with upper ('extends A & B'), lower ('super Sub'),  )
-( and F-bounded polymorphism (e.g., <T extends Enum<T>>).                    *)
+
+(* Monomorphized generics with upper ('extends A & B'), lower ('super Sub'),  *)
+(* and F-bounded polymorphism (e.g., <T extends Enum<T>>).                    *)
 TypeParamList
-= '<' TypeParam { ',' TypeParam } '>'
-;
+    = '<' TypeParam { ',' TypeParam } '>'
+    ;
+
 TypeParam
-= IDENTIFIER [ 'extends' TypeBound | 'super' Type ]
-;
+    = IDENTIFIER [ 'extends' TypeBound | 'super' Type ]
+    ;
+
 TypeBound
-= Type { '&' Type }
-;
-(* When declared with the 'record' modifier ('record struct' / 'record class'):)
-(   - Instance fields become private const components with synthesized       )
-(     accessor methods '<name>()' inheriting the declared visibility         )
-(     (default 'public').                                                    )
-(   - Synthesizes a canonical constructor, structural equals(), hashCode(),  )
-(     and toString() unless explicitly overridden by the user.               )
-(   - 'record class' is implicitly final (cannot extend or be extended by    )
-(     another class, and cannot be abstract/sealed/nonsealed).               *)
+    = Type { '&' Type }
+    ;
+
+(* When declared with the 'record' modifier ('record struct' / 'record class'):*)
+(*   - Instance fields become private const components with synthesized       *)
+(*     accessor methods '<name>()' inheriting the declared visibility         *)
+(*     (default 'public').                                                    *)
+(*   - Synthesizes a canonical constructor, structural equals(), hashCode(),  *)
+(*     and toString() unless explicitly overridden by the user.               *)
+(*   - 'record class' is implicitly final (cannot extend or be extended by    *)
+(*     another class, and cannot be abstract/sealed/nonsealed).               *)
 StructDecl
-= { Annotation } { Modifier } 'struct' IDENTIFIER [ TypeParamList ]
-[ 'implements' TypeList ]
-'{' { TypeMember } '}'
-;
+    = { Annotation } { Modifier } 'struct' IDENTIFIER [ TypeParamList ]
+      [ 'implements' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
 UnionDecl
-= { Annotation } { Modifier } 'union' IDENTIFIER [ TypeParamList ]
-[ 'implements' TypeList ]
-'{' { TypeMember } '}'
-;
+    = { Annotation } { Modifier } 'union' IDENTIFIER [ TypeParamList ]
+      [ 'implements' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
 ClassDecl
-= { Annotation } { Modifier } 'class' IDENTIFIER [ TypeParamList ]
-[ 'extends' Type ]
-[ 'implements' TypeList ]
-[ 'permits' TypeList ]
-'{' { TypeMember } '}'
-;
+    = { Annotation } { Modifier } 'class' IDENTIFIER [ TypeParamList ]
+      [ 'extends' Type ]
+      [ 'implements' TypeList ]
+      [ 'permits' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
 InterfaceDecl
-= { Annotation } { Modifier } 'interface' IDENTIFIER [ TypeParamList ]
-[ 'extends' TypeList ]
-[ 'permits' TypeList ]
-'{' { TypeMember } '}'
-;
+    = { Annotation } { Modifier } 'interface' IDENTIFIER [ TypeParamList ]
+      [ 'extends' TypeList ]
+      [ 'permits' TypeList ]
+      '{' { TypeMember } '}'
+    ;
+
 (* Annotation type declaration: fields accept compile-time constant defaults. *)
 AnnotationDecl
-= { Annotation } { Modifier } 'annotation' IDENTIFIER
-'{' { VariableDecl } '}'
-;
-(* Unified zero-overhead enum:                                                )
-(   - Optional integer backing type (': ubyte', ': uint', etc.; default int) )
-(   - Instance fields are implicitly 'const' (stored in immutable data       )
-(     tables indexed by ordinal; per-variant fields are implicitly private   )
-(     const)                                                                 )
-(   - Constructors are implicitly private                                    )
-(   - Supports per-variant constructor args ('(...)'), explicit integer      )
-(     values ('= expr'), and per-variant bodies ('{ ... }') with method      )
-(     overrides and private fields                                           )
-(   - Built-in final methods: name(), ordinal(), value(), compareTo(E),      )
-(     equals(E), hashCode(), static values(), static valueOf(string);        )
-(     toString() defaults to name() and is overridable                       *)
+    = { Annotation } { Modifier } 'annotation' IDENTIFIER
+      '{' { VariableDecl } '}'
+    ;
+
+(* Unified zero-overhead enum:                                                *)
+(*   - Optional integer backing type (': ubyte', ': uint', etc.; default int) *)
+(*   - Instance fields are implicitly 'const' (stored in immutable data       *)
+(*     tables indexed by ordinal; per-variant fields are implicitly private   *)
+(*     const)                                                                 *)
+(*   - Constructors are implicitly private                                    *)
+(*   - Supports per-variant constructor args ('(...)'), explicit integer      *)
+(*     values ('= expr'), and per-variant bodies ('{ ... }') with method      *)
+(*     overrides and private fields                                           *)
+(*   - Built-in final methods: name(), ordinal(), value(), compareTo(E),      *)
+(*     equals(E), hashCode(), static values(), static valueOf(string);        *)
+(*     toString() defaults to name() and is overridable                       *)
 EnumDecl
-= { Annotation } { Modifier } 'enum' IDENTIFIER
-[ ':' PrimitiveType ]
-[ 'implements' TypeList ]
-'{' [ EnumVariant { ',' EnumVariant } [ ',' ] ] [ ';' { TypeMember } ] '}'
-;
+    = { Annotation } { Modifier } 'enum' IDENTIFIER
+      [ ':' PrimitiveType ]
+      [ 'implements' TypeList ]
+      '{' [ EnumVariant { ',' EnumVariant } [ ',' ] ] [ ';' { TypeMember } ] '}'
+    ;
+
 EnumVariant
-= { Annotation } IDENTIFIER
-[ '(' [ ArgumentList ] ')' ]
-[ '=' Expression ]
-[ '{' { TypeMember } '}' ]
-;
-(* Properties (C#/Kotlin-style):                                              )
-(   - Expression-bodied read-only shorthand: 'Type name => expr;'            )
-(   - Accessor block: '{ get; set; }', '{ get; private set; }', custom       )
-(     bodies using contextual 'field' (backing field) and 'value' (setter    )
-(     parameter), optional initializer '= expr;' when a backing field exists )
-(   - Supports static, abstract, and overridden properties (virtual dispatch )
-(     via vtable/itable using synthesized '$get$<name>' / '$set$<name>')     *)
+    = { Annotation } IDENTIFIER
+      [ '(' [ ArgumentList ] ')' ]
+      [ '=' Expression ]
+      [ '{' { TypeMember } '}' ]
+    ;
+
+(* Properties (C#/Kotlin-style):                                              *)
+(*   - Expression-bodied read-only shorthand: 'Type name => expr;'            *)
+(*   - Accessor block: '{ get; set; }', '{ get; private set; }', custom       *)
+(*     bodies using contextual 'field' (backing field) and 'value' (setter    *)
+(*     parameter), optional initializer '= expr;' when a backing field exists *)
+(*   - Supports static, abstract, and overridden properties (virtual dispatch *)
+(*     via vtable/itable using synthesized '$get$<name>' / '$set$<name>')     *)
 PropertyDecl
-= { Annotation } { Modifier } Type IDENTIFIER
-( '=>' Expression ';'
-| '{' { PropertyAccessor } '}' [ '=' Expression [ ';' ] ]
-)
-;
+    = { Annotation } { Modifier } Type IDENTIFIER
+      ( '=>' Expression ';'
+      | '{' { PropertyAccessor } '}' [ '=' Expression [ ';' ] ]
+      )
+    ;
+
 (* Contextual accessor keyword: IDENTIFIER matching 'get' or 'set'.           *)
 PropertyAccessor
-= { Annotation } { AccessModifier } ( 'get' | 'set' )
-( ';'
-| '=>' Expression ';'
-| BlockStmt
-)
-;
-(* Static dummy: struct-like value layout + immutable runtime field metadata  )
-( table in .rodata (name, TypeInfo*, offset). All fields are public/mutable; )
-( no methods or constructors, but function-typed fields are allowed.         )
-DummyDecl                          ( [PLANNED] *)
-= { Annotation } { Modifier } 'dummy' IDENTIFIER
-'{' { VariableDecl } '}'
-;
-TypeMember
-= PropertyDecl
-| VariableDecl
-| FunctionDecl
-| ConstructorDecl
-| TopLevelDecl
-;
-ConstructorDecl
-= { Annotation } { Modifier } IDENTIFIER '(' [ ParameterList ] ')' BlockStmt
-;
-TypeList
-= Type { ',' Type }
-;
+    = { Annotation } { AccessModifier } ( 'get' | 'set' )
+      ( ';'
+      | '=>' Expression ';'
+      | BlockStmt
+      )
+    ;
 
-(* ========================================================================== )
-( 4. TYPE SYSTEM                                                             )
-( ========================================================================== )
-( Memory and nullability notes:                                              )
-(   class / object   implicit managed heap reference (8 bytes, nullable, ARC))
-(   interface        implicit managed fat pointer (16 bytes: { obj, itable }))
-(   struct / union   value type on stack; 'T^' allocates on managed heap     )
-(   enum             integer value type (size of backing type, non-nullable; )
-(                    zero-malloc upcast to implemented interfaces via static )
-(                    per-variant data table)                                 )
-(   T*               raw pointer (8 bytes), nullable, non-ARC                )
-(   T^               managed heap reference for value types (8 bytes,        )
-(                    nullable; forbidden on implicit reference types)        )
-(   T[]              fat pointer / slice (16 bytes: { T* buffer, ulong len }))
-(   Ret(P1, P2)      raw function pointer (8 bytes), nullable                )
-(   Ret(P1, P2)^     managed delegate / bound method (16 bytes:              )
-(                    { ptr fnPtr, ptr envPtr }, nullable; accepts implicit   )
-(                    promotion from Ret(P1, P2); cannot be dereferenced '') )
-(   '= null'         zero-initializes any non-void type on init/assignment   )
-(                    (except enum types)                                     )
-(                                                                            )
-( Built-in slice & string members:                                           )
-(   slice.buffer     : read-only T                                          )
-(   slice.length     : read-only ulong                                       )
-(   slice.intLength()/uintLength()  : checked narrow length (traps on overflow) )
-(   string.length / intLength() / uintLength() / cString() /                 )
-(          isNullTerminated() / toCReady()                                   *)
+(* Static dummy: struct-like value layout + immutable runtime field metadata  *)
+(* table in .rodata (name, TypeInfo*, offset). All fields are public/mutable; *)
+(* no methods or constructors, but function-typed fields are allowed.         *)
+DummyDecl                          (* [PLANNED] *)
+    = { Annotation } { Modifier } 'dummy' IDENTIFIER
+      '{' { VariableDecl } '}'
+    ;
+
+TypeMember
+    = PropertyDecl
+    | VariableDecl
+    | FunctionDecl
+    | ConstructorDecl
+    | TopLevelDecl
+    ;
+
+ConstructorDecl
+    = { Annotation } { Modifier } IDENTIFIER '(' [ ParameterList ] ')' BlockStmt
+    ;
+
+TypeList
+    = Type { ',' Type }
+    ;
+
+
+(* ========================================================================== *)
+(* 4. TYPE SYSTEM                                                             *)
+(* ========================================================================== *)
+(* Memory and nullability notes:                                              *)
+(*   class / object   implicit managed heap reference (8 bytes, nullable, ARC)*)
+(*   interface        implicit managed fat pointer (16 bytes: { obj, itable })*)
+(*   struct / union   value type on stack; 'T^' allocates on managed heap     *)
+(*   enum             integer value type (size of backing type, non-nullable; *)
+(*                    zero-malloc upcast to implemented interfaces via static *)
+(*                    per-variant data table)                                 *)
+(*   T*               raw pointer (8 bytes), nullable, non-ARC                *)
+(*   T^               managed heap reference for value types (8 bytes,        *)
+(*                    nullable; forbidden on implicit reference types)        *)
+(*   T[]              fat pointer / slice (16 bytes: { T* buffer, ulong len })*)
+(*   Ret(P1, P2)      raw function pointer (8 bytes), nullable                *)
+(*   Ret(P1, P2)^     managed delegate / bound method (16 bytes:              *)
+(*                    { ptr fnPtr, ptr envPtr }, nullable; accepts implicit   *)
+(*                    promotion from Ret(P1, P2); cannot be dereferenced '*') *)
+(*   '= null'         zero-initializes any non-void type on init/assignment   *)
+(*                    (except enum types)                                     *)
+(*                                                                            *)
+(* Built-in slice & string members:                                           *)
+(*   slice.buffer     : read-only T*                                          *)
+(*   slice.length     : read-only ulong                                       *)
+(*   slice.intLength()/uintLength()  : checked narrow length (traps on overflow) *)
+(*   string.length / intLength() / uintLength() / cString() /                 *)
+(*          isNullTerminated() / toCReady()                                   *)
+
 Type
-= BaseType { TypeSuffix }
-;
-(* Used in 'new Type(...)', 'new Type[n]', and stack allocation 'Type[n]'     )
-( to avoid ambiguity with '(args)' and '[size]'.                             *)
+    = BaseType { TypeSuffix }
+    ;
+
+(* Used in 'new Type(...)', 'new Type[n]', and stack allocation 'Type[n]'     *)
+(* to avoid ambiguity with '(args)' and '[size]'.                             *)
 NonFunctionType
-= BaseType { NonFunctionSuffix }
-;
+    = BaseType { NonFunctionSuffix }
+    ;
+
 (* Empty '<>' (diamond) is allowed in object construction ('new HashMap<>()').*)
 BaseType
-= SimpleType [ '<' [ TypeArg { ',' TypeArg } ] '>' ]
-;
-(* Wildcards ('?', '? extends T', '? super T') are allowed in function/method )
-( parameters and desugared to implicit monomorphized type parameters (PECS). *)
+    = SimpleType [ '<' [ TypeArg { ',' TypeArg } ] '>' ]
+    ;
+
+(* Wildcards ('?', '? extends T', '? super T') are allowed in function/method *)
+(* parameters and desugared to implicit monomorphized type parameters (PECS). *)
 TypeArg
-= Type
-| '?' [ ( 'extends' | 'super' ) Type ]
-;
-(* Supports module-qualified types (e.g., v.Point) and '>>' splitting in      )
-( nested generics (e.g., List<List<int>>).                                   *)
+    = Type
+    | '?' [ ( 'extends' | 'super' ) Type ]
+    ;
+
+(* Supports module-qualified types (e.g., v.Point) and '>>' splitting in      *)
+(* nested generics (e.g., List<List<int>>).                                   *)
 SimpleType
-= PrimitiveType
-| BuiltInType
-| [ IDENTIFIER '.' ] IDENTIFIER
-;
+    = PrimitiveType
+    | BuiltInType
+    | [ IDENTIFIER '.' ] IDENTIFIER
+    ;
+
 PrimitiveType
-= 'byte'    | 'ubyte'
-| 'short'   | 'ushort'
-| 'int'     | 'uint'
-| 'long'    | 'ulong'
-| 'cent'    | 'ucent'
-| 'half'    | 'bhalf'
-| 'float'   | 'double'  | 'decimal'
-| 'char'                       (* Unicode scalar value, 4 bytes *)
-| 'boolean'
-| 'void'
-;
+    = 'byte'    | 'ubyte'
+    | 'short'   | 'ushort'
+    | 'int'     | 'uint'
+    | 'long'    | 'ulong'
+    | 'cent'    | 'ucent'
+    | 'half'    | 'bhalf'
+    | 'float'   | 'double'  | 'decimal'
+    | 'char'                       (* Unicode scalar value, 4 bytes *)
+    | 'boolean'
+    | 'void'
+    ;
+
 BuiltInType
-= 'string'                     (* non-nullable UTF-8 fat pointer )
-| 'object'                     ( implicit managed reference root )
-| 'var'                        ( only valid in variable declarations with initializer )
-| 'dummy'                      ( [PLANNED] dynamic JS-like runtime-typed object )
-| 'type'                       ( [PLANNED] runtime TypeInfo handle *)
-;
+    = 'string'                     (* non-nullable UTF-8 fat pointer *)
+    | 'object'                     (* implicit managed reference root *)
+    | 'var'                        (* only valid in variable declarations with initializer *)
+    | 'dummy'                      (* [PLANNED] dynamic JS-like runtime-typed object *)
+    | 'type'                       (* [PLANNED] runtime TypeInfo handle *)
+    ;
+
 NonFunctionSuffix
-= ''                          ( PointerType: raw pointer )
-| '^'                          ( ManagedReferenceType: ARC ref or managed delegate )
-| '[]'                         ( ArrayType: slice / fat pointer *)
-;
+    = '*'                          (* PointerType: raw pointer *)
+    | '^'                          (* ManagedReferenceType: ARC ref or managed delegate *)
+    | '[]'                         (* ArrayType: slice / fat pointer *)
+    ;
+
 TypeSuffix
-= NonFunctionSuffix
-| '(' [ FunctionParamTypeList ] ')'   (* FunctionType *)
-;
+    = NonFunctionSuffix
+    | '(' [ FunctionParamTypeList ] ')'   (* FunctionType *)
+    ;
+
 FunctionParamTypeList
-= 'void'
-| Type [ '...' ] { ',' Type [ '...' ] }  (* '...' in FunctionType: [PLANNED] *)
-;
+    = 'void'
+    | Type [ '...' ] { ',' Type [ '...' ] }  (* '...' in FunctionType: [PLANNED] *)
+    ;
 
-(* ========================================================================== )
-( 5. STATEMENTS                                                              )
-( ========================================================================== *)
+
+(* ========================================================================== *)
+(* 5. STATEMENTS                                                              *)
+(* ========================================================================== *)
+
 Statement
-= BlockStmt
-| IfStmt
-| WhileStmt
-| DoWhileStmt
-| ForStmt
-| SwitchStmt
-| BreakStmt
-| ContinueStmt
-| YieldStmt
-| ReturnStmt
-| TryStmt                      (* [PLANNED] )
-| ThrowStmt                    ( [PLANNED] )
-| LabeledStmt
-| FunctionDecl                 ( accepted by parser; scope validated semantically *)
-| VariableDecl
-| ExpressionStmt
-;
-BlockStmt
-= '{' { Statement } '}'
-;
-IfStmt
-= 'if' '(' Expression ')' Statement [ 'else' Statement ]
-;
-WhileStmt
-= 'while' '(' Expression ')' Statement [ 'else' Statement ]
-;
-DoWhileStmt
-= 'do' Statement 'while' '(' Expression ')' ';'
-;
-ForStmt
-= 'for' '(' [ ForInitializer ] ';' [ Expression ] ';' [ ExpressionList ] ')' Statement
-;
-ForInitializer
-= { Modifier } Type VariableDeclarator { ',' VariableDeclarator }
-| Expression
-;
-(* When switching on an enum, unqualified variant names (e.g., 'case RED:')   )
-( are resolved directly in the enum's namespace.                             *)
-SwitchStmt
-= 'switch' '(' Expression ')' '{' { SwitchCase } '}'
-;
-SwitchCase
-= CaseHeader '->' ( BlockStmt | Statement )
-| CaseHeader ':'  { Statement }
-;
-CaseHeader
-= 'case' Expression { ',' Expression }
-| 'default'
-;
-BreakStmt
-= 'break' [ IDENTIFIER ] ';'
-;
-ContinueStmt
-= 'continue' [ IDENTIFIER ] ';'
-;
-YieldStmt
-= 'yield' Expression ';'
-;
-ReturnStmt
-= 'return' [ Expression ] ';'
-;
-LabeledStmt
-= IDENTIFIER ':' Statement
-;
-TryStmt                            (* [PLANNED] *)
-= 'try' BlockStmt
-{ 'catch' '(' Type IDENTIFIER ')' BlockStmt }
-[ 'finally' BlockStmt ]
-;
-ThrowStmt                          (* [PLANNED] *)
-= 'throw' Expression ';'
-;
-(* The trailing ';' is optional for BlockExpr, SwapExpr, AsmExpr, and         )
-( DummyExpr.                                                                 *)
-ExpressionStmt
-= Expression [ ';' ]
-;
-ExpressionList
-= Expression { ',' Expression }
-;
+    = BlockStmt
+    | IfStmt
+    | WhileStmt
+    | DoWhileStmt
+    | ForStmt
+    | SwitchStmt
+    | BreakStmt
+    | ContinueStmt
+    | YieldStmt
+    | ReturnStmt
+    | TryStmt                      (* [PLANNED] *)
+    | ThrowStmt                    (* [PLANNED] *)
+    | LabeledStmt
+    | FunctionDecl                 (* accepted by parser; scope validated semantically *)
+    | VariableDecl
+    | ExpressionStmt
+    ;
 
-(* ========================================================================== )
-( 6. EXPRESSIONS AND PRECEDENCE (LOWEST TO HIGHEST)                          )
-( ========================================================================== *)
+BlockStmt
+    = '{' { Statement } '}'
+    ;
+
+IfStmt
+    = 'if' '(' Expression ')' Statement [ 'else' Statement ]
+    ;
+
+WhileStmt
+    = 'while' '(' Expression ')' Statement [ 'else' Statement ]
+    ;
+
+DoWhileStmt
+    = 'do' Statement 'while' '(' Expression ')' ';'
+    ;
+
+ForStmt
+    = 'for' '(' [ ForInitializer ] ';' [ Expression ] ';' [ ExpressionList ] ')' Statement
+    ;
+
+ForInitializer
+    = { Modifier } Type VariableDeclarator { ',' VariableDeclarator }
+    | Expression
+    ;
+
+(* When switching on an enum, unqualified variant names (e.g., 'case RED:')   *)
+(* are resolved directly in the enum's namespace.                             *)
+SwitchStmt
+    = 'switch' '(' Expression ')' '{' { SwitchCase } '}'
+    ;
+
+SwitchCase
+    = CaseHeader '->' ( BlockStmt | Statement )
+    | CaseHeader ':'  { Statement }
+    ;
+
+CaseHeader
+    = 'case' Expression { ',' Expression }
+    | 'default'
+    ;
+
+BreakStmt
+    = 'break' [ IDENTIFIER ] ';'
+    ;
+
+ContinueStmt
+    = 'continue' [ IDENTIFIER ] ';'
+    ;
+
+YieldStmt
+    = 'yield' Expression ';'
+    ;
+
+ReturnStmt
+    = 'return' [ Expression ] ';'
+    ;
+
+LabeledStmt
+    = IDENTIFIER ':' Statement
+    ;
+
+TryStmt                            (* [PLANNED] *)
+    = 'try' BlockStmt
+      { 'catch' '(' Type IDENTIFIER ')' BlockStmt }
+      [ 'finally' BlockStmt ]
+    ;
+
+ThrowStmt                          (* [PLANNED] *)
+    = 'throw' Expression ';'
+    ;
+
+(* The trailing ';' is optional for BlockExpr, SwapExpr, AsmExpr, and         *)
+(* DummyExpr.                                                                 *)
+ExpressionStmt
+    = Expression [ ';' ]
+    ;
+
+ExpressionList
+    = Expression { ',' Expression }
+    ;
+
+
+(* ========================================================================== *)
+(* 6. EXPRESSIONS AND PRECEDENCE (LOWEST TO HIGHEST)                          *)
+(* ========================================================================== *)
+
 Expression
-= SwapExpr
-| AsmExpr
-| AssignmentExpr
-;
+    = SwapExpr
+    | AsmExpr
+    | AssignmentExpr
+    ;
+
 SwapExpr
-= 'swap' '(' Expression ')' Statement
-;
+    = 'swap' '(' Expression ')' Statement
+    ;
+
 AsmExpr
-= 'asm' [ 'volatile' ]
-'{' [ AsmInstruction { ',' AsmInstruction } ] '}'
-[ 'with' '{' [ AsmWithClause ] '}' ]
-;
+    = 'asm' [ 'volatile' ]
+      '{' [ AsmInstruction { ',' AsmInstruction } ] '}'
+      [ 'with' '{' [ AsmWithClause ] '}' ]
+    ;
+
 AsmInstruction
-= STRING_LIT
-| IDENTIFIER
-;
+    = STRING_LIT
+    | IDENTIFIER
+    ;
+
 AsmWithClause
-= AsmOutput
-| AsmBinding { ',' AsmBinding } [ ',' AsmOutput ]
-;
+    = AsmOutput
+    | AsmBinding { ',' AsmBinding } [ ',' AsmOutput ]
+    ;
+
 AsmBinding
-= IDENTIFIER '=>' Expression
-;
+    = IDENTIFIER '=>' Expression
+    ;
+
 AsmOutput
-= '->' IDENTIFIER
-;
+    = '->' IDENTIFIER
+    ;
+
 (* Level 1: Assignment (right-associative) *)
 AssignmentExpr
-= PipelineExpr [ AssignOp AssignmentExpr ]
-;
+    = PipelineExpr [ AssignOp AssignmentExpr ]
+    ;
+
 AssignOp
-= '='   | '+='  | '-='  | '*='  | '/='  | '%='
-| '&='  | '|='  | '^='  | '~='
-| '<<=' | '>>='
-| '&&=' | '||=' | '??='
-;
+    = '='   | '+='  | '-='  | '*='  | '/='  | '%='
+    | '&='  | '|='  | '^='  | '~='
+    | '<<=' | '>>='
+    | '&&=' | '||=' | '??='
+    ;
+
 (* Level 2: Pipeline (left-associative) *)
 PipelineExpr
-= CoalescingExpr { '|>' CoalescingExpr }
-;
+    = CoalescingExpr { '|>' CoalescingExpr }
+    ;
+
 (* Level 3: Null coalescing (left-associative) *)
 CoalescingExpr
-= ConditionalExpr { '??' ConditionalExpr }
-;
+    = ConditionalExpr { '??' ConditionalExpr }
+    ;
+
 (* Level 4: Ternary conditional (right-associative) *)
 ConditionalExpr
-= LogicalOrExpr [ '?' Expression ':' ConditionalExpr ]
-;
+    = LogicalOrExpr [ '?' Expression ':' ConditionalExpr ]
+    ;
+
 (* Levels 5..14: Binary operators (all left-associative) *)
 LogicalOrExpr      = LogicalAndExpr   { '||' LogicalAndExpr } ;
 LogicalAndExpr     = BitOrExpr        { '&&' BitOrExpr } ;
@@ -501,246 +582,313 @@ BitOrExpr          = BitXorExpr       { '|'  BitXorExpr } ;
 BitXorExpr         = BitAndExpr       { '^'  BitAndExpr } ;
 BitAndExpr         = EqualityExpr     { '&'  EqualityExpr } ;
 EqualityExpr       = RelationalExpr   { ( '==' | '!=' | '===' | '!==' ) RelationalExpr } ;
-(* Pattern matching & composition checks at relational precedence:            )
-(   - 'expr as name'             : inline binding (returns expr value)       )
-(   - 'expr is Type [name]'      : runtime/static reified type check         )
-(                                  (including 'is List<int> list') with      )
-(                                  optional flow-scoped pattern variable     )
-(   - 'expr has [set] Type [name]':                                          )
-(       * Resolves an accessible instance field, property, record component, )
-(         or bound method delegate ('Ret(P...)^') of matching or subtype of  )
-(         'Type' (including reified generic types like 'Box<int>'),          )
-(         disambiguated by '@Expose' (ambiguous returns false).              )
-(       * With contextual 'set', requires writability and exposes flow-scoped*)
-(*         write handle 'receiver.name = ...' (receiver must be a variable,   )
-(         'this', or 'expr as name'; use 'receiver.this.name' to bypass the  )
-(         shadowed binding and access the real member).                      )
-(       * Flow-scoping follows Java 16+ rules across '!', '&&', '||', '?:',  )
-(         'if'/'else', 'while', 'for', and early-exit guard clauses.         )
+
+(* Pattern matching & composition checks at relational precedence:            *)
+(*   - 'expr as name'             : inline binding (returns expr value)       *)
+(*   - 'expr is Type [name]'      : runtime/static reified type check         *)
+(*                                  (including 'is List<int> list') with      *)
+(*                                  optional flow-scoped pattern variable     *)
+(*   - 'expr has [set] Type [name]':                                          *)
+(*       * Resolves an accessible instance field, property, record component, *)
+(*         or bound method delegate ('Ret(P...)^') of matching or subtype of  *)
+(*         'Type' (including reified generic types like 'Box<int>'),          *)
+(*         disambiguated by '@Expose' (ambiguous returns false).              *)
+(*       * With contextual 'set', requires writability and exposes flow-scoped*)
+(*         write handle 'receiver.name = ...' (receiver must be a variable,   *)
+(*         'this', or 'expr as name'; use 'receiver.this.name' to bypass the  *)
+(*         shadowed binding and access the real member).                      *)
+(*       * Flow-scoping follows Java 16+ rules across '!', '&&', '||', '?:',  *)
+(*         'if'/'else', 'while', 'for', and early-exit guard clauses.         *)
 RelationalExpr
-= BoundShiftExpr
-{ 'is'  Type [ IDENTIFIER ]
-| 'has' [ 'set' ] Type [ IDENTIFIER ]    ( 'set' is contextual *)
-| ( '<' | '>' | '<=' | '>=' ) BoundShiftExpr
-}
-;
+    = BoundShiftExpr
+      { 'is'  Type [ IDENTIFIER ]
+      | 'has' [ 'set' ] Type [ IDENTIFIER ]    (* 'set' is contextual *)
+      | ( '<' | '>' | '<=' | '>=' ) BoundShiftExpr
+      }
+    ;
+
 BoundShiftExpr
-= ShiftExpr [ 'as' IDENTIFIER ]
-;
+    = ShiftExpr [ 'as' IDENTIFIER ]
+    ;
+
 ShiftExpr          = AdditiveExpr       { ( '<<' | '>>' ) AdditiveExpr } ;
+(* '+' on 'string' with any non-void operand implicitly invokes '.toString()' *)
+(* (also applies to 'string += expr'; null references format as "null").      *)
 AdditiveExpr       = MultiplicativeExpr { ( '+'  | '-'  ) MultiplicativeExpr } ;
 MultiplicativeExpr = UnaryExpr          { ( '*'  | '/' | '%' ) UnaryExpr } ;
+
 (* Level 15: Cast and unary operators (right-associative) *)
 UnaryExpr
-= CastExpr
-| UnaryOp UnaryExpr
-| PostfixExpr
-;
+    = CastExpr
+    | UnaryOp UnaryExpr
+    | PostfixExpr
+    ;
+
 CastExpr
-= '(' Type ')' UnaryExpr
-;
+    = '(' Type ')' UnaryExpr
+    ;
+
 UnaryOp
-= '+' | '-' | '!' | '~' | '&' | '*' | '++' | '--' | 'defer'
-;
+    = '+' | '-' | '!' | '~' | '&' | '*' | '++' | '--' | 'defer'
+    ;
+
 (* Level 16: Postfix operators (left-associative) *)
 PostfixExpr
-= PrimaryExpr { PostfixOp }
-;
-(* Generic postfix forms (disambiguated from '<' via TypeParser lookahead):   )
-(   - Explicit generic call / stack ctor : 'fn<int>(x)', 'Pair<int, string>(1, "a")' )
-(   - Diamond stack ctor                 : 'Pair<>(1, "a")'                  )
-(   - Static member on generic type      : 'Box<int>.COUNT', 'Box<int>.of(x)')
-PostfixOp
-= '.'  'this' '.' IDENTIFIER                     ( direct member access, bypassing active 'has set' binding )
-| '.'  IDENTIFIER                                ( member access / 1-level auto-deref )
-| '?.' IDENTIFIER                                ( safe member access )
-| '<' [ TypeArgList ] '>' '(' [ ArgumentList ] ')' ( explicit generic or diamond '<>' call )
-| '<' TypeArgList '>' '.' IDENTIFIER             ( static member access on generic type )
-| '(' [ ArgumentList ] ')'                       ( call )
-| '!!'                                           ( non-null assertion )
-| '[' Expression ']'                             ( indexing )
-| '[' [ Expression ] '..' [ Expression ] ']'     ( slicing; omitted bounds: [PLANNED] *)
-| '++'
-| '--'
-;
-TypeArgList
-= Type { ',' Type }
-;
-ArgumentList
-= Expression { ',' Expression }
-;
-(* Level 17: Primary expressions )
-PrimaryExpr
-= '(' Expression ')'
-| BlockExpr
-| NewExpr
-| SizeofExpr
-| StackArrayAllocExpr
-| InitializerExpr              ( [PLANNED] )
-| DummyLiteralExpr             ( [PLANNED] *)
-| Literal
-| 'this'
-| 'super'
-| IDENTIFIER
-;
-BlockExpr
-= '{' { Statement } '}'
-;
-NewExpr
-= 'new' NonFunctionType '[' Expression ']'
-| 'new' NonFunctionType '(' [ ArgumentList ] ')'
-;
-SizeofExpr
-= 'sizeof' '(' Type ')'        (* sizeof(Expression): [PLANNED] *)
-;
-(* Syntactically emitted for primitive or unambiguous compound types          )
-( (e.g., int[10], MyType^[5], List<int>[5]). 'MyType[5]' and 'T[5]' are      )
-( parsed as IndexExpression and disambiguated during semantic analysis.      *)
-StackArrayAllocExpr
-= NonFunctionType '[' Expression ']'
-;
-(* Struct/union named or positional inline initializer.                       )
-InitializerExpr                    ( [PLANNED] *)
-= '{' Expression { ',' Expression } [ ',' ] '}'
-| '{' '.' IDENTIFIER '=' Expression { ',' '.' IDENTIFIER '=' Expression } [ ',' ] '}'
-;
-(* Static/dynamic dummy literal (JS-style 'field: value' separated by ',').   )
-( Dynamic dummies allow optional explicit type before field name (including  )
-( function-typed fields, e.g. '{ float x: 1, int(int, int) sum: null }').    )
-DummyLiteralExpr                   ( [PLANNED] *)
-= '{' DummyFieldInit { ',' DummyFieldInit } [ ',' ] '}'
-;
-DummyFieldInit                     (* [PLANNED] *)
-= IDENTIFIER ':' Expression
-| Type IDENTIFIER [ ':' Expression ]
-;
-Literal
-= INT_LIT
-| INT_HEX_LIT
-| INT_BIN_LIT
-| INT_OCTAL_LIT
-| FLOAT_LIT
-| FLOAT_HEX_LIT
-| CHAR_LIT
-| CHAR_UNICODE_LIT
-| STRING_LIT
-| BOOLEAN_LIT
-| 'null'
-;
+    = PrimaryExpr { PostfixOp }
+    ;
 
-(* ========================================================================== )
-( 7. LEXICAL GRAMMAR                                                         )
-( ========================================================================== *)
-(* Identifiers follow Unicode UAX #31 (XID_Start / XID_Continue), with the    )
-( additional restriction that '' immediately followed by a digit is a       )
-( lexical error.                                                             *)
+(* Generic postfix forms (disambiguated from '<' via TypeParser lookahead):   *)
+(*   - Explicit generic call / stack ctor : 'fn<int>(x)', 'Pair<int, string>(1, "a")' *)
+(*   - Diamond stack ctor                 : 'Pair<>(1, "a")'                  *)
+(*   - Static member on generic type      : 'Box<int>.COUNT', 'Box<int>.of(x)'*)
+PostfixOp
+    = '.'  'this' '.' IDENTIFIER                     (* direct member access, bypassing active 'has set' binding *)
+    | '.'  IDENTIFIER                                (* member access / 1-level auto-deref *)
+    | '?.' IDENTIFIER                                (* safe member access *)
+    | '<' [ TypeArgList ] '>' '(' [ ArgumentList ] ')' (* explicit generic or diamond '<>' call *)
+    | '<' TypeArgList '>' '.' IDENTIFIER             (* static member access on generic type *)
+    | '(' [ ArgumentList ] ')'                       (* call *)
+    | '!!'                                           (* non-null assertion *)
+    | '[' Expression ']'                             (* indexing *)
+    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing; omitted bounds: [PLANNED] *)
+    | '++'
+    | '--'
+    ;
+
+TypeArgList
+    = Type { ',' Type }
+    ;
+
+ArgumentList
+    = Expression { ',' Expression }
+    ;
+
+(* Level 17: Primary expressions *)
+PrimaryExpr
+    = '(' Expression ')'
+    | BlockExpr
+    | NewExpr
+    | SizeofExpr
+    | StackArrayAllocExpr
+    | InitializerExpr              (* [PLANNED] *)
+    | DummyLiteralExpr             (* [PLANNED] *)
+    | StringInterpolationExpr
+    | Literal
+    | 'this'
+    | 'super'
+    | IDENTIFIER
+    ;
+
+BlockExpr
+    = '{' { Statement } '}'
+    ;
+
+NewExpr
+    = 'new' NonFunctionType '[' Expression ']'
+    | 'new' NonFunctionType '(' [ ArgumentList ] ')'
+    ;
+
+SizeofExpr
+    = 'sizeof' '(' Type ')'        (* sizeof(Expression): [PLANNED] *)
+    ;
+
+(* Syntactically emitted for primitive or unambiguous compound types          *)
+(* (e.g., int[10], MyType^[5], List<int>[5]). 'MyType[5]' and 'T[5]' are      *)
+(* parsed as IndexExpression and disambiguated during semantic analysis.      *)
+StackArrayAllocExpr
+    = NonFunctionType '[' Expression ']'
+    ;
+
+(* Interpolated string expression (single-line "..." or multiline """..."""). *)
+(* Each embedded expression may contain nested quotes, braces, or nested      *)
+(* interpolations, and implicitly invokes '.toString()' for non-string values.*)
+(* Disallowed in raw ('r"/"cr"') and C ('c"') string literals.                *)
+StringInterpolationExpr
+    = STRING_INTERP_START Expression
+      { STRING_INTERP_MID Expression }
+      STRING_INTERP_END
+    ;
+
+(* Struct/union named or positional inline initializer.                       *)
+InitializerExpr                    (* [PLANNED] *)
+    = '{' Expression { ',' Expression } [ ',' ] '}'
+    | '{' '.' IDENTIFIER '=' Expression { ',' '.' IDENTIFIER '=' Expression } [ ',' ] '}'
+    ;
+
+(* Static/dynamic dummy literal (JS-style 'field: value' separated by ',').   *)
+(* Dynamic dummies allow optional explicit type before field name (including  *)
+(* function-typed fields, e.g. '{ float x: 1, int(int, int) sum: null }').    *)
+DummyLiteralExpr                   (* [PLANNED] *)
+    = '{' DummyFieldInit { ',' DummyFieldInit } [ ',' ] '}'
+    ;
+
+DummyFieldInit                     (* [PLANNED] *)
+    = IDENTIFIER ':' Expression
+    | Type IDENTIFIER [ ':' Expression ]
+    ;
+
+Literal
+    = INT_LIT
+    | INT_HEX_LIT
+    | INT_BIN_LIT
+    | INT_OCTAL_LIT
+    | FLOAT_LIT
+    | FLOAT_HEX_LIT
+    | CHAR_LIT
+    | CHAR_UNICODE_LIT
+    | STRING_LIT
+    | BOOLEAN_LIT
+    | 'null'
+    ;
+
+
+(* ========================================================================== *)
+(* 7. LEXICAL GRAMMAR                                                         *)
+(* ========================================================================== *)
+
+(* Identifiers follow Unicode UAX #31 (XID_Start / XID_Continue), with the    *)
+(* additional restriction that '_' immediately followed by a digit is a       *)
+(* lexical error.                                                             *)
 IDENTIFIER
-= ( XID_START | '' ( XID_START | '' ) ) { XID_CONTINUE }
-| ''
-;
-DEC_DIGITS       = DEC_DIGIT { DEC_DIGIT | '' DEC_DIGIT } ;
-HEX_DIGITS       = HEX_DIGIT { HEX_DIGIT | '' HEX_DIGIT } ;
-BIN_DIGITS       = BIN_DIGIT { BIN_DIGIT | '' BIN_DIGIT } ;
-OCT_DIGITS       = OCT_DIGIT { OCT_DIGIT | '' OCT_DIGIT } ;
-(* Numeric type suffixes are case-insensitive:                                )
-(   Signed ints   : b/i8, s/i16, i/i32, l/i64, c/i128                        )
-(   Unsigned ints : ub/u8, us/u16, u/ui/u32, ul/u64, uc/u128                 )
-(   Floats        : h/f16, bh/bf16, f/f32, d/f64, m/f128                     )
-( Note: in hex integer literals (0x...), hex digits a..f are consumed        )
-(       greedily before any suffix (e.g., 0xFFu8, 0x10L).                    *)
+    = ( XID_START | '_' ( XID_START | '_' ) ) { XID_CONTINUE }
+    | '_'
+    ;
+
+DEC_DIGITS       = DEC_DIGIT { DEC_DIGIT | '_' DEC_DIGIT } ;
+HEX_DIGITS       = HEX_DIGIT { HEX_DIGIT | '_' HEX_DIGIT } ;
+BIN_DIGITS       = BIN_DIGIT { BIN_DIGIT | '_' BIN_DIGIT } ;
+OCT_DIGITS       = OCT_DIGIT { OCT_DIGIT | '_' OCT_DIGIT } ;
+
+(* Numeric type suffixes are case-insensitive:                                *)
+(*   Signed ints   : b/i8, s/i16, i/i32, l/i64, c/i128                        *)
+(*   Unsigned ints : ub/u8, us/u16, u/ui/u32, ul/u64, uc/u128                 *)
+(*   Floats        : h/f16, bh/bf16, f/f32, d/f64, m/f128                     *)
+(* Note: in hex integer literals (0x...), hex digits a..f are consumed        *)
+(*       greedily before any suffix (e.g., 0xFFu8, 0x10L).                    *)
 INT_SUFFIX
-= 'b'  | 'i8'   | 'ub' | 'u8'
-| 's'  | 'i16'  | 'us' | 'u16'
-| 'i'  | 'i32'  | 'u'  | 'ui'  | 'u32'
-| 'l'  | 'i64'  | 'ul' | 'u64'
-| 'c'  | 'i128' | 'uc' | 'u128'
-;
+    = 'b'  | 'i8'   | 'ub' | 'u8'
+    | 's'  | 'i16'  | 'us' | 'u16'
+    | 'i'  | 'i32'  | 'u'  | 'ui'  | 'u32'
+    | 'l'  | 'i64'  | 'ul' | 'u64'
+    | 'c'  | 'i128' | 'uc' | 'u128'
+    ;
+
 FLOAT_SUFFIX
-= 'h'  | 'f16'
-| 'bh' | 'bf16'
-| 'f'  | 'f32'
-| 'd'  | 'f64'
-| 'm'  | 'f128'
-;
+    = 'h'  | 'f16'
+    | 'bh' | 'bf16'
+    | 'f'  | 'f32'
+    | 'd'  | 'f64'
+    | 'm'  | 'f128'
+    ;
+
 INT_LIT          = DEC_DIGITS [ INT_SUFFIX ] ;
 INT_HEX_LIT      = ( '0x' | '0X' ) HEX_DIGITS [ INT_SUFFIX ] ;
 INT_BIN_LIT      = ( '0b' | '0B' ) BIN_DIGITS [ INT_SUFFIX ] ;
 INT_OCTAL_LIT    = '0' OCT_DIGITS [ INT_SUFFIX ] ;
+
 FLOAT_LIT
-= DEC_DIGITS '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
-| '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
-| DEC_DIGITS DEC_EXP [ FLOAT_SUFFIX ]
-| DEC_DIGITS FLOAT_SUFFIX
-;
+    = DEC_DIGITS '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
+    | '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
+    | DEC_DIGITS DEC_EXP [ FLOAT_SUFFIX ]
+    | DEC_DIGITS FLOAT_SUFFIX
+    ;
+
 FLOAT_HEX_LIT
-= ( '0x' | '0X' )
-( HEX_DIGITS '.' HEX_DIGITS | HEX_DIGITS )
-[ ( 'p' | 'P' ) [ '+' | '-' ] DEC_DIGITS ]
-[ FLOAT_SUFFIX ]
-;
+    = ( '0x' | '0X' )
+      ( HEX_DIGITS '.' HEX_DIGITS | HEX_DIGITS )
+      [ ( 'p' | 'P' ) [ '+' | '-' ] DEC_DIGITS ]
+      [ FLOAT_SUFFIX ]
+    ;
+
 DEC_EXP          = ( 'e' | 'E' ) [ '+' | '-' ] DEC_DIGITS ;
+
 CHAR_LIT         = "'" ( CHAR_ESCAPE | UNICODE_SCALAR_EXCEPT_QUOTE ) "'" ;
-CHAR_UNICODE_LIT = "'" '\u' HEX_DIGIT [ HEX_DIGIT ... (* up to 8 hex digits *) ] "'" ;
+CHAR_UNICODE_LIT
+    = "'" '\u' HEX_DIGIT [ HEX_DIGIT ... (* up to 8 hex digits *) ] "'"
+    | "'" '\u{' HEX_DIGIT [ HEX_DIGIT ... (* 1 to 8 hex digits *) ] '}' "'"
+    | "'" '\U' HEX_DIGIT HEX_DIGIT HEX_DIGIT HEX_DIGIT
+               HEX_DIGIT HEX_DIGIT HEX_DIGIT HEX_DIGIT "'"
+    ;
+
+(* String escapes in non-raw strings include:                                 *)
+(*   \n, \r, \t, \b, \f, \0, \\, \', \"                                       *)
+(*   \uXXXX (4 hex digits), \u{H...H} (1..8 hex digits, up to U+10FFFF),      *)
+(*   \UXXXXXXXX (8 hex digits); surrogate code points U+D800..U+DFFF rejected.*)
+(* Raw strings ('r"..."') and raw C strings ('cr"..."') disable escapes and   *)
+(* interpolation. C strings ('c"..."', 'cr"..."') produce null-terminated     *)
+(* 'byte*' in .rodata and disallow '\{...}' interpolation (E3010).            *)
 STRING_LIT
-= [ 'c' | 'r' ] '"'   { STRING_CHAR } '"'
-| [ 'c' | 'r' ] '"""' { ANY_CHAR }    '"""'
-;
-(* [PLANNED]: '{' Expression '}' interpolation in non-raw strings at         )
-(            lexer/parser level, implicit '.toString()' in string            )
-(            concatenation/interpolation, untyped float literal range        )
-(            adaptation without suffix, and combined raw C string prefix     )
-(            cr"...".                                                        *)
+    = [ 'cr' | 'c' | 'r' ] '"'   { STRING_CHAR } '"'
+    | [ 'cr' | 'c' | 'r' ] '"""' { ANY_CHAR }    '"""'
+    ;
+
+(* Lexer interpolation tokens (maintains a stack of brace depths so nested    *)
+(* quotes, blocks '{ ... }', and nested interpolations lex unambiguously):    *)
+STRING_INTERP_START = ( '"' | '"""' ) { STRING_CHAR } '\{' ;
+STRING_INTERP_MID   = '}' { STRING_CHAR } '\{' ;
+STRING_INTERP_END   = '}' { STRING_CHAR } ( '"' | '"""' ) ;
+(* [PLANNED]: untyped float literal range adaptation without suffix.          *)
+
 BOOLEAN_LIT      = 'true' | 'false' ;
+
 LINE_COMMENT     = '//' { ANY_CHAR_EXCEPT_NEWLINE } ;
-BLOCK_COMMENT    = '/' { ANY_CHAR } '/' ;
+BLOCK_COMMENT    = '/*' { ANY_CHAR } '*/' ;
+
 DEC_DIGIT        = '0'..'9' ;
 HEX_DIGIT        = '0'..'9' | 'a'..'f' | 'A'..'F' ;
 BIN_DIGIT        = '0' | '1' ;
 OCT_DIGIT        = '0'..'7' ;
 
-(* ========================================================================== )
-( 8. SYNTACTIC DISAMBIGUATION RULES                                          )
-( ========================================================================== )
-( 1. Declaration vs. Expression:                                             )
-(    StatementParser uses lookahead after [Annotations] [Modifiers]          )
-(    [TypeParamList] Type IDENTIFIER, requiring '=', ',', ';', or a complete )
-(    function header followed by '{' or ';'. Inside types, '{' or '=>' after )
-(    '[Annotations] [Modifiers] Type IDENTIFIER' parses a PropertyDecl.      )
-(    Note: standalone 'a * b;' and 'a ^ b;' still collide with               )
-(    'T* id;' / 'T^ id;' without a symbol table in the parser.               )
-(                                                                            )
-( 2. Cast '(T) expr' vs. Grouping '(expr)':                                  )
-(    - If T is a primitive or compound type (T*, T^, T[], T<...>, Ret(P)),   )
-(      it parses as a cast when followed by a unary operator (except         )
-(      'defer') or a primary expression.                                     )
-(    - If T is a bare identifier '(Foo)', it does NOT parse as a cast        )
-(      before '+', '-', '', '&', '++', or '--' (preserving '(a) - b',       )
-(      '(a) * b', etc.).                                                     )
-(                                                                            )
-( 3. Nested generics '>>' and generic postfix '<...>':                       )
-(    TypeParser splits a BIT_RSHIFT ('>>') token into two logical '>'        )
-(    closers inside generic argument and parameter lists (e.g.,              )
-(    List<List<int>>, interface Enum<T extends Enum<T>>).                    )
-(    In expressions, '<...>' after an identifier or member access is parsed  )
-(    as type arguments only when immediately followed by '(' or '.'.         )
-(                                                                            )
-( 4. Slicing '..' vs. Float '123.' vs. Method Call '3.hashCode()':           )
-(    The lexer only starts a fractional part after an integer if the next    )
-(    character is a decimal digit, ensuring '0..2' lexes as                  )
-(    INT_LIT DOT_DOT INT_LIT and '3.hashCode()' lexes as member access.      )
-(                                                                            )
-( 5. Contextual 'set' in 'has set Type [name]':                              )
-(    After 'has', an IDENTIFIER 'set' is consumed as the writable modifier   )
-(    only when followed by a valid type (TypeParser.skipType(1) > 0),        )
-(    allowing a user-defined type named 'set' to remain valid in 'x has set'.)
-(*                                                                            )
-( 6. Direct member escape 'obj.this.member':                                 )
-(    After '.', the sequence 'this' '.' IDENTIFIER forces normal member      )
-(    resolution on 'obj', bypassing any active 'has set' binding of the same )
-(    name in scope.                                                          )
-(                                                                            )
-( 7. Brace-delimited expressions ('{ ... }'):                                )
-(    - BlockExpr        : statements terminated by ';' (with 'yield')        )
-(    - InitializerExpr  : '.field = expr' (named) or 'expr, ...' (positional))
-(    - DummyLiteralExpr : 'field: expr' or 'Type field [: expr]' with ','    )
-( ========================================================================== *)
+
+(* ========================================================================== *)
+(* 8. SYNTACTIC DISAMBIGUATION RULES                                          *)
+(* ========================================================================== *)
+(* 1. Declaration vs. Expression:                                             *)
+(*    StatementParser uses lookahead after [Annotations] [Modifiers]          *)
+(*    [TypeParamList] Type IDENTIFIER, requiring '=', ',', ';', or a complete *)
+(*    function header followed by '{' or ';'. Inside types, '{' or '=>' after *)
+(*    '[Annotations] [Modifiers] Type IDENTIFIER' parses a PropertyDecl.      *)
+(*    Note: standalone 'a * b;' and 'a ^ b;' still collide with               *)
+(*    'T* id;' / 'T^ id;' without a symbol table in the parser.               *)
+(*                                                                            *)
+(* 2. Cast '(T) expr' vs. Grouping '(expr)':                                  *)
+(*    - If T is a primitive or compound type (T*, T^, T[], T<...>, Ret(P)),   *)
+(*      it parses as a cast when followed by a unary operator (except         *)
+(*      'defer') or a primary expression.                                     *)
+(*    - If T is a bare identifier '(Foo)', it does NOT parse as a cast        *)
+(*      before '+', '-', '*', '&', '++', or '--' (preserving '(a) - b',       *)
+(*      '(a) * b', etc.).                                                     *)
+(*                                                                            *)
+(* 3. Nested generics '>>' and generic postfix '<...>':                       *)
+(*    TypeParser splits a BIT_RSHIFT ('>>') token into two logical '>'        *)
+(*    closers inside generic argument and parameter lists (e.g.,              *)
+(*    List<List<int>>, interface Enum<T extends Enum<T>>).                    *)
+(*    In expressions, '<...>' after an identifier or member access is parsed  *)
+(*    as type arguments only when immediately followed by '(' or '.'.         *)
+(*                                                                            *)
+(* 4. Slicing '..' vs. Float '123.' vs. Method Call '3.hashCode()':           *)
+(*    The lexer only starts a fractional part after an integer if the next    *)
+(*    character is a decimal digit, ensuring '0..2' lexes as                  *)
+(*    INT_LIT DOT_DOT INT_LIT and '3.hashCode()' lexes as member access.      *)
+(*                                                                            *)
+(* 5. Contextual 'set' in 'has set Type [name]':                              *)
+(*    After 'has', an IDENTIFIER 'set' is consumed as the writable modifier   *)
+(*    only when followed by a valid type (TypeParser.skipType(1) > 0),        *)
+(*    allowing a user-defined type named 'set' to remain valid in 'x has set'.*)
+(*                                                                            *)
+(* 6. Direct member escape 'obj.this.member':                                 *)
+(*    After '.', the sequence 'this' '.' IDENTIFIER forces normal member      *)
+(*    resolution on 'obj', bypassing any active 'has set' binding of the same *)
+(*    name in scope.                                                          *)
+(*                                                                            *)
+(* 7. Brace-delimited expressions ('{ ... }'):                                *)
+(*    - BlockExpr        : statements terminated by ';' (with 'yield')        *)
+(*    - InitializerExpr  : '.field = expr' (named) or 'expr, ...' (positional)*)
+(*    - DummyLiteralExpr : 'field: expr' or 'Type field [: expr]' with ','    *)
+(*                                                                            *)
+(* 8. String interpolation '\{ ... }':                                        *)
+(*    The lexer pushes an interpolation frame on unescaped '\{' inside        *)
+(*    non-raw, non-C strings and tracks nested '{' / '}' pairs so that inner  *)
+(*    blocks, string literals, and nested interpolations resume the enclosing *)
+(*    string only when the frame's brace depth returns to 0.                  *)
+(* ========================================================================== *)

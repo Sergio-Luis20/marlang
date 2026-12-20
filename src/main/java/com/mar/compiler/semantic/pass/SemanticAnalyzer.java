@@ -1642,6 +1642,43 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitStringInterpolationExpression(StringInterpolationExpression expr, AnalysisContext context) {
+        List<String> decodedParts = new ArrayList<>(expr.literalParts().size());
+        boolean hasDecodeError = false;
+        for (Token partTok : expr.literalParts()) {
+            String decoded = LiteralDecoder.decodeInterpolationPart(partTok, model.diagnostics());
+            if (decoded == null) {
+                hasDecodeError = true;
+                decodedParts.add("");
+            } else {
+                decodedParts.add(decoded);
+            }
+        }
+        model.recordInterpolatedParts(expr, decodedParts);
+
+        AnalysisContext curCtx = context.withoutCalleeAndExpectedType();
+        Map<String, VariableSymbol> accVars = Map.of();
+        Map<HasSetKey, HasSetBinding> accHs = Map.of();
+        for (Expression partExpr : expr.expressions()) {
+            SemanticType partType = visitExpression(partExpr, curCtx);
+            FlowBindings partFlow = flowOf(partExpr);
+            accVars = FlowBindings.unionMap(accVars, partFlow.unconditional());
+            accHs = FlowBindings.unionMap(accHs, partFlow.unconditionalHasSet());
+            curCtx = withBindings(context.withoutCalleeAndExpectedType(), accVars, accHs);
+
+            if (partType.isVoid()) {
+                model.diagnostics().error(
+                        "E3026",
+                        partExpr.pos(),
+                        "Cannot interpolate expression of type 'void' into a string."
+                );
+            }
+        }
+        recordFlow(expr, FlowBindings.unconditionalOf(accVars, accHs));
+        return hasDecodeError ? ErrorType.INSTANCE : StringSemanticType.INSTANCE;
+    }
+
+    @Override
     public SemanticType visitIdentifierExpression(IdentifierExpression identifierExpression, AnalysisContext context) {
         Token token = identifierExpression.token();
         String name = token.lexeme();
@@ -4319,7 +4356,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private SemanticType checkAddTypes(Position opPos, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
-        if (left == StringSemanticType.INSTANCE && right == StringSemanticType.INSTANCE) {
+        if ((left == StringSemanticType.INSTANCE && !right.isVoid())
+                || (right == StringSemanticType.INSTANCE && !left.isVoid())) {
             return StringSemanticType.INSTANCE;
         }
         if (left instanceof PointerSemanticType ptr && right.isInteger()) {

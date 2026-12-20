@@ -302,6 +302,8 @@ public class ExpressionParser {
             return parseSizeofExpression();
         } else if (isStackArrayAllocationStart()) {
             return parseStackArrayAllocation();
+        } else if (token.type() == TokenType.STRING_INTERP_START) {
+            return parseStringInterpolation();
         } else if (token.type().isLiteral() || token.type() == TokenType.KW_NULL) {
             return new LiteralExpression(tokens.advance());
         } else if (token.type() == TokenType.KW_THIS) {
@@ -313,6 +315,32 @@ public class ExpressionParser {
         } else {
             throw new SyntaxException(token.pos(), "Unexpected token '" + token.lexeme() + "', expected expression.");
         }
+    }
+
+    private StringInterpolationExpression parseStringInterpolation() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        List<Token> literalParts = new ArrayList<>();
+        List<Expression> expressions = new ArrayList<>();
+
+        literalParts.add(tokens.consume(TokenType.STRING_INTERP_START, "Expected interpolated string start."));
+
+        while (true) {
+            expressions.add(parseExpression());
+            if (tokens.check(TokenType.STRING_INTERP_MID)) {
+                literalParts.add(tokens.advance());
+                continue;
+            }
+            if (tokens.check(TokenType.STRING_INTERP_END)) {
+                literalParts.add(tokens.advance());
+                break;
+            }
+            throw new SyntaxException(
+                    tokens.peek().pos(),
+                    "Expected '}' to close string interpolation expression."
+            );
+        }
+
+        return new StringInterpolationExpression(literalParts, expressions);
     }
 
     private Expression parseNewExpression() throws SyntaxException {
@@ -412,6 +440,7 @@ public class ExpressionParser {
 
     private boolean canStartPrimary(TokenType type) {
         return type.isLiteral()
+                || type == TokenType.STRING_INTERP_START
                 || type == TokenType.KW_NULL
                 || type == TokenType.KW_THIS
                 || type == TokenType.KW_SUPER

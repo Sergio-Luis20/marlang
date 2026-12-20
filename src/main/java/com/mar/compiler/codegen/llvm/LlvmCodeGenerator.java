@@ -1166,6 +1166,49 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     @Override
+    public LlvmValue visitStringInterpolationExpression(StringInterpolationExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        List<String> literalParts = model.getInterpolatedParts(expr).orElseThrow(
+                () -> new IllegalStateException("Missing decoded parts for StringInterpolationExpression at " + expr.pos())
+        );
+        List<Expression> exprs = expr.expressions();
+
+        LlvmValue acc = null;
+        String firstLit = literalParts.getFirst();
+        if (!firstLit.isEmpty()) {
+            acc = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(firstLit), fn);
+        }
+
+        for (int i = 0; i < exprs.size(); i++) {
+            LlvmValue val = eval(exprs.get(i), ctx);
+            LlvmValue valStr = val.semanticType() == StringSemanticType.INSTANCE ? val : emitToString(val, fn);
+            acc = concatStringValues(acc, valStr, fn);
+
+            String nextLit = literalParts.get(i + 1);
+            if (!nextLit.isEmpty()) {
+                LlvmValue litVal = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(nextLit), fn);
+                acc = concatStringValues(acc, litVal, fn);
+            }
+        }
+
+        if (acc == null) {
+            return LlvmRuntimeEmitter.buildConstantStringValue(module.internString(""), fn);
+        }
+        return acc;
+    }
+
+    private LlvmValue concatStringValues(LlvmValue left, LlvmValue right, FunctionBuilder fn) {
+        if (left == null) {
+            return right;
+        }
+        runtime.requireStrConcat();
+        String res = fn.nextTemp("strcat");
+        fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + left.typed() + ", " + right.typed() + ")");
+        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+    }
+
+    @Override
     public LlvmValue visitIdentifierExpression(IdentifierExpression expr, CodegenContext ctx) {
         Optional<CompositeSemanticType.EnumVariantInfo> enumVarOpt = model.getResolvedEnumVariant(expr);
         if (enumVarOpt.isPresent()) {
@@ -2466,7 +2509,37 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private LlvmValue emitToString(LlvmValue val, FunctionBuilder fn) {
         SemanticType type = val.semanticType();
+        if (type == NullType.INSTANCE) {
+            return LlvmRuntimeEmitter.buildConstantStringValue(module.internString("null"), fn);
+        }
         if (type instanceof CompositeSemanticType comp && comp.isReferenceType()) {
+            if (comp.isInterface()) {
+                Optional<FunctionSymbol> customStr = comp.findExactInstanceMethod("toString", List.of())
+                        .filter(m -> m.signature().returnType() == StringSemanticType.INSTANCE);
+                if (customStr.isPresent()) {
+                    StringGlobal nul = module.internString("null");
+                    String isNull = emitIsNull(val, fn);
+                    String nullLbl = fn.nextLabel("is.null");
+                    String nonNullLbl = fn.nextLabel("is.nonnull");
+                    String doneLbl = fn.nextLabel("is.done");
+                    fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + nonNullLbl);
+
+                    fn.startBlock(nullLbl);
+                    LlvmValue nulStr = LlvmRuntimeEmitter.buildConstantStringValue(nul, fn);
+                    fn.emitTerminator("br label %" + doneLbl);
+
+                    fn.startBlock(nonNullLbl);
+                    LlvmValue res = emitInterfaceMethodCall(comp, customStr.get(), val, List.of(), null, fn);
+                    String endBlock = fn.currentBlock();
+                    fn.emitTerminator("br label %" + doneLbl);
+
+                    fn.startBlock(doneLbl);
+                    String phi = fn.nextTemp("istr");
+                    fn.emit(phi + " = phi " + LlvmTypeMapper.SLICE_LLVM_TYPE + " [ " + nulStr.operand() + ", %" + nullLbl
+                            + " ], [ " + res.operand() + ", %" + endBlock + " ]");
+                    return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, phi, StringSemanticType.INSTANCE);
+                }
+            }
             if (comp.isClass()) {
                 Optional<FunctionSymbol> customStr = comp.findExactInstanceMethod("toString", List.of())
                         .filter(m -> m.signature().returnType() == StringSemanticType.INSTANCE);
@@ -3018,11 +3091,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionBuilder fn
     ) {
         if (op == TokenType.PLUS && resultType == StringSemanticType.INSTANCE) {
-            runtime.requireStrConcat();
-            String res = fn.nextTemp("strcat");
-            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
-                    + "(" + left.typed() + ", " + right.typed() + ")");
-            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+            LlvmValue leftStr = left.semanticType() == StringSemanticType.INSTANCE ? left : emitToString(left, fn);
+            LlvmValue rightStr = right.semanticType() == StringSemanticType.INSTANCE ? right : emitToString(right, fn);
+            return concatStringValues(leftStr, rightStr, fn);
         }
 
         if (op == TokenType.PLUS && left.semanticType() instanceof PointerSemanticType ptr) {

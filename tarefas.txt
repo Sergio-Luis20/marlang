@@ -2,21 +2,15 @@ ORDEM DE EXECUÇÃO PLANEJADA
 1. [CONCLUÍDO] Finalizar sistema de tipos: enum unificado + record struct / record class
 2. [CONCLUÍDO] Operadores 'is' / 'as' (pattern matching + flow-scoping), properties (get/set/=>), 'has' / 'has set' / '@Expose' (composição / ECS), delegates 'Ret(P...)^' e sufixos numéricos
 3. [CONCLUÍDO] Generics por monomorfização (bounds extends/super/F-bounded, wildcards PECS em parâmetros, diamond <>, is/has reificados e multi-módulo com linkonce_odr)
-4. [PRÓXIMO] Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u fora do BMP, cr"...")
-5. Demais itens da lista (literais float sem sufixo, pack, dummy, ARC, exceções, marstdlib/collections)
+4. [CONCLUÍDO] Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u{...} / \UXXXXXXXX fora do BMP, cr"...")
+5. [PRÓXIMO] Demais itens da lista (literais float sem sufixo + hex float sem expoente, pack, membros estáticos em primitivos, dummy, ARC, exceções, marstdlib/collections)
 
 
 1. Léxico (TokenType e Lexer)
 
-- Interpolação de strings ("hi \{expr}"): o Lexer.string() fecha na primeira " não escapada, então expressões com aspas/chaves internas ("hi \{user.name ?? "anon"}") quebram no lexer, e o LiteralDecoder barra \{ com E3010. Precisa de um modo de interpolação no Lexer (com pilha de {/}) e um nó StringInterpolationExpression no Parser.
-
 - Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
 
 - Precisão completa em literais float/decimal: guardar o texto bruto/valor exato em DecodedLiteral.FloatLiteral (em vez de apenas double) para validar encaixe em half/bhalf/float sem sufixo e preservar os 34 dígitos de decimal (fp128) via LLVMConstRealOfString.
-
-- Escapes \u fora do BMP em strings: em char, \u... aceita de 1 a 8 dígitos hexadecimais até U+10FFFF; em string, unescapeString só aceita exatamente 4 dígitos (\uXXXX).
-
-- Raw C string (cr"..."): hoje c"..." e r"..." são mutuamente exclusivos.
 
 
 2. Parser e AST
@@ -45,9 +39,6 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 
 3. Análise Semântica (com.mar.compiler.semantic)
-
-- Concatenação e interpolação implícita com .toString() (próxima etapa):
-  - Permitir "id=" + x, x + "!" e "id=\{x}" chamando .toString() automaticamente em qualquer tipo não-void (respeitando overrides de toString() e retornando "null" para referências nulas).
 
 - Extensões futuras de Annotations:
   - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).

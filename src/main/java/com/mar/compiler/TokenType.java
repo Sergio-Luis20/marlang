@@ -51,7 +51,10 @@ public enum TokenType {
     CHAR_LIT, // 'a'
     CHAR_UNICODE_LIT, // '\\u61F5'
     BOOLEAN_LIT, // true
-    STRING_LIT, // "a", c"a", r"a"
+    STRING_LIT, // "a", c"a", r"a", cr"a"
+    STRING_INTERP_START, // "hi \{  or  """hi \{
+    STRING_INTERP_MID,   // } mid \{
+    STRING_INTERP_END,   // } end"  or  } end"""
 
     PLUS("+"), DASH("-"), STAR("*"), SLASH("/"), PERCENT("%"),
     AMPERSAND("&"), BAR("|"),

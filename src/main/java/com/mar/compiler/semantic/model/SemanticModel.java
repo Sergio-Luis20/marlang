@@ -32,6 +32,7 @@ public final class SemanticModel {
     private final Map<CastExpression, CastKind> castKinds = new IdentityHashMap<>();
     private final Map<LiteralExpression, DecodedLiteral> decodedLiterals = new IdentityHashMap<>();
     private final Map<BinaryExpression, String> foldedStrings = new IdentityHashMap<>();
+    private final Map<StringInterpolationExpression, List<String>> decodedInterpolationParts = new IdentityHashMap<>();
     private final Map<CallExpression, CVariadicCallInfo> cVariadicCalls = new IdentityHashMap<>();
     private final Map<CallExpression, MarVariadicCallInfo> marVariadicCalls = new IdentityHashMap<>();
     private final Set<ASTNode> zeroInitializedTargets = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -177,6 +178,14 @@ public final class SemanticModel {
 
     public Optional<String> getFoldedString(BinaryExpression expr) {
         return Optional.ofNullable(foldedStrings.get(expr));
+    }
+
+    public void recordInterpolatedParts(StringInterpolationExpression expr, List<String> parts) {
+        decodedInterpolationParts.put(expr, List.copyOf(parts));
+    }
+
+    public Optional<List<String>> getInterpolatedParts(StringInterpolationExpression expr) {
+        return Optional.ofNullable(decodedInterpolationParts.get(expr));
     }
 
     public void recordCVariadicCall(CallExpression call, CVariadicCallInfo info) {

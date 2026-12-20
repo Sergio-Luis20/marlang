@@ -935,34 +935,34 @@ public final class DeclarationCollector {
     }
 
     private Optional<BigInteger> evalCompileTimeInt(Expression expr) {
-        if (expr instanceof LiteralExpression lit) {
-            LiteralDecoder.DecodeResult res = LiteralDecoder.decode(lit.token(), new com.mar.compiler.semantic.diagnostic.DiagnosticBag());
+        if (expr instanceof LiteralExpression(Token token)) {
+            LiteralDecoder.DecodeResult res = LiteralDecoder.decode(token, new com.mar.compiler.semantic.diagnostic.DiagnosticBag());
             if (res.decoded() instanceof com.mar.compiler.semantic.model.DecodedLiteral.IntLiteral(BigInteger value)) {
                 return Optional.of(value);
             }
             return Optional.empty();
         }
-        if (expr instanceof UnaryExpression u) {
-            Optional<BigInteger> inner = evalCompileTimeInt(u.operand());
+        if (expr instanceof UnaryExpression(Token operator, Expression operand)) {
+            Optional<BigInteger> inner = evalCompileTimeInt(operand);
             if (inner.isEmpty()) {
                 return Optional.empty();
             }
-            return switch (u.operator().type()) {
+            return switch (operator.type()) {
                 case PLUS -> inner;
                 case DASH -> Optional.of(inner.get().negate());
                 case BIT_NOT -> Optional.of(inner.get().not());
                 default -> Optional.empty();
             };
         }
-        if (expr instanceof BinaryExpression b) {
-            Optional<BigInteger> l = evalCompileTimeInt(b.left());
-            Optional<BigInteger> r = evalCompileTimeInt(b.right());
+        if (expr instanceof BinaryExpression(Expression left, Token operator, Expression right)) {
+            Optional<BigInteger> l = evalCompileTimeInt(left);
+            Optional<BigInteger> r = evalCompileTimeInt(right);
             if (l.isEmpty() || r.isEmpty()) {
                 return Optional.empty();
             }
             BigInteger lv = l.get();
             BigInteger rv = r.get();
-            return switch (b.operator().type()) {
+            return switch (operator.type()) {
                 case PLUS -> Optional.of(lv.add(rv));
                 case DASH -> Optional.of(lv.subtract(rv));
                 case STAR -> Optional.of(lv.multiply(rv));
@@ -1611,6 +1611,14 @@ public final class DeclarationCollector {
             }
             case NewArrayExpression na -> exprUsesContextualField(na.size());
             case StackArrayAllocationExpression sa -> exprUsesContextualField(sa.size());
+            case StringInterpolationExpression si -> {
+                for (Expression part : si.expressions()) {
+                    if (exprUsesContextualField(part)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
             case BlockExpression be -> stmtUsesContextualField(new BlockStatement(be.pos(), be.statements()), false);
             default -> false;
         };

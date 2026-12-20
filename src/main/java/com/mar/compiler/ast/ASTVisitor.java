@@ -16,6 +16,9 @@ public interface ASTVisitor<R, C> {
     }
 
     R visitLiteralExpression(LiteralExpression expression, C context);
+    default R visitStringInterpolationExpression(StringInterpolationExpression stringInterpolationExpression, C context) {
+        throw new UnsupportedOperationException("visitStringInterpolationExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitUnaryExpression(UnaryExpression expression, C context);
     R visitBinaryExpression(BinaryExpression binaryExpression, C context);
     R visitIdentifierExpression(IdentifierExpression identifierExpression, C context);

@@ -318,20 +318,24 @@ public final class LiteralDecoder {
 
         if (inner.startsWith("\\")) {
             char esc = inner.charAt(1);
-            if (esc == 'u') {
+            if (esc == 'u' || esc == 'U') {
                 String hex = inner.substring(2);
+                if (esc == 'u' && hex.startsWith("{") && hex.endsWith("}")) {
+                    hex = hex.substring(1, hex.length() - 1);
+                }
                 long parsed;
                 try {
                     parsed = Long.parseUnsignedLong(hex, 16);
                 } catch (NumberFormatException e) {
-                    diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '\\u" + hex + "'.");
+                    diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '\\" + esc + hex + "'.");
                     return new DecodeResult(null, ErrorType.INSTANCE);
                 }
                 if (parsed > 0x10FFFFL) {
                     diagnostics.error(
                             "E3008",
                             token.pos(),
-                            "Unicode code point '\\u" + hex + "' exceeds maximum valid scalar value U+10FFFF."
+                            "Unicode code point U+" + hex.toUpperCase(Locale.ROOT)
+                                    + " exceeds maximum valid scalar value U+10FFFF."
                     );
                     return new DecodeResult(null, ErrorType.INSTANCE);
                 }
@@ -361,16 +365,43 @@ public final class LiteralDecoder {
         return new DecodeResult(new DecodedLiteral.CharLiteral(codePoint), PrimitiveType.CHAR);
     }
 
+    /**
+     * Decodes a literal fragment token of a {@code StringInterpolationExpression}
+     * ({@code STRING_INTERP_START}, {@code STRING_INTERP_MID}, or {@code STRING_INTERP_END}).
+     */
+    public static String decodeInterpolationPart(Token token, DiagnosticBag diagnostics) {
+        String raw = token.lexeme();
+        String inner = switch (token.type()) {
+            case STRING_INTERP_START -> {
+                int openLen = raw.startsWith("\"\"\"") ? 3 : 1;
+                yield raw.substring(openLen, raw.length() - 2); // strip leading quotes and trailing '\{'
+            }
+            case STRING_INTERP_MID -> raw.substring(1, raw.length() - 2); // strip leading '}' and trailing '\{'
+            case STRING_INTERP_END -> {
+                int closeLen = raw.endsWith("\"\"\"") ? 3 : 1;
+                yield raw.substring(1, raw.length() - closeLen); // strip leading '}' and trailing quotes
+            }
+            default -> throw new IllegalArgumentException("Not an interpolation fragment token: " + token.type());
+        };
+        return unescapeString(inner, token, false, diagnostics);
+    }
+
     private static DecodeResult decodeString(Token token, DiagnosticBag diagnostics) {
         String raw = token.lexeme();
         int start = 0;
+        boolean isRaw = false;
         StringPrefix prefix = StringPrefix.NONE;
 
-        if (raw.startsWith("c\"")) {
+        if (raw.startsWith("cr\"")) {
+            prefix = StringPrefix.C;
+            isRaw = true;
+            start = 2;
+        } else if (raw.startsWith("c\"")) {
             prefix = StringPrefix.C;
             start = 1;
         } else if (raw.startsWith("r\"")) {
             prefix = StringPrefix.RAW;
+            isRaw = true;
             start = 1;
         }
 
@@ -382,9 +413,9 @@ public final class LiteralDecoder {
             inner = quoted.substring(1, quoted.length() - 1);
         }
 
-        String decodedValue = prefix == StringPrefix.RAW
+        String decodedValue = isRaw
                 ? inner
-                : unescapeString(inner, token, diagnostics);
+                : unescapeString(inner, token, prefix == StringPrefix.C, diagnostics);
 
         if (decodedValue == null) {
             return new DecodeResult(null, ErrorType.INSTANCE);
@@ -397,7 +428,7 @@ public final class LiteralDecoder {
         return new DecodeResult(new DecodedLiteral.StringLiteral(prefix, decodedValue), type);
     }
 
-    private static String unescapeString(String inner, Token token, DiagnosticBag diagnostics) {
+    private static String unescapeString(String inner, Token token, boolean isCString, DiagnosticBag diagnostics) {
         StringBuilder sb = new StringBuilder(inner.length());
         int i = 0;
         int len = inner.length();
@@ -420,34 +451,63 @@ public final class LiteralDecoder {
                 diagnostics.error(
                         "E3010",
                         token.pos(),
-                        "String interpolation '\\{...}' is not supported yet."
+                        isCString
+                                ? "String interpolation '\\{...}' is not allowed in C string literals ('c\"...\"'); use '\"...\".cString()' instead."
+                                : "Unexpected string interpolation escape '\\{' in plain string literal."
                 );
                 return null;
             }
 
             if (esc == 'u') {
+                if (i + 2 < len && inner.charAt(i + 2) == '{') {
+                    int closeBrace = inner.indexOf('}', i + 3);
+                    if (closeBrace < 0) {
+                        diagnostics.error("E3007", token.pos(), "Unclosed Unicode escape '\\u{...}' in string literal.");
+                        return null;
+                    }
+                    String hex = inner.substring(i + 3, closeBrace);
+                    if (hex.isEmpty() || hex.length() > 8) {
+                        diagnostics.error(
+                                "E3007",
+                                token.pos(),
+                                "Unicode escape '\\u{" + hex + "}' must contain between 1 and 8 hexadecimal digits."
+                        );
+                        return null;
+                    }
+                    int cp = parseUnicodeCodePoint(hex, "\\u{" + hex + "}", token, diagnostics);
+                    if (cp < 0) {
+                        return null;
+                    }
+                    sb.appendCodePoint(cp);
+                    i = closeBrace + 1;
+                    continue;
+                }
                 if (i + 6 > len) {
-                    diagnostics.error("E3007", token.pos(), "Expected 4 hexadecimal digits after '\\u' in string literal.");
+                    diagnostics.error("E3007", token.pos(), "Expected 4 hexadecimal digits after '\\u' (or '\\u{...}') in string literal.");
                     return null;
                 }
                 String hex = inner.substring(i + 2, i + 6);
-                int cp;
-                try {
-                    cp = Integer.parseInt(hex, 16);
-                } catch (NumberFormatException e) {
-                    diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '\\u" + hex + "'.");
-                    return null;
-                }
-                if (isSurrogate(cp)) {
-                    diagnostics.error(
-                            "E3008",
-                            token.pos(),
-                            "Surrogate code point U+" + hex.toUpperCase() + " is not valid in a UTF-8 string literal."
-                    );
+                int cp = parseUnicodeCodePoint(hex, "\\u" + hex, token, diagnostics);
+                if (cp < 0) {
                     return null;
                 }
                 sb.appendCodePoint(cp);
                 i += 6;
+                continue;
+            }
+
+            if (esc == 'U') {
+                if (i + 10 > len) {
+                    diagnostics.error("E3007", token.pos(), "Expected 8 hexadecimal digits after '\\U' in string literal.");
+                    return null;
+                }
+                String hex = inner.substring(i + 2, i + 10);
+                int cp = parseUnicodeCodePoint(hex, "\\U" + hex, token, diagnostics);
+                if (cp < 0) {
+                    return null;
+                }
+                sb.appendCodePoint(cp);
+                i += 10;
                 continue;
             }
 
@@ -461,6 +521,34 @@ public final class LiteralDecoder {
         }
 
         return sb.toString();
+    }
+
+    private static int parseUnicodeCodePoint(String hex, String displayEscape, Token token, DiagnosticBag diagnostics) {
+        long parsed;
+        try {
+            parsed = Long.parseUnsignedLong(hex, 16);
+        } catch (NumberFormatException e) {
+            diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '" + displayEscape + "'.");
+            return -1;
+        }
+        if (parsed > 0x10FFFFL) {
+            diagnostics.error(
+                    "E3008",
+                    token.pos(),
+                    "Unicode code point '" + displayEscape + "' exceeds maximum valid scalar value U+10FFFF."
+            );
+            return -1;
+        }
+        int cp = (int) parsed;
+        if (isSurrogate(cp)) {
+            diagnostics.error(
+                    "E3008",
+                    token.pos(),
+                    "Surrogate code point U+" + hex.toUpperCase(Locale.ROOT) + " is not valid in a UTF-8 string literal."
+            );
+            return -1;
+        }
+        return cp;
     }
 
     private static int unescapeSingle(char esc) {
