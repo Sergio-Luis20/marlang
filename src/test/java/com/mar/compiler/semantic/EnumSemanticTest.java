@@ -378,7 +378,7 @@ class EnumSemanticTest {
                     """), "E2048");
 
             // Variant declaring field, static method, or non-overriding public method -> E2065
-            assertHasError(analyze("enum E { A { int extra; } }"), "E2065");
+            assertHasError(analyze("enum E { A { int extra; } }"), "E2017");
             assertHasError(analyze("enum E { A { static void f() {} } }"), "E2065");
             assertHasError(analyze("enum E { A { public void unknownMethod() {} } }"), "E2065");
         }

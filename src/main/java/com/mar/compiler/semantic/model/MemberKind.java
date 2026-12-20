@@ -18,6 +18,8 @@ public enum MemberKind {
     ENUM_FIELD,
     ENUM_VARIANT,
     STATIC_FIELD,
+    PROPERTY,
+    HAS_SET_BINDING,
     USER_METHOD,
     STATIC_METHOD,
     MODULE_VARIABLE,

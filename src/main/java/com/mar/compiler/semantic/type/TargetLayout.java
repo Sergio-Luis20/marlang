@@ -37,8 +37,10 @@ public final class TargetLayout {
     public OptionalLong sizeOf(SemanticType type) {
         return switch (type) {
             case PrimitiveType p -> p.isVoid() ? OptionalLong.empty() : OptionalLong.of(p.sizeBytes());
-            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _ ->
+            case PointerSemanticType _, FunctionSemanticType _ ->
                     OptionalLong.of(pointerSizeBytes);
+            case ManagedRefSemanticType ref ->
+                    OptionalLong.of(ref.target() instanceof FunctionSemanticType ? pointerSizeBytes * 2L : pointerSizeBytes);
             case SliceSemanticType _ ->
                     OptionalLong.of(pointerSizeBytes + 8L);
             case StringSemanticType _ ->

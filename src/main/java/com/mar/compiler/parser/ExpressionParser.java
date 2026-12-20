@@ -151,14 +151,43 @@ public class ExpressionParser {
             return parseUnary();
         }
 
-        Expression left = parseBinary(level + 1);
         Set<TokenType> currentOperators = TokenType.getOperatorsAtLevel(level);
+        boolean isRelationalLevel = currentOperators.contains(TokenType.KW_IS);
+
+        Expression left = parseBinary(level + 1);
+        if (isRelationalLevel && tokens.check(TokenType.KW_AS)) {
+            Token asToken = tokens.advance();
+            Token bindingName = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after 'as'.");
+            left = new AsBindingExpression(left, asToken, bindingName);
+        }
 
         while (true) {
             Token token = tokens.peek();
-            if (currentOperators.contains(token.type())) {
+            if (isRelationalLevel && token.type() == TokenType.KW_IS) {
+                Token operator = tokens.advance();
+                MarType targetType = parser.parseType();
+                Token bindingName = tokens.check(TokenType.IDENTIFIER) ? tokens.advance() : null;
+                left = new TypeCheckExpression(left, operator, targetType, bindingName);
+            } else if (isRelationalLevel && token.type() == TokenType.KW_HAS) {
+                Token operator = tokens.advance();
+                boolean writable = false;
+                if (tokens.peek().type() == TokenType.IDENTIFIER
+                        && "set".equals(tokens.peek().lexeme())
+                        && parser.getTypeParser().skipType(1) > 0) {
+                    tokens.advance(); // consume contextual 'set'
+                    writable = true;
+                }
+                MarType attributeType = parser.parseType();
+                Token bindingName = tokens.check(TokenType.IDENTIFIER) ? tokens.advance() : null;
+                left = new HasCheckExpression(left, operator, writable, attributeType, bindingName);
+            } else if (currentOperators.contains(token.type())) {
                 Token operator = tokens.advance();
                 Expression right = parseBinary(level + 1);
+                if (isRelationalLevel && tokens.check(TokenType.KW_AS)) {
+                    Token asToken = tokens.advance();
+                    Token bindingName = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after 'as'.");
+                    right = new AsBindingExpression(right, asToken, bindingName);
+                }
                 left = new BinaryExpression(left, operator, right);
             } else {
                 break;
@@ -191,8 +220,15 @@ public class ExpressionParser {
 
         while (true) {
             if (tokens.match(TokenType.DOT)) {
-                Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '.' for member access.");
-                expr = new MemberAccessExpression(expr, name, false);
+                if (tokens.check(TokenType.KW_THIS) && tokens.peek(1).type() == TokenType.DOT) {
+                    tokens.advance(); // consume 'this'
+                    tokens.advance(); // consume '.'
+                    Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '.this.' for direct member access.");
+                    expr = new MemberAccessExpression(expr, name, false, true);
+                } else {
+                    Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '.' for member access.");
+                    expr = new MemberAccessExpression(expr, name, false);
+                }
             } else if (tokens.match(TokenType.QUESTION_DOT)) {
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '?.' for safe member access.");
                 expr = new MemberAccessExpression(expr, name, true);

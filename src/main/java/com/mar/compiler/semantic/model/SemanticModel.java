@@ -4,9 +4,11 @@ import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
@@ -49,6 +51,16 @@ public final class SemanticModel {
     private final Map<EnumVariant, FunctionSymbol> resolvedVariantConstructors = new IdentityHashMap<>();
     private final Map<Expression, CompositeSemanticType.EnumVariantInfo> resolvedEnumVariants = new IdentityHashMap<>();
     private final Map<ASTNode, CompositeSemanticType.EnumVariantInfo> variantMethodOwners = new IdentityHashMap<>();
+    private final Map<FieldSymbol, CompositeSemanticType.EnumVariantInfo> variantFieldOwners = new IdentityHashMap<>();
+    private final Map<TypeCheckExpression, TypeCheckKind> typeCheckKinds = new IdentityHashMap<>();
+    private final Map<Expression, VariableSymbol> patternBindings = new IdentityHashMap<>();
+    private final Map<PropertyDeclarationStatement, CompositeSemanticType.PropertyInfo> declaredProperties = new IdentityHashMap<>();
+    private final Map<ASTNode, CompositeSemanticType.PropertyInfo> resolvedProperties = new IdentityHashMap<>();
+    private final Map<PropertyAccessor, VariableSymbol> setterValueParameters = new IdentityHashMap<>();
+    private final Set<ASTNode> directPropertyBackingWrites = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<HasCheckExpression, HasResolution> hasResolutions = new IdentityHashMap<>();
+    private final Map<HasCheckExpression, HasSetBinding> hasSetBindingsByCheck = new IdentityHashMap<>();
+    private final Map<MemberAccessExpression, HasSetBinding> resolvedHasSetTargets = new IdentityHashMap<>();
     private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
@@ -330,6 +342,86 @@ public final class SemanticModel {
         return Optional.ofNullable(variantMethodOwners.get(methodDecl));
     }
 
+    public void recordVariantFieldOwner(FieldSymbol field, CompositeSemanticType.EnumVariantInfo variant) {
+        variantFieldOwners.put(field, variant);
+    }
+
+    public Optional<CompositeSemanticType.EnumVariantInfo> getVariantFieldOwner(FieldSymbol field) {
+        return Optional.ofNullable(variantFieldOwners.get(field));
+    }
+
+    public void recordTypeCheckKind(TypeCheckExpression expr, TypeCheckKind kind) {
+        typeCheckKinds.put(expr, kind);
+    }
+
+    public Optional<TypeCheckKind> getTypeCheckKind(TypeCheckExpression expr) {
+        return Optional.ofNullable(typeCheckKinds.get(expr));
+    }
+
+    public void recordPatternBinding(Expression expr, VariableSymbol symbol) {
+        patternBindings.put(expr, symbol);
+    }
+
+    public Optional<VariableSymbol> getPatternBinding(Expression expr) {
+        return Optional.ofNullable(patternBindings.get(expr));
+    }
+
+    public void recordPropertyDeclaration(PropertyDeclarationStatement decl, CompositeSemanticType.PropertyInfo info) {
+        declaredProperties.put(decl, info);
+    }
+
+    public Optional<CompositeSemanticType.PropertyInfo> getPropertyDeclaration(PropertyDeclarationStatement decl) {
+        return Optional.ofNullable(declaredProperties.get(decl));
+    }
+
+    public void recordResolvedProperty(ASTNode node, CompositeSemanticType.PropertyInfo info) {
+        resolvedProperties.put(node, info);
+    }
+
+    public Optional<CompositeSemanticType.PropertyInfo> getResolvedProperty(ASTNode node) {
+        return Optional.ofNullable(resolvedProperties.get(node));
+    }
+
+    public void recordSetterValueParameter(PropertyAccessor accessor, VariableSymbol sym) {
+        setterValueParameters.put(accessor, sym);
+    }
+
+    public Optional<VariableSymbol> getSetterValueParameter(PropertyAccessor accessor) {
+        return Optional.ofNullable(setterValueParameters.get(accessor));
+    }
+
+    public void markDirectPropertyBackingWrite(ASTNode target) {
+        directPropertyBackingWrites.add(target);
+    }
+
+    public boolean isDirectPropertyBackingWrite(ASTNode target) {
+        return directPropertyBackingWrites.contains(target);
+    }
+
+    public void recordHasResolution(HasCheckExpression expr, HasResolution resolution) {
+        hasResolutions.put(expr, resolution);
+    }
+
+    public Optional<HasResolution> getHasResolution(HasCheckExpression expr) {
+        return Optional.ofNullable(hasResolutions.get(expr));
+    }
+
+    public void recordHasSetBinding(HasCheckExpression expr, HasSetBinding binding) {
+        hasSetBindingsByCheck.put(expr, binding);
+    }
+
+    public Optional<HasSetBinding> getHasSetBinding(HasCheckExpression expr) {
+        return Optional.ofNullable(hasSetBindingsByCheck.get(expr));
+    }
+
+    public void recordHasSetTarget(MemberAccessExpression expr, HasSetBinding binding) {
+        resolvedHasSetTargets.put(expr, binding);
+    }
+
+    public Optional<HasSetBinding> getHasSetTarget(MemberAccessExpression expr) {
+        return Optional.ofNullable(resolvedHasSetTargets.get(expr));
+    }
+
     public void recordStackArrayAllocation(IndexExpression idx, CompositeSemanticType elementType) {
         stackArrayIndexAllocations.put(idx, elementType);
     }
@@ -416,6 +508,9 @@ public final class SemanticModel {
         }
         for (FieldSymbol field : composite.staticFields()) {
             registerNestedComposites(field.type(), sourceModel);
+        }
+        for (CompositeSemanticType.PropertyInfo prop : composite.allDeclaredProperties()) {
+            registerNestedComposites(prop.type(), sourceModel);
         }
     }
 

@@ -13,6 +13,7 @@ import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.*;
@@ -38,6 +39,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         ANNOTATION_TYPE,
         ENUM_VARIANT,
         FIELD,
+        PROPERTY,
+        PROPERTY_ACCESSOR,
         METHOD,
         CONSTRUCTOR,
         PARAMETER,
@@ -46,8 +49,73 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         LOCAL_VARIABLE
     }
 
+    private static final Object THIS_RECEIVER_KEY = new Object();
+
+    private record HasSetKey(Object receiver, String name) {
+    }
+
+    private record FlowBindings(
+            Map<String, VariableSymbol> whenTrue,
+            Map<String, VariableSymbol> whenFalse,
+            Map<HasSetKey, HasSetBinding> hasSetWhenTrue,
+            Map<HasSetKey, HasSetBinding> hasSetWhenFalse
+    ) {
+        static final FlowBindings EMPTY = new FlowBindings(Map.of(), Map.of(), Map.of(), Map.of());
+
+        FlowBindings(Map<String, VariableSymbol> whenTrue, Map<String, VariableSymbol> whenFalse) {
+            this(whenTrue, whenFalse, Map.of(), Map.of());
+        }
+
+        boolean isEmpty() {
+            return whenTrue.isEmpty() && whenFalse.isEmpty()
+                    && hasSetWhenTrue.isEmpty() && hasSetWhenFalse.isEmpty();
+        }
+
+        FlowBindings flip() {
+            return new FlowBindings(whenFalse, whenTrue, hasSetWhenFalse, hasSetWhenTrue);
+        }
+
+        Map<String, VariableSymbol> unconditional() {
+            return intersectMap(whenTrue, whenFalse);
+        }
+
+        Map<HasSetKey, HasSetBinding> unconditionalHasSet() {
+            return intersectMap(hasSetWhenTrue, hasSetWhenFalse);
+        }
+
+        static FlowBindings unconditionalOf(Map<String, VariableSymbol> map, Map<HasSetKey, HasSetBinding> hsMap) {
+            if (map.isEmpty() && hsMap.isEmpty()) {
+                return EMPTY;
+            }
+            Map<String, VariableSymbol> vCopy = map.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(map));
+            Map<HasSetKey, HasSetBinding> hCopy = hsMap.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(hsMap));
+            return new FlowBindings(vCopy, vCopy, hCopy, hCopy);
+        }
+
+        static <K, V> Map<K, V> unionMap(Map<K, V> a, Map<K, V> b) {
+            if (a.isEmpty()) return b;
+            if (b.isEmpty()) return a;
+            Map<K, V> out = new LinkedHashMap<>(a);
+            out.putAll(b);
+            return Collections.unmodifiableMap(out);
+        }
+
+        static <K, V> Map<K, V> intersectMap(Map<K, V> a, Map<K, V> b) {
+            if (a.isEmpty() || b.isEmpty()) return Map.of();
+            Map<K, V> out = new LinkedHashMap<>();
+            for (var entry : a.entrySet()) {
+                if (b.get(entry.getKey()) == entry.getValue()) {
+                    out.put(entry.getKey(), entry.getValue());
+                }
+            }
+            return out.isEmpty() ? Map.of() : Collections.unmodifiableMap(out);
+        }
+    }
+
     private final SemanticModel model;
     private final TypeResolver typeResolver;
+    private final Map<Expression, FlowBindings> expressionFlows = new IdentityHashMap<>();
+    private final Map<Scope, Map<HasSetKey, HasSetBinding>> scopeHasSetBindings = new IdentityHashMap<>();
 
     public SemanticAnalyzer(SemanticModel model) {
         this.model = model;
@@ -226,9 +294,43 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
             }
 
+            CompositeSemanticType.EnumVariantInfo variantInfo =
+                    owner.resolveEnumVariant(variant.name().lexeme()).orElse(null);
+            AnalysisContext variantCtx = variantInfo != null ? typeCtx.withEnumVariant(variantInfo) : typeCtx;
+
+            for (Statement vm : variant.members()) {
+                if (vm instanceof VariableDeclarationStatement fieldDecl) {
+                    validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
+                    for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                        Expression init = declarator.initializer();
+                        if (init == null) {
+                            continue;
+                        }
+                        Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
+                        if (fieldOpt.isEmpty()) {
+                            continue;
+                        }
+                        FieldSymbol field = fieldOpt.get();
+                        SemanticType fieldType = field.type();
+                        SemanticType initType = visitExpression(init, variantCtx.withExpectedType(fieldType));
+                        BigInteger litVal = extractIntLiteralValue(init);
+                        if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                            model.markZeroInitialized(init);
+                        } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                            model.diagnostics().error(
+                                    "E3048",
+                                    init.pos(),
+                                    "Cannot initialize field '" + field.name() + "' of type '" + fieldType.displayName()
+                                            + "' with value of type '" + initType.displayName() + "'."
+                            );
+                        }
+                    }
+                }
+            }
+
             for (Statement vm : variant.members()) {
                 if (vm instanceof FunctionDeclarationStatement methodDecl) {
-                    methodDecl.accept(this, typeCtx);
+                    methodDecl.accept(this, variantCtx);
                 }
             }
         }
@@ -287,9 +389,32 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
         int unionInstanceInits = 0;
 
-        // Primeiro valida inicializadores de campos (estáticos e de instância) e suas annotations.
+        // Primeiro valida inicializadores de campos e properties (estáticos e de instância) e suas annotations.
         for (Statement member : members) {
-            if (member instanceof VariableDeclarationStatement fieldDecl) {
+            if (member instanceof PropertyDeclarationStatement propDecl) {
+                validateAnnotations(propDecl.annotations(), AnnotationTarget.PROPERTY, typeCtx);
+                Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getPropertyDeclaration(propDecl);
+                if (propOpt.isPresent() && propDecl.initializer() != null && propOpt.get().hasBackingField()) {
+                    CompositeSemanticType.PropertyInfo prop = propOpt.get();
+                    Expression init = propDecl.initializer();
+                    SemanticType propType = prop.type();
+                    AnalysisContext initCtx = prop.isStatic()
+                            ? typeCtx.withExpectedType(propType)
+                            : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(propType);
+                    SemanticType initType = visitExpression(init, initCtx);
+                    BigInteger litVal = extractIntLiteralValue(init);
+                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(propType, initType, litVal, true)) {
+                        model.markZeroInitialized(init);
+                    } else if (!TypeCompatibility.isAssignable(propType, initType, litVal, true)) {
+                        model.diagnostics().error(
+                                "E3048",
+                                init.pos(),
+                                "Cannot initialize property '" + prop.name() + "' of type '" + propType.displayName()
+                                        + "' with value of type '" + initType.displayName() + "'."
+                        );
+                    }
+                }
+            } else if (member instanceof VariableDeclarationStatement fieldDecl) {
                 validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
                 for (VariableDeclarator declarator : fieldDecl.declarators()) {
                     Expression init = declarator.initializer();
@@ -332,12 +457,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
-        // Depois analisa construtores e métodos.
+        // Depois analisa construtores, métodos e properties.
         for (Statement member : members) {
             if (member instanceof ConstructorDeclarationStatement ctor) {
                 ctor.accept(this, typeCtx);
             } else if (member instanceof FunctionDeclarationStatement method) {
                 method.accept(this, typeCtx);
+            } else if (member instanceof PropertyDeclarationStatement prop) {
+                prop.accept(this, typeCtx);
             }
         }
     }
@@ -378,6 +505,68 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         for (int i = startIdx; i < stmts.size(); i++) {
             visitStatement(stmts.get(i), ctorCtx);
+        }
+        return PrimitiveType.VOID;
+    }
+
+    @Override
+    public SemanticType visitPropertyDeclarationStatement(PropertyDeclarationStatement stmt, AnalysisContext context) {
+        Optional<CompositeSemanticType.PropertyInfo> infoOpt = model.getPropertyDeclaration(stmt);
+        if (infoOpt.isEmpty()) {
+            return PrimitiveType.VOID;
+        }
+        CompositeSemanticType.PropertyInfo info = infoOpt.get();
+        CompositeSemanticType owner = info.owner();
+
+        for (PropertyAccessor acc : stmt.accessors()) {
+            validateAnnotations(acc.annotations(), AnnotationTarget.PROPERTY_ACCESSOR, context);
+            if (!acc.hasBody()) {
+                continue;
+            }
+            if (acc.isGetter()) {
+                Scope getterScope = new Scope(ScopeKind.FUNCTION, model.moduleScope());
+                FunctionSymbol getterSym = info.getter().orElse(null);
+                AnalysisContext getCtx = context
+                        .forMemberFunction(getterScope, getterSym, owner, !info.isStatic())
+                        .withProperty(info);
+
+                if (acc.expressionBody() != null) {
+                    SemanticType exprType = visitExpression(acc.expressionBody(), getCtx.withExpectedType(info.type()));
+                    if (!info.type().isError()
+                            && !TypeCompatibility.isAssignable(info.type(), exprType, extractIntLiteralValue(acc.expressionBody()), false)) {
+                        model.diagnostics().error(
+                                "E3094",
+                                acc.expressionBody().pos(),
+                                "Getter for property '" + info.name() + "' cannot return value of type '"
+                                        + exprType.displayName() + "' (expected '" + info.type().displayName() + "')."
+                        );
+                    }
+                } else if (acc.blockBody() != null) {
+                    for (Statement s : acc.blockBody().statements()) {
+                        visitStatement(s, getCtx);
+                    }
+                }
+            } else {
+                Scope setterScope = new Scope(ScopeKind.FUNCTION, model.moduleScope());
+                VariableSymbol valueSym = new VariableSymbol(
+                        "value", info.type(), Set.of(), acc.pos(), false, true, false
+                );
+                setterScope.declareVariable(valueSym);
+                model.recordSetterValueParameter(acc, valueSym);
+
+                FunctionSymbol setterSym = info.setter().orElse(null);
+                AnalysisContext setCtx = context
+                        .forMemberFunction(setterScope, setterSym, owner, !info.isStatic())
+                        .withProperty(info);
+
+                if (acc.expressionBody() != null) {
+                    visitExpression(acc.expressionBody(), setCtx.withoutCalleeAndExpectedType());
+                } else if (acc.blockBody() != null) {
+                    for (Statement s : acc.blockBody().statements()) {
+                        visitStatement(s, setCtx);
+                    }
+                }
+            }
         }
         return PrimitiveType.VOID;
     }
@@ -648,9 +837,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitIfStatement(IfStatement ifStatement, AnalysisContext context) {
         requireBooleanCondition(ifStatement.condition(), context, "if");
-        visitStatement(ifStatement.thenBranch(), context);
+        FlowBindings condFlow = flowOf(ifStatement.condition());
+
+        visitStatement(ifStatement.thenBranch(), withBindings(context, condFlow.whenTrue(), condFlow.hasSetWhenTrue()));
         if (ifStatement.elseBranch() != null) {
-            visitStatement(ifStatement.elseBranch(), context);
+            visitStatement(ifStatement.elseBranch(), withBindings(context, condFlow.whenFalse(), condFlow.hasSetWhenFalse()));
+        }
+
+        boolean thenCompletes = canStatementCompleteNormally(ifStatement.thenBranch());
+        boolean elseCompletes = ifStatement.elseBranch() == null
+                || canStatementCompleteNormally(ifStatement.elseBranch());
+
+        if (!thenCompletes && elseCompletes) {
+            declareFlowBindingsIntoScope(condFlow.whenFalse(), condFlow.hasSetWhenFalse(), context.scope());
+        } else if (thenCompletes && !elseCompletes) {
+            declareFlowBindingsIntoScope(condFlow.whenTrue(), condFlow.hasSetWhenTrue(), context.scope());
         }
         return PrimitiveType.VOID;
     }
@@ -658,10 +859,30 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitWhileStatement(WhileStatement whileStatement, AnalysisContext context) {
         requireBooleanCondition(whileStatement.condition(), context, "while");
+        FlowBindings condFlow = flowOf(whileStatement.condition());
+
         Scope loopScope = new Scope(ScopeKind.LOOP, context.scope());
+        declareFlowBindingsIntoScope(condFlow.whenTrue(), condFlow.hasSetWhenTrue(), loopScope);
         visitStatement(whileStatement.body(), context.enterLoop(loopScope));
+
         if (whileStatement.elseBody() != null) {
-            visitStatement(whileStatement.elseBody(), context);
+            visitStatement(whileStatement.elseBody(), withBindings(context, condFlow.whenFalse(), condFlow.hasSetWhenFalse()));
+        }
+
+        if (!containsDirectBreak(whileStatement.body())) {
+            Map<String, VariableSymbol> escaping = new LinkedHashMap<>();
+            for (var entry : condFlow.whenFalse().entrySet()) {
+                if (!condFlow.whenTrue().containsKey(entry.getKey())) {
+                    escaping.put(entry.getKey(), entry.getValue());
+                }
+            }
+            Map<HasSetKey, HasSetBinding> escapingHs = new LinkedHashMap<>();
+            for (var entry : condFlow.hasSetWhenFalse().entrySet()) {
+                if (!condFlow.hasSetWhenTrue().containsKey(entry.getKey())) {
+                    escapingHs.put(entry.getKey(), entry.getValue());
+                }
+            }
+            declareFlowBindingsIntoScope(escaping, escapingHs, context.scope());
         }
         return PrimitiveType.VOID;
     }
@@ -682,13 +903,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (forStatement.initializer() != null) {
             visitStatement(forStatement.initializer(), loopCtx);
         }
+        FlowBindings condFlow = FlowBindings.EMPTY;
         if (forStatement.condition() != null) {
             requireBooleanCondition(forStatement.condition(), loopCtx, "for");
+            condFlow = flowOf(forStatement.condition());
         }
+        AnalysisContext bodyCtx = withBindings(loopCtx, condFlow.whenTrue(), condFlow.hasSetWhenTrue());
         for (Expression update : forStatement.updates()) {
-            visitExpression(update, loopCtx);
+            visitExpression(update, bodyCtx);
         }
-        visitStatement(forStatement.body(), loopCtx);
+        visitStatement(forStatement.body(), bodyCtx);
         return PrimitiveType.VOID;
     }
 
@@ -871,6 +1095,514 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitTypeCheckExpression(TypeCheckExpression expr, AnalysisContext context) {
+        SemanticType sourceType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
+        FlowBindings innerFlow = flowOf(expr.expression());
+        Map<String, VariableSymbol> uncond = innerFlow.unconditional();
+
+        SemanticType targetType = typeResolver.resolve(expr.targetType());
+        TypeCheckKind kind = classifyTypeCheck(sourceType, targetType, expr.operator().pos());
+        model.recordTypeCheckKind(expr, kind);
+
+        if (expr.hasBinding()) {
+            Token nameTok = expr.bindingName();
+            String name = nameTok.lexeme();
+            if (uncond.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
+                model.diagnostics().error(
+                        "E3047",
+                        nameTok.pos(),
+                        "Pattern variable '" + name + "' is already declared in this scope."
+                );
+            }
+            SemanticType bindingType = targetType.isVoid() ? ErrorType.INSTANCE : targetType;
+            VariableSymbol sym = new VariableSymbol(name, bindingType, Set.of(), nameTok.pos(), false, false, false);
+            model.recordPatternBinding(expr, sym);
+
+            Map<String, VariableSymbol> whenTrue = new LinkedHashMap<>(uncond);
+            whenTrue.put(name, sym);
+            Map<HasSetKey, HasSetBinding> uncondHs = innerFlow.unconditionalHasSet();
+            recordFlow(expr, new FlowBindings(Collections.unmodifiableMap(whenTrue), uncond, uncondHs, uncondHs));
+        } else {
+            recordFlow(expr, FlowBindings.unconditionalOf(uncond, innerFlow.unconditionalHasSet()));
+        }
+        return PrimitiveType.BOOLEAN;
+    }
+
+    @Override
+    public SemanticType visitAsBindingExpression(AsBindingExpression expr, AnalysisContext context) {
+        SemanticType valueType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
+        FlowBindings innerFlow = flowOf(expr.expression());
+        Map<String, VariableSymbol> uncond = innerFlow.unconditional();
+
+        if (valueType == NullType.INSTANCE) {
+            model.diagnostics().error("E3041", expr.expression().pos(), "Cannot infer type of 'as' binding from 'null'.");
+            valueType = ErrorType.INSTANCE;
+        } else if (valueType.isVoid()) {
+            model.diagnostics().error("E3042", expr.expression().pos(), "Cannot bind 'void' expression with 'as'.");
+            valueType = ErrorType.INSTANCE;
+        }
+
+        Token nameTok = expr.bindingName();
+        String name = nameTok.lexeme();
+        if (uncond.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
+            model.diagnostics().error(
+                    "E3047",
+                    nameTok.pos(),
+                    "Variable '" + name + "' is already declared in this scope."
+            );
+        }
+        VariableSymbol sym = new VariableSymbol(name, valueType, Set.of(), nameTok.pos(), false, false, false);
+        model.recordPatternBinding(expr, sym);
+
+        Map<String, VariableSymbol> next = new LinkedHashMap<>(uncond);
+        next.put(name, sym);
+        recordFlow(expr, FlowBindings.unconditionalOf(next, innerFlow.unconditionalHasSet()));
+        return valueType;
+    }
+
+    @Override
+    public SemanticType visitHasCheckExpression(HasCheckExpression expr, AnalysisContext context) {
+        SemanticType sourceType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
+        FlowBindings innerFlow = flowOf(expr.expression());
+        Map<String, VariableSymbol> uncondVars = innerFlow.unconditional();
+        Map<HasSetKey, HasSetBinding> uncondHs = innerFlow.unconditionalHasSet();
+
+        SemanticType attrType = typeResolver.resolve(expr.attributeType());
+
+        boolean attrInvalid = false;
+        if (attrType.isVoid()) {
+            model.diagnostics().error("E3064", expr.attributeType().pos(), "Cannot apply 'has' with attribute type 'void'.");
+            attrInvalid = true;
+        } else if (attrType instanceof CompositeSemanticType ac && ac.isAnnotation()) {
+            model.diagnostics().error("E1009", expr.attributeType().pos(), "Annotation type '" + ac.name() + "' cannot be used with 'has'.");
+            attrInvalid = true;
+        }
+
+        VariableSymbol recvVar = null;
+        Object recvKey = null;
+        if (expr.writable() && expr.hasBinding()) {
+            if (expr.expression() instanceof ThisExpression && context.isThisAllowed()) {
+                recvKey = THIS_RECEIVER_KEY;
+            } else {
+                recvVar = extractReceiverVariableForHasSet(expr.expression());
+                recvKey = recvVar;
+            }
+            if (recvKey == null) {
+                model.diagnostics().error(
+                        "E3064",
+                        expr.expression().pos(),
+                        "Writable 'has set' with binding requires a variable, 'this', or 'expr as name' on the left-hand side."
+                );
+            } else if (recvVar != null && sourceType instanceof CompositeSemanticType sc && sc.isValueType() && recvVar.isConst()) {
+                model.diagnostics().error(
+                        "E3064",
+                        expr.expression().pos(),
+                        "Cannot use 'has set' on 'const' value variable '" + recvVar.name() + "'."
+                );
+            }
+        }
+
+        HasResolution resolution;
+        if (attrInvalid || sourceType.isError() || attrType.isError()) {
+            resolution = HasResolution.alwaysFalse();
+        } else {
+            boolean needRead = !expr.writable() || expr.hasBinding();
+            boolean needWrite = expr.writable();
+            resolution = classifyHasCheck(sourceType, attrType, needRead, needWrite, expr.operator().pos(), context);
+        }
+        model.recordHasResolution(expr, resolution);
+
+        if (expr.hasBinding()) {
+            Token nameTok = expr.bindingName();
+            String name = nameTok.lexeme();
+            if (uncondVars.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
+                model.diagnostics().error(
+                        "E3047",
+                        nameTok.pos(),
+                        "Pattern variable '" + name + "' is already declared in this scope."
+                );
+            }
+            SemanticType bindingType = attrInvalid ? ErrorType.INSTANCE : attrType;
+            VariableSymbol sym = new VariableSymbol(name, bindingType, Set.of(), nameTok.pos(), false, false, false);
+            model.recordPatternBinding(expr, sym);
+
+            Map<String, VariableSymbol> whenTrue = new LinkedHashMap<>(uncondVars);
+            whenTrue.put(name, sym);
+
+            Map<HasSetKey, HasSetBinding> hsWhenTrue = uncondHs;
+            if (expr.writable() && recvKey != null) {
+                VariableSymbol entrySlot = new VariableSymbol(
+                        "$has_entry$" + name, TypeCompatibility.VOID_POINTER_TYPE, Set.of(), nameTok.pos(), false, false, false
+                );
+                VariableSymbol recvSlot = new VariableSymbol(
+                        "$has_recv$" + name, TypeCompatibility.VOID_POINTER_TYPE, Set.of(), nameTok.pos(), false, false, false
+                );
+                HasSetBinding hsBinding = new HasSetBinding(recvVar, name, bindingType, expr, entrySlot, recvSlot);
+                model.recordHasSetBinding(expr, hsBinding);
+
+                Map<HasSetKey, HasSetBinding> nextHs = new LinkedHashMap<>(uncondHs);
+                nextHs.put(new HasSetKey(recvKey, name), hsBinding);
+                hsWhenTrue = Collections.unmodifiableMap(nextHs);
+            }
+
+            recordFlow(expr, new FlowBindings(Collections.unmodifiableMap(whenTrue), uncondVars, hsWhenTrue, uncondHs));
+        } else {
+            recordFlow(expr, FlowBindings.unconditionalOf(uncondVars, uncondHs));
+        }
+
+        return PrimitiveType.BOOLEAN;
+    }
+
+    private VariableSymbol extractReceiverVariableForHasSet(Expression expr) {
+        if (expr instanceof IdentifierExpression id
+                && model.getSymbol(id).orElse(null) instanceof VariableSymbol v) {
+            return v;
+        }
+        if (expr instanceof AsBindingExpression asExpr) {
+            return model.getPatternBinding(asExpr).orElse(null);
+        }
+        return null;
+    }
+
+    private HasResolution classifyHasCheck(
+            SemanticType source,
+            SemanticType attrType,
+            boolean needRead,
+            boolean needWrite,
+            Position pos,
+            AnalysisContext context
+    ) {
+        if (source == NullType.INSTANCE) {
+            return HasResolution.alwaysFalse();
+        }
+
+        boolean needsNullCheck = source.isNullable();
+        SemanticType base = source;
+        if (source instanceof PointerSemanticType(SemanticType pointee)) {
+            base = pointee;
+            needsNullCheck = true;
+        } else if (source instanceof ManagedRefSemanticType(SemanticType target) && !TypeCompatibility.isDelegateType(source)) {
+            base = target;
+            needsNullCheck = true;
+        }
+
+        if (base == ObjectSemanticType.INSTANCE) {
+            return HasResolution.dynamic(true);
+        }
+        if (!(base instanceof CompositeSemanticType comp) || comp.isAnnotation()) {
+            model.diagnostics().error(
+                    "E3064",
+                    pos,
+                    "Operator 'has' requires a struct, union, class, interface, enum, or object receiver (got '"
+                            + source.displayName() + "')."
+            );
+            return HasResolution.alwaysFalse();
+        }
+
+        // Non-record classes and interfaces are polymorphic -> dynamic lookup via TypeInfo at runtime.
+        if ((comp.isClass() && !comp.isRecord()) || comp.isInterface()) {
+            return HasResolution.dynamic(true);
+        }
+
+        // Concrete final types: struct, union, enum, record class -> static resolution!
+        return resolveStaticHas(comp, attrType, needRead, needWrite, needsNullCheck, context);
+    }
+
+    private record StaticHasCandidate(
+            HasResolution resolution,
+            boolean exposed,
+            boolean exactMatch
+    ) {
+    }
+
+    private HasResolution resolveStaticHas(
+            CompositeSemanticType owner,
+            SemanticType attrType,
+            boolean needRead,
+            boolean needWrite,
+            boolean needsNullCheck,
+            AnalysisContext context
+    ) {
+        List<StaticHasCandidate> candidates = new ArrayList<>();
+
+        // 1. Instance fields (excluding synthetic property backing fields '$field$...').
+        for (FieldSymbol field : owner.allInstanceFields()) {
+            if (field.name().startsWith("$field$")) {
+                continue;
+            }
+            if (owner.isRecord()) {
+                // Record components are read-only and checked via their accessor visibility.
+                if (needWrite) continue;
+                Set<TokenType> accMods = owner.recordComponentAccessorModifiers(field);
+                if (!isMemberAccessible(accMods, owner, owner, true, context)) continue;
+                int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
+                if (matchKind == 0) continue;
+                Optional<FunctionSymbol> accessorOpt = owner.findExactInstanceMethod(field.name(), List.of());
+                if (accessorOpt.isEmpty()) continue;
+                boolean exposed = owner.isExposedField(field) || owner.isExposedMethod(accessorOpt.get());
+                candidates.add(new StaticHasCandidate(
+                        HasResolution.staticRecordAccessor(owner, accessorOpt.get(), field.type(), needsNullCheck),
+                        exposed,
+                        matchKind == 2
+                ));
+                continue;
+            }
+
+            if (!isMemberAccessible(field.modifiers(), field.owner(), owner, true, context)) {
+                continue;
+            }
+            if (needWrite && field.isConst()) {
+                continue;
+            }
+            int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
+            if (matchKind == 0) {
+                continue;
+            }
+            boolean exposed = field.owner().isExposedField(field);
+            candidates.add(new StaticHasCandidate(
+                    HasResolution.staticField(owner, field, needsNullCheck),
+                    exposed,
+                    matchKind == 2
+            ));
+        }
+
+        // 2. Instance properties (deduplicated by name in hierarchy).
+        Set<String> seenProps = new LinkedHashSet<>();
+        for (CompositeSemanticType.PropertyInfo p : owner.allDeclaredProperties()) {
+            if (!p.isStatic()) seenProps.add(p.name());
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (CompositeSemanticType.PropertyInfo p : iface.allDeclaredProperties()) {
+                if (!p.isStatic() && !p.modifiers().contains(TokenType.KW_PRIVATE)) seenProps.add(p.name());
+            }
+        }
+        for (String propName : seenProps) {
+            Optional<CompositeSemanticType.PropertyInfo> propOpt = owner.resolvePropertyInHierarchy(propName);
+            if (propOpt.isEmpty()) continue;
+            CompositeSemanticType.PropertyInfo prop = propOpt.get();
+            if (prop.isStatic()) continue;
+            if (needRead) {
+                if (prop.getter().isEmpty()) continue;
+                FunctionSymbol getter = prop.getter().get();
+                CompositeSemanticType declOwner = model.getMemberOwner(getter).orElse(prop.owner());
+                if (!isMemberAccessible(getter.modifiers(), declOwner, owner, true, context)) continue;
+            }
+            if (needWrite) {
+                if (prop.setter().isEmpty()) continue;
+                FunctionSymbol setter = prop.setter().get();
+                CompositeSemanticType declOwner = model.getMemberOwner(setter).orElse(prop.owner());
+                if (!isMemberAccessible(setter.modifiers(), declOwner, owner, true, context)) continue;
+            }
+            int matchKind = classifyAttributeTypeMatch(prop.type(), attrType, needWrite);
+            if (matchKind == 0) continue;
+            boolean exposed = prop.owner().isExposedProperty(prop);
+            candidates.add(new StaticHasCandidate(
+                    HasResolution.staticProperty(owner, prop, needsNullCheck),
+                    exposed,
+                    matchKind == 2
+            ));
+        }
+
+        // 3. Instance methods when querying a delegate type Ret(P...)^ and read-only.
+        if (!needWrite && attrType instanceof ManagedRefSemanticType(SemanticType delTarget)
+                && delTarget instanceof FunctionSemanticType targetFnSig) {
+            Set<String> methodNames = new LinkedHashSet<>();
+            for (FunctionSymbol m : owner.allDeclaredInstanceMethods()) methodNames.add(m.name());
+            for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+                for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) methodNames.add(m.name());
+            }
+            for (String mName : methodNames) {
+                if (mName.startsWith("$get$") || mName.startsWith("$set$")) continue;
+                if ("toString".equals(mName) || "hashCode".equals(mName) || "equals".equals(mName)) continue;
+                for (FunctionSymbol m : owner.resolveInstanceMethodsInHierarchy(mName)) {
+                    if (m.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
+                    CompositeSemanticType declOwner = model.getMemberOwner(m).orElse(owner);
+                    if (!isMemberAccessible(m.modifiers(), declOwner, owner, true, context)) continue;
+                    if (!m.signature().equals(targetFnSig)) continue;
+                    boolean exposed = declOwner.isExposedMethod(m);
+                    candidates.add(new StaticHasCandidate(
+                            HasResolution.staticMethod(owner, m, attrType, needsNullCheck),
+                            exposed,
+                            true
+                    ));
+                }
+            }
+        }
+
+        if (candidates.isEmpty()) {
+            return HasResolution.alwaysFalse();
+        }
+        List<StaticHasCandidate> exposedList = candidates.stream().filter(StaticHasCandidate::exposed).toList();
+        if (exposedList.size() == 1) {
+            return exposedList.getFirst().resolution();
+        }
+        if (exposedList.size() > 1) {
+            return HasResolution.alwaysFalse();
+        }
+        if (candidates.size() == 1) {
+            return candidates.getFirst().resolution();
+        }
+        List<StaticHasCandidate> exactList = candidates.stream().filter(StaticHasCandidate::exactMatch).toList();
+        if (exactList.size() == 1) {
+            return exactList.getFirst().resolution();
+        }
+        return HasResolution.alwaysFalse();
+    }
+
+    /**
+     * Returns 2 for exact match, 1 for subtype/delegate-promotion match, 0 for no match.
+     */
+    private static int classifyAttributeTypeMatch(SemanticType memberType, SemanticType queryType, boolean needWrite) {
+        if (memberType.equals(queryType)) {
+            return 2;
+        }
+        if (queryType == ObjectSemanticType.INSTANCE) {
+            if (memberType instanceof CompositeSemanticType mc && mc.isReferenceType()) {
+                return 1;
+            }
+            return 0;
+        }
+        if (queryType instanceof CompositeSemanticType qc && qc.isReferenceType()
+                && memberType instanceof CompositeSemanticType mc && !mc.isAnnotation()
+                && mc.isSubtypeOf(qc)) {
+            return 1;
+        }
+        if (queryType instanceof CompositeSemanticType qc && qc.isInterface()
+                && memberType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType mc && mc.isValueType() && mc.isSubtypeOf(qc)) {
+            return 1;
+        }
+        if (!needWrite
+                && queryType instanceof ManagedRefSemanticType(SemanticType delTarget)
+                && delTarget instanceof FunctionSemanticType
+                && memberType instanceof FunctionSemanticType
+                && delTarget.equals(memberType)) {
+            return 1;
+        }
+        return 0;
+    }
+
+    private TypeCheckKind classifyTypeCheck(SemanticType source, SemanticType target, Position pos) {
+        if (source.isError() || target.isError()) {
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (source.isVoid() || target.isVoid()) {
+            model.diagnostics().error("E3063", pos, "Cannot apply 'is' with type 'void'.");
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (target instanceof CompositeSemanticType tc && tc.isAnnotation()) {
+            model.diagnostics().error("E1009", pos, "Annotation type '" + tc.name() + "' cannot be used with 'is'.");
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (source == NullType.INSTANCE) {
+            if (target.isNullable() || (target instanceof CompositeSemanticType tc && tc.isValueType())) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: 'null' cannot be tested against '" + target.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (source.equals(target)) {
+            return source.isNullable() ? TypeCheckKind.NON_NULL_ONLY : TypeCheckKind.ALWAYS_TRUE;
+        }
+        if (target == ObjectSemanticType.INSTANCE) {
+            if (source == ObjectSemanticType.INSTANCE
+                    || (source instanceof CompositeSemanticType sc && sc.isReferenceType())) {
+                return TypeCheckKind.NON_NULL_ONLY;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: '" + source.displayName() + "' is not a reference type compatible with 'object'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (source == ObjectSemanticType.INSTANCE) {
+            if (target instanceof CompositeSemanticType tc) {
+                if (tc.isClass()) return TypeCheckKind.CLASS_CHECK;
+                if (tc.isInterface()) return TypeCheckKind.OBJ_TO_IFACE_CHECK;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: cannot test whether 'object' is '" + target.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (source instanceof CompositeSemanticType sc && target instanceof CompositeSemanticType tc) {
+            if (sc.isClass() && tc.isClass()) {
+                if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
+                if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
+                model.diagnostics().error(
+                        "E3063",
+                        pos,
+                        "Inconvertible types: cannot test whether '" + sc.displayName() + "' is '" + tc.displayName() + "'."
+                );
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            if (sc.isClass() && tc.isInterface()) {
+                if (sc.isRecord() && !sc.isSubtypeOf(tc)) {
+                    model.diagnostics().error(
+                            "E3063",
+                            pos,
+                            "Final record class '" + sc.displayName() + "' does not implement interface '" + tc.displayName() + "'."
+                    );
+                    return TypeCheckKind.ALWAYS_FALSE;
+                }
+                return TypeCheckKind.OBJ_TO_IFACE_CHECK;
+            }
+            if (sc.isInterface() && tc.isClass()) {
+                if (tc.isRecord() && !tc.isSubtypeOf(sc)) {
+                    model.diagnostics().error(
+                            "E3063",
+                            pos,
+                            "Final record class '" + tc.displayName() + "' does not implement interface '" + sc.displayName() + "'."
+                    );
+                    return TypeCheckKind.ALWAYS_FALSE;
+                }
+                return TypeCheckKind.IFACE_TO_CLASS_OR_VALUE_CHECK;
+            }
+            if (sc.isInterface() && tc.isInterface()) {
+                return TypeCheckKind.IFACE_TO_IFACE_CHECK;
+            }
+            if (sc.isValueType() && tc.isInterface()) {
+                if (sc.isSubtypeOf(tc)) return TypeCheckKind.ALWAYS_TRUE;
+                model.diagnostics().error(
+                        "E3063",
+                        pos,
+                        "Value type '" + sc.displayName() + "' does not implement interface '" + tc.displayName() + "'."
+                );
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            if (sc.isInterface() && tc.isValueType()) {
+                if (tc.isSubtypeOf(sc)) return TypeCheckKind.IFACE_TO_CLASS_OR_VALUE_CHECK;
+                model.diagnostics().error(
+                        "E3063",
+                        pos,
+                        "Value type '" + tc.displayName() + "' does not implement interface '" + sc.displayName() + "'."
+                );
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+        }
+        if (source instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType sc && sc.isValueType()
+                && target instanceof CompositeSemanticType tc && tc.isInterface()
+                && sc.isSubtypeOf(tc)) {
+            return TypeCheckKind.NON_NULL_ONLY;
+        }
+        model.diagnostics().error(
+                "E3063",
+                pos,
+                "Incompatible types in 'is' check: cannot test whether '"
+                        + source.displayName() + "' is '" + target.displayName() + "'."
+        );
+        return TypeCheckKind.ALWAYS_FALSE;
+    }
+
+    @Override
     public SemanticType visitLiteralExpression(LiteralExpression expression, AnalysisContext context) {
         LiteralDecoder.DecodeResult result = LiteralDecoder.decode(expression.token(), model.diagnostics());
         if (result.decoded() != null) {
@@ -892,8 +1624,25 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return sym.type();
         }
 
+        // 1.5. Identificador contextual 'field' dentro de accessor de property com backing field.
+        if ("field".equals(name)
+                && context.currentProperty() != null
+                && context.currentProperty().hasBackingField()) {
+            FieldSymbol bf = context.currentProperty().backingField().orElseThrow();
+            model.recordSymbol(identifierExpression, bf);
+            return bf.type();
+        }
+
         // 2. Campo ou variante de enum do tipo atual ou herdado (implícito via 'this' ou estático).
         if (context.currentType() != null) {
+            if (context.currentEnumVariant() != null) {
+                Optional<FieldSymbol> variantFieldOpt = context.currentEnumVariant().resolveField(name);
+                if (variantFieldOpt.isPresent()) {
+                    FieldSymbol vf = variantFieldOpt.get();
+                    model.recordSymbol(identifierExpression, vf);
+                    return vf.type();
+                }
+            }
             if (context.currentType().isEnum()) {
                 Optional<CompositeSemanticType.EnumVariantInfo> varOpt =
                         context.currentType().resolveEnumVariant(name);
@@ -919,6 +1668,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 model.recordSymbol(identifierExpression, field);
                 return field.type();
+            }
+
+            Optional<CompositeSemanticType.PropertyInfo> propOpt = context.currentType().resolvePropertyInHierarchy(name);
+            if (propOpt.isPresent()) {
+                CompositeSemanticType.PropertyInfo prop = propOpt.get();
+                if (!prop.isStatic() && !context.isThisAllowed()) {
+                    model.diagnostics().error(
+                            "E3083",
+                            token.pos(),
+                            "Cannot access instance property '" + name + "' from a static context."
+                    );
+                    return ErrorType.INSTANCE;
+                }
+                if (!validatePropertyAccess(prop, context.currentType(), !prop.isStatic(), token.pos(), context, identifierExpression, true)) {
+                    return ErrorType.INSTANCE;
+                }
+                model.recordResolvedProperty(identifierExpression, prop);
+                return prop.type();
             }
         }
 
@@ -978,15 +1745,26 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Expression operand = expression.operand();
 
         if (op == TokenType.DASH && operand instanceof LiteralExpression lit) {
-            SemanticType rawType = visitExpression(lit, context.withoutCalleeAndExpectedType());
-            if (model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value)) {
-                BigInteger negated = value.negate();
-                SemanticType signedType = LiteralDecoder.selectDefaultSignedIntType(negated);
-                if (signedType.isError()) {
-                    model.diagnostics().error("E3003", expression.pos(), "Negated integer literal is out of range.");
+            TokenType litTokType = lit.token().type();
+            boolean isIntLitTok = litTokType == TokenType.INT_LIT || litTokType == TokenType.INT_HEX_LIT
+                    || litTokType == TokenType.INT_BIN_LIT || litTokType == TokenType.INT_OCTAL_LIT;
+            if (isIntLitTok) {
+                PrimitiveType explicitInt = LiteralDecoder.explicitIntSuffixType(lit.token());
+                if (explicitInt != null && !explicitInt.isSignedInteger()) {
+                    SemanticType rawUnsigned = visitExpression(lit, context.withoutCalleeAndExpectedType());
+                    if (!rawUnsigned.isError()) {
+                        model.diagnostics().error("E3011", expression.pos(), "Unary '-' requires a signed numeric operand (got '" + rawUnsigned.displayName() + "').");
+                    }
+                    return ErrorType.INSTANCE;
                 }
-                return signedType;
+                LiteralDecoder.DecodeResult negRes = LiteralDecoder.decodeNegated(lit.token(), model.diagnostics());
+                if (negRes.decoded() != null) {
+                    model.recordLiteral(lit, negRes.decoded());
+                }
+                model.recordExpressionType(lit, negRes.type());
+                return negRes.type();
             }
+            SemanticType rawType = visitExpression(lit, context.withoutCalleeAndExpectedType());
             if (rawType.isError()) {
                 return ErrorType.INSTANCE;
             }
@@ -1022,6 +1800,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     model.diagnostics().error("E3012", expression.pos(), "Logical '!' requires a 'boolean' operand (got '" + operandType.displayName() + "').");
                     yield ErrorType.INSTANCE;
                 }
+                recordFlow(expression, flowOf(operand).flip());
                 yield PrimitiveType.BOOLEAN;
             }
             case BIT_NOT -> {
@@ -1046,14 +1825,27 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     }
                     yield ptr.pointee();
                 }
-                case ManagedRefSemanticType ref -> ref.target();
+                case ManagedRefSemanticType ref -> {
+                    if (ref.target() instanceof FunctionSemanticType) {
+                        model.diagnostics().error("E3017", expression.pos(), "Cannot dereference managed delegate type '" + operandType.displayName() + "'.");
+                        yield ErrorType.INSTANCE;
+                    }
+                    yield ref.target();
+                }
                 default -> {
                     model.diagnostics().error("E3017", expression.pos(), "Cannot dereference non-pointer type '" + operandType.displayName() + "'.");
                     yield ErrorType.INSTANCE;
                 }
             };
             case INC, DEC -> {
-                if (!isModifiableLValue(operand, context)) {
+                Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getResolvedProperty(operand);
+                if (propOpt.isPresent()) {
+                    if (!validatePropertyWriteForCompound(propOpt.get(), operand, expression.operator().pos(), context)) {
+                        yield ErrorType.INSTANCE;
+                    }
+                } else if (operand instanceof MemberAccessExpression mem && model.getHasSetTarget(mem).isPresent()) {
+                    // Valid writable 'has set' binding
+                } else if (!isModifiableLValue(operand, context)) {
                     model.diagnostics().error("E3030", operand.pos(), "Operand of '" + expression.operator().lexeme() + "' must be a modifiable lvalue.");
                     yield ErrorType.INSTANCE;
                 }
@@ -1097,7 +1889,42 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         SemanticType leftType = visitExpression(expr.left(), childCtx);
-        SemanticType rightType = visitExpression(expr.right(), childCtx);
+        FlowBindings leftFlow = flowOf(expr.left());
+        AnalysisContext rightCtx = switch (op) {
+            case AND -> withBindings(childCtx, leftFlow.whenTrue(), leftFlow.hasSetWhenTrue());
+            case OR -> withBindings(childCtx, leftFlow.whenFalse(), leftFlow.hasSetWhenFalse());
+            default -> withBindings(childCtx, leftFlow.unconditional(), leftFlow.unconditionalHasSet());
+        };
+        SemanticType rightType = visitExpression(expr.right(), rightCtx);
+        FlowBindings rightFlow = flowOf(expr.right());
+
+        if (op == TokenType.AND) {
+            Map<String, VariableSymbol> wt = FlowBindings.unionMap(leftFlow.whenTrue(), rightFlow.whenTrue());
+            Map<String, VariableSymbol> wf = FlowBindings.intersectMap(
+                    leftFlow.whenFalse(), FlowBindings.unionMap(leftFlow.whenTrue(), rightFlow.whenFalse())
+            );
+            Map<HasSetKey, HasSetBinding> hwt = FlowBindings.unionMap(leftFlow.hasSetWhenTrue(), rightFlow.hasSetWhenTrue());
+            Map<HasSetKey, HasSetBinding> hwf = FlowBindings.intersectMap(
+                    leftFlow.hasSetWhenFalse(), FlowBindings.unionMap(leftFlow.hasSetWhenTrue(), rightFlow.hasSetWhenFalse())
+            );
+            recordFlow(expr, new FlowBindings(wt, wf, hwt, hwf));
+        } else if (op == TokenType.OR) {
+            Map<String, VariableSymbol> wt = FlowBindings.intersectMap(
+                    leftFlow.whenTrue(), FlowBindings.unionMap(leftFlow.whenFalse(), rightFlow.whenTrue())
+            );
+            Map<String, VariableSymbol> wf = FlowBindings.unionMap(leftFlow.whenFalse(), rightFlow.whenFalse());
+            Map<HasSetKey, HasSetBinding> hwt = FlowBindings.intersectMap(
+                    leftFlow.hasSetWhenTrue(), FlowBindings.unionMap(leftFlow.hasSetWhenFalse(), rightFlow.hasSetWhenTrue())
+            );
+            Map<HasSetKey, HasSetBinding> hwf = FlowBindings.unionMap(leftFlow.hasSetWhenFalse(), rightFlow.hasSetWhenFalse());
+            recordFlow(expr, new FlowBindings(wt, wf, hwt, hwf));
+        } else {
+            recordFlow(expr, FlowBindings.unconditionalOf(
+                    FlowBindings.unionMap(leftFlow.unconditional(), rightFlow.unconditional()),
+                    FlowBindings.unionMap(leftFlow.unconditionalHasSet(), rightFlow.unconditionalHasSet())
+            ));
+        }
+
         if (leftType.isError() || rightType.isError()) {
             return ErrorType.INSTANCE;
         }
@@ -1194,13 +2021,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitAssignmentExpression(AssignmentExpression expr, AnalysisContext context) {
-        AnalysisContext targetCtx = context.withoutCalleeAndExpectedType();
+        TokenType op = expr.operator().type();
+        AnalysisContext targetCtx = op == TokenType.ASSIGN
+                ? context.withWriteOnlyTarget(true)
+                : context.withoutCalleeAndExpectedType();
         SemanticType targetType = visitExpression(expr.target(), targetCtx);
-        if (!isModifiableLValue(expr.target(), context) && !targetType.isError()) {
+
+        Optional<CompositeSemanticType.PropertyInfo> targetPropOpt = model.getResolvedProperty(expr.target());
+        Optional<HasSetBinding> hasSetOpt = (expr.target() instanceof MemberAccessExpression mem)
+                ? model.getHasSetTarget(mem) : Optional.empty();
+        if (targetPropOpt.isPresent()) {
+            if (op != TokenType.ASSIGN) {
+                validatePropertyWriteForCompound(targetPropOpt.get(), expr.target(), expr.operator().pos(), context);
+            }
+        } else if (hasSetOpt.isPresent()) {
+            // Writable 'has set' binding target
+        } else if (!isModifiableLValue(expr.target(), context) && !targetType.isError()) {
             model.diagnostics().error("E3030", expr.target().pos(), "Left-hand side of assignment is not a modifiable lvalue.");
         }
-
-        TokenType op = expr.operator().type();
         SemanticType valueType = visitExpression(expr.value(), context.withExpectedType(targetType));
         if (targetType.isError() || valueType.isError()) {
             return targetType.isError() ? ErrorType.INSTANCE : targetType;
@@ -1219,6 +2057,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         expr.operator().pos(),
                         "Cannot assign value of type '" + valueType.displayName() + "' to '" + targetType.displayName() + "'."
                 );
+            } else if (hasSetOpt.isPresent()) {
+                HasResolution res = model.getHasResolution(hasSetOpt.get().originExpr()).orElse(null);
+                if (res != null && res.actualAttributeType() != null && valueType != NullType.INSTANCE) {
+                    SemanticType actual = res.actualAttributeType();
+                    boolean compatible = TypeCompatibility.isAssignable(actual, valueType, valueLit, true)
+                            || TypeCompatibility.classifyCast(actual, valueType).isPresent();
+                    if (!compatible) {
+                        model.diagnostics().error(
+                                "E3032",
+                                expr.operator().pos(),
+                                "Cannot assign value of type '" + valueType.displayName()
+                                        + "' to underlying attribute of type '" + actual.displayName() + "'."
+                        );
+                    }
+                }
             }
             return targetType;
         }
@@ -1276,6 +2129,47 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // Caso 0: acesso via 'super.campo' ou 'super.metodo(...)'.
         if (expr.object() instanceof SuperExpression superExpr) {
             return resolveSuperMemberAccess(expr, superExpr, context);
+        }
+
+        // Caso 0.5: acesso via binding ativo de 'has set' (ex.: obj.vec = ... ou this.h = ...), ignorado quando '.this.'.
+        if (!expr.directThis()) {
+            Object recvKey = null;
+            VariableSymbol recvVar = null;
+            if (expr.object() instanceof IdentifierExpression idExpr) {
+                Optional<VariableSymbol> recvVarOpt = resolveVariableForHasSet(idExpr.token().lexeme(), context);
+                if (recvVarOpt.isPresent()) {
+                    recvVar = recvVarOpt.get();
+                    recvKey = recvVar;
+                }
+            } else if (expr.object() instanceof ThisExpression && context.isThisAllowed()) {
+                recvKey = THIS_RECEIVER_KEY;
+            }
+            if (recvKey != null) {
+                Optional<HasSetBinding> hsOpt = resolveHasSetBinding(context.scope(), recvKey, expr.identifier().lexeme());
+                if (hsOpt.isPresent()) {
+                    HasSetBinding hs = hsOpt.get();
+                    if (recvVar != null) {
+                        model.recordSymbol(expr.object(), recvVar);
+                        model.recordExpressionType(expr.object(), recvVar.type());
+                    } else {
+                        CompositeSemanticType curOwner = context.currentType();
+                        SemanticType thisType = (curOwner.isReferenceType() || curOwner.isEnum())
+                                ? curOwner
+                                : new PointerSemanticType(curOwner);
+                        model.recordExpressionType(expr.object(), thisType);
+                    }
+                    if (expr.safe()) {
+                        model.diagnostics().error("E3065", expr.identifier().pos(), "Safe member access '?.' cannot be used on 'has set' binding.");
+                        return ErrorType.INSTANCE;
+                    }
+                    ResolvedMember member = new ResolvedMember(
+                            MemberKind.HAS_SET_BINDING, hs.bindingName(), hs.attributeType(), false, false, false
+                    );
+                    model.recordMember(expr, member);
+                    model.recordHasSetTarget(expr, hs);
+                    return hs.attributeType();
+                }
+            }
         }
 
         // Caso 0a: qualificador de módulo (ex.: vec.PI, vec.dot(...), vec.Vec2(...)).
@@ -1366,6 +2260,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return field.type();
         }
 
+        Optional<CompositeSemanticType.PropertyInfo> superPropOpt = superCls.resolvePropertyInHierarchy(memberName);
+        if (superPropOpt.isPresent()) {
+            CompositeSemanticType.PropertyInfo prop = superPropOpt.get();
+            if (!validatePropertyAccess(prop, currentClass, !prop.isStatic(), expr.identifier().pos(), context, expr, false)) {
+                return ErrorType.INSTANCE;
+            }
+            if (context.isWriteOnlyTarget() && prop.setter().isPresent()
+                    && prop.setter().get().modifiers().contains(TokenType.KW_ABSTRACT)) {
+                model.diagnostics().error("E3088", expr.identifier().pos(), "Cannot directly invoke abstract property setter '" + memberName + "' via 'super'.");
+                return ErrorType.INSTANCE;
+            }
+            if (!context.isWriteOnlyTarget() && prop.getter().isPresent()
+                    && prop.getter().get().modifiers().contains(TokenType.KW_ABSTRACT)) {
+                model.diagnostics().error("E3088", expr.identifier().pos(), "Cannot directly invoke abstract property getter '" + memberName + "' via 'super'.");
+                return ErrorType.INSTANCE;
+            }
+            ResolvedMember member = new ResolvedMember(MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), false);
+            model.recordMember(expr, member);
+            model.recordResolvedProperty(expr, prop);
+            return prop.type();
+        }
+
         if (!superMethods.isEmpty()) {
             if (!context.isExpectingCallee()) {
                 model.diagnostics().error(
@@ -1445,7 +2361,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 return member.type();
             }
 
-            Optional<FieldSymbol> fieldOpt = composite.resolveFieldInHierarchy(memberName);
+            Optional<FieldSymbol> fieldOpt = (composite.isEnum()
+                    && expr.object() instanceof ThisExpression
+                    && context.currentEnumVariant() != null)
+                    ? context.currentEnumVariant().resolveField(memberName)
+                    .or(() -> composite.resolveFieldInHierarchy(memberName))
+                    : composite.resolveFieldInHierarchy(memberName);
             if (fieldOpt.isPresent()) {
                 FieldSymbol field = fieldOpt.get();
                 if (!isMemberAccessible(field.modifiers(), field.owner(), composite, !field.isStatic(), context)) {
@@ -1472,6 +2393,29 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.recordMember(expr, member);
                 model.recordResolvedField(expr, field);
                 return field.type();
+            }
+
+            Optional<CompositeSemanticType.PropertyInfo> propOpt = composite.resolvePropertyInHierarchy(memberName);
+            if (propOpt.isPresent()) {
+                CompositeSemanticType.PropertyInfo prop = propOpt.get();
+                boolean onThis = expr.object() instanceof ThisExpression;
+                if (!validatePropertyAccess(prop, composite, !prop.isStatic(), expr.identifier().pos(), context, expr, onThis)) {
+                    return ErrorType.INSTANCE;
+                }
+                if (expr.safe() && !prop.type().isNullable()) {
+                    model.diagnostics().error(
+                            "E3068",
+                            expr.identifier().pos(),
+                            "Safe navigation '?.' cannot produce non-nullable type '" + prop.type().displayName() + "'."
+                    );
+                    return ErrorType.INSTANCE;
+                }
+                ResolvedMember member = new ResolvedMember(
+                        MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), autoDeref
+                );
+                model.recordMember(expr, member);
+                model.recordResolvedProperty(expr, prop);
+                return prop.type();
             }
 
             if (!userMethods.isEmpty()) {
@@ -1598,6 +2542,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return field.type();
         }
 
+        Optional<CompositeSemanticType.PropertyInfo> staticPropOpt = owner.resolvePropertyInHierarchy(memberName);
+        if (staticPropOpt.isPresent()) {
+            CompositeSemanticType.PropertyInfo prop = staticPropOpt.get();
+            if (!prop.isStatic()) {
+                model.diagnostics().error(
+                        "E3083",
+                        expr.identifier().pos(),
+                        "Cannot access instance property '" + memberName + "' on type '" + owner.name() + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            if (!validatePropertyAccess(prop, owner, false, expr.identifier().pos(), context, expr, false)) {
+                return ErrorType.INSTANCE;
+            }
+            ResolvedMember member = new ResolvedMember(
+                    MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), false
+            );
+            model.recordMember(expr, member);
+            model.recordResolvedProperty(expr, prop);
+            return prop.type();
+        }
+
         List<FunctionSymbol> staticMethods = owner.resolveStaticMethodsInHierarchy(memberName);
         if (!staticMethods.isEmpty()) {
             if (!context.isExpectingCallee()) {
@@ -1670,7 +2636,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
                 Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(name);
                 if (fieldOpt.isPresent()
-                        && (fieldOpt.get().type() instanceof FunctionSemanticType || memberMethods.isEmpty())) {
+                        && (fieldOpt.get().type() instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(fieldOpt.get().type()) || memberMethods.isEmpty())) {
                     FieldSymbol field = fieldOpt.get();
                     if (!field.isStatic() && !context.isThisAllowed()) {
                         model.diagnostics().error("E3083", idExpr.pos(), "Cannot access instance field '" + name + "' from a static context.");
@@ -1685,6 +2651,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     model.recordSymbol(idExpr, field);
                     model.recordExpressionType(idExpr, field.type());
                     return checkCallableValueCall(field.type(), rawArgs, callee.pos(), context);
+                }
+
+                Optional<CompositeSemanticType.PropertyInfo> propOpt = owner.resolvePropertyInHierarchy(name);
+                if (propOpt.isPresent()
+                        && (propOpt.get().type() instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(propOpt.get().type()) || memberMethods.isEmpty())) {
+                    CompositeSemanticType.PropertyInfo prop = propOpt.get();
+                    if (!prop.isStatic() && !context.isThisAllowed()) {
+                        model.diagnostics().error("E3083", idExpr.pos(), "Cannot access instance property '" + name + "' from a static context.");
+                        visitArguments(rawArgs, context);
+                        return ErrorType.INSTANCE;
+                    }
+                    if (!validatePropertyAccess(prop, owner, !prop.isStatic(), idExpr.pos(), context, idExpr, true)) {
+                        visitArguments(rawArgs, context);
+                        return ErrorType.INSTANCE;
+                    }
+                    model.recordResolvedProperty(idExpr, prop);
+                    model.recordExpressionType(idExpr, prop.type());
+                    return checkCallableValueCall(prop.type(), rawArgs, callee.pos(), context);
                 }
                 if (!memberMethods.isEmpty()) {
                     List<FunctionSymbol> accessible = filterAccessibleMethods(memberMethods, owner, context);
@@ -2134,12 +3118,34 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitTernaryExpression(TernaryExpression expr, AnalysisContext context) {
         requireBooleanCondition(expr.condition(), context, "ternary");
+        FlowBindings condFlow = flowOf(expr.condition());
         AnalysisContext branchCtx = context.expectedType() != null
                 ? context.withExpectedType(context.expectedType())
                 : context.withoutCalleeAndExpectedType();
 
-        SemanticType thenType = visitExpression(expr.thenBranch(), branchCtx);
-        SemanticType elseType = visitExpression(expr.elseBranch(), branchCtx);
+        SemanticType thenType = visitExpression(expr.thenBranch(), withBindings(branchCtx, condFlow.whenTrue(), condFlow.hasSetWhenTrue()));
+        FlowBindings thenFlow = flowOf(expr.thenBranch());
+        SemanticType elseType = visitExpression(expr.elseBranch(), withBindings(branchCtx, condFlow.whenFalse(), condFlow.hasSetWhenFalse()));
+        FlowBindings elseFlow = flowOf(expr.elseBranch());
+
+        Map<String, VariableSymbol> wt = FlowBindings.intersectMap(
+                FlowBindings.unionMap(condFlow.whenTrue(), thenFlow.whenTrue()),
+                FlowBindings.unionMap(condFlow.whenFalse(), elseFlow.whenTrue())
+        );
+        Map<String, VariableSymbol> wf = FlowBindings.intersectMap(
+                FlowBindings.unionMap(condFlow.whenTrue(), thenFlow.whenFalse()),
+                FlowBindings.unionMap(condFlow.whenFalse(), elseFlow.whenFalse())
+        );
+        Map<HasSetKey, HasSetBinding> hwt = FlowBindings.intersectMap(
+                FlowBindings.unionMap(condFlow.hasSetWhenTrue(), thenFlow.hasSetWhenTrue()),
+                FlowBindings.unionMap(condFlow.hasSetWhenFalse(), elseFlow.hasSetWhenTrue())
+        );
+        Map<HasSetKey, HasSetBinding> hwf = FlowBindings.intersectMap(
+                FlowBindings.unionMap(condFlow.hasSetWhenTrue(), thenFlow.hasSetWhenFalse()),
+                FlowBindings.unionMap(condFlow.hasSetWhenFalse(), elseFlow.hasSetWhenFalse())
+        );
+        recordFlow(expr, new FlowBindings(wt, wf, hwt, hwf));
+
         return unifyBranchTypes(
                 expr.condition().pos(),
                 thenType, extractIntLiteralValue(expr.thenBranch()),
@@ -2515,15 +3521,32 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             String name = use.simpleName();
             switch (name) {
                 case "Override" -> {
-                    if (target != AnnotationTarget.METHOD) {
+                    if (target != AnnotationTarget.METHOD
+                            && target != AnnotationTarget.PROPERTY
+                            && target != AnnotationTarget.PROPERTY_ACCESSOR) {
                         model.diagnostics().error(
                                 "E2052",
                                 use.pos(),
-                                "'@Override' can only be applied to instance methods inside types."
+                                "'@Override' can only be applied to instance methods or properties inside types."
                         );
                     }
                     if (!use.arguments().isEmpty()) {
                         model.diagnostics().error("E2056", use.pos(), "'@Override' does not accept any arguments.");
+                    }
+                    return;
+                }
+                case "Expose" -> {
+                    if (target != AnnotationTarget.FIELD
+                            && target != AnnotationTarget.PROPERTY
+                            && target != AnnotationTarget.METHOD) {
+                        model.diagnostics().error(
+                                "E2066",
+                                use.pos(),
+                                "'@Expose' can only be applied to instance fields, properties, or methods inside types."
+                        );
+                    }
+                    if (!use.arguments().isEmpty()) {
+                        model.diagnostics().error("E2056", use.pos(), "'@Expose' does not accept any arguments.");
                     }
                     return;
                 }
@@ -2825,6 +3848,102 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return accessible;
     }
 
+    private boolean canWriteAutoGetOnlyInConstructor(
+            CompositeSemanticType.PropertyInfo prop,
+            boolean isOnOwnThis,
+            AnalysisContext context
+    ) {
+        return isOnOwnThis
+                && prop.isAutoGetOnly()
+                && context.currentFunction() != null
+                && model.isConstructor(context.currentFunction())
+                && context.currentType() == prop.owner();
+    }
+
+    private boolean validatePropertyAccess(
+            CompositeSemanticType.PropertyInfo prop,
+            CompositeSemanticType receiverType,
+            boolean isInstanceMember,
+            Position pos,
+            AnalysisContext context,
+            ASTNode accessNode,
+            boolean isOnOwnThis
+    ) {
+        if (context.isWriteOnlyTarget()) {
+            return validatePropertyWrite(prop, receiverType, isInstanceMember, pos, context, accessNode, isOnOwnThis);
+        }
+        Optional<FunctionSymbol> getterOpt = prop.getter();
+        if (getterOpt.isEmpty()) {
+            model.diagnostics().error(
+                    "E3089",
+                    pos,
+                    "Property '" + prop.name() + "' of '" + prop.owner().name() + "' is write-only and has no 'get' accessor."
+            );
+            return false;
+        }
+        FunctionSymbol getter = getterOpt.get();
+        CompositeSemanticType declOwner = model.getMemberOwner(getter).orElse(prop.owner());
+        if (!isMemberAccessible(getter.modifiers(), declOwner, receiverType, isInstanceMember, context)) {
+            reportInaccessibleMember(pos, "Property getter", prop.name(), declOwner);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean validatePropertyWrite(
+            CompositeSemanticType.PropertyInfo prop,
+            CompositeSemanticType receiverType,
+            boolean isInstanceMember,
+            Position pos,
+            AnalysisContext context,
+            ASTNode accessNode,
+            boolean isOnOwnThis
+    ) {
+        if (prop.setter().isEmpty()) {
+            if (canWriteAutoGetOnlyInConstructor(prop, isOnOwnThis, context)) {
+                model.markDirectPropertyBackingWrite(accessNode);
+                return true;
+            }
+            model.diagnostics().error(
+                    "E3030",
+                    pos,
+                    "Property '" + prop.name() + "' of '" + prop.owner().name() + "' is read-only and has no 'set' accessor."
+            );
+            return false;
+        }
+        FunctionSymbol setter = prop.setter().get();
+        CompositeSemanticType declOwner = model.getMemberOwner(setter).orElse(prop.owner());
+        if (!isMemberAccessible(setter.modifiers(), declOwner, receiverType, isInstanceMember, context)) {
+            reportInaccessibleMember(pos, "Property setter", prop.name(), declOwner);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean validatePropertyWriteForCompound(
+            CompositeSemanticType.PropertyInfo prop,
+            Expression targetExpr,
+            Position opPos,
+            AnalysisContext context
+    ) {
+        CompositeSemanticType receiverType = prop.owner();
+        boolean isOnOwnThis = targetExpr instanceof IdentifierExpression;
+        if (targetExpr instanceof MemberAccessExpression mem) {
+            isOnOwnThis = mem.object() instanceof ThisExpression;
+            SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
+            CompositeSemanticType extracted = extractCompositeOwner(rawObjType);
+            if (extracted != null) {
+                receiverType = mem.object() instanceof SuperExpression ? context.currentType() : extracted;
+            }
+            if (mem.object() instanceof SuperExpression && prop.setter().isPresent()
+                    && prop.setter().get().modifiers().contains(TokenType.KW_ABSTRACT)) {
+                model.diagnostics().error("E3088", opPos, "Cannot directly invoke abstract property setter '" + prop.name() + "' via 'super'.");
+                return false;
+            }
+        }
+        return validatePropertyWrite(prop, receiverType, !prop.isStatic(), opPos, context, targetExpr, isOnOwnThis);
+    }
+
     private void reportInaccessibleMember(Position pos, String kindLabel, String name, CompositeSemanticType owner) {
         model.diagnostics().error(
                 "E3084",
@@ -2838,6 +3957,103 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 || type instanceof ManagedRefSemanticType
                 || type == ObjectSemanticType.INSTANCE
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
+    }
+
+
+    // ==================== Flow-Scoping Helpers ====================
+
+    private FlowBindings flowOf(Expression expr) {
+        return expressionFlows.getOrDefault(expr, FlowBindings.EMPTY);
+    }
+
+    private void recordFlow(Expression expr, FlowBindings flow) {
+        if (!flow.isEmpty()) {
+            expressionFlows.put(expr, flow);
+        }
+    }
+
+    private AnalysisContext withBindings(
+            AnalysisContext base,
+            Map<String, VariableSymbol> bindings,
+            Map<HasSetKey, HasSetBinding> hasSetBindings
+    ) {
+        if (bindings.isEmpty() && hasSetBindings.isEmpty()) {
+            return base;
+        }
+        Scope child = new Scope(ScopeKind.BLOCK, base.scope());
+        for (VariableSymbol sym : bindings.values()) {
+            child.declareVariable(sym);
+        }
+        if (!hasSetBindings.isEmpty()) {
+            scopeHasSetBindings.put(child, new LinkedHashMap<>(hasSetBindings));
+        }
+        return base.withScope(child);
+    }
+
+    private void declareFlowBindingsIntoScope(
+            Map<String, VariableSymbol> bindings,
+            Map<HasSetKey, HasSetBinding> hasSetBindings,
+            Scope targetScope
+    ) {
+        for (VariableSymbol sym : bindings.values()) {
+            targetScope.declareVariable(sym);
+        }
+        if (!hasSetBindings.isEmpty()) {
+            scopeHasSetBindings.computeIfAbsent(targetScope, _ -> new LinkedHashMap<>()).putAll(hasSetBindings);
+        }
+    }
+
+    private Optional<HasSetBinding> resolveHasSetBinding(Scope scope, Object receiver, String name) {
+        HasSetKey key = new HasSetKey(receiver, name);
+        for (Scope cur = scope; cur != null; cur = cur.parent()) {
+            Map<HasSetKey, HasSetBinding> map = scopeHasSetBindings.get(cur);
+            if (map != null && map.containsKey(key)) {
+                return Optional.of(map.get(key));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<VariableSymbol> resolveVariableForHasSet(String name, AnalysisContext context) {
+        Optional<VariableSymbol> local = resolveNonModuleVariable(context.scope(), name);
+        if (local.isPresent()) {
+            return local;
+        }
+        return model.moduleScope().resolveLocalVariable(name);
+    }
+
+    private boolean canStatementCompleteNormally(Statement stmt) {
+        return switch (stmt) {
+            case ReturnStatement _, BreakStatement _, ContinueStatement _, YieldStatement _ -> false;
+            case BlockStatement block -> {
+                for (Statement s : block.statements()) {
+                    if (!canStatementCompleteNormally(s)) {
+                        yield false;
+                    }
+                }
+                yield true;
+            }
+            case IfStatement ifStmt -> {
+                if (ifStmt.elseBranch() == null) {
+                    yield true;
+                }
+                yield canStatementCompleteNormally(ifStmt.thenBranch())
+                        || canStatementCompleteNormally(ifStmt.elseBranch());
+            }
+            case LabeledStatement labeled -> canStatementCompleteNormally(labeled.statement());
+            default -> true;
+        };
+    }
+
+    private boolean containsDirectBreak(Statement stmt) {
+        return switch (stmt) {
+            case BreakStatement b -> b.label() == null;
+            case BlockStatement block -> block.statements().stream().anyMatch(this::containsDirectBreak);
+            case IfStatement ifStmt -> containsDirectBreak(ifStmt.thenBranch())
+                    || (ifStmt.elseBranch() != null && containsDirectBreak(ifStmt.elseBranch()));
+            case LabeledStatement labeled -> containsDirectBreak(labeled.statement());
+            default -> false;
+        };
     }
 
     private Optional<VariableSymbol> resolveNonModuleVariable(Scope scope, String name) {
@@ -2854,8 +4070,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (resolveNonModuleVariable(context.scope(), name).isPresent()) {
             return true;
         }
+        if ("field".equals(name)
+                && context.currentProperty() != null
+                && context.currentProperty().hasBackingField()) {
+            return true;
+        }
         if (context.currentType() != null) {
             if (context.currentType().resolveFieldInHierarchy(name).isPresent()) {
+                return true;
+            }
+            if (context.currentType().resolvePropertyInHierarchy(name).isPresent()) {
                 return true;
             }
             if (context.currentType().isEnum() && context.currentType().resolveEnumVariant(name).isPresent()) {
@@ -3428,7 +4652,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (calleeType.isError()) {
             return ErrorType.INSTANCE;
         }
-        if (!(calleeType instanceof FunctionSemanticType fnType)) {
+        FunctionSemanticType fnType;
+        if (calleeType instanceof FunctionSemanticType directFn) {
+            fnType = directFn;
+        } else if (calleeType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof FunctionSemanticType delegateFn) {
+            fnType = delegateFn;
+        } else {
             model.diagnostics().error("E3074", calleePos, "Type '" + calleeType.displayName() + "' is not callable.");
             return ErrorType.INSTANCE;
         }
@@ -3463,7 +4693,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             Position pos,
             String name
     ) {
-        if (expectedType instanceof FunctionSemanticType expectedFn) {
+        FunctionSemanticType unwrappedExpectedFn = null;
+        if (expectedType instanceof FunctionSemanticType f) {
+            unwrappedExpectedFn = f;
+        } else if (expectedType instanceof ManagedRefSemanticType(SemanticType t) && t instanceof FunctionSemanticType f) {
+            unwrappedExpectedFn = f;
+        }
+        if (unwrappedExpectedFn != null) {
+            FunctionSemanticType expectedFn = unwrappedExpectedFn;
             List<FunctionSymbol> exact = candidates.stream()
                     .filter(c -> c.signature().equals(expectedFn))
                     .toList();
@@ -3527,6 +4764,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             .orElse(false);
             case MemberAccessExpression mem -> model.getResolvedMember(mem)
                     .map(m -> {
+                        if (m.kind() == MemberKind.PROPERTY || m.kind() == MemberKind.HAS_SET_BINDING) {
+                            return false;
+                        }
                         if (m.readOnly()) {
                             return mem.object() instanceof ThisExpression
                                     && model.getResolvedField(mem)
@@ -3566,6 +4806,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             .orElse(false);
             case MemberAccessExpression mem -> model.getResolvedMember(mem)
                     .map(m -> {
+                        if (m.kind() == MemberKind.PROPERTY || m.kind() == MemberKind.HAS_SET_BINDING) {
+                            return false;
+                        }
                         if (forbidConst && m.readOnly()) {
                             return false;
                         }
@@ -3583,10 +4826,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private BigInteger extractIntLiteralValue(Expression expr) {
         if (expr instanceof LiteralExpression lit
+                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
                 && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value1)) {
             return value1;
         }
         if (expr instanceof UnaryExpression(Token operator, Expression operand) && operand instanceof LiteralExpression lit
+                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
                 && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value)) {
             if (operator.type() == TokenType.DASH) {
                 return value.negate();

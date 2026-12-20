@@ -11,8 +11,10 @@ public final class LlvmTypeMapper {
 
     public static final String SLICE_LLVM_TYPE = "{ ptr, i64 }";
     public static final String IFACE_LLVM_TYPE = "{ ptr, ptr }";
+    public static final String DELEGATE_LLVM_TYPE = "{ ptr, ptr }";
     public static final String TYPEINFO_LLVM_TYPE = "%__mar_typeinfo";
     public static final String IFACE_ENTRY_LLVM_TYPE = "%__mar_iface_entry";
+    public static final String ATTR_ENTRY_LLVM_TYPE = "%__mar_attr_entry";
 
     private LlvmTypeMapper() {
     }
@@ -33,7 +35,9 @@ public final class LlvmTypeMapper {
                 case BOOLEAN -> "i1";
                 case VOID -> "void";
             };
-            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
+            case ManagedRefSemanticType ref ->
+                    ref.target() instanceof FunctionSemanticType ? DELEGATE_LLVM_TYPE : "ptr";
+            case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
             case CompositeSemanticType c -> switch (c.kind()) {
@@ -59,7 +63,9 @@ public final class LlvmTypeMapper {
                 case VOID -> throw new IllegalStateException("void has no zero value");
                 default -> "0";
             };
-            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
+            case ManagedRefSemanticType ref ->
+                    ref.target() instanceof FunctionSemanticType ? "zeroinitializer" : "null";
+            case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "null";
             case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> c.isClass() ? "null" : (c.isEnum() ? "0" : "zeroinitializer");

@@ -1,16 +1,14 @@
 ORDEM DE EXECUÇÃO PLANEJADA
-1. Finalizar sistema de tipos: enum unificado + record
-2. Operadores 'is' (herança/tipo via TypeInfo) e 'has' (composição / suporte a ECS)
-3. Generics por monomorfização (bounds extends/super, wildcards em parâmetros, Enum<T extends Enum<T>>)
+1. [CONCLUÍDO] Finalizar sistema de tipos: enum unificado + record struct / record class
+2. [CONCLUÍDO] Operadores 'is' / 'as' (pattern matching + flow-scoping), properties (get/set/=>), 'has' / 'has set' / '@Expose' (composição / ECS), delegates 'Ret(P...)^' e sufixos numéricos
+3. [PRÓXIMO] Generics por monomorfização (bounds extends/super, wildcards em parâmetros, Enum<T extends Enum<T>>)
 4. Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u fora do BMP, cr"...")
-5. Demais itens da lista (literais sem sufixo, pack, dummy, ARC, exceções, marstdlib/collections)
+5. Demais itens da lista (literais float sem sufixo, pack, dummy, ARC, exceções, marstdlib/collections)
 
 
 1. Léxico (TokenType e Lexer)
 
 - Interpolação de strings ("hi \{expr}"): o Lexer.string() fecha na primeira " não escapada, então expressões com aspas/chaves internas ("hi \{user.name ?? "anon"}") quebram no lexer, e o LiteralDecoder barra \{ com E3010. Precisa de um modo de interpolação no Lexer (com pilha de {/}) e um nó StringInterpolationExpression no Parser.
-
-- Sufixos de literais numéricos: adicionar suporte a sufixos explícitos (h para half, bh para bhalf, além de f, d, m, u, l, ul) para desambiguação quando desejado.
 
 - Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
 
@@ -23,13 +21,7 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 2. Parser e AST
 
-- Enums e Records (próxima etapa):
-  - Declaração de 'enum' unificado: tipo base inteiro opcional (': ubyte', etc.), implements, variantes com valor ('= expr'), argumentos de construtor ('(...)') e corpo customizado por variante ('{ ... }'), além de annotations nas variantes.
-  - Declaração de 'record' (parâmetros de componente, implements, corpo opcional ou ';').
-
-- Parsing dedicado de 'is' e 'has': ambos ainda entram como BinaryExpression comum no ExpressionParser, então x is int, x is byte[], x is User falham já no parser. Precisam de nós próprios (ex.: TypeCheckExpression usando parser.parseType() para 'is', e nó estrutural/composição para 'has').
-
-- Parâmetros genéricos com bounds e wildcards:
+- Parâmetros genéricos com bounds e wildcards (próxima etapa):
   - TypeParamList em declarações de tipos e funções com bounds superiores (<T extends A & B>, F-bounded <T extends Enum<T>>) e inferiores (<T super Sub>).
   - Wildcards (?, ? extends T, ? super T) em argumentos de tipo de parâmetros de função/método.
 
@@ -58,18 +50,11 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 3. Análise Semântica (com.mar.compiler.semantic)
 
-- Enums e Records (próxima etapa):
-  - Enum unificado: tipo base inteiro (zero overhead), campos de instância implicitamente const (tabela .rodata imutável; bloquear mutação em campos de instância), membros embutidos (ordinal(), name(), values(), valueOf()), implementação de interfaces, e futura ligação com a interface embutida Enum<T extends Enum<T>> quando Generics entrar; checagem de exaustividade em switch.
-  - Record: geração automática de campos const dos componentes, construtor canônico, equals/hashCode/toString estruturais e suporte a implements e métodos auxiliares.
-
-- Operadores 'is' e 'has' (e ergonomia ECS):
-  - 'is': checagem estática e dinâmica de tipo usando TypeInfo/itable (equivalente a instanceof), considerando smart narrowing opcional.
-  - 'has': checagem de composição (campos/métodos/componentes) e recursos ergonômicos complementares para ECS (Entity Component System) a definir no início do lote.
-
-- Generics por monomorfização:
+- Generics por monomorfização (próxima etapa):
   - Substituição e especialização de tipos/funções genéricas sem boxing (List<int>, Map<string, User>, etc.).
   - Validação de bounds superiores (extends A & B, F-bounded <T extends Enum<T>>) e inferiores (super Sub).
   - Desugaring de wildcards (?, ? extends T, ? super T) em parâmetros de função/método para parâmetros genéricos implícitos (PECS sem overhead).
+  - Ligação dos enums unificados com a interface embutida Enum<T extends Enum<T>>.
 
 - Concatenação e interpolação implícita com .toString():
   - Permitir "id=" + x, x + "!" e "id=\{x}" chamando .toString() automaticamente em qualquer tipo não-void (respeitando overrides de toString() e retornando "null" para referências nulas).
@@ -78,8 +63,8 @@ ORDEM DE EXECUÇÃO PLANEJADA
   - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).
   - Emitir warning de uso para símbolos marcados com @Deprecated.
 
-- Literais numéricos sem sufixo e resolução de sobrecarga:
-  - Permitir float x = 0.5; / half h = 1.5; sem sufixo quando o literal couber na faixa finita do tipo alvo.
+- Literais float sem sufixo e resolução de sobrecarga:
+  - Permitir float x = 0.5; / half h = 1.5; sem sufixo quando o literal couber na faixa finita do tipo alvo (sufixos explícitos já funcionam).
   - Alinhar OverloadResolver para priorizar match exato do tipo padrão (int/double) sobre adaptação de literal, e reportar ambiguidade (E3071) em empate entre adaptações (ex.: sobrecargas apenas para byte e short).
 
 - Modificador pack: validar que 'pack' só seja permitido em declarações de tipo (struct/union/class), removendo padding interno no TargetLayout e emitindo acessos alinhados a 1 byte no backend.
@@ -109,27 +94,25 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 - Verificação de main e inline/volatile: falta checar presença de main semanticamente quando o alvo for executável (vs. biblioteca), além de regras extras para inline e volatile.
 
-- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean e futuros enums.
+- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean e enums.
 
 - Ponto de atenção em extern object...: char é promovido para uint em promoteCVariadicArgument; vale revisar se a ABI esperada em funções C (printf("%lc", c)) bate com o alvo.
 
 
 4. Backend LLVM, Runtime, Stdlib e Driver
 
-- Codegen de Enums, Records, is/has e Generics:
-  - Tabelas estáticas .rodata para campos/nomes de enum, dispatch por switch/tabela para métodos por variante e boxing para interface.
-  - Emissão de 'is' sobre TypeInfo/itable (reaproveitando __mar_is_subtype e lookup de itable) e metadados/lowering de 'has'.
+- Codegen de Generics e Annotations retidas:
   - Emissão monomorfizada de instâncias genéricas (tipos e funções) deduplicadas por assinatura concreta.
   - Metadados em .rodata de annotations retidas em runtime (quando @Retention existir).
 
-- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], boxing struct->interface, concatenação de string e toString() alocam sem liberar).
+- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], boxing struct->interface, boxing struct->delegate, concatenação de string e toString() alocam sem liberar).
 
-- Exceções (try/catch/finally/throw): substituir os traps de @abort() atuais (!!, intLength/uintLength overflow, invalid downcast/unbox, CastException em dummy) pelo mecanismo real de exceções.
+- Exceções (try/catch/finally/throw): substituir os traps de @abort() atuais (!!, intLength/uintLength overflow, invalid downcast/unbox, incompatibilidade de subtipo em 'has set', valueOf inválido em enum, CastException em dummy) pelo mecanismo real de exceções.
 
 - Migração para marstdlib (prelude e collections):
-  - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, futuros int.parse, etc.) para arquivos .mar da biblioteca padrão.
+  - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, lookup de has/itables, futuros int.parse, etc.) para arquivos .mar da biblioteca padrão.
   - Implementar as interfaces e coleções base (Enum<T>, Comparable<T>, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
 
-- Organização do compilador Estágio 0: LlvmRuntimeEmitter e OoLayoutBuilder já extraídos; conforme Enums/Records/Generics crescerem, fatiar colaboradores internos do SemanticAnalyzer (ex.: MemberResolver, CallResolver, AnnotationValidator) para manter o código enxuto.
+- Organização do compilador Estágio 0: LlvmRuntimeEmitter e OoLayoutBuilder já extraídos; com o crescimento de Properties/has/Generics, fatiar colaboradores internos do SemanticAnalyzer (ex.: MemberResolver, CallResolver, AnnotationValidator) e do LlvmCodeGenerator (ex.: HasCodegen, EnumCodegen) para manter o código enxuto.
 
 - Detalhe cosmético opcional: remover a variável String src sem uso em SemanticCheckerTest.castClassificationsAndErrors(), caso ainda exista.

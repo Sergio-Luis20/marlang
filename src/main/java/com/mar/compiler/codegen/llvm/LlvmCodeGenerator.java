@@ -10,6 +10,7 @@ import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.*;
@@ -172,7 +173,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (composite.isStruct() || composite.isUnion() || composite.isClass()) {
             emittedTypeDefs.add(composite);
             module.addTypeDefinition(LlvmTypeMapper.defineCompositeType(composite));
-        } else if (composite.isEnum()) {
+        } else if (composite.isEnum() && !composite.instanceFields().isEmpty()) {
             emittedTypeDefs.add(composite);
             module.addTypeDefinition(LlvmTypeMapper.defineEnumDataType(composite));
         }
@@ -424,22 +425,49 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private void emitOoMetadataIfNeeded(Statement typeDecl) {
         CompositeSemanticType owner = getCompositeOwner(typeDecl);
+        if (owner.isAnnotation()) {
+            return;
+        }
         boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
         String linkage = isPrivate ? "internal " : "";
+
+        runtime.declareOoTypes();
+        String typeInfoName = "@" + NameMangler.mangleTypeInfo(owner);
 
         if (owner.isInterface()) {
             String ifaceId = "@" + NameMangler.mangleIfaceId(owner);
             module.addGlobalDefinition(ifaceId + " = " + linkage + "constant i8 0");
+
+            Set<CompositeSemanticType> superIfaces = owner.allSuperInterfaces();
+            List<String> superEntries = new ArrayList<>(superIfaces.size());
+            for (CompositeSemanticType sup : superIfaces) {
+                ensureIfaceIdDeclared(sup);
+                String supId = "@" + NameMangler.mangleIfaceId(sup);
+                superEntries.add(LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + " { ptr " + supId + ", ptr " + supId + " }");
+            }
+            String entriesPtr = "null";
+            if (!superEntries.isEmpty()) {
+                String entriesName = "@" + NameMangler.mangleIfaceEntries(owner);
+                module.addGlobalDefinition(
+                        entriesName + " = internal constant [" + superEntries.size() + " x "
+                                + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + "] [ "
+                                + String.join(", ", superEntries) + " ]"
+                );
+                entriesPtr = entriesName;
+            }
+            StringGlobal nameStr = module.internString(owner.name());
+            module.addGlobalDefinition(
+                    typeInfoName + " = " + linkage + "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr null"
+                            + ", i64 " + superEntries.size()
+                            + ", ptr " + entriesPtr
+                            + ", i64 0, ptr null }"
+            );
             return;
         }
 
         Set<CompositeSemanticType> allIfaces = owner.allSuperInterfaces();
-        if (!owner.isClass() && allIfaces.isEmpty()) {
-            return;
-        }
-
-        runtime.declareOoTypes();
-        String typeInfoName = "@" + NameMangler.mangleTypeInfo(owner);
 
         // 1. Emit an itable global for every implemented interface (direct or transitive).
         List<String> entryLiterals = new ArrayList<>(allIfaces.size());
@@ -482,6 +510,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             entriesPtr = entriesName;
         }
 
+        // 1.5. Emit attribute metadata table for runtime 'has' / 'has set' on concrete types.
+        AttrTableRef attrTable = owner.isAbstract()
+                ? new AttrTableRef(0, "null")
+                : emitAttrEntriesForType(owner);
+
         // 2. Emit TypeInfo global.
         StringGlobal nameStr = module.internString(owner.name());
         String superTiPtr = "null";
@@ -495,7 +528,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         + " { ptr " + nameStr.globalName()
                         + ", ptr " + superTiPtr
                         + ", i64 " + entryLiterals.size()
-                        + ", ptr " + entriesPtr + " }"
+                        + ", ptr " + entriesPtr
+                        + ", i64 " + attrTable.count()
+                        + ", ptr " + attrTable.ptrOperand() + " }"
         );
 
         // 3. For classes, emit the vtable global [1 + N x ptr].
@@ -1036,6 +1071,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CompositeSemanticType enumType = (CompositeSemanticType) exprType(expr);
             return new LlvmValue(LlvmTypeMapper.map(enumType), enumVarOpt.get().value().toString(), enumType);
         }
+        Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getResolvedProperty(expr);
+        if (propOpt.isPresent()) {
+            CompositeSemanticType.PropertyInfo prop = propOpt.get();
+            PropertyReceiver recv = evalPropertyReceiver(expr, prop, ctx);
+            return emitPropertyGetWithReceiver(prop, recv, ctx.fn());
+        }
         Symbol sym = model.getSymbol(expr).orElseThrow(
                 () -> new IllegalStateException("Unresolved identifier: " + expr.token().lexeme())
         );
@@ -1045,6 +1086,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             case FieldSymbol field -> {
                 if (field.isStatic()) {
                     yield loadSlot(resolveStaticFieldAddress(field), field.type(), field.name(), ctx.fn());
+                }
+                if (model.getVariantFieldOwner(field).isPresent()) {
+                    yield loadSlot(staticFieldAddresses.get(field), field.type(), field.name(), ctx.fn());
                 }
                 if (field.owner().isEnum() && !ctx.isEnumStorageThis) {
                     LlvmValue enumVal = loadSlot(ctx.thisPtr, field.owner(), "this.enum", ctx.fn());
@@ -1101,6 +1145,42 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             case INC, DEC -> {
                 boolean postfix = isPostfix(expr);
                 boolean isInc = (op == TokenType.INC);
+                Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getResolvedProperty(expr.operand());
+                if (propOpt.isPresent()) {
+                    CompositeSemanticType.PropertyInfo prop = propOpt.get();
+                    PropertyReceiver recv = evalPropertyReceiver(expr.operand(), prop, ctx);
+                    LlvmValue oldVal = emitPropertyGetWithReceiver(prop, recv, fn);
+                    String llvmType = LlvmTypeMapper.map(resultType);
+                    String newVal = fn.nextTemp("upd");
+                    if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
+                        fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal.operand() + ", i64 " + (isInc ? "1" : "-1"));
+                    } else if (resultType.isFloating()) {
+                        String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
+                        fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal.operand() + ", " + one);
+                    } else {
+                        fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal.operand() + ", 1");
+                    }
+                    LlvmValue newLlvmVal = new LlvmValue(llvmType, newVal, resultType);
+                    emitPropertySetWithReceiver(prop, recv, newLlvmVal, fn);
+                    yield postfix ? oldVal : newLlvmVal;
+                }
+                if (expr.operand() instanceof MemberAccessExpression mem && model.getHasSetTarget(mem).isPresent()) {
+                    HasSetBinding hs = model.getHasSetTarget(mem).orElseThrow();
+                    LlvmValue oldVal = emitHasSetGet(hs, ctx);
+                    String llvmType = LlvmTypeMapper.map(resultType);
+                    String newVal = fn.nextTemp("upd");
+                    if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
+                        fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal.operand() + ", i64 " + (isInc ? "1" : "-1"));
+                    } else if (resultType.isFloating()) {
+                        String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
+                        fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal.operand() + ", " + one);
+                    } else {
+                        fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal.operand() + ", 1");
+                    }
+                    LlvmValue newLlvmVal = new LlvmValue(llvmType, newVal, resultType);
+                    emitHasSetSet(hs, newLlvmVal, ctx);
+                    yield postfix ? oldVal : newLlvmVal;
+                }
                 String addr = emitLValueAddress(expr.operand(), ctx);
                 String llvmType = LlvmTypeMapper.map(resultType);
                 String oldVal = fn.nextTemp("old");
@@ -1151,6 +1231,29 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         TokenType op = expr.operator().type();
         SemanticType targetType = exprType(expr.target());
         String targetLlvm = LlvmTypeMapper.map(targetType);
+
+        Optional<CompositeSemanticType.PropertyInfo> targetPropOpt = model.getResolvedProperty(expr.target());
+        if (targetPropOpt.isPresent()) {
+            CompositeSemanticType.PropertyInfo prop = targetPropOpt.get();
+            if (model.isDirectPropertyBackingWrite(expr.target())) {
+                FieldSymbol bf = prop.backingField().orElseThrow();
+                String bfAddr = emitFieldPtr(ctx.thisPtr, prop.owner(), bf, fn);
+                if (model.isZeroInitialized(expr) || model.isZeroInitialized(expr.value())) {
+                    String zero = LlvmTypeMapper.zeroValue(targetType);
+                    fn.emit("store " + targetLlvm + " " + zero + ", ptr " + bfAddr);
+                    return new LlvmValue(targetLlvm, zero, targetType);
+                }
+                LlvmValue val = convertValue(eval(expr.value(), ctx), targetType, fn);
+                fn.emit("store " + targetLlvm + " " + val.operand() + ", ptr " + bfAddr);
+                return val;
+            }
+            return emitPropertyAssignment(expr, prop, ctx);
+        }
+
+        if (expr.target() instanceof MemberAccessExpression mem && model.getHasSetTarget(mem).isPresent()) {
+            return emitHasSetAssignment(expr, model.getHasSetTarget(mem).orElseThrow(), ctx);
+        }
+
         String addr = emitLValueAddress(expr.target(), ctx);
 
         if (op == TokenType.ASSIGN) {
@@ -1263,6 +1366,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         if (member.kind() == MemberKind.ENUM_FIELD) {
             FieldSymbol field = model.getResolvedField(expr).orElseThrow();
+            if (model.getVariantFieldOwner(field).isPresent()) {
+                return loadSlot(staticFieldAddresses.get(field), field.type(), field.name(), fn);
+            }
             CompositeSemanticType enumType = field.owner();
             if (ctx.isEnumStorageThis && expr.object() instanceof ThisExpression) {
                 return loadSlot(emitFieldPtr(ctx.thisPtr, enumType, field, fn), field.type(), field.name(), fn);
@@ -1277,6 +1383,26 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             LlvmValue obj = eval(expr.object(), ctx);
             LlvmValue enumVal = autoDerefIfNeeded(obj, member, fn);
             return emitEnumFieldLoad(enumType, enumVal, field, fn);
+        }
+
+        if (member.kind() == MemberKind.HAS_SET_BINDING) {
+            HasSetBinding hs = model.getHasSetTarget(expr).orElseThrow();
+            return emitHasSetGet(hs, ctx);
+        }
+
+        if (member.kind() == MemberKind.PROPERTY) {
+            CompositeSemanticType.PropertyInfo prop = model.getResolvedProperty(expr).orElseThrow();
+            if (expr.safe() && !prop.isStatic()) {
+                LlvmValue obj = eval(expr.object(), ctx);
+                SemanticType rawObjType = model.getExpressionType(expr.object()).orElse(ErrorType.INSTANCE);
+                CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+                return emitSafeNullGuard(obj, prop.type(), "safe.prop", fn, () -> {
+                    PropertyReceiver recv = receiverFromEvaluatedObject(recvOwner, obj, member.autoDereferenced(), fn);
+                    return emitPropertyGetWithReceiver(prop, recv, fn);
+                });
+            }
+            PropertyReceiver recv = evalPropertyReceiver(expr, prop, ctx);
+            return emitPropertyGetWithReceiver(prop, recv, fn);
         }
 
         if (member.kind() == MemberKind.STATIC_FIELD) {
@@ -1753,6 +1879,164 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return new LlvmValue("ptr", ctx.thisPtr, superCls);
     }
 
+    @Override
+    public LlvmValue visitAsBindingExpression(AsBindingExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        LlvmValue val = eval(expr.expression(), ctx);
+        VariableSymbol sym = model.getPatternBinding(expr).orElseThrow(
+                () -> new IllegalStateException("Missing pattern binding for 'as' at " + expr.pos())
+        );
+        String slot = ctx.localAddresses.computeIfAbsent(
+                sym, s -> fn.emitEntryAlloca(LlvmTypeMapper.map(s.type()), sanitizeHint(s.name()))
+        );
+        fn.emit("store " + val.typed() + ", ptr " + slot);
+        return val;
+    }
+
+    @Override
+    public LlvmValue visitTypeCheckExpression(TypeCheckExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        LlvmValue src = eval(expr.expression(), ctx);
+        TypeCheckKind kind = model.getTypeCheckKind(expr).orElseThrow(
+                () -> new IllegalStateException("Missing TypeCheckKind for 'is' at " + expr.pos())
+        );
+        SemanticType targetType = model.getResolvedType(expr.targetType()).orElseThrow();
+        VariableSymbol bindingSym = expr.hasBinding() ? model.getPatternBinding(expr).orElseThrow() : null;
+        String slot = bindingSym != null
+                ? ctx.localAddresses.computeIfAbsent(
+                bindingSym, s -> fn.emitEntryAlloca(LlvmTypeMapper.map(s.type()), sanitizeHint(s.name())))
+                : null;
+
+        return switch (kind) {
+            case ALWAYS_TRUE -> {
+                if (slot != null) {
+                    LlvmValue conv = convertValue(src, targetType, fn);
+                    fn.emit("store " + conv.typed() + ", ptr " + slot);
+                }
+                yield new LlvmValue("i1", "true", PrimitiveType.BOOLEAN);
+            }
+            case ALWAYS_FALSE -> new LlvmValue("i1", "false", PrimitiveType.BOOLEAN);
+            case NON_NULL_ONLY -> {
+                String isNull = emitIsNull(src, fn);
+                String matched = fn.nextTemp("is.ok");
+                fn.emit(matched + " = xor i1 " + isNull + ", true");
+                if (slot != null) {
+                    String targetLlvm = LlvmTypeMapper.map(targetType);
+                    if (src.semanticType().equals(targetType) || src.llvmType().equals(targetLlvm)) {
+                        fn.emit("store " + targetLlvm + " " + src.operand() + ", ptr " + slot);
+                    } else {
+                        String bindLbl = fn.nextLabel("is.bind");
+                        String doneLbl = fn.nextLabel("is.done");
+                        fn.emitTerminator("br i1 " + matched + ", label %" + bindLbl + ", label %" + doneLbl);
+                        fn.startBlock(bindLbl);
+                        LlvmValue conv = convertValue(src, targetType, fn);
+                        fn.emit("store " + conv.typed() + ", ptr " + slot);
+                        fn.emitTerminator("br label %" + doneLbl);
+                        fn.startBlock(doneLbl);
+                    }
+                }
+                yield new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+            }
+            case CLASS_CHECK -> {
+                CompositeSemanticType targetCls = (CompositeSemanticType) targetType;
+                runtime.requireOoIsClass();
+                ensureTypeInfoDeclared(targetCls);
+                String matched = fn.nextTemp("is.cls");
+                fn.emit(matched + " = call i1 @" + LlvmRuntimeEmitter.OO_IS_CLASS_FN
+                        + "(ptr " + src.operand() + ", ptr @" + NameMangler.mangleTypeInfo(targetCls) + ")");
+                if (slot != null) {
+                    fn.emit("store ptr " + src.operand() + ", ptr " + slot);
+                }
+                yield new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+            }
+            case OBJ_TO_IFACE_CHECK -> {
+                CompositeSemanticType targetIface = (CompositeSemanticType) targetType;
+                runtime.requireOoTryObjToIface();
+                ensureIfaceIdDeclared(targetIface);
+                String itable = fn.nextTemp("is.it");
+                String matched = fn.nextTemp("is.ifok");
+                fn.emit(itable + " = call ptr @" + LlvmRuntimeEmitter.OO_TRY_OBJ_TO_IFACE_FN
+                        + "(ptr " + src.operand() + ", ptr @" + NameMangler.mangleIfaceId(targetIface) + ")");
+                fn.emit(matched + " = icmp ne ptr " + itable + ", null");
+                if (slot != null) {
+                    String packed = LlvmRuntimeEmitter.packInterface(fn, src.operand(), itable, "is.ifval");
+                    fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed + ", ptr " + slot);
+                }
+                yield new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+            }
+            case IFACE_TO_IFACE_CHECK -> {
+                CompositeSemanticType targetIface = (CompositeSemanticType) targetType;
+                runtime.requireOoTryIfaceToIface();
+                ensureIfaceIdDeclared(targetIface);
+                String newIt = fn.nextTemp("is.nit");
+                String matched = fn.nextTemp("is.i2i");
+                fn.emit(newIt + " = call ptr @" + LlvmRuntimeEmitter.OO_TRY_IFACE_TO_IFACE_FN
+                        + "(" + src.typed() + ", ptr @" + NameMangler.mangleIfaceId(targetIface) + ")");
+                fn.emit(matched + " = icmp ne ptr " + newIt + ", null");
+                if (slot != null) {
+                    String obj = fn.nextTemp("is.iobj");
+                    fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 0");
+                    String packed = LlvmRuntimeEmitter.packInterface(fn, obj, newIt, "is.ifval");
+                    fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed + ", ptr " + slot);
+                }
+                yield new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+            }
+            case IFACE_TO_CLASS_OR_VALUE_CHECK -> {
+                CompositeSemanticType targetComp = (CompositeSemanticType) targetType;
+                runtime.requireOoIsIfaceInstance();
+                ensureTypeInfoDeclared(targetComp);
+                String matched = fn.nextTemp("is.ii");
+                fn.emit(matched + " = call i1 @" + LlvmRuntimeEmitter.OO_IS_IFACE_INSTANCE_FN
+                        + "(" + src.typed() + ", ptr @" + NameMangler.mangleTypeInfo(targetComp) + ")");
+                if (slot != null) {
+                    String obj = fn.nextTemp("is.obj");
+                    fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 0");
+                    if (targetComp.isClass()) {
+                        fn.emit("store ptr " + obj + ", ptr " + slot);
+                    } else {
+                        String bindLbl = fn.nextLabel("is.unbox");
+                        String doneLbl = fn.nextLabel("is.done");
+                        fn.emitTerminator("br i1 " + matched + ", label %" + bindLbl + ", label %" + doneLbl);
+                        fn.startBlock(bindLbl);
+                        LlvmValue unboxed = loadSlot(obj, targetComp, "is.val", fn);
+                        fn.emit("store " + unboxed.typed() + ", ptr " + slot);
+                        fn.emitTerminator("br label %" + doneLbl);
+                        fn.startBlock(doneLbl);
+                    }
+                }
+                yield new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+            }
+        };
+    }
+
+    @Override
+    public LlvmValue visitHasCheckExpression(HasCheckExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        HasResolution res = model.getHasResolution(expr).orElseThrow(
+                () -> new IllegalStateException("Missing HasResolution for 'has' at " + expr.pos())
+        );
+        SemanticType attrType = model.getResolvedType(expr.attributeType()).orElseThrow();
+        VariableSymbol bindingSym = expr.hasBinding() ? model.getPatternBinding(expr).orElseThrow() : null;
+        String bindingSlot = bindingSym != null
+                ? ctx.localAddresses.computeIfAbsent(
+                bindingSym, s -> fn.emitEntryAlloca(LlvmTypeMapper.map(s.type()), sanitizeHint(s.name())))
+                : null;
+        HasSetBinding hsBinding = (expr.writable() && expr.hasBinding())
+                ? model.getHasSetBinding(expr).orElse(null)
+                : null;
+
+        if (res.kind() == HasResolution.Kind.ALWAYS_FALSE) {
+            eval(expr.expression(), ctx);
+            return new LlvmValue("i1", "false", PrimitiveType.BOOLEAN);
+        }
+
+        if (res.kind() != HasResolution.Kind.DYNAMIC) {
+            return emitStaticHasCheck(expr, res, attrType, bindingSlot, hsBinding, ctx);
+        }
+
+        return emitDynamicHasCheck(expr, attrType, bindingSlot, hsBinding, ctx);
+    }
+
     // ==================== Unused Visitor Methods ====================
 
     @Override public LlvmValue visitSimpleType(SimpleType t, CodegenContext ctx) { return LlvmValue.VOID; }
@@ -1768,6 +2052,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override public LlvmValue visitAnnotationDeclarationStatement(AnnotationDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
     @Override public LlvmValue visitEnumDeclarationStatement(EnumDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
     @Override public LlvmValue visitConstructorDeclarationStatement(ConstructorDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitPropertyDeclarationStatement(PropertyDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
     @Override public LlvmValue visitImportDeclarationStatement(ImportDeclarationStatement stmt, CodegenContext ctx) { return LlvmValue.VOID; }
 
     // ==================== Built-in Members, Hash & ToString ====================
@@ -2014,6 +2299,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emit(mixed + " = xor i64 " + emitMix64(pi, fn) + ", " + emitMix64(len, fn));
             return new LlvmValue("i64", mixed, PrimitiveType.LONG);
         }
+        if (TypeCompatibility.isDelegateType(type)) {
+            String f = fn.nextTemp("df");
+            String e = fn.nextTemp("de");
+            String fi = fn.nextTemp("dfi");
+            String ei = fn.nextTemp("dei");
+            String mixed = fn.nextTemp("dhash");
+            fn.emit(f + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + val.operand() + ", 0");
+            fn.emit(e + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + val.operand() + ", 1");
+            fn.emit(fi + " = ptrtoint ptr " + f + " to i64");
+            fn.emit(ei + " = ptrtoint ptr " + e + " to i64");
+            fn.emit(mixed + " = xor i64 " + emitMix64(fi, fn) + ", " + emitMix64(ei, fn));
+            return new LlvmValue("i64", mixed, PrimitiveType.LONG);
+        }
         if (type instanceof ManagedRefSemanticType(SemanticType target)) {
             String isNull = fn.nextTemp("rh.isnull");
             String nonNullLbl = fn.nextLabel("rh.nonnull");
@@ -2133,8 +2431,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             LlvmValue acc = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(comp.name() + "{"), fn);
             for (int i = 0; i < fields.size(); i++) {
                 FieldSymbol field = fields.get(i);
+                String dispName = field.name().startsWith("$field$") ? field.name().substring(7) : field.name();
                 LlvmValue lbl = LlvmRuntimeEmitter.buildConstantStringValue(
-                        module.internString((i == 0 ? "" : ", ") + field.name() + "="), fn
+                        module.internString((i == 0 ? "" : ", ") + dispName + "="), fn
                 );
                 String p1 = fn.nextTemp("st.p");
                 fn.emit(p1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
@@ -2205,6 +2504,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             runtime.requireSliceToStr();
             String res = fn.nextTemp("slstr");
             fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.SLICE_TO_STR_FN + "(" + val.typed() + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        if (TypeCompatibility.isDelegateType(type)) {
+            runtime.requirePtrToStr();
+            String f = fn.nextTemp("df");
+            fn.emit(f + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + val.operand() + ", 0");
+            String res = fn.nextTemp("dstr");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.PTR_TO_STR_FN + "(ptr " + f + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
         }
         if (type instanceof ManagedRefSemanticType(SemanticType target)) {
@@ -2526,6 +2833,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private LlvmValue emitIndirectFunctionCall(LlvmValue calleeVal, List<LlvmValue> args, FunctionBuilder fn) {
+        if (calleeVal.semanticType() instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof FunctionSemanticType sig) {
+            String fnPtr = fn.nextTemp("del.fn");
+            String envPtr = fn.nextTemp("del.env");
+            fn.emit(fnPtr + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + calleeVal.operand() + ", 0");
+            fn.emit(envPtr + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + calleeVal.operand() + ", 1");
+            List<LlvmValue> finalArgs = new ArrayList<>(1 + args.size());
+            finalArgs.add(new LlvmValue("ptr", envPtr, TypeCompatibility.VOID_POINTER_TYPE));
+            for (int i = 0; i < args.size(); i++) {
+                finalArgs.add(convertValue(args.get(i), sig.parameterTypes().get(i), fn));
+            }
+            return emitIndirectPointerCall(fnPtr, sig.returnType(), finalArgs, "dcall", fn);
+        }
         FunctionSemanticType sig = (FunctionSemanticType) calleeVal.semanticType();
         List<LlvmValue> converted = new ArrayList<>(args.size());
         for (int i = 0; i < args.size(); i++) {
@@ -2769,6 +3089,20 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return negateBooleanIfNeeded(both, negate, "sne", fn);
         }
 
+        if (TypeCompatibility.isDelegateType(left.semanticType())
+                && TypeCompatibility.isDelegateType(right.semanticType())) {
+            String lf = fn.nextTemp("dlf"), le = fn.nextTemp("dle");
+            String rf = fn.nextTemp("drf"), re = fn.nextTemp("dre");
+            String feq = fn.nextTemp("dfeq"), eeq = fn.nextTemp("deeq"), both = fn.nextTemp("deq");
+            fn.emit(lf + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + left.operand() + ", 0");
+            fn.emit(le + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + left.operand() + ", 1");
+            fn.emit(rf + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + right.operand() + ", 0");
+            fn.emit(re + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + right.operand() + ", 1");
+            fn.emit(feq + " = icmp eq ptr " + lf + ", " + rf);
+            fn.emit(eeq + " = icmp eq ptr " + le + ", " + re);
+            fn.emit(both + " = and i1 " + feq + ", " + eeq);
+            return negateBooleanIfNeeded(both, negate, "dne", fn);
+        }
         if (left.semanticType() instanceof ManagedRefSemanticType(SemanticType target)
                 && right.semanticType() instanceof ManagedRefSemanticType(SemanticType target1)) {
             String aNullLbl = fn.nextLabel("refeq.anull");
@@ -2990,6 +3324,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String linkage = (field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE)) ? "internal " : "";
             module.addGlobalDefinition(llvmName + " = " + linkage + "global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
         }
+        if (owner.isEnum()) {
+            for (CompositeSemanticType.EnumVariantInfo variant : owner.enumVariants()) {
+                for (FieldSymbol field : variant.fields()) {
+                    String llvmName = "@" + NameMangler.mangleEnumVariantField(owner, variant, field);
+                    String llvmType = LlvmTypeMapper.map(field.type());
+                    staticFieldAddresses.put(field, llvmName);
+                    module.addGlobalDefinition(llvmName + " = internal global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
+                }
+            }
+        }
     }
 
     private void emitGlobalInitializerFunction(
@@ -3001,16 +3345,25 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 .anyMatch(d -> d.initializer() != null);
         boolean anyStaticFieldInit = typeDecls.stream()
                 .flatMap(d -> getCompositeMembers(d).stream())
-                .filter(VariableDeclarationStatement.class::isInstance)
-                .map(VariableDeclarationStatement.class::cast)
-                .flatMap(v -> v.declarators().stream())
-                .anyMatch(dec -> dec.initializer() != null
-                        && model.getFieldDeclaration(dec).map(FieldSymbol::isStatic).orElse(false));
+                .anyMatch(m -> {
+                    if (m instanceof VariableDeclarationStatement v) {
+                        return v.declarators().stream().anyMatch(dec -> dec.initializer() != null
+                                && model.getFieldDeclaration(dec).map(FieldSymbol::isStatic).orElse(false));
+                    }
+                    if (m instanceof PropertyDeclarationStatement p && p.initializer() != null) {
+                        return model.getPropertyDeclaration(p)
+                                .map(pi -> pi.isStatic() && pi.hasBackingField())
+                                .orElse(false);
+                    }
+                    return false;
+                });
         boolean anyEnumDataInit = typeDecls.stream()
                 .filter(EnumDeclarationStatement.class::isInstance)
                 .anyMatch(d -> {
                     CompositeSemanticType e = getCompositeOwner(d);
-                    return !e.instanceFields().isEmpty() && !e.enumVariants().isEmpty();
+                    boolean hasEnumFields = !e.instanceFields().isEmpty() && !e.enumVariants().isEmpty();
+                    boolean hasVariantFields = e.enumVariants().stream().anyMatch(v -> !v.fields().isEmpty());
+                    return hasEnumFields || hasVariantFields;
                 });
 
         if (!anyGlobalInit && !anyStaticFieldInit && !anyEnumDataInit) {
@@ -3037,6 +3390,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         if (field.isStatic()) {
                             storeInitializedSlot(declarator.initializer(), field.type(), resolveStaticFieldAddress(field), typeCtx);
                         }
+                    }
+                } else if (member instanceof PropertyDeclarationStatement propDecl && propDecl.initializer() != null) {
+                    Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getPropertyDeclaration(propDecl);
+                    if (propOpt.isPresent() && propOpt.get().isStatic() && propOpt.get().hasBackingField()) {
+                        FieldSymbol bf = propOpt.get().backingField().orElseThrow();
+                        storeInitializedSlot(propDecl.initializer(), bf.type(), resolveStaticFieldAddress(bf), typeCtx);
                     }
                 }
             }
@@ -3089,6 +3448,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         owner, sym, NameMangler.mangleFunction(sym, model),
                         method.parameters(), method.body(), !model.isStaticMethod(sym), priv, false, null
                 );
+            } else if (member instanceof PropertyDeclarationStatement propDecl) {
+                emitPropertyAccessors(owner, propDecl);
             }
         }
 
@@ -3346,33 +3707,1603 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
 
+    // ==================== Property Codegen ====================
+
+    private record PropertyReceiver(
+            CompositeSemanticType recvOwner,
+            boolean isSuper,
+            boolean isStatic,
+            LlvmValue ifaceVal,
+            String ptrVal
+    ) {
+    }
+
+    private void emitPropertyAccessors(CompositeSemanticType owner, PropertyDeclarationStatement propDecl) {
+        Optional<CompositeSemanticType.PropertyInfo> infoOpt = model.getPropertyDeclaration(propDecl);
+        if (infoOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType.PropertyInfo info = infoOpt.get();
+        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+
+        for (PropertyAccessor acc : propDecl.accessors()) {
+            if (acc.isGetter()) {
+                Optional<FunctionSymbol> getterOpt = info.getter();
+                if (getterOpt.isEmpty()) continue;
+                FunctionSymbol sym = getterOpt.get();
+                if (sym.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
+
+                boolean priv = ownerPrivate || sym.modifiers().contains(TokenType.KW_PRIVATE);
+                String mangled = NameMangler.mangleMemberFunction(owner, sym, false, info.isStatic());
+                String linkage = priv ? "internal " : "";
+                String retLlvm = LlvmTypeMapper.map(info.type());
+                String thisParam = info.isStatic() ? "" : (owner.isInterface() ? LlvmTypeMapper.IFACE_LLVM_TYPE + " %this" : "ptr %this");
+
+                if (!acc.hasBody()) {
+                    FieldSymbol bf = info.backingField().orElseThrow();
+                    FunctionBuilder fn = new FunctionBuilder("define " + linkage + retLlvm + " @" + mangled + "(" + thisParam + ")");
+                    String addr = info.isStatic()
+                            ? resolveStaticFieldAddress(bf)
+                            : emitFieldPtr("%this", owner, bf, fn);
+                    LlvmValue loaded = loadSlot(addr, bf.type(), info.name(), fn);
+                    fn.emitTerminator("ret " + loaded.typed());
+                    module.addFunction(fn);
+                } else if (acc.expressionBody() != null) {
+                    FunctionBuilder fn = new FunctionBuilder("define " + linkage + retLlvm + " @" + mangled + "(" + thisParam + ")");
+                    CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), info.type(), info.isStatic() ? null : "%this", owner);
+                    LlvmValue val = convertValue(eval(acc.expressionBody(), ctx), info.type(), fn);
+                    fn.emitTerminator("ret " + val.typed());
+                    module.addFunction(fn);
+                } else if (acc.blockBody() != null) {
+                    emitCallableDefinition(
+                            owner, sym, mangled, List.of(), acc.blockBody(),
+                            !info.isStatic(), priv, false, null, false
+                    );
+                }
+            } else {
+                Optional<FunctionSymbol> setterOpt = info.setter();
+                if (setterOpt.isEmpty()) continue;
+                FunctionSymbol sym = setterOpt.get();
+                if (sym.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
+
+                boolean priv = ownerPrivate || sym.modifiers().contains(TokenType.KW_PRIVATE);
+                String mangled = NameMangler.mangleMemberFunction(owner, sym, false, info.isStatic());
+                String linkage = priv ? "internal " : "";
+                String valLlvm = LlvmTypeMapper.map(info.type());
+                String params = info.isStatic()
+                        ? valLlvm + " %arg.value"
+                        : (owner.isInterface() ? LlvmTypeMapper.IFACE_LLVM_TYPE : "ptr") + " %this, " + valLlvm + " %arg.value";
+
+                if (!acc.hasBody()) {
+                    FieldSymbol bf = info.backingField().orElseThrow();
+                    FunctionBuilder fn = new FunctionBuilder("define " + linkage + "void @" + mangled + "(" + params + ")");
+                    String addr = info.isStatic()
+                            ? resolveStaticFieldAddress(bf)
+                            : emitFieldPtr("%this", owner, bf, fn);
+                    fn.emit("store " + valLlvm + " %arg.value, ptr " + addr);
+                    fn.emitTerminator("ret void");
+                    module.addFunction(fn);
+                } else {
+                    FunctionBuilder fn = new FunctionBuilder("define " + linkage + "void @" + mangled + "(" + params + ")");
+                    Map<VariableSymbol, String> locals = new IdentityHashMap<>();
+                    VariableSymbol valueSym = model.getSetterValueParameter(acc).orElseThrow();
+                    String valSlot = fn.emitEntryAlloca(valLlvm, "value");
+                    fn.emit("store " + valLlvm + " %arg.value, ptr " + valSlot);
+                    locals.put(valueSym, valSlot);
+
+                    CodegenContext ctx = new CodegenContext(fn, locals, PrimitiveType.VOID, info.isStatic() ? null : "%this", owner);
+                    if (acc.expressionBody() != null) {
+                        eval(acc.expressionBody(), ctx);
+                    } else if (acc.blockBody() != null) {
+                        emitStatementList(acc.blockBody().statements(), ctx);
+                    }
+                    if (!fn.isTerminated()) {
+                        fn.emitTerminator("ret void");
+                    }
+                    module.addFunction(fn);
+                }
+            }
+        }
+    }
+
+    private PropertyReceiver evalPropertyReceiver(
+            Expression targetExpr,
+            CompositeSemanticType.PropertyInfo prop,
+            CodegenContext ctx
+    ) {
+        if (prop.isStatic()) {
+            if (targetExpr instanceof MemberAccessExpression mem
+                    && !(model.getSymbol(mem.object()).orElse(null) instanceof TypeSymbol)) {
+                eval(mem.object(), ctx);
+            }
+            return new PropertyReceiver(prop.owner(), false, true, null, null);
+        }
+
+        if (targetExpr instanceof IdentifierExpression) {
+            if (ctx.currentType != null && ctx.currentType.isInterface()) {
+                return new PropertyReceiver(
+                        ctx.currentType, false, false,
+                        new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, ctx.thisPtr, ctx.currentType), null
+                );
+            }
+            return new PropertyReceiver(ctx.currentType, false, false, null, ctx.thisPtr);
+        }
+
+        MemberAccessExpression mem = (MemberAccessExpression) targetExpr;
+        if (mem.object() instanceof SuperExpression) {
+            return new PropertyReceiver(ctx.currentType.superClass().orElseThrow(), true, false, null, ctx.thisPtr);
+        }
+
+        ResolvedMember member = model.getResolvedMember(mem).orElseThrow();
+        SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
+        CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+        if (recvOwner.isInterface()) {
+            LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
+            return new PropertyReceiver(recvOwner, false, false, ifaceVal, null);
+        }
+        if (recvOwner.isClass()) {
+            String clsPtr = emitClassReceiverPtr(mem.object(), member.autoDereferenced(), ctx);
+            return new PropertyReceiver(recvOwner, false, false, null, clsPtr);
+        }
+        String valPtr = (recvOwner.isEnum() && mem.object() instanceof ThisExpression)
+                ? ctx.thisPtr
+                : emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
+        return new PropertyReceiver(recvOwner, false, false, null, valPtr);
+    }
+
+    private PropertyReceiver receiverFromEvaluatedObject(
+            CompositeSemanticType recvOwner,
+            LlvmValue obj,
+            boolean autoDeref,
+            FunctionBuilder fn
+    ) {
+        if (recvOwner.isInterface()) {
+            LlvmValue ifaceVal = autoDeref ? loadSlot(obj.operand(), recvOwner, "iface.deref", fn) : obj;
+            return new PropertyReceiver(recvOwner, false, false, ifaceVal, null);
+        }
+        if (recvOwner.isClass()) {
+            String clsPtr = autoDeref ? loadPtr(obj.operand(), fn) : obj.operand();
+            return new PropertyReceiver(recvOwner, false, false, null, clsPtr);
+        }
+        String valPtr = autoDeref ? obj.operand() : spillToTempSlot(obj, fn);
+        return new PropertyReceiver(recvOwner, false, false, null, valPtr);
+    }
+
+    private LlvmValue emitPropertyGetWithReceiver(
+            CompositeSemanticType.PropertyInfo prop,
+            PropertyReceiver recv,
+            FunctionBuilder fn
+    ) {
+        FunctionSymbol getter = prop.getter().orElseThrow(
+                () -> new IllegalStateException("Missing getter for property '" + prop.name() + "'")
+        );
+        if (recv.isStatic()) {
+            return emitDirectFunctionCall(getter, List.of(), null, fn);
+        }
+        if (recv.isSuper()) {
+            CompositeSemanticType declOwner = model.getMemberOwner(getter).orElse(recv.recvOwner());
+            if (declOwner.isInterface()) {
+                return emitInterfaceDefaultDirectCall(recv.recvOwner(), declOwner, getter, recv.ptrVal(), List.of(), null, fn);
+            }
+            return emitInstanceMethodCall(declOwner, getter, recv.ptrVal(), List.of(), null, fn);
+        }
+        if (recv.recvOwner().isInterface()) {
+            return emitInterfaceMethodCall(recv.recvOwner(), getter, recv.ifaceVal(), List.of(), null, fn);
+        }
+        if (recv.recvOwner().isClass()) {
+            return emitClassMethodCall(recv.recvOwner(), getter, recv.ptrVal(), List.of(), null, fn);
+        }
+        return emitValueMethodCall(recv.recvOwner(), getter, recv.ptrVal(), List.of(), null, fn);
+    }
+
+    private void emitPropertySetWithReceiver(
+            CompositeSemanticType.PropertyInfo prop,
+            PropertyReceiver recv,
+            LlvmValue value,
+            FunctionBuilder fn
+    ) {
+        FunctionSymbol setter = prop.setter().orElseThrow(
+                () -> new IllegalStateException("Missing setter for property '" + prop.name() + "'")
+        );
+        List<LlvmValue> args = List.of(value);
+        if (recv.isStatic()) {
+            emitDirectFunctionCall(setter, args, null, fn);
+            return;
+        }
+        if (recv.isSuper()) {
+            CompositeSemanticType declOwner = model.getMemberOwner(setter).orElse(recv.recvOwner());
+            if (declOwner.isInterface()) {
+                emitInterfaceDefaultDirectCall(recv.recvOwner(), declOwner, setter, recv.ptrVal(), args, null, fn);
+            } else {
+                emitInstanceMethodCall(declOwner, setter, recv.ptrVal(), args, null, fn);
+            }
+            return;
+        }
+        if (recv.recvOwner().isInterface()) {
+            emitInterfaceMethodCall(recv.recvOwner(), setter, recv.ifaceVal(), args, null, fn);
+            return;
+        }
+        if (recv.recvOwner().isClass()) {
+            emitClassMethodCall(recv.recvOwner(), setter, recv.ptrVal(), args, null, fn);
+            return;
+        }
+        emitValueMethodCall(recv.recvOwner(), setter, recv.ptrVal(), args, null, fn);
+    }
+
+    private LlvmValue emitPropertyAssignment(
+            AssignmentExpression expr,
+            CompositeSemanticType.PropertyInfo prop,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        TokenType op = expr.operator().type();
+        SemanticType targetType = prop.type();
+        String targetLlvm = LlvmTypeMapper.map(targetType);
+        PropertyReceiver recv = evalPropertyReceiver(expr.target(), prop, ctx);
+
+        if (op == TokenType.ASSIGN) {
+            LlvmValue val = (model.isZeroInitialized(expr) || model.isZeroInitialized(expr.value()))
+                    ? new LlvmValue(targetLlvm, LlvmTypeMapper.zeroValue(targetType), targetType)
+                    : convertValue(eval(expr.value(), ctx), targetType, fn);
+            emitPropertySetWithReceiver(prop, recv, val, fn);
+            return val;
+        }
+
+        if (op == TokenType.DOUBLE_QUESTION_EQ) {
+            LlvmValue cur = emitPropertyGetWithReceiver(prop, recv, fn);
+            String isNull = emitIsNull(cur, fn);
+            String assignLbl = fn.nextLabel("pcoal.assign");
+            String doneLbl = fn.nextLabel("pcoal.done");
+            String startBlock = fn.currentBlock();
+            fn.emitTerminator("br i1 " + isNull + ", label %" + assignLbl + ", label %" + doneLbl);
+
+            fn.startBlock(assignLbl);
+            LlvmValue rhs = convertValue(eval(expr.value(), ctx), targetType, fn);
+            emitPropertySetWithReceiver(prop, recv, rhs, fn);
+            String assignEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("pcoal");
+            fn.emit(phi + " = phi " + targetLlvm + " [ " + cur.operand() + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + assignEnd + " ]");
+            return new LlvmValue(targetLlvm, phi, targetType);
+        }
+
+        if (op == TokenType.AND_EQ || op == TokenType.OR_EQ) {
+            boolean isAnd = (op == TokenType.AND_EQ);
+            LlvmValue cur = emitPropertyGetWithReceiver(prop, recv, fn);
+            String rhsLbl = fn.nextLabel("plog.rhs");
+            String doneLbl = fn.nextLabel("plog.done");
+            String startBlock = fn.currentBlock();
+            if (isAnd) {
+                fn.emitTerminator("br i1 " + cur.operand() + ", label %" + rhsLbl + ", label %" + doneLbl);
+            } else {
+                fn.emitTerminator("br i1 " + cur.operand() + ", label %" + doneLbl + ", label %" + rhsLbl);
+            }
+
+            fn.startBlock(rhsLbl);
+            LlvmValue rhs = eval(expr.value(), ctx);
+            emitPropertySetWithReceiver(prop, recv, rhs, fn);
+            String rhsEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("plog");
+            fn.emit(phi + " = phi i1 [ " + cur.operand() + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + rhsEnd + " ]");
+            return new LlvmValue("i1", phi, PrimitiveType.BOOLEAN);
+        }
+
+        LlvmValue cur = emitPropertyGetWithReceiver(prop, recv, fn);
+        LlvmValue rhs = eval(expr.value(), ctx);
+        TokenType binOp = switch (op) {
+            case PLUS_EQ -> TokenType.PLUS;
+            case DASH_EQ -> TokenType.DASH;
+            case STAR_EQ -> TokenType.STAR;
+            case SLASH_EQ -> TokenType.SLASH;
+            case PERCENT_EQ -> TokenType.PERCENT;
+            case AMPERSAND_EQ -> TokenType.AMPERSAND;
+            case BAR_EQ -> TokenType.BAR;
+            case XOR_EQ -> TokenType.XOR;
+            case BIT_LSHIFT_EQ -> TokenType.BIT_LSHIFT;
+            case BIT_RSHIFT_EQ -> TokenType.BIT_RSHIFT;
+            default -> throw new UnsupportedOperationException("Unsupported compound assignment: " + op);
+        };
+        LlvmValue converted = convertValue(emitBinaryOp(binOp, cur, rhs, targetType, fn), targetType, fn);
+        emitPropertySetWithReceiver(prop, recv, converted, fn);
+        return converted;
+    }
+
+    // ==================== Dynamic & Static 'has' / 'has set' & Delegate Codegen ====================
+
+    private record AttrTableRef(int count, String ptrOperand) {
+    }
+
+    private record HasQuerySpec(
+            String queryTagGlobal,
+            int queryKind,
+            String queryTargetOperand,
+            String targetIfaceIdForConv
+    ) {
+    }
+
+    private static final int ATTR_FLAG_READABLE = 1;
+    private static final int ATTR_FLAG_WRITABLE = 2;
+    private static final int ATTR_FLAG_EXPOSED = 4;
+    private static final int ATTR_FLAG_IS_REF = 8;
+    private static final int ATTR_FLAG_IS_RAW_FN = 16;
+
+    private static int accessKindOf(Set<TokenType> mods) {
+        if (mods.contains(TokenType.KW_PRIVATE)) return 1;
+        if (mods.contains(TokenType.KW_INTERNAL)) return 2;
+        if (mods.contains(TokenType.KW_PROTECTED)) return 3;
+        if (mods.contains(TokenType.KW_FAMILY)) return 4;
+        return 0; // public (explicit or default)
+    }
+
+    private static String directoryOf(ModuleId id) {
+        if (id.isAnonymous()) {
+            return "";
+        }
+        String q = id.qualifiedName();
+        int dot = q.lastIndexOf('.');
+        return dot < 0 ? "" : q.substring(0, dot);
+    }
+
+    private static boolean isAttrRefType(SemanticType type) {
+        return type == ObjectSemanticType.INSTANCE
+                || (type instanceof CompositeSemanticType c && c.isReferenceType());
+    }
+
+    private AttrTableRef emitAttrEntriesForType(CompositeSemanticType owner) {
+        List<String> entryLiterals = new ArrayList<>();
+        int nextIdx = 0;
+
+        // 1. Instance fields (including inherited fields for classes, excluding '$field$...' property backing fields).
+        for (FieldSymbol field : owner.allInstanceFields()) {
+            if (field.name().startsWith("$field$")) {
+                continue;
+            }
+            if (field.type().isError() || field.type().isVoid()) {
+                continue;
+            }
+            if (owner.isRecord()) {
+                Optional<FunctionSymbol> accOpt = owner.findExactInstanceMethod(field.name(), List.of());
+                if (accOpt.isEmpty()) continue;
+                FunctionSymbol accessor = accOpt.get();
+                int idx = nextIdx++;
+                String getterName = emitRecordAccessorAttrGetterThunk(owner, accessor, field.type(), idx);
+                int accKind = accessKindOf(owner.recordComponentAccessorModifiers(field));
+                boolean exposed = owner.isExposedField(field) || owner.isExposedMethod(accessor);
+                int flags = ATTR_FLAG_READABLE
+                        | (exposed ? ATTR_FLAG_EXPOSED : 0)
+                        | (isAttrRefType(field.type()) ? ATTR_FLAG_IS_REF : 0)
+                        | (field.type() instanceof FunctionSemanticType ? ATTR_FLAG_IS_RAW_FN : 0);
+                entryLiterals.add(buildAttrEntryLiteral(
+                        field.type(), flags, accKind, owner, "@" + getterName, "null"
+                ));
+                continue;
+            }
+
+            int idx = nextIdx++;
+            boolean writable = !field.isConst();
+            String getterName = emitFieldAttrGetterThunk(owner, field, idx);
+            String setterName = writable ? "@" + emitFieldAttrSetterThunk(owner, field, idx) : "null";
+            int accKind = accessKindOf(field.modifiers());
+            int packedAccess = (accKind << 16) | accKind;
+            boolean exposed = field.owner().isExposedField(field);
+            int flags = ATTR_FLAG_READABLE
+                    | (writable ? ATTR_FLAG_WRITABLE : 0)
+                    | (exposed ? ATTR_FLAG_EXPOSED : 0)
+                    | (isAttrRefType(field.type()) ? ATTR_FLAG_IS_REF : 0)
+                    | (field.type() instanceof FunctionSemanticType ? ATTR_FLAG_IS_RAW_FN : 0);
+            entryLiterals.add(buildAttrEntryLiteral(
+                    field.type(), flags, packedAccess, field.owner(), "@" + getterName, setterName
+            ));
+        }
+
+        // 2. Instance properties (deduplicated across owner, superclass chain, and superinterfaces).
+        Set<String> propNames = new LinkedHashSet<>();
+        CompositeSemanticType cur = owner;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            for (CompositeSemanticType.PropertyInfo p : cur.allDeclaredProperties()) {
+                if (!p.isStatic()) propNames.add(p.name());
+            }
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (CompositeSemanticType.PropertyInfo p : iface.allDeclaredProperties()) {
+                if (!p.isStatic() && !p.modifiers().contains(TokenType.KW_PRIVATE)) propNames.add(p.name());
+            }
+        }
+
+        for (String propName : propNames) {
+            Optional<CompositeSemanticType.PropertyInfo> propOpt = owner.resolvePropertyInHierarchy(propName);
+            if (propOpt.isEmpty()) continue;
+            CompositeSemanticType.PropertyInfo prop = propOpt.get();
+            if (prop.isStatic() || prop.type().isError() || prop.type().isVoid()) continue;
+
+            FunctionSymbol getterSym = prop.getter().orElse(null);
+            if (getterSym != null && isCrossModulePrivateMethod(getterSym)) {
+                getterSym = null;
+            }
+            FunctionSymbol setterSym = prop.setter().orElse(null);
+            if (setterSym != null && isCrossModulePrivateMethod(setterSym)) {
+                setterSym = null;
+            }
+            if (getterSym == null && setterSym == null) continue;
+
+            int idx = nextIdx++;
+            String getterPtr = getterSym != null
+                    ? "@" + emitPropertyAttrGetterThunk(owner, prop, getterSym, idx)
+                    : "null";
+            String setterPtr = setterSym != null
+                    ? "@" + emitPropertyAttrSetterThunk(owner, prop, setterSym, idx)
+                    : "null";
+
+            int getAcc = getterSym != null ? accessKindOf(getterSym.modifiers()) : 1;
+            int setAcc = setterSym != null ? accessKindOf(setterSym.modifiers()) : 1;
+            int packedAccess = (setAcc << 16) | getAcc;
+            boolean exposed = isPropertyExposedInHierarchy(owner, propName);
+            int flags = (getterSym != null ? ATTR_FLAG_READABLE : 0)
+                    | (setterSym != null ? ATTR_FLAG_WRITABLE : 0)
+                    | (exposed ? ATTR_FLAG_EXPOSED : 0)
+                    | (isAttrRefType(prop.type()) ? ATTR_FLAG_IS_REF : 0)
+                    | (prop.type() instanceof FunctionSemanticType ? ATTR_FLAG_IS_RAW_FN : 0);
+            CompositeSemanticType propDeclOwner = getterSym != null
+                    ? model.getMemberOwner(getterSym).orElse(prop.owner())
+                    : model.getMemberOwner(setterSym).orElse(prop.owner());
+            entryLiterals.add(buildAttrEntryLiteral(
+                    prop.type(), flags, packedAccess, propDeclOwner, getterPtr, setterPtr
+            ));
+        }
+
+        // 3. Concrete instance methods (exposed as read-only managed delegates Ret(P...)^).
+        Set<String> methodNames = new LinkedHashSet<>();
+        cur = owner;
+        visited.clear();
+        while (cur != null && visited.add(cur)) {
+            for (FunctionSymbol m : cur.allDeclaredInstanceMethods()) methodNames.add(m.name());
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE)) methodNames.add(m.name());
+            }
+        }
+        for (String mName : methodNames) {
+            if (mName.startsWith("$get$") || mName.startsWith("$set$")) continue;
+            if ("toString".equals(mName) || "hashCode".equals(mName) || "equals".equals(mName)) continue;
+            for (FunctionSymbol m : owner.resolveInstanceMethodsInHierarchy(mName)) {
+                if (m.modifiers().contains(TokenType.KW_ABSTRACT) || m.isVariadic()) continue;
+                if (isCrossModulePrivateMethod(m)) continue;
+                if (hasErrorInSignature(m.signature())) continue;
+
+                CompositeSemanticType declOwner = model.getMemberOwner(m).orElse(owner);
+                SemanticType delType = new ManagedRefSemanticType(m.signature());
+                int idx = nextIdx++;
+                String getterName = emitMethodAttrGetterThunk(owner, m, idx);
+                int accKind = accessKindOf(m.modifiers());
+                boolean exposed = isMethodExposedInHierarchy(owner, m);
+                int flags = ATTR_FLAG_READABLE | (exposed ? ATTR_FLAG_EXPOSED : 0);
+                entryLiterals.add(buildAttrEntryLiteral(
+                        delType, flags, accKind, declOwner, "@" + getterName, "null"
+                ));
+            }
+        }
+
+        if (entryLiterals.isEmpty()) {
+            return new AttrTableRef(0, "null");
+        }
+        String tableName = "@" + NameMangler.mangleAttrEntries(owner);
+        module.addGlobalDefinition(
+                tableName + " = internal constant [" + entryLiterals.size() + " x "
+                        + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + "] [ "
+                        + String.join(", ", entryLiterals) + " ]"
+        );
+        return new AttrTableRef(entryLiterals.size(), tableName);
+    }
+
+    private boolean isCrossModulePrivateMethod(FunctionSymbol sym) {
+        if (!sym.modifiers().contains(TokenType.KW_PRIVATE)) {
+            return false;
+        }
+        CompositeSemanticType declOwner = model.getMemberOwner(sym).orElse(null);
+        return declOwner != null && !declOwner.ownerModule().equals(model.moduleId());
+    }
+
+    private boolean hasErrorInSignature(FunctionSemanticType sig) {
+        if (sig.returnType().isError()) return true;
+        for (SemanticType p : sig.parameterTypes()) {
+            if (p.isError()) return true;
+        }
+        return false;
+    }
+
+    private boolean isPropertyExposedInHierarchy(CompositeSemanticType owner, String propName) {
+        CompositeSemanticType cur = owner;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            Optional<CompositeSemanticType.PropertyInfo> p = cur.resolveProperty(propName);
+            if (p.isPresent() && cur.isExposedProperty(p.get())) {
+                return true;
+            }
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            Optional<CompositeSemanticType.PropertyInfo> p = iface.resolveProperty(propName);
+            if (p.isPresent() && iface.isExposedProperty(p.get())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean isMethodExposedInHierarchy(CompositeSemanticType owner, FunctionSymbol sigMethod) {
+        CompositeSemanticType cur = owner;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            for (FunctionSymbol m : cur.resolveInstanceMethods(sigMethod.name())) {
+                if (m.hasSameParameterSignature(sigMethod) && cur.isExposedMethod(m)) {
+                    return true;
+                }
+            }
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.resolveInstanceMethods(sigMethod.name())) {
+                if (m.hasSameParameterSignature(sigMethod) && iface.isExposedMethod(m)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private String buildAttrEntryLiteral(
+            SemanticType attrType,
+            int flags,
+            int packedAccess,
+            CompositeSemanticType declOwner,
+            String getterPtr,
+            String setterPtr
+    ) {
+        StringGlobal tagStr = module.internString(NameMangler.encodeType(attrType));
+
+        String attrTiPtr = "null";
+        String attrIfaceIdPtr = "null";
+        if (attrType instanceof CompositeSemanticType comp && !comp.isAnnotation()) {
+            ensureTypeInfoDeclared(comp);
+            attrTiPtr = "@" + NameMangler.mangleTypeInfo(comp);
+            if (comp.isInterface()) {
+                ensureIfaceIdDeclared(comp);
+                attrIfaceIdPtr = "@" + NameMangler.mangleIfaceId(comp);
+            }
+        } else if (attrType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType comp && comp.isValueType()) {
+            ensureTypeInfoDeclared(comp);
+            attrTiPtr = "@" + NameMangler.mangleTypeInfo(comp);
+        }
+
+        ensureTypeInfoDeclared(declOwner);
+        String ownerTiPtr = "@" + NameMangler.mangleTypeInfo(declOwner);
+        StringGlobal ownerDirStr = module.internString(directoryOf(declOwner.ownerModule()));
+
+        return LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + " { "
+                + "ptr " + tagStr.globalName()
+                + ", ptr " + attrTiPtr
+                + ", ptr " + attrIfaceIdPtr
+                + ", i32 " + flags
+                + ", i32 " + packedAccess
+                + ", ptr " + ownerTiPtr
+                + ", ptr " + ownerDirStr.globalName()
+                + ", ptr " + getterPtr
+                + ", ptr " + setterPtr + " }";
+    }
+
+    private String emitFieldAttrGetterThunk(CompositeSemanticType owner, FieldSymbol field, int idx) {
+        String thunkName = NameMangler.mangleAttrGetterThunk(owner, idx);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
+        );
+        String fieldPtr = emitFieldPtr("%obj", owner, field, fn);
+        LlvmValue val = loadSlot(fieldPtr, field.type(), field.name(), fn);
+        emitAttrGetterStoreConverted(val, "%outBuf", "%convMode", "%targetIfaceId", fn);
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    private String emitRecordAccessorAttrGetterThunk(
+            CompositeSemanticType owner,
+            FunctionSymbol accessor,
+            SemanticType fieldType,
+            int idx
+    ) {
+        String thunkName = NameMangler.mangleAttrGetterThunk(owner, idx);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
+        );
+        LlvmValue val = owner.isClass()
+                ? emitClassMethodCall(owner, accessor, "%obj", List.of(), null, fn)
+                : emitValueMethodCall(owner, accessor, "%obj", List.of(), null, fn);
+        val = convertValue(val, fieldType, fn);
+        emitAttrGetterStoreConverted(val, "%outBuf", "%convMode", "%targetIfaceId", fn);
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    private String emitPropertyAttrGetterThunk(
+            CompositeSemanticType owner,
+            CompositeSemanticType.PropertyInfo prop,
+            FunctionSymbol getterSym,
+            int idx
+    ) {
+        String thunkName = NameMangler.mangleAttrGetterThunk(owner, idx);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
+        );
+        LlvmValue val = owner.isClass()
+                ? emitClassMethodCall(owner, getterSym, "%obj", List.of(), null, fn)
+                : emitValueMethodCall(owner, getterSym, "%obj", List.of(), null, fn);
+        val = convertValue(val, prop.type(), fn);
+        emitAttrGetterStoreConverted(val, "%outBuf", "%convMode", "%targetIfaceId", fn);
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    private String emitMethodAttrGetterThunk(CompositeSemanticType owner, FunctionSymbol method, int idx) {
+        String thunkName = NameMangler.mangleAttrGetterThunk(owner, idx);
+        String tramp = emitMethodDelegateTrampoline(owner, method);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
+        );
+        String packed = LlvmRuntimeEmitter.packDelegate(fn, "@" + tramp, "%obj", "del");
+        fn.emit("store " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + packed + ", ptr %outBuf");
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    /**
+     * Stores an attribute value into %outBuf applying dynamic conversion mode:
+     * 0 = exact (bit-identical or class upcast ptr), 1 = to object (ptr), 2 = to interface ({ ptr, ptr }), 3 = raw fn -> delegate ({ ptr, ptr }).
+     */
+    private void emitAttrGetterStoreConverted(
+            LlvmValue val,
+            String outBuf,
+            String convMode,
+            String targetIfaceId,
+            FunctionBuilder fn
+    ) {
+        SemanticType mType = val.semanticType();
+
+        // Class -> 0/1: store ptr; 2: dyn_to_iface
+        if (mType instanceof CompositeSemanticType comp && comp.isClass()) {
+            String isIface = fn.nextTemp("cm.if");
+            String ifaceLbl = fn.nextLabel("hg.iface");
+            String directLbl = fn.nextLabel("hg.direct");
+            fn.emit(isIface + " = icmp eq i32 " + convMode + ", 2");
+            fn.emitTerminator("br i1 " + isIface + ", label %" + ifaceLbl + ", label %" + directLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoDynToIface();
+            String ifVal = fn.nextTemp("hg.ifv");
+            fn.emit(ifVal + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_DYN_TO_IFACE_FN
+                    + "(ptr " + val.operand() + ", ptr " + targetIfaceId + ")");
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + ifVal + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(directLbl);
+            fn.emit("store ptr " + val.operand() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+            return;
+        }
+
+        // Interface -> 0: store { ptr, ptr }; 1: extract obj ptr; 2: iface_cast
+        if (mType instanceof CompositeSemanticType comp && comp.isInterface()) {
+            String directLbl = fn.nextLabel("hg.direct");
+            String objLbl = fn.nextLabel("hg.obj");
+            String ifaceLbl = fn.nextLabel("hg.iface");
+            fn.emitTerminator("switch i32 " + convMode + ", label %" + directLbl
+                    + " [ i32 1, label %" + objLbl + " i32 2, label %" + ifaceLbl + " ]");
+
+            fn.startBlock(directLbl);
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + val.operand() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(objLbl);
+            String objPtr = fn.nextTemp("hg.objp");
+            fn.emit(objPtr + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + val.operand() + ", 0");
+            fn.emit("store ptr " + objPtr + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoIfaceCast();
+            String castVal = fn.nextTemp("hg.castv");
+            fn.emit(castVal + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_IFACE_CAST_FN
+                    + "(" + val.typed() + ", ptr " + targetIfaceId + ")");
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + castVal + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+            return;
+        }
+
+        // Value type implementing interfaces -> 0: store value; 2: box/enumData + lookup_itable
+        if (mType instanceof CompositeSemanticType comp && comp.isValueType() && !comp.allSuperInterfaces().isEmpty()) {
+            String isIface = fn.nextTemp("cm.if");
+            String ifaceLbl = fn.nextLabel("hg.iface");
+            String directLbl = fn.nextLabel("hg.direct");
+            fn.emit(isIface + " = icmp eq i32 " + convMode + ", 2");
+            fn.emitTerminator("br i1 " + isIface + ", label %" + ifaceLbl + ", label %" + directLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoLookupItable();
+            ensureTypeInfoDeclared(comp);
+            String dataPtr;
+            if (comp.isEnum()) {
+                dataPtr = emitEnumDataEntryPtr(comp, val.operand(), fn);
+            } else {
+                runtime.declareMalloc();
+                dataPtr = fn.nextTemp("hg.box");
+                fn.emit(dataPtr + " = call ptr @malloc(i64 " + comp.sizeBytes() + ")");
+                fn.emit("store " + val.typed() + ", ptr " + dataPtr);
+            }
+            String itable = fn.nextTemp("hg.it");
+            fn.emit(itable + " = call ptr @" + LlvmRuntimeEmitter.OO_LOOKUP_ITABLE_FN
+                    + "(ptr @" + NameMangler.mangleTypeInfo(comp) + ", ptr " + targetIfaceId + ")");
+            String packed = LlvmRuntimeEmitter.packInterface(fn, dataPtr, itable, "hg.if");
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(directLbl);
+            fn.emit("store " + val.typed() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+            return;
+        }
+
+        // ManagedRef(ValueType implementing interfaces) -> 0: store ptr; 2: pack { ptr, lookup_itable }
+        if (mType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType comp && comp.isValueType() && !comp.allSuperInterfaces().isEmpty()) {
+            String isIface = fn.nextTemp("cm.if");
+            String ifaceLbl = fn.nextLabel("hg.iface");
+            String directLbl = fn.nextLabel("hg.direct");
+            fn.emit(isIface + " = icmp eq i32 " + convMode + ", 2");
+            fn.emitTerminator("br i1 " + isIface + ", label %" + ifaceLbl + ", label %" + directLbl);
+
+            fn.startBlock(ifaceLbl);
+            String isNull = fn.nextTemp("hg.isnull");
+            String nullLbl = fn.nextLabel("hg.null");
+            String nnLbl = fn.nextLabel("hg.nn");
+            fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + nnLbl);
+
+            fn.startBlock(nullLbl);
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " zeroinitializer, ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(nnLbl);
+            runtime.requireOoLookupItable();
+            ensureTypeInfoDeclared(comp);
+            String itable = fn.nextTemp("hg.it");
+            fn.emit(itable + " = call ptr @" + LlvmRuntimeEmitter.OO_LOOKUP_ITABLE_FN
+                    + "(ptr @" + NameMangler.mangleTypeInfo(comp) + ", ptr " + targetIfaceId + ")");
+            String packed = LlvmRuntimeEmitter.packInterface(fn, val.operand(), itable, "hg.if");
+            fn.emit("store " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(directLbl);
+            fn.emit("store ptr " + val.operand() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+            return;
+        }
+
+        // Raw function pointer -> 0: store ptr; 3: promote to delegate { ptr @rawTramp, ptr val }
+        if (mType instanceof FunctionSemanticType fnSig) {
+            String isDel = fn.nextTemp("cm.del");
+            String delLbl = fn.nextLabel("hg.del");
+            String directLbl = fn.nextLabel("hg.direct");
+            fn.emit(isDel + " = icmp eq i32 " + convMode + ", 3");
+            fn.emitTerminator("br i1 " + isDel + ", label %" + delLbl + ", label %" + directLbl);
+
+            fn.startBlock(delLbl);
+            LlvmValue delVal = convertValue(val, new ManagedRefSemanticType(fnSig), fn);
+            fn.emit("store " + delVal.typed() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(directLbl);
+            fn.emit("store ptr " + val.operand() + ", ptr " + outBuf);
+            fn.emitTerminator("ret void");
+            return;
+        }
+
+        // Exact-only types
+        fn.emit("store " + val.typed() + ", ptr " + outBuf);
+        fn.emitTerminator("ret void");
+    }
+
+    private String emitFieldAttrSetterThunk(CompositeSemanticType owner, FieldSymbol field, int idx) {
+        String thunkName = NameMangler.mangleAttrSetterThunk(owner, idx);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %inBuf, i32 %srcKind)"
+        );
+        LlvmValue val = emitAttrSetterLoadChecked(field.type(), "%inBuf", "%srcKind", fn);
+        String fieldPtr = emitFieldPtr("%obj", owner, field, fn);
+        fn.emit("store " + val.typed() + ", ptr " + fieldPtr);
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    private String emitPropertyAttrSetterThunk(
+            CompositeSemanticType owner,
+            CompositeSemanticType.PropertyInfo prop,
+            FunctionSymbol setterSym,
+            int idx
+    ) {
+        String thunkName = NameMangler.mangleAttrSetterThunk(owner, idx);
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + thunkName + "(ptr %obj, ptr %inBuf, i32 %srcKind)"
+        );
+        LlvmValue val = emitAttrSetterLoadChecked(prop.type(), "%inBuf", "%srcKind", fn);
+        if (owner.isClass()) {
+            emitClassMethodCall(owner, setterSym, "%obj", List.of(val), null, fn);
+        } else {
+            emitValueMethodCall(owner, setterSym, "%obj", List.of(val), null, fn);
+        }
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+        return thunkName;
+    }
+
+    /**
+     * Loads and runtime-checks a value from %inBuf before writing to a member of type mType:
+     * srcKind: 0 = exact, 1 = ptr (SuperClass or object), 2 = interface ({ ptr, ptr }).
+     */
+    private LlvmValue emitAttrSetterLoadChecked(
+            SemanticType mType,
+            String inBuf,
+            String srcKind,
+            FunctionBuilder fn
+    ) {
+        String mLlvm = LlvmTypeMapper.map(mType);
+
+        if (mType instanceof CompositeSemanticType comp && comp.isClass()) {
+            String exactLbl = fn.nextLabel("hs.exact");
+            String ptrLbl = fn.nextLabel("hs.ptr");
+            String ifaceLbl = fn.nextLabel("hs.iface");
+            String doneLbl = fn.nextLabel("hs.done");
+            fn.emitTerminator("switch i32 " + srcKind + ", label %" + exactLbl
+                    + " [ i32 1, label %" + ptrLbl + " i32 2, label %" + ifaceLbl + " ]");
+
+            fn.startBlock(exactLbl);
+            String v0 = fn.nextTemp("v0");
+            fn.emit(v0 + " = load ptr, ptr " + inBuf);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ptrLbl);
+            runtime.requireOoCheckClassCast();
+            ensureTypeInfoDeclared(comp);
+            String rawPtr = fn.nextTemp("rptr");
+            String v1 = fn.nextTemp("v1");
+            fn.emit(rawPtr + " = load ptr, ptr " + inBuf);
+            fn.emit(v1 + " = call ptr @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                    + "(ptr " + rawPtr + ", ptr @" + NameMangler.mangleTypeInfo(comp) + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoCheckTypeInfo();
+            ensureTypeInfoDeclared(comp);
+            String rawIf = fn.nextTemp("rif");
+            String iObj = fn.nextTemp("ic.obj");
+            String iIt = fn.nextTemp("ic.it");
+            String iNull = fn.nextTemp("ic.isnull");
+            String iChkLbl = fn.nextLabel("ic.chk");
+            fn.emit(rawIf + " = load " + LlvmTypeMapper.IFACE_LLVM_TYPE + ", ptr " + inBuf);
+            fn.emit(iObj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 0");
+            fn.emit(iIt + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 1");
+            fn.emit(iNull + " = icmp eq ptr " + iObj + ", null");
+            fn.emitTerminator("br i1 " + iNull + ", label %" + doneLbl + ", label %" + iChkLbl);
+
+            fn.startBlock(iChkLbl);
+            String actualTi = fn.nextTemp("ic.ti");
+            fn.emit(actualTi + " = load ptr, ptr " + iIt);
+            fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_TYPEINFO_FN
+                    + "(ptr " + actualTi + ", ptr @" + NameMangler.mangleTypeInfo(comp) + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("val");
+            fn.emit(phi + " = phi ptr [ " + v0 + ", %" + exactLbl + " ], [ " + v1 + ", %" + ptrLbl
+                    + " ], [ null, %" + ifaceLbl + " ], [ " + iObj + ", %" + iChkLbl + " ]");
+            return new LlvmValue("ptr", phi, comp);
+        }
+
+        if (mType instanceof CompositeSemanticType comp && comp.isInterface()) {
+            String exactLbl = fn.nextLabel("hs.exact");
+            String ptrLbl = fn.nextLabel("hs.ptr");
+            String ifaceLbl = fn.nextLabel("hs.iface");
+            String doneLbl = fn.nextLabel("hs.done");
+            fn.emitTerminator("switch i32 " + srcKind + ", label %" + exactLbl
+                    + " [ i32 1, label %" + ptrLbl + " i32 2, label %" + ifaceLbl + " ]");
+
+            fn.startBlock(exactLbl);
+            String v0 = fn.nextTemp("v0");
+            fn.emit(v0 + " = load " + LlvmTypeMapper.IFACE_LLVM_TYPE + ", ptr " + inBuf);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ptrLbl);
+            runtime.requireOoDynToIface();
+            ensureIfaceIdDeclared(comp);
+            String rawPtr = fn.nextTemp("rptr");
+            String v1 = fn.nextTemp("v1");
+            fn.emit(rawPtr + " = load ptr, ptr " + inBuf);
+            fn.emit(v1 + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_DYN_TO_IFACE_FN
+                    + "(ptr " + rawPtr + ", ptr @" + NameMangler.mangleIfaceId(comp) + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoIfaceCast();
+            ensureIfaceIdDeclared(comp);
+            String rawIf = fn.nextTemp("rif");
+            String v2 = fn.nextTemp("v2");
+            fn.emit(rawIf + " = load " + LlvmTypeMapper.IFACE_LLVM_TYPE + ", ptr " + inBuf);
+            fn.emit(v2 + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_IFACE_CAST_FN
+                    + "(" + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", ptr @" + NameMangler.mangleIfaceId(comp) + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("val");
+            fn.emit(phi + " = phi " + LlvmTypeMapper.IFACE_LLVM_TYPE + " [ " + v0 + ", %" + exactLbl
+                    + " ], [ " + v1 + ", %" + ptrLbl + " ], [ " + v2 + ", %" + ifaceLbl + " ]");
+            return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, phi, comp);
+        }
+
+        if (mType instanceof CompositeSemanticType comp && comp.isValueType() && !comp.allSuperInterfaces().isEmpty()) {
+            String isIface = fn.nextTemp("sk.if");
+            String ifaceLbl = fn.nextLabel("hs.iface");
+            String exactLbl = fn.nextLabel("hs.exact");
+            String doneLbl = fn.nextLabel("hs.done");
+            fn.emit(isIface + " = icmp eq i32 " + srcKind + ", 2");
+            fn.emitTerminator("br i1 " + isIface + ", label %" + ifaceLbl + ", label %" + exactLbl);
+
+            fn.startBlock(exactLbl);
+            String v0 = fn.nextTemp("v0");
+            fn.emit(v0 + " = load " + mLlvm + ", ptr " + inBuf);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoCheckTypeInfo();
+            runtime.declareAbort();
+            ensureTypeInfoDeclared(comp);
+            String rawIf = fn.nextTemp("rif");
+            String obj = fn.nextTemp("ub.obj");
+            String it = fn.nextTemp("ub.it");
+            String isNull = fn.nextTemp("ub.isnull");
+            String trapLbl = fn.nextLabel("ub.trap");
+            String okLbl = fn.nextLabel("ub.ok");
+            fn.emit(rawIf + " = load " + LlvmTypeMapper.IFACE_LLVM_TYPE + ", ptr " + inBuf);
+            fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 0");
+            fn.emit(it + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 1");
+            fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
+
+            fn.startBlock(trapLbl);
+            fn.emit("call void @abort()");
+            fn.emitTerminator("unreachable");
+
+            fn.startBlock(okLbl);
+            String actualTi = fn.nextTemp("ub.ti");
+            fn.emit(actualTi + " = load ptr, ptr " + it);
+            fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_TYPEINFO_FN
+                    + "(ptr " + actualTi + ", ptr @" + NameMangler.mangleTypeInfo(comp) + ")");
+            LlvmValue unboxed = loadSlot(obj, comp, "ub.val", fn);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("val");
+            fn.emit(phi + " = phi " + mLlvm + " [ " + v0 + ", %" + exactLbl + " ], [ " + unboxed.operand() + ", %" + okLbl + " ]");
+            return new LlvmValue(mLlvm, phi, comp);
+        }
+
+        if (mType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType comp && comp.isValueType() && !comp.allSuperInterfaces().isEmpty()) {
+            String isIface = fn.nextTemp("sk.if");
+            String ifaceLbl = fn.nextLabel("hs.iface");
+            String exactLbl = fn.nextLabel("hs.exact");
+            String doneLbl = fn.nextLabel("hs.done");
+            fn.emit(isIface + " = icmp eq i32 " + srcKind + ", 2");
+            fn.emitTerminator("br i1 " + isIface + ", label %" + ifaceLbl + ", label %" + exactLbl);
+
+            fn.startBlock(exactLbl);
+            String v0 = fn.nextTemp("v0");
+            fn.emit(v0 + " = load ptr, ptr " + inBuf);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ifaceLbl);
+            runtime.requireOoCheckTypeInfo();
+            ensureTypeInfoDeclared(comp);
+            String rawIf = fn.nextTemp("rif");
+            String obj = fn.nextTemp("ub.obj");
+            String it = fn.nextTemp("ub.it");
+            String isNull = fn.nextTemp("ub.isnull");
+            String chkLbl = fn.nextLabel("ub.chk");
+            fn.emit(rawIf + " = load " + LlvmTypeMapper.IFACE_LLVM_TYPE + ", ptr " + inBuf);
+            fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 0");
+            fn.emit(it + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + rawIf + ", 1");
+            fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + chkLbl);
+
+            fn.startBlock(chkLbl);
+            String actualTi = fn.nextTemp("ub.ti");
+            fn.emit(actualTi + " = load ptr, ptr " + it);
+            fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_TYPEINFO_FN
+                    + "(ptr " + actualTi + ", ptr @" + NameMangler.mangleTypeInfo(comp) + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("val");
+            fn.emit(phi + " = phi ptr [ " + v0 + ", %" + exactLbl + " ], [ null, %" + ifaceLbl + " ], [ " + obj + ", %" + chkLbl + " ]");
+            return new LlvmValue("ptr", phi, mType);
+        }
+
+        return loadSlot(inBuf, mType, "sval", fn);
+    }
+
+    private String emitRawFnDelegateTrampoline(FunctionSemanticType sig) {
+        String trampName = NameMangler.mangleRawFnDelegateTrampoline(sig);
+        if (!emittedThunks.add(trampName)) {
+            return trampName;
+        }
+        String retLlvm = LlvmTypeMapper.map(sig.returnType());
+        StringBuilder headerParams = new StringBuilder("ptr %rawFn");
+        StringBuilder callArgs = new StringBuilder();
+        List<String> paramLlvmTypes = llvmParamTypes(sig);
+        for (int i = 0; i < paramLlvmTypes.size(); i++) {
+            String pType = paramLlvmTypes.get(i);
+            headerParams.append(", ").append(pType).append(" %p").append(i);
+            if (i > 0) callArgs.append(", ");
+            callArgs.append(pType).append(" %p").append(i);
+        }
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + retLlvm + " @" + trampName + "(" + headerParams + ")"
+        );
+        if (sig.returnType().isVoid()) {
+            fn.emit("call void %rawFn(" + callArgs + ")");
+            fn.emitTerminator("ret void");
+        } else {
+            String res = fn.nextTemp("r");
+            fn.emit(res + " = call " + retLlvm + " %rawFn(" + callArgs + ")");
+            fn.emitTerminator("ret " + retLlvm + " " + res);
+        }
+        module.addFunction(fn);
+        return trampName;
+    }
+
+    private String emitMethodDelegateTrampoline(CompositeSemanticType owner, FunctionSymbol method) {
+        String trampName = NameMangler.mangleMethodDelegateTrampoline(owner, method);
+        if (!emittedThunks.add(trampName)) {
+            return trampName;
+        }
+        FunctionSemanticType sig = method.signature();
+        String retLlvm = LlvmTypeMapper.map(sig.returnType());
+        StringBuilder headerParams = new StringBuilder("ptr %this");
+        List<String> paramLlvmTypes = llvmParamTypes(sig);
+        List<LlvmValue> paramVals = new ArrayList<>(paramLlvmTypes.size());
+        for (int i = 0; i < paramLlvmTypes.size(); i++) {
+            String pType = paramLlvmTypes.get(i);
+            headerParams.append(", ").append(pType).append(" %p").append(i);
+            paramVals.add(new LlvmValue(pType, "%p" + i, sig.parameterTypes().get(i)));
+        }
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + retLlvm + " @" + trampName + "(" + headerParams + ")"
+        );
+        LlvmValue res = owner.isClass()
+                ? emitClassMethodCall(owner, method, "%this", paramVals, null, fn)
+                : emitValueMethodCall(owner, method, "%this", paramVals, null, fn);
+        if (sig.returnType().isVoid()) {
+            fn.emitTerminator("ret void");
+        } else {
+            LlvmValue conv = convertValue(res, sig.returnType(), fn);
+            fn.emitTerminator("ret " + conv.typed());
+        }
+        module.addFunction(fn);
+        return trampName;
+    }
+
+    private HasQuerySpec buildHasQuerySpec(SemanticType attrType) {
+        StringGlobal tagStr = module.internString(NameMangler.encodeType(attrType));
+        if (attrType == ObjectSemanticType.INSTANCE) {
+            return new HasQuerySpec(tagStr.globalName(), 1, "null", "null");
+        }
+        if (attrType instanceof CompositeSemanticType comp) {
+            if (comp.isClass()) {
+                ensureTypeInfoDeclared(comp);
+                return new HasQuerySpec(tagStr.globalName(), 2, "@" + NameMangler.mangleTypeInfo(comp), "null");
+            }
+            if (comp.isInterface()) {
+                ensureIfaceIdDeclared(comp);
+                String ifId = "@" + NameMangler.mangleIfaceId(comp);
+                return new HasQuerySpec(tagStr.globalName(), 3, ifId, ifId);
+            }
+        }
+        if (attrType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof FunctionSemanticType fnSig) {
+            StringGlobal rawFnTag = module.internString(NameMangler.encodeType(fnSig));
+            return new HasQuerySpec(tagStr.globalName(), 4, rawFnTag.globalName(), "null");
+        }
+        return new HasQuerySpec(tagStr.globalName(), 0, "null", "null");
+    }
+
+    private LlvmValue emitStaticHasCheck(
+            HasCheckExpression expr,
+            HasResolution res,
+            SemanticType attrType,
+            String bindingSlot,
+            HasSetBinding hsBinding,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        CompositeSemanticType owner = res.resolvedOwner();
+        SemanticType rawRecvType = exprType(expr.expression());
+        boolean isPtrOrRef = rawRecvType instanceof PointerSemanticType
+                || rawRecvType instanceof ManagedRefSemanticType
+                || (rawRecvType instanceof CompositeSemanticType c && c.isClass());
+
+        String recvPtr;
+        if (isPtrOrRef) {
+            recvPtr = eval(expr.expression(), ctx).operand();
+        } else if (owner.isEnum()) {
+            LlvmValue enumVal = eval(expr.expression(), ctx);
+            recvPtr = emitEnumDataEntryPtr(owner, enumVal.operand(), fn);
+        } else if (expr.expression() instanceof AsBindingExpression asExpr) {
+            eval(asExpr, ctx);
+            VariableSymbol sym = model.getPatternBinding(asExpr).orElseThrow();
+            recvPtr = ctx.localAddresses.get(sym);
+        } else if (isAddressableForCodegen(expr.expression())) {
+            recvPtr = emitLValueAddress(expr.expression(), ctx);
+        } else {
+            recvPtr = spillToTempSlot(eval(expr.expression(), ctx), fn);
+        }
+
+        String matchedOperand = "true";
+        String doneLbl = null;
+        if (res.needsNullCheck()) {
+            String isNull = fn.nextTemp("sh.isnull");
+            matchedOperand = fn.nextTemp("sh.ok");
+            fn.emit(isNull + " = icmp eq ptr " + recvPtr + ", null");
+            fn.emit(matchedOperand + " = xor i1 " + isNull + ", true");
+            if (bindingSlot != null || hsBinding != null) {
+                String bindLbl = fn.nextLabel("sh.bind");
+                doneLbl = fn.nextLabel("sh.done");
+                fn.emitTerminator("br i1 " + matchedOperand + ", label %" + bindLbl + ", label %" + doneLbl);
+                fn.startBlock(bindLbl);
+            }
+        }
+
+        if (hsBinding != null) {
+            String recvSlot = ctx.localAddresses.computeIfAbsent(
+                    hsBinding.handleReceiverSlot(),
+                    s -> fn.emitEntryAlloca("ptr", sanitizeHint(s.name()))
+            );
+            fn.emit("store ptr " + recvPtr + ", ptr " + recvSlot);
+        }
+
+        if (bindingSlot != null) {
+            LlvmValue rawVal = switch (res.kind()) {
+                case STATIC_FIELD -> {
+                    String fPtr = emitFieldPtr(recvPtr, owner, res.field(), fn);
+                    yield loadSlot(fPtr, res.field().type(), res.field().name(), fn);
+                }
+                case STATIC_PROPERTY -> {
+                    PropertyReceiver propRecv = new PropertyReceiver(owner, false, false, null, recvPtr);
+                    yield emitPropertyGetWithReceiver(res.property(), propRecv, fn);
+                }
+                case STATIC_RECORD_ACCESSOR -> owner.isClass()
+                        ? emitClassMethodCall(owner, res.method(), recvPtr, List.of(), null, fn)
+                        : emitValueMethodCall(owner, res.method(), recvPtr, List.of(), null, fn);
+                case STATIC_METHOD -> {
+                    String tramp = emitMethodDelegateTrampoline(owner, res.method());
+                    String boundPtr = recvPtr;
+                    if (owner.isValueType() && !owner.isEnum() && !(rawRecvType instanceof ManagedRefSemanticType)) {
+                        runtime.declareMalloc();
+                        LlvmValue copy = loadSlot(recvPtr, owner, "del.copy", fn);
+                        boundPtr = fn.nextTemp("del.box");
+                        fn.emit(boundPtr + " = call ptr @malloc(i64 " + owner.sizeBytes() + ")");
+                        fn.emit("store " + copy.typed() + ", ptr " + boundPtr);
+                    }
+                    yield new LlvmValue(
+                            LlvmTypeMapper.DELEGATE_LLVM_TYPE,
+                            LlvmRuntimeEmitter.packDelegate(fn, "@" + tramp, boundPtr, "del"),
+                            attrType
+                    );
+                }
+                default -> throw new IllegalStateException("Unexpected static HasResolution kind: " + res.kind());
+            };
+            LlvmValue conv = convertValue(rawVal, attrType, fn);
+            fn.emit("store " + conv.typed() + ", ptr " + bindingSlot);
+        }
+
+        if (doneLbl != null) {
+            fn.emitTerminator("br label %" + doneLbl);
+            fn.startBlock(doneLbl);
+        }
+
+        return new LlvmValue("i1", matchedOperand, PrimitiveType.BOOLEAN);
+    }
+
+    private LlvmValue emitDynamicHasCheck(
+            HasCheckExpression expr,
+            SemanticType attrType,
+            String bindingSlot,
+            HasSetBinding hsBinding,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        runtime.requireHasLookup();
+
+        LlvmValue rawVal = eval(expr.expression(), ctx);
+        SemanticType rawType = rawVal.semanticType();
+
+        // Unwrap pointer or managed ref to class/interface/object if needed, checking null at each step
+        String objPtrSlot = fn.emitEntryAlloca("ptr", "dh.obj");
+        String tiPtrSlot = fn.emitEntryAlloca("ptr", "dh.ti");
+        fn.emit("store ptr null, ptr " + objPtrSlot);
+        fn.emit("store ptr null, ptr " + tiPtrSlot);
+
+        String doLookupLbl = fn.nextLabel("dh.lookup");
+        String afterExtractLbl = fn.nextLabel("dh.after");
+
+        SemanticType innerType = rawType;
+        LlvmValue innerVal = rawVal;
+        if (rawType instanceof PointerSemanticType(SemanticType pointee)) {
+            String outerNull = fn.nextTemp("dh.onull");
+            String derefLbl = fn.nextLabel("dh.deref");
+            fn.emit(outerNull + " = icmp eq ptr " + rawVal.operand() + ", null");
+            fn.emitTerminator("br i1 " + outerNull + ", label %" + afterExtractLbl + ", label %" + derefLbl);
+            fn.startBlock(derefLbl);
+            innerVal = loadSlot(rawVal.operand(), pointee, "dh.val", fn);
+            innerType = pointee;
+        } else if (rawType instanceof ManagedRefSemanticType(SemanticType target) && !TypeCompatibility.isDelegateType(rawType)) {
+            String outerNull = fn.nextTemp("dh.onull");
+            String derefLbl = fn.nextLabel("dh.deref");
+            fn.emit(outerNull + " = icmp eq ptr " + rawVal.operand() + ", null");
+            fn.emitTerminator("br i1 " + outerNull + ", label %" + afterExtractLbl + ", label %" + derefLbl);
+            fn.startBlock(derefLbl);
+            innerVal = loadSlot(rawVal.operand(), target, "dh.val", fn);
+            innerType = target;
+        }
+
+        if (innerType instanceof CompositeSemanticType ic && ic.isInterface()) {
+            String obj = fn.nextTemp("dh.iobj");
+            String it = fn.nextTemp("dh.iit");
+            String isNull = fn.nextTemp("dh.inull");
+            fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + innerVal.operand() + ", 0");
+            fn.emit(it + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + innerVal.operand() + ", 1");
+            fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + afterExtractLbl + ", label %" + doLookupLbl);
+
+            fn.startBlock(doLookupLbl);
+            String ti = fn.nextTemp("dh.iti");
+            fn.emit(ti + " = load ptr, ptr " + it);
+            fn.emit("store ptr " + obj + ", ptr " + objPtrSlot);
+            fn.emit("store ptr " + ti + ", ptr " + tiPtrSlot);
+            fn.emitTerminator("br label %" + afterExtractLbl);
+        } else {
+            String isNull = fn.nextTemp("dh.cnull");
+            fn.emit(isNull + " = icmp eq ptr " + innerVal.operand() + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + afterExtractLbl + ", label %" + doLookupLbl);
+
+            fn.startBlock(doLookupLbl);
+            String vt = fn.nextTemp("dh.vt");
+            String ti = fn.nextTemp("dh.cti");
+            fn.emit(vt + " = load ptr, ptr " + innerVal.operand());
+            fn.emit(ti + " = load ptr, ptr " + vt);
+            fn.emit("store ptr " + innerVal.operand() + ", ptr " + objPtrSlot);
+            fn.emit("store ptr " + ti + ", ptr " + tiPtrSlot);
+            fn.emitTerminator("br label %" + afterExtractLbl);
+        }
+
+        fn.startBlock(afterExtractLbl);
+        String actualObj = fn.nextTemp("dh.aobj");
+        String actualTi = fn.nextTemp("dh.ati");
+        fn.emit(actualObj + " = load ptr, ptr " + objPtrSlot);
+        fn.emit(actualTi + " = load ptr, ptr " + tiPtrSlot);
+
+        HasQuerySpec q = buildHasQuerySpec(attrType);
+        boolean needRead = !expr.writable() || expr.hasBinding();
+        int needFlags = (needRead ? 1 : 0) | (expr.writable() ? 2 : 0);
+
+        String callerTi = "null";
+        if (ctx.currentType != null && !ctx.currentType.isAnnotation()) {
+            ensureTypeInfoDeclared(ctx.currentType);
+            callerTi = "@" + NameMangler.mangleTypeInfo(ctx.currentType);
+        }
+        StringGlobal callerDir = module.internString(directoryOf(model.moduleId()));
+
+        String entryPtr = fn.nextTemp("dh.ent");
+        String matched = fn.nextTemp("dh.ok");
+        fn.emit(entryPtr + " = call ptr @" + LlvmRuntimeEmitter.HAS_LOOKUP_FN
+                + "(ptr " + actualTi
+                + ", ptr " + q.queryTagGlobal()
+                + ", i32 " + q.queryKind()
+                + ", ptr " + q.queryTargetOperand()
+                + ", i32 " + needFlags
+                + ", ptr " + callerTi
+                + ", ptr " + callerDir.globalName() + ")");
+        fn.emit(matched + " = icmp ne ptr " + entryPtr + ", null");
+
+        if (bindingSlot != null || hsBinding != null) {
+            String bindLbl = fn.nextLabel("dh.bind");
+            String doneLbl = fn.nextLabel("dh.done");
+            fn.emitTerminator("br i1 " + matched + ", label %" + bindLbl + ", label %" + doneLbl);
+
+            fn.startBlock(bindLbl);
+            if (hsBinding != null) {
+                String entrySlot = ctx.localAddresses.computeIfAbsent(
+                        hsBinding.handleEntrySlot(),
+                        s -> fn.emitEntryAlloca("ptr", sanitizeHint(s.name()))
+                );
+                String recvSlot = ctx.localAddresses.computeIfAbsent(
+                        hsBinding.handleReceiverSlot(),
+                        s -> fn.emitEntryAlloca("ptr", sanitizeHint(s.name()))
+                );
+                fn.emit("store ptr " + entryPtr + ", ptr " + entrySlot);
+                fn.emit("store ptr " + actualObj + ", ptr " + recvSlot);
+            }
+            if (bindingSlot != null) {
+                emitInvokeDynamicHasGetter(entryPtr, actualObj, bindingSlot, attrType, q, fn);
+            }
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+        }
+
+        return new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+    }
+
+    private void emitInvokeDynamicHasGetter(
+            String entryPtr,
+            String objPtr,
+            String outBuf,
+            SemanticType queryType,
+            HasQuerySpec q,
+            FunctionBuilder fn
+    ) {
+        runtime.requireCstrEq();
+        String getterPtrAddr = fn.nextTemp("dg.gp");
+        String getterFn = fn.nextTemp("dg.fn");
+        fn.emit(getterPtrAddr + " = getelementptr " + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 7");
+        fn.emit(getterFn + " = load ptr, ptr " + getterPtrAddr);
+
+        int nonExactConvMode = switch (q.queryKind()) {
+            case 1 -> 1; // object
+            case 3 -> 2; // Interface
+            case 4 -> 3; // raw fn -> Delegate
+            default -> 0;
+        };
+
+        String convModeOperand;
+        if (nonExactConvMode == 0) {
+            convModeOperand = "0";
+        } else {
+            String tagPtr = fn.nextTemp("dg.tp");
+            String entTag = fn.nextTemp("dg.tag");
+            String isExact = fn.nextTemp("dg.ex");
+            convModeOperand = fn.nextTemp("dg.cm");
+            fn.emit(tagPtr + " = getelementptr " + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 0");
+            fn.emit(entTag + " = load ptr, ptr " + tagPtr);
+            fn.emit(isExact + " = call i1 @" + LlvmRuntimeEmitter.CSTR_EQ_FN + "(ptr " + entTag + ", ptr " + q.queryTagGlobal() + ")");
+            fn.emit(convModeOperand + " = select i1 " + isExact + ", i32 0, i32 " + nonExactConvMode);
+        }
+
+        fn.emit("call void " + getterFn + "(ptr " + objPtr + ", ptr " + outBuf
+                + ", i32 " + convModeOperand + ", ptr " + q.targetIfaceIdForConv() + ")");
+    }
+
+    private LlvmValue emitHasSetGet(HasSetBinding hs, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        HasResolution res = model.getHasResolution(hs.originExpr()).orElseThrow();
+        SemanticType attrType = hs.attributeType();
+        String recvSlot = ctx.localAddresses.get(hs.handleReceiverSlot());
+        String recvPtr = loadPtr(recvSlot, fn);
+
+        if (res.kind() == HasResolution.Kind.STATIC_FIELD) {
+            String fPtr = emitFieldPtr(recvPtr, res.resolvedOwner(), res.field(), fn);
+            LlvmValue raw = loadSlot(fPtr, res.field().type(), res.field().name(), fn);
+            return convertValue(raw, attrType, fn);
+        }
+        if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
+            PropertyReceiver propRecv = new PropertyReceiver(res.resolvedOwner(), false, false, null, recvPtr);
+            LlvmValue raw = emitPropertyGetWithReceiver(res.property(), propRecv, fn);
+            return convertValue(raw, attrType, fn);
+        }
+
+        String entrySlot = ctx.localAddresses.get(hs.handleEntrySlot());
+        String entryPtr = loadPtr(entrySlot, fn);
+        String outBuf = fn.emitEntryAlloca(LlvmTypeMapper.map(attrType), "hs.get");
+        HasQuerySpec q = buildHasQuerySpec(attrType);
+        emitInvokeDynamicHasGetter(entryPtr, recvPtr, outBuf, attrType, q, fn);
+        return loadSlot(outBuf, attrType, "hs.val", fn);
+    }
+
+    private void emitHasSetSet(HasSetBinding hs, LlvmValue val, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        HasResolution res = model.getHasResolution(hs.originExpr()).orElseThrow();
+        SemanticType attrType = hs.attributeType();
+        LlvmValue typedVal = convertValue(val, attrType, fn);
+        String recvSlot = ctx.localAddresses.get(hs.handleReceiverSlot());
+        String recvPtr = loadPtr(recvSlot, fn);
+
+        if (res.kind() == HasResolution.Kind.STATIC_FIELD) {
+            LlvmValue checked = typedVal.semanticType().equals(res.field().type())
+                    ? typedVal
+                    : emitPolymorphicOrRefCast(typedVal, res.field().type(), fn);
+            String fPtr = emitFieldPtr(recvPtr, res.resolvedOwner(), res.field(), fn);
+            fn.emit("store " + checked.typed() + ", ptr " + fPtr);
+            return;
+        }
+        if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
+            LlvmValue checked = typedVal.semanticType().equals(res.property().type())
+                    ? typedVal
+                    : emitPolymorphicOrRefCast(typedVal, res.property().type(), fn);
+            PropertyReceiver propRecv = new PropertyReceiver(res.resolvedOwner(), false, false, null, recvPtr);
+            emitPropertySetWithReceiver(res.property(), propRecv, checked, fn);
+            return;
+        }
+
+        runtime.requireCstrEq();
+        String entrySlot = ctx.localAddresses.get(hs.handleEntrySlot());
+        String entryPtr = loadPtr(entrySlot, fn);
+        String setterPtrAddr = fn.nextTemp("ds.sp");
+        String setterFn = fn.nextTemp("ds.fn");
+        fn.emit(setterPtrAddr + " = getelementptr " + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 8");
+        fn.emit(setterFn + " = load ptr, ptr " + setterPtrAddr);
+
+        String inBuf = spillToTempSlot(typedVal, fn);
+        HasQuerySpec q = buildHasQuerySpec(attrType);
+        int nonExactSrcKind = switch (q.queryKind()) {
+            case 1, 2 -> 1; // object or Class ptr
+            case 3 -> 2;    // Interface { ptr, ptr }
+            default -> 0;
+        };
+
+        String srcKindOperand;
+        if (nonExactSrcKind == 0) {
+            srcKindOperand = "0";
+        } else {
+            String tagPtr = fn.nextTemp("ds.tp");
+            String entTag = fn.nextTemp("ds.tag");
+            String isExact = fn.nextTemp("ds.ex");
+            srcKindOperand = fn.nextTemp("ds.sk");
+            fn.emit(tagPtr + " = getelementptr " + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 0");
+            fn.emit(entTag + " = load ptr, ptr " + tagPtr);
+            fn.emit(isExact + " = call i1 @" + LlvmRuntimeEmitter.CSTR_EQ_FN + "(ptr " + entTag + ", ptr " + q.queryTagGlobal() + ")");
+            fn.emit(srcKindOperand + " = select i1 " + isExact + ", i32 0, i32 " + nonExactSrcKind);
+        }
+
+        fn.emit("call void " + setterFn + "(ptr " + recvPtr + ", ptr " + inBuf + ", i32 " + srcKindOperand + ")");
+    }
+
+    private LlvmValue emitHasSetAssignment(AssignmentExpression expr, HasSetBinding hs, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        TokenType op = expr.operator().type();
+        SemanticType targetType = hs.attributeType();
+        String targetLlvm = LlvmTypeMapper.map(targetType);
+
+        if (op == TokenType.ASSIGN) {
+            LlvmValue val = (model.isZeroInitialized(expr) || model.isZeroInitialized(expr.value()))
+                    ? new LlvmValue(targetLlvm, LlvmTypeMapper.zeroValue(targetType), targetType)
+                    : convertValue(eval(expr.value(), ctx), targetType, fn);
+            emitHasSetSet(hs, val, ctx);
+            return val;
+        }
+
+        if (op == TokenType.DOUBLE_QUESTION_EQ) {
+            LlvmValue cur = emitHasSetGet(hs, ctx);
+            String isNull = emitIsNull(cur, fn);
+            String assignLbl = fn.nextLabel("hcoal.assign");
+            String doneLbl = fn.nextLabel("hcoal.done");
+            String startBlock = fn.currentBlock();
+            fn.emitTerminator("br i1 " + isNull + ", label %" + assignLbl + ", label %" + doneLbl);
+
+            fn.startBlock(assignLbl);
+            LlvmValue rhs = convertValue(eval(expr.value(), ctx), targetType, fn);
+            emitHasSetSet(hs, rhs, ctx);
+            String assignEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("hcoal");
+            fn.emit(phi + " = phi " + targetLlvm + " [ " + cur.operand() + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + assignEnd + " ]");
+            return new LlvmValue(targetLlvm, phi, targetType);
+        }
+
+        if (op == TokenType.AND_EQ || op == TokenType.OR_EQ) {
+            boolean isAnd = (op == TokenType.AND_EQ);
+            LlvmValue cur = emitHasSetGet(hs, ctx);
+            String rhsLbl = fn.nextLabel("hlog.rhs");
+            String doneLbl = fn.nextLabel("hlog.done");
+            String startBlock = fn.currentBlock();
+            if (isAnd) {
+                fn.emitTerminator("br i1 " + cur.operand() + ", label %" + rhsLbl + ", label %" + doneLbl);
+            } else {
+                fn.emitTerminator("br i1 " + cur.operand() + ", label %" + doneLbl + ", label %" + rhsLbl);
+            }
+
+            fn.startBlock(rhsLbl);
+            LlvmValue rhs = eval(expr.value(), ctx);
+            emitHasSetSet(hs, rhs, ctx);
+            String rhsEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("hlog");
+            fn.emit(phi + " = phi i1 [ " + cur.operand() + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + rhsEnd + " ]");
+            return new LlvmValue("i1", phi, PrimitiveType.BOOLEAN);
+        }
+
+        LlvmValue cur = emitHasSetGet(hs, ctx);
+        LlvmValue rhs = eval(expr.value(), ctx);
+        TokenType binOp = switch (op) {
+            case PLUS_EQ -> TokenType.PLUS;
+            case DASH_EQ -> TokenType.DASH;
+            case STAR_EQ -> TokenType.STAR;
+            case SLASH_EQ -> TokenType.SLASH;
+            case PERCENT_EQ -> TokenType.PERCENT;
+            case AMPERSAND_EQ -> TokenType.AMPERSAND;
+            case BAR_EQ -> TokenType.BAR;
+            case XOR_EQ -> TokenType.XOR;
+            case BIT_LSHIFT_EQ -> TokenType.BIT_LSHIFT;
+            case BIT_RSHIFT_EQ -> TokenType.BIT_RSHIFT;
+            default -> throw new UnsupportedOperationException("Unsupported compound assignment: " + op);
+        };
+        LlvmValue converted = convertValue(emitBinaryOp(binOp, cur, rhs, targetType, fn), targetType, fn);
+        emitHasSetSet(hs, converted, ctx);
+        return converted;
+    }
+
     // ==================== Enum Codegen ====================
 
     private void emitEnumDataInitialization(EnumDeclarationStatement enumDecl, FunctionBuilder fn) {
         CompositeSemanticType owner = getCompositeOwner(enumDecl);
-        if (owner.instanceFields().isEmpty() || owner.enumVariants().isEmpty()) {
-            return;
-        }
-        String dataGlobal = "@" + NameMangler.mangleEnumData(owner);
-        String dataType = owner.enumDataLlvmTypeName();
-        String backingLlvm = LlvmTypeMapper.map(owner.enumBackingType());
         CodegenContext evalCtx = new CodegenContext(fn, new IdentityHashMap<>(), PrimitiveType.VOID, null, owner);
 
-        for (EnumVariant variantAst : enumDecl.variants()) {
-            CompositeSemanticType.EnumVariantInfo vInfo = owner.resolveEnumVariant(variantAst.name().lexeme()).orElseThrow();
-            String elemPtr = fn.nextTemp("einit." + sanitizeHint(vInfo.name()));
-            String valSlot = fn.nextTemp("eval." + sanitizeHint(vInfo.name()));
-            fn.emit(elemPtr + " = getelementptr " + dataType + ", ptr " + dataGlobal + ", i64 " + vInfo.ordinal());
-            fn.emit(valSlot + " = getelementptr " + dataType + ", ptr " + elemPtr + ", i32 0, i32 0");
-            fn.emit("store " + backingLlvm + " " + vInfo.value() + ", ptr " + valSlot);
+        if (!owner.instanceFields().isEmpty() && !owner.enumVariants().isEmpty()) {
+            String dataGlobal = "@" + NameMangler.mangleEnumData(owner);
+            String dataType = owner.enumDataLlvmTypeName();
+            String backingLlvm = LlvmTypeMapper.map(owner.enumBackingType());
 
-            if (owner.hasInstanceFieldInitializers()) {
-                emitFieldInitializerCall(owner, elemPtr, fn);
+            for (EnumVariant variantAst : enumDecl.variants()) {
+                CompositeSemanticType.EnumVariantInfo vInfo = owner.resolveEnumVariant(variantAst.name().lexeme()).orElseThrow();
+                String elemPtr = fn.nextTemp("einit." + sanitizeHint(vInfo.name()));
+                String valSlot = fn.nextTemp("eval." + sanitizeHint(vInfo.name()));
+                fn.emit(elemPtr + " = getelementptr " + dataType + ", ptr " + dataGlobal + ", i64 " + vInfo.ordinal());
+                fn.emit(valSlot + " = getelementptr " + dataType + ", ptr " + elemPtr + ", i32 0, i32 0");
+                fn.emit("store " + backingLlvm + " " + vInfo.value() + ", ptr " + valSlot);
+
+                if (owner.hasInstanceFieldInitializers()) {
+                    emitFieldInitializerCall(owner, elemPtr, fn);
+                }
+                Optional<FunctionSymbol> ctorOpt = model.getVariantConstructor(variantAst);
+                if (ctorOpt.isPresent()) {
+                    List<LlvmValue> args = evalArgs(variantAst.arguments(), evalCtx);
+                    emitInstanceMethodCall(owner, ctorOpt.get(), elemPtr, args, null, fn);
+                }
             }
-            Optional<FunctionSymbol> ctorOpt = model.getVariantConstructor(variantAst);
-            if (ctorOpt.isPresent()) {
-                List<LlvmValue> args = evalArgs(variantAst.arguments(), evalCtx);
-                emitInstanceMethodCall(owner, ctorOpt.get(), elemPtr, args, null, fn);
+        }
+
+        for (EnumVariant variantAst : enumDecl.variants()) {
+            for (Statement vm : variantAst.members()) {
+                if (vm instanceof VariableDeclarationStatement fieldDecl) {
+                    for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                        if (declarator.initializer() == null) {
+                            continue;
+                        }
+                        FieldSymbol field = model.getFieldDeclaration(declarator).orElseThrow();
+                        storeInitializedSlot(declarator.initializer(), field.type(), staticFieldAddresses.get(field), evalCtx);
+                    }
+                }
             }
         }
     }
@@ -3421,10 +5352,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         // 6. Emit synthesized built-in enum methods (name, ordinal, value, compareTo, equals, hashCode, toString, values, valueOf).
         emitEnumSynthesizedBuiltIns(owner, variants, backingLlvm, ownerPrivate);
 
-        // 7. Emit user methods declared in enum body (direct or via variant switch dispatcher).
+        // 7. Emit user methods and properties declared in enum body (direct or via variant switch dispatcher).
         Set<String> emittedDispatchers = new HashSet<>();
         for (Statement member : enumDecl.members()) {
-            if (member instanceof FunctionDeclarationStatement method) {
+            if (member instanceof PropertyDeclarationStatement propDecl) {
+                emitPropertyAccessors(owner, propDecl);
+            } else if (member instanceof FunctionDeclarationStatement method) {
                 FunctionSymbol sym = getFunctionSymbol(method);
                 boolean isStatic = model.isStaticMethod(sym);
                 boolean isPrivate = sym.modifiers().contains(TokenType.KW_PRIVATE) || ownerPrivate;
@@ -3491,26 +5424,25 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         int count = variants.size();
         String valuesGlobal = "@" + NameMangler.mangleEnumValues(owner);
         String namesGlobal = "@" + NameMangler.mangleEnumNames(owner);
-        String dataGlobal = "@" + NameMangler.mangleEnumData(owner);
-        String dataType = owner.enumDataLlvmTypeName();
 
         if (count == 0) {
             module.addGlobalDefinition(valuesGlobal + " = " + linkage + "constant [1 x " + backingLlvm + "] zeroinitializer");
             module.addGlobalDefinition(namesGlobal + " = " + linkage + "constant [1 x " + LlvmTypeMapper.SLICE_LLVM_TYPE + "] zeroinitializer");
-            module.addGlobalDefinition(dataGlobal + " = " + linkage + "constant [1 x " + dataType + "] zeroinitializer");
+            if (!owner.instanceFields().isEmpty()) {
+                String dataGlobal = "@" + NameMangler.mangleEnumData(owner);
+                module.addGlobalDefinition(dataGlobal + " = " + linkage + "global [1 x " + owner.enumDataLlvmTypeName() + "] zeroinitializer");
+            }
             return;
         }
 
         StringBuilder valsSb = new StringBuilder();
         StringBuilder namesSb = new StringBuilder();
-        StringBuilder dataSb = new StringBuilder();
 
         for (int i = 0; i < count; i++) {
             CompositeSemanticType.EnumVariantInfo v = variants.get(i);
             if (i > 0) {
                 valsSb.append(", ");
                 namesSb.append(", ");
-                dataSb.append(", ");
             }
             valsSb.append(backingLlvm).append(' ').append(v.value());
 
@@ -3518,17 +5450,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             namesSb.append(LlvmTypeMapper.SLICE_LLVM_TYPE)
                     .append(" { ptr ").append(nameStr.globalName())
                     .append(", i64 ").append(nameStr.utf8ByteLength()).append(" }");
-
-            dataSb.append(dataType).append(" { ").append(backingLlvm).append(' ').append(v.value()).append(" }");
         }
 
         module.addGlobalDefinition(valuesGlobal + " = " + linkage + "constant [" + count + " x " + backingLlvm + "] [ " + valsSb + " ]");
         module.addGlobalDefinition(namesGlobal + " = " + linkage + "constant [" + count + " x " + LlvmTypeMapper.SLICE_LLVM_TYPE + "] [ " + namesSb + " ]");
 
-        if (owner.instanceFields().isEmpty()) {
-            module.addGlobalDefinition(dataGlobal + " = " + linkage + "constant [" + count + " x " + dataType + "] [ " + dataSb + " ]");
-        } else {
-            module.addGlobalDefinition(dataGlobal + " = " + linkage + "global [" + count + " x " + dataType + "] zeroinitializer");
+        if (!owner.instanceFields().isEmpty()) {
+            String dataGlobal = "@" + NameMangler.mangleEnumData(owner);
+            module.addGlobalDefinition(dataGlobal + " = " + linkage + "global [" + count + " x " + owner.enumDataLlvmTypeName() + "] zeroinitializer");
         }
     }
 
@@ -3874,14 +5803,32 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private String emitEnumDataEntryPtr(CompositeSemanticType enumType, String backingOperand, FunctionBuilder fn) {
-        ensureEnumDataDeclared(enumType);
         String ord32 = emitCallEnumOrdHelper(enumType, backingOperand, fn);
         String ord64 = fn.nextTemp("eord64");
-        String entryPtr = fn.nextTemp("edata");
         fn.emit(ord64 + " = zext i32 " + ord32 + " to i64");
+        if (enumType.instanceFields().isEmpty()) {
+            ensureEnumValuesDeclared(enumType);
+            String backingLlvm = LlvmTypeMapper.map(enumType.enumBackingType());
+            String valPtr = fn.nextTemp("evalp");
+            fn.emit(valPtr + " = getelementptr " + backingLlvm
+                    + ", ptr @" + NameMangler.mangleEnumValues(enumType) + ", i64 " + ord64);
+            return valPtr;
+        }
+        ensureEnumDataDeclared(enumType);
+        String entryPtr = fn.nextTemp("edata");
         fn.emit(entryPtr + " = getelementptr " + enumType.enumDataLlvmTypeName()
                 + ", ptr @" + NameMangler.mangleEnumData(enumType) + ", i64 " + ord64);
         return entryPtr;
+    }
+
+    private void ensureEnumValuesDeclared(CompositeSemanticType enumType) {
+        if (enumType.ownerModule().equals(model.moduleId())) {
+            return;
+        }
+        String name = "@" + NameMangler.mangleEnumValues(enumType);
+        int count = Math.max(1, enumType.enumVariants().size());
+        String backingLlvm = LlvmTypeMapper.map(enumType.enumBackingType());
+        module.declareExtern(name, name + " = external constant [" + count + " x " + backingLlvm + "]");
     }
 
     private LlvmValue emitEnumFieldLoad(
@@ -3916,11 +5863,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private void emitCompositeFieldInitializer(CompositeSemanticType owner, List<Statement> members) {
         boolean hasInstanceInit = members.stream()
-                .filter(VariableDeclarationStatement.class::isInstance)
-                .map(VariableDeclarationStatement.class::cast)
-                .flatMap(v -> v.declarators().stream())
-                .anyMatch(dec -> dec.initializer() != null
-                        && model.getFieldDeclaration(dec).map(f -> !f.isStatic()).orElse(false));
+                .anyMatch(m -> {
+                    if (m instanceof VariableDeclarationStatement v) {
+                        return v.declarators().stream().anyMatch(dec -> dec.initializer() != null
+                                && model.getFieldDeclaration(dec).map(f -> !f.isStatic()).orElse(false));
+                    }
+                    if (m instanceof PropertyDeclarationStatement p && p.initializer() != null) {
+                        return model.getPropertyDeclaration(p)
+                                .map(pi -> !pi.isStatic() && pi.hasBackingField())
+                                .orElse(false);
+                    }
+                    return false;
+                });
         if (!hasInstanceInit) {
             return;
         }
@@ -3940,6 +5894,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (!field.isStatic()) {
                         storeInitializedSlot(declarator.initializer(), field.type(), emitFieldPtr("%this", owner, field, fn), ctx);
                     }
+                }
+            } else if (member instanceof PropertyDeclarationStatement propDecl && propDecl.initializer() != null) {
+                Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getPropertyDeclaration(propDecl);
+                if (propOpt.isPresent() && !propOpt.get().isStatic() && propOpt.get().hasBackingField()) {
+                    FieldSymbol bf = propOpt.get().backingField().orElseThrow();
+                    storeInitializedSlot(propDecl.initializer(), bf.type(), emitFieldPtr("%this", owner, bf, fn), ctx);
                 }
             }
         }
@@ -4254,7 +6214,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return new LlvmValue(LlvmTypeMapper.map(targetType), LlvmTypeMapper.zeroValue(targetType), targetType);
         }
         if (srcType instanceof ManagedRefSemanticType && targetType instanceof ManagedRefSemanticType) {
-            return new LlvmValue("ptr", src.operand(), targetType);
+            return new LlvmValue(LlvmTypeMapper.map(targetType), src.operand(), targetType);
         }
         if (TypeCompatibility.isAssignable(targetType, srcType, null, false)) {
             return convertValue(src, targetType, fn);
@@ -4399,6 +6359,20 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         + "(" + val.typed() + ", ptr @" + NameMangler.mangleIfaceId(tc) + ")");
                 return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, res, tc);
             }
+        }
+
+        // Raw function pointer Ret(P...) -> Managed Delegate Ret(P...)^
+        if (TypeCompatibility.isDelegateType(targetType) && srcType instanceof FunctionSemanticType fnSig) {
+            String tramp = emitRawFnDelegateTrampoline(fnSig);
+            String isNull = fn.nextTemp("fn.isnull");
+            String fnSlot = fn.nextTemp("del.fn");
+            fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+            fn.emit(fnSlot + " = select i1 " + isNull + ", ptr null, ptr @" + tramp);
+            return new LlvmValue(
+                    LlvmTypeMapper.DELEGATE_LLVM_TYPE,
+                    LlvmRuntimeEmitter.packDelegate(fn, fnSlot, val.operand(), "del"),
+                    targetType
+            );
         }
 
         // Interface -> Object (extract object ptr)

@@ -8,6 +8,7 @@ import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
@@ -235,7 +236,86 @@ public class StatementParser {
         if (tokens.match(TokenType.OPEN_PAREN)) {
             return parseFunctionDeclarationRest(memberAnnos, mods, memberType, memberName);
         }
+        if (tokens.check(TokenType.OPEN_BRACE) || tokens.check(TokenType.THICK_ARROW)) {
+            return parsePropertyDeclarationRest(memberAnnos, mods, memberType, memberName);
+        }
         return parseVariableDeclarationRest(memberAnnos, mods, memberType, memberName, false);
+    }
+
+    private Statement parsePropertyDeclarationRest(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            MarType propertyType,
+            Token name
+    ) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+
+        // Expression-bodied read-only property: Type prop => expr;
+        if (tokens.match(TokenType.THICK_ARROW)) {
+            Token arrowTok = tokens.previous();
+            Expression exprBody = parser.parseExpression();
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after expression-bodied property '" + name.lexeme() + "'.");
+            PropertyAccessor getter = new PropertyAccessor(
+                    List.of(), Set.of(), arrowTok, true, null, exprBody
+            );
+            return new PropertyDeclarationStatement(annotations, modifiers, propertyType, name, List.of(getter), null);
+        }
+
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start property '" + name.lexeme() + "' accessors.");
+        List<PropertyAccessor> accessors = new ArrayList<>();
+
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            List<AnnotationUse> accAnnos = parser.getModifierParser().parseAnnotations();
+            Set<TokenType> accMods = parser.parseModifiers();
+            Token accKeyword = tokens.consume(
+                    TokenType.IDENTIFIER,
+                    "Expected 'get' or 'set' accessor in property '" + name.lexeme() + "'."
+            );
+            String lexeme = accKeyword.lexeme();
+            boolean isGetter;
+            if ("get".equals(lexeme)) {
+                isGetter = true;
+            } else if ("set".equals(lexeme)) {
+                isGetter = false;
+            } else {
+                throw new SyntaxException(
+                        accKeyword.pos(),
+                        "Expected 'get' or 'set' accessor in property '" + name.lexeme() + "', got '" + lexeme + "'."
+                );
+            }
+
+            BlockStatement blockBody = null;
+            Expression exprBody = null;
+            if (tokens.match(TokenType.SEMICOLON)) {
+                // Auto or abstract accessor
+            } else if (tokens.match(TokenType.THICK_ARROW)) {
+                exprBody = parser.parseExpression();
+                tokens.consume(TokenType.SEMICOLON, "Expected ';' after expression-bodied '" + lexeme + "' accessor.");
+            } else if (tokens.check(TokenType.OPEN_BRACE)) {
+                blockBody = (BlockStatement) parseBlock();
+            } else {
+                throw new SyntaxException(
+                        tokens.peek().pos(),
+                        "Expected ';', '=>', or '{' after '" + lexeme + "' accessor in property '" + name.lexeme() + "'."
+                );
+            }
+
+            accessors.add(new PropertyAccessor(accAnnos, accMods, accKeyword, isGetter, blockBody, exprBody));
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after accessors of property '" + name.lexeme() + "'.");
+
+        Expression initializer = null;
+        if (tokens.match(TokenType.ASSIGN)) {
+            initializer = parser.parseExpression();
+            if (initializer.requiresSemicolonInExprStmt()) {
+                tokens.consume(TokenType.SEMICOLON, "Expected ';' after property initializer.");
+            } else {
+                tokens.match(TokenType.SEMICOLON);
+            }
+        }
+
+        return new PropertyDeclarationStatement(annotations, modifiers, propertyType, name, accessors, initializer);
     }
 
     private Statement parseEnumDeclarationRest(
@@ -302,6 +382,7 @@ public class StatementParser {
 
         return new EnumVariant(varAnnos, varName, explicitValue, arguments, hasArguments, bodyMembers);
     }
+
 
     private boolean isConstructorDeclarationStart(String ownerName) {
         TokenStream tokens = parser.getTokens();

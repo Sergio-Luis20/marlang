@@ -14,21 +14,33 @@ import com.mar.compiler.semantic.type.TypeCompatibility;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.Locale;
 
 public final class LiteralDecoder {
 
     public record DecodeResult(DecodedLiteral decoded, SemanticType type) {
     }
 
+    private record SplitLiteral(String body, String suffix) {
+    }
+
     private LiteralDecoder() {
     }
 
     public static DecodeResult decode(Token token, DiagnosticBag diagnostics) {
+        return decode(token, false, diagnostics);
+    }
+
+    public static DecodeResult decodeNegated(Token token, DiagnosticBag diagnostics) {
+        return decode(token, true, diagnostics);
+    }
+
+    private static DecodeResult decode(Token token, boolean negated, DiagnosticBag diagnostics) {
         return switch (token.type()) {
-            case INT_LIT -> decodeInt(token, 10, 0, diagnostics);
-            case INT_HEX_LIT -> decodeInt(token, 16, 2, diagnostics);
-            case INT_BIN_LIT -> decodeInt(token, 2, 2, diagnostics);
-            case INT_OCTAL_LIT -> decodeInt(token, 8, 0, diagnostics);
+            case INT_LIT -> decodeInt(token, 10, 0, negated, diagnostics);
+            case INT_HEX_LIT -> decodeInt(token, 16, 2, negated, diagnostics);
+            case INT_BIN_LIT -> decodeInt(token, 2, 2, negated, diagnostics);
+            case INT_OCTAL_LIT -> decodeInt(token, 8, 0, negated, diagnostics);
             case FLOAT_LIT -> decodeDecimalFloat(token, diagnostics);
             case FLOAT_HEX_LIT -> decodeHexFloat(token, diagnostics);
             case CHAR_LIT, CHAR_UNICODE_LIT -> decodeChar(token, diagnostics);
@@ -47,6 +59,29 @@ public final class LiteralDecoder {
                 yield new DecodeResult(null, ErrorType.INSTANCE);
             }
         };
+    }
+
+    public static boolean hasExplicitNumericSuffix(Token token) {
+        return switch (token.type()) {
+            case INT_LIT -> !splitInt(token.lexeme(), 10, 0).suffix().isEmpty();
+            case INT_HEX_LIT -> !splitInt(token.lexeme(), 16, 2).suffix().isEmpty();
+            case INT_BIN_LIT -> !splitInt(token.lexeme(), 2, 2).suffix().isEmpty();
+            case INT_OCTAL_LIT -> !splitInt(token.lexeme(), 8, 0).suffix().isEmpty();
+            case FLOAT_LIT -> !splitDecimalFloat(token.lexeme()).suffix().isEmpty();
+            case FLOAT_HEX_LIT -> !splitHexFloat(token.lexeme()).suffix().isEmpty();
+            default -> false;
+        };
+    }
+
+    public static PrimitiveType explicitIntSuffixType(Token token) {
+        String suf = switch (token.type()) {
+            case INT_LIT -> splitInt(token.lexeme(), 10, 0).suffix();
+            case INT_HEX_LIT -> splitInt(token.lexeme(), 16, 2).suffix();
+            case INT_BIN_LIT -> splitInt(token.lexeme(), 2, 2).suffix();
+            case INT_OCTAL_LIT -> splitInt(token.lexeme(), 8, 0).suffix();
+            default -> "";
+        };
+        return suf.isEmpty() ? null : parseIntSuffix(suf);
     }
 
     public static SemanticType selectDefaultIntType(BigInteger value) {
@@ -81,8 +116,15 @@ public final class LiteralDecoder {
         return ErrorType.INSTANCE;
     }
 
-    private static DecodeResult decodeInt(Token token, int radix, int prefixLen, DiagnosticBag diagnostics) {
-        String clean = token.lexeme().substring(prefixLen).replace("_", "");
+    private static DecodeResult decodeInt(
+            Token token,
+            int radix,
+            int prefixLen,
+            boolean negated,
+            DiagnosticBag diagnostics
+    ) {
+        SplitLiteral split = splitInt(token.lexeme(), radix, prefixLen);
+        String clean = split.body().replace("_", "");
         BigInteger value;
         try {
             value = new BigInteger(clean, radix);
@@ -91,19 +133,54 @@ public final class LiteralDecoder {
             return new DecodeResult(null, ErrorType.INSTANCE);
         }
 
-        SemanticType defaultType = selectDefaultIntType(value);
+        BigInteger effectiveValue = negated ? value.negate() : value;
+
+        if (!split.suffix().isEmpty()) {
+            PrimitiveType forcedType = parseIntSuffix(split.suffix());
+            if (forcedType == null) {
+                diagnostics.error("E3002", token.pos(), "Invalid integer suffix '" + split.suffix() + "' in '" + token.lexeme() + "'.");
+                return new DecodeResult(null, ErrorType.INSTANCE);
+            }
+            if (!forcedType.fitsIn(effectiveValue)) {
+                diagnostics.error(
+                        "E3003",
+                        token.pos(),
+                        "Integer literal '" + (negated ? "-" : "") + token.lexeme()
+                                + "' is out of range for type '" + forcedType.displayName() + "'."
+                );
+                return new DecodeResult(new DecodedLiteral.IntLiteral(value), ErrorType.INSTANCE);
+            }
+            return new DecodeResult(new DecodedLiteral.IntLiteral(value), forcedType);
+        }
+
+        SemanticType defaultType = negated
+                ? selectDefaultSignedIntType(effectiveValue)
+                : selectDefaultIntType(effectiveValue);
         if (defaultType.isError()) {
-            diagnostics.error("E3003", token.pos(), "Integer literal '" + token.lexeme() + "' is out of range.");
+            diagnostics.error(
+                    "E3003",
+                    token.pos(),
+                    "Integer literal '" + (negated ? "-" : "") + token.lexeme() + "' is out of range."
+            );
         }
         return new DecodeResult(new DecodedLiteral.IntLiteral(value), defaultType);
     }
 
     private static DecodeResult decodeDecimalFloat(Token token, DiagnosticBag diagnostics) {
-        String clean = token.lexeme().replace("_", "");
+        SplitLiteral split = splitDecimalFloat(token.lexeme());
+        String clean = split.body().replace("_", "");
+        PrimitiveType targetType = PrimitiveType.DOUBLE;
+        if (!split.suffix().isEmpty()) {
+            targetType = parseFloatSuffix(split.suffix());
+            if (targetType == null) {
+                diagnostics.error("E3004", token.pos(), "Invalid floating-point suffix '" + split.suffix() + "' in '" + token.lexeme() + "'.");
+                return new DecodeResult(null, ErrorType.INSTANCE);
+            }
+        }
         try {
             BigDecimal decimal = new BigDecimal(clean);
             double approx = Double.parseDouble(clean);
-            return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, approx, false), PrimitiveType.DOUBLE);
+            return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, approx, false), targetType);
         } catch (NumberFormatException e) {
             diagnostics.error("E3004", token.pos(), "Invalid floating-point literal '" + token.lexeme() + "'.");
             return new DecodeResult(null, ErrorType.INSTANCE);
@@ -111,14 +188,122 @@ public final class LiteralDecoder {
     }
 
     private static DecodeResult decodeHexFloat(Token token, DiagnosticBag diagnostics) {
-        String clean = token.lexeme().replace("_", "");
+        SplitLiteral split = splitHexFloat(token.lexeme());
+        String clean = split.body().replace("_", "");
+        PrimitiveType targetType = PrimitiveType.DOUBLE;
+        if (!split.suffix().isEmpty()) {
+            targetType = parseFloatSuffix(split.suffix());
+            if (targetType == null) {
+                diagnostics.error("E3005", token.pos(), "Invalid floating-point suffix '" + split.suffix() + "' in '" + token.lexeme() + "'.");
+                return new DecodeResult(null, ErrorType.INSTANCE);
+            }
+        }
         try {
             double approx = Double.parseDouble(clean);
-            return new DecodeResult(new DecodedLiteral.FloatLiteral(null, approx, true), PrimitiveType.DOUBLE);
+            return new DecodeResult(new DecodedLiteral.FloatLiteral(null, approx, true), targetType);
         } catch (NumberFormatException e) {
             diagnostics.error("E3005", token.pos(), "Invalid hexadecimal float literal '" + token.lexeme() + "'.");
             return new DecodeResult(null, ErrorType.INSTANCE);
         }
+    }
+
+    private static SplitLiteral splitInt(String lexeme, int radix, int prefixLen) {
+        int i = prefixLen;
+        int len = lexeme.length();
+        while (i < len) {
+            char ch = lexeme.charAt(i);
+            if (ch == '_' || isDigitForRadix(ch, radix)) {
+                i++;
+            } else {
+                break;
+            }
+        }
+        return new SplitLiteral(lexeme.substring(prefixLen, i), lexeme.substring(i));
+    }
+
+    private static SplitLiteral splitDecimalFloat(String lexeme) {
+        int i = 0;
+        int len = lexeme.length();
+        while (i < len && (isDigitForRadix(lexeme.charAt(i), 10) || lexeme.charAt(i) == '_')) {
+            i++;
+        }
+        if (i < len && lexeme.charAt(i) == '.') {
+            i++;
+            while (i < len && (isDigitForRadix(lexeme.charAt(i), 10) || lexeme.charAt(i) == '_')) {
+                i++;
+            }
+        }
+        if (i < len && (lexeme.charAt(i) == 'e' || lexeme.charAt(i) == 'E')) {
+            i++;
+            if (i < len && (lexeme.charAt(i) == '+' || lexeme.charAt(i) == '-')) {
+                i++;
+            }
+            while (i < len && (isDigitForRadix(lexeme.charAt(i), 10) || lexeme.charAt(i) == '_')) {
+                i++;
+            }
+        }
+        return new SplitLiteral(lexeme.substring(0, i), lexeme.substring(i));
+    }
+
+    private static SplitLiteral splitHexFloat(String lexeme) {
+        int i = 2; // skip 0x / 0X
+        int len = lexeme.length();
+        while (i < len && (isDigitForRadix(lexeme.charAt(i), 16) || lexeme.charAt(i) == '_')) {
+            i++;
+        }
+        if (i < len && lexeme.charAt(i) == '.') {
+            i++;
+            while (i < len && (isDigitForRadix(lexeme.charAt(i), 16) || lexeme.charAt(i) == '_')) {
+                i++;
+            }
+        }
+        if (i < len && (lexeme.charAt(i) == 'p' || lexeme.charAt(i) == 'P')) {
+            i++;
+            if (i < len && (lexeme.charAt(i) == '+' || lexeme.charAt(i) == '-')) {
+                i++;
+            }
+            while (i < len && (isDigitForRadix(lexeme.charAt(i), 10) || lexeme.charAt(i) == '_')) {
+                i++;
+            }
+        }
+        return new SplitLiteral(lexeme.substring(0, i), lexeme.substring(i));
+    }
+
+    private static boolean isDigitForRadix(char ch, int radix) {
+        return switch (radix) {
+            case 2 -> ch == '0' || ch == '1';
+            case 8 -> ch >= '0' && ch <= '7';
+            case 10 -> ch >= '0' && ch <= '9';
+            case 16 -> (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+            default -> false;
+        };
+    }
+
+    private static PrimitiveType parseIntSuffix(String suffix) {
+        return switch (suffix.toLowerCase(Locale.ROOT)) {
+            case "b", "i8" -> PrimitiveType.BYTE;
+            case "ub", "u8" -> PrimitiveType.UBYTE;
+            case "s", "i16" -> PrimitiveType.SHORT;
+            case "us", "u16" -> PrimitiveType.USHORT;
+            case "i", "i32" -> PrimitiveType.INT;
+            case "u", "ui", "u32" -> PrimitiveType.UINT;
+            case "l", "i64" -> PrimitiveType.LONG;
+            case "ul", "u64" -> PrimitiveType.ULONG;
+            case "c", "i128" -> PrimitiveType.CENT;
+            case "uc", "u128" -> PrimitiveType.UCENT;
+            default -> null;
+        };
+    }
+
+    private static PrimitiveType parseFloatSuffix(String suffix) {
+        return switch (suffix.toLowerCase(Locale.ROOT)) {
+            case "h", "f16" -> PrimitiveType.HALF;
+            case "bh", "bf16" -> PrimitiveType.BHALF;
+            case "f", "f32" -> PrimitiveType.FLOAT;
+            case "d", "f64" -> PrimitiveType.DOUBLE;
+            case "m", "f128" -> PrimitiveType.DECIMAL;
+            default -> null;
+        };
     }
 
     private static DecodeResult decodeChar(Token token, DiagnosticBag diagnostics) {
@@ -250,7 +435,7 @@ public final class LiteralDecoder {
                 try {
                     cp = Integer.parseInt(hex, 16);
                 } catch (NumberFormatException e) {
-                    diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '\\u" + hex + "' in string literal.");
+                    diagnostics.error("E3007", token.pos(), "Invalid Unicode escape '\\u" + hex + "'.");
                     return null;
                 }
                 if (isSurrogate(cp)) {

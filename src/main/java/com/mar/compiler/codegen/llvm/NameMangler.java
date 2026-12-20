@@ -183,6 +183,17 @@ public final class NameMangler {
         return "__mar_enum_ord_" + enumType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(enumType.name());
     }
 
+    public static String mangleEnumVariantField(
+            CompositeSemanticType enumType,
+            CompositeSemanticType.EnumVariantInfo variant,
+            FieldSymbol field
+    ) {
+        return "mar_evf_" + enumType.ownerModule().manglePrefix()
+                + MangleCodec.encodeIdent(enumType.name()) + "_"
+                + MangleCodec.encodeIdent(variant.name()) + "_"
+                + MangleCodec.encodeIdent(field.name());
+    }
+
     public static String mangleEnumVariantMethod(
             CompositeSemanticType enumType,
             CompositeSemanticType.EnumVariantInfo variant,
@@ -215,7 +226,35 @@ public final class NameMangler {
         }
     }
 
-    private static String encodeType(SemanticType type) {
+    // ==================== Dynamic 'has' & Delegate Symbols ====================
+
+    public static String mangleAttrEntries(CompositeSemanticType type) {
+        return "__mar_attr_entries_" + type.ownerModule().manglePrefix() + MangleCodec.encodeIdent(type.name());
+    }
+
+    public static String mangleAttrGetterThunk(CompositeSemanticType owner, int attrIndex) {
+        return "__mar_has_get_" + owner.ownerModule().manglePrefix()
+                + MangleCodec.encodeIdent(owner.name()) + "_" + attrIndex;
+    }
+
+    public static String mangleAttrSetterThunk(CompositeSemanticType owner, int attrIndex) {
+        return "__mar_has_set_" + owner.ownerModule().manglePrefix()
+                + MangleCodec.encodeIdent(owner.name()) + "_" + attrIndex;
+    }
+
+    public static String mangleRawFnDelegateTrampoline(FunctionSemanticType sig) {
+        return "__mar_del_raw_" + encodeType(sig);
+    }
+
+    public static String mangleMethodDelegateTrampoline(CompositeSemanticType owner, FunctionSymbol method) {
+        StringBuilder sb = new StringBuilder("__mar_del_m_");
+        sb.append(owner.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(owner.name()));
+        sb.append('_').append(MangleCodec.encodeIdent(method.name()));
+        appendParamSignature(sb, method.signature());
+        return sb.toString();
+    }
+
+    public static String encodeType(SemanticType type) {
         return switch (type) {
             case PrimitiveType p -> switch (p) {
                 case BYTE -> "pb";

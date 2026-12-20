@@ -4,6 +4,7 @@ import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.SemanticType;
@@ -57,6 +58,33 @@ public final class FlowValidator {
                 validateFunction(method);
             } else if (member instanceof ConstructorDeclarationStatement ctor && ctor.body() != null) {
                 analyzeStatement(ctor.body(), true);
+            } else if (member instanceof PropertyDeclarationStatement prop) {
+                validateProperty(prop);
+            }
+        }
+    }
+
+    private void validateProperty(PropertyDeclarationStatement prop) {
+        Optional<CompositeSemanticType.PropertyInfo> infoOpt = model.getPropertyDeclaration(prop);
+        if (infoOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType.PropertyInfo info = infoOpt.get();
+        for (PropertyAccessor acc : prop.accessors()) {
+            if (acc.blockBody() == null) {
+                continue;
+            }
+            FlowOutcome outcome = analyzeStatement(acc.blockBody(), true);
+            if (acc.isGetter()
+                    && !info.type().isVoid()
+                    && !info.type().isError()
+                    && outcome != FlowOutcome.RETURNS) {
+                model.diagnostics().error(
+                        "E4001",
+                        acc.pos(),
+                        "Getter for property '" + info.name() + "' may exit without returning a value of type '"
+                                + info.type().displayName() + "'."
+                );
             }
         }
     }

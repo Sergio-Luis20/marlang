@@ -1393,12 +1393,12 @@ public class ParserTest {
             @DisplayName("Parse custom type-check operators (is, has)")
             void parseTypeCheckOperators() throws Exception {
                 Expression exprIs = parseExpr("obj is Type");
-                assertInstanceOf(BinaryExpression.class, exprIs);
-                assertEquals("is", ((BinaryExpression) exprIs).operator().lexeme());
+                assertInstanceOf(TypeCheckExpression.class, exprIs);
+                assertEquals("is", ((TypeCheckExpression) exprIs).operator().lexeme());
 
                 Expression exprHas = parseExpr("obj has field");
-                assertInstanceOf(BinaryExpression.class, exprHas);
-                assertEquals("has", ((BinaryExpression) exprHas).operator().lexeme());
+                assertInstanceOf(HasCheckExpression.class, exprHas);
+                assertEquals("has", ((HasCheckExpression) exprHas).operator().lexeme());
             }
 
             @Test

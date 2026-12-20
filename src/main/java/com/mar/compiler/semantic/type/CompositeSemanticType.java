@@ -21,11 +21,78 @@ public final class CompositeSemanticType implements SemanticType {
         ENUM
     }
 
+    public static final class PropertyInfo {
+        private final String name;
+        private final SemanticType type;
+        private final Set<TokenType> modifiers;
+        private final Position declarationPos;
+        private final CompositeSemanticType owner;
+        private final boolean isStatic;
+        private final FunctionSymbol getter;
+        private final FunctionSymbol setter;
+        private final FieldSymbol backingField;
+        private final boolean autoGetOnly;
+
+        public PropertyInfo(
+                String name,
+                SemanticType type,
+                Set<TokenType> modifiers,
+                Position declarationPos,
+                CompositeSemanticType owner,
+                boolean isStatic,
+                FunctionSymbol getter,
+                FunctionSymbol setter,
+                FieldSymbol backingField,
+                boolean autoGetOnly
+        ) {
+            this.name = Objects.requireNonNull(name, "name cannot be null");
+            this.type = Objects.requireNonNull(type, "type cannot be null");
+            this.modifiers = Collections.unmodifiableSet(
+                    modifiers.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(modifiers)
+            );
+            this.declarationPos = Objects.requireNonNull(declarationPos, "declarationPos cannot be null");
+            this.owner = Objects.requireNonNull(owner, "owner cannot be null");
+            this.isStatic = isStatic;
+            this.getter = getter;
+            this.setter = setter;
+            this.backingField = backingField;
+            this.autoGetOnly = autoGetOnly;
+        }
+
+        public String name() { return name; }
+        public SemanticType type() { return type; }
+        public Set<TokenType> modifiers() { return modifiers; }
+        public Position declarationPos() { return declarationPos; }
+        public CompositeSemanticType owner() { return owner; }
+        public boolean isStatic() { return isStatic; }
+        public Optional<FunctionSymbol> getter() { return Optional.ofNullable(getter); }
+        public Optional<FunctionSymbol> setter() { return Optional.ofNullable(setter); }
+        public Optional<FieldSymbol> backingField() { return Optional.ofNullable(backingField); }
+        public boolean hasGetter() { return getter != null; }
+        public boolean hasSetter() { return setter != null; }
+        public boolean hasBackingField() { return backingField != null; }
+        public boolean isAutoGetOnly() { return autoGetOnly; }
+
+        public static String getterMethodName(String propName) {
+            return "$get$" + propName;
+        }
+
+        public static String setterMethodName(String propName) {
+            return "$set$" + propName;
+        }
+
+        public static String backingFieldName(String propName) {
+            return "$field$" + propName;
+        }
+    }
+
     public static final class EnumVariantInfo {
         private final String name;
         private final int ordinal;
         private final BigInteger value;
         private final Position declarationPos;
+        private final List<FieldSymbol> fields = new ArrayList<>();
+        private final Map<String, FieldSymbol> fieldsByName = new LinkedHashMap<>();
         private final Map<String, List<FunctionSymbol>> methodOverrides = new LinkedHashMap<>();
 
         public EnumVariantInfo(String name, int ordinal, BigInteger value, Position declarationPos) {
@@ -39,6 +106,22 @@ public final class CompositeSemanticType implements SemanticType {
         public int ordinal() { return ordinal; }
         public BigInteger value() { return value; }
         public Position declarationPos() { return declarationPos; }
+
+        public boolean addField(FieldSymbol field) {
+            if (fieldsByName.putIfAbsent(field.name(), field) != null) {
+                return false;
+            }
+            fields.add(field);
+            return true;
+        }
+
+        public Optional<FieldSymbol> resolveField(String fieldName) {
+            return Optional.ofNullable(fieldsByName.get(fieldName));
+        }
+
+        public List<FieldSymbol> fields() {
+            return Collections.unmodifiableList(fields);
+        }
 
         public boolean addMethodOverride(FunctionSymbol method) {
             List<FunctionSymbol> overloads = methodOverrides.computeIfAbsent(method.name(), _ -> new ArrayList<>());
@@ -88,6 +171,10 @@ public final class CompositeSemanticType implements SemanticType {
     private final List<FunctionSymbol> constructors = new ArrayList<>();
     private final Map<String, List<FunctionSymbol>> instanceMethods = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> staticMethods = new LinkedHashMap<>();
+    private final Map<String, PropertyInfo> propertiesByName = new LinkedHashMap<>();
+    private final Set<FieldSymbol> exposedFields = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<PropertyInfo> exposedProperties = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<FunctionSymbol> exposedMethods = Collections.newSetFromMap(new IdentityHashMap<>());
 
     private final Map<FieldSymbol, Set<TokenType>> recordComponentAccessorModifiers = new IdentityHashMap<>();
     private FunctionSymbol synthesizedCanonicalConstructor;
@@ -351,6 +438,80 @@ public final class CompositeSemanticType implements SemanticType {
             }
         }
         return Optional.empty();
+    }
+
+    public boolean addProperty(PropertyInfo property) {
+        return propertiesByName.putIfAbsent(property.name(), property) == null;
+    }
+
+    public Optional<PropertyInfo> resolveProperty(String propertyName) {
+        return Optional.ofNullable(propertiesByName.get(propertyName));
+    }
+
+    public List<PropertyInfo> allDeclaredProperties() {
+        return List.copyOf(propertiesByName.values());
+    }
+
+    /**
+     * Resolves a property across this type, its superclass chain, and all superinterfaces.
+     * When a subclass overrides only 'get' or only 'set', merges the inherited counterpart accessor
+     * so callers still see the full effective property contract.
+     */
+    public Optional<PropertyInfo> resolvePropertyInHierarchy(String propertyName) {
+        List<PropertyInfo> chain = new ArrayList<>();
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            PropertyInfo own = cur.propertiesByName.get(propertyName);
+            if (own != null) {
+                chain.add(own);
+            }
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            PropertyInfo ifaceProp = iface.propertiesByName.get(propertyName);
+            if (ifaceProp != null && !ifaceProp.modifiers().contains(TokenType.KW_PRIVATE)) {
+                chain.add(ifaceProp);
+            }
+        }
+        if (chain.isEmpty()) {
+            return Optional.empty();
+        }
+        PropertyInfo primary = chain.getFirst();
+        if (chain.size() == 1 || (primary.hasGetter() && primary.hasSetter())) {
+            return Optional.of(primary);
+        }
+        FunctionSymbol mergedGetter = primary.getter().orElse(null);
+        FunctionSymbol mergedSetter = primary.setter().orElse(null);
+        for (int i = 1; i < chain.size(); i++) {
+            PropertyInfo inherited = chain.get(i);
+            if (inherited.isStatic() != primary.isStatic()) {
+                continue;
+            }
+            if (mergedGetter == null && inherited.hasGetter()
+                    && !inherited.getter().get().modifiers().contains(TokenType.KW_PRIVATE)) {
+                mergedGetter = inherited.getter().get();
+            }
+            if (mergedSetter == null && inherited.hasSetter()
+                    && !inherited.setter().get().modifiers().contains(TokenType.KW_PRIVATE)) {
+                mergedSetter = inherited.setter().get();
+            }
+        }
+        if (mergedGetter == primary.getter().orElse(null) && mergedSetter == primary.setter().orElse(null)) {
+            return Optional.of(primary);
+        }
+        return Optional.of(new PropertyInfo(
+                primary.name(),
+                primary.type(),
+                primary.modifiers(),
+                primary.declarationPos(),
+                primary.owner(),
+                primary.isStatic(),
+                mergedGetter,
+                mergedSetter,
+                primary.backingField().orElse(null),
+                primary.isAutoGetOnly() && mergedSetter == null
+        ));
     }
 
     public List<FieldSymbol> instanceFields() {
@@ -629,6 +790,45 @@ public final class CompositeSemanticType implements SemanticType {
         return Optional.empty();
     }
 
+
+
+    // ==================== @Expose Metadata ====================
+
+    public void markExposedField(FieldSymbol field) {
+        exposedFields.add(field);
+    }
+
+    public boolean isExposedField(FieldSymbol field) {
+        return exposedFields.contains(field);
+    }
+
+    public void markExposedProperty(PropertyInfo property) {
+        exposedProperties.add(property);
+    }
+
+    public boolean isExposedProperty(PropertyInfo property) {
+        return exposedProperties.contains(property);
+    }
+
+    public void markExposedMethod(FunctionSymbol method) {
+        exposedMethods.add(method);
+    }
+
+    public boolean isExposedMethod(FunctionSymbol method) {
+        return exposedMethods.contains(method);
+    }
+
+    public Set<FieldSymbol> exposedFields() {
+        return Collections.unmodifiableSet(exposedFields);
+    }
+
+    public Set<PropertyInfo> exposedProperties() {
+        return Collections.unmodifiableSet(exposedProperties);
+    }
+
+    public Set<FunctionSymbol> exposedMethods() {
+        return Collections.unmodifiableSet(exposedMethods);
+    }
 
     // ==================== Record Synthesized Metadata ====================
 

@@ -6,12 +6,12 @@ import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.concrete.expression.BinaryExpression;
-import com.mar.compiler.ast.concrete.expression.LiteralExpression;
-import com.mar.compiler.ast.concrete.expression.UnaryExpression;
+import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
+import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
 import com.mar.compiler.ast.concrete.type.SimpleType;
@@ -490,7 +490,6 @@ public final class DeclarationCollector {
         // 1. Coleta e valida variantes (nomes únicos, valores constantes inteiros, faixa e unicidade).
         BigInteger nextValue = BigInteger.ZERO;
         Set<BigInteger> usedValues = new HashSet<>();
-        List<CompositeSemanticType.EnumVariantInfo> registeredVariants = new ArrayList<>();
 
         for (int i = 0; i < enumDecl.variants().size(); i++) {
             EnumVariant variant = enumDecl.variants().get(i);
@@ -537,8 +536,6 @@ public final class DeclarationCollector {
                         variant.pos(),
                         "Duplicate enum variant '" + variant.name().lexeme() + "' in enum '" + owner.name() + "'."
                 );
-            } else {
-                registeredVariants.add(info);
             }
         }
 
@@ -548,6 +545,7 @@ public final class DeclarationCollector {
                 case VariableDeclarationStatement fieldDecl -> collectCompositeField(owner, fieldDecl);
                 case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
                 case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
+                case PropertyDeclarationStatement propDecl -> collectCompositeProperty(owner, propDecl);
                 default -> model.diagnostics().error(
                         "E2036",
                         member.pos(),
@@ -629,17 +627,88 @@ public final class DeclarationCollector {
         );
     }
 
+    private void collectEnumVariantField(
+            CompositeSemanticType owner,
+            EnumVariant variant,
+            CompositeSemanticType.EnumVariantInfo variantInfo,
+            VariableDeclarationStatement decl
+    ) {
+        Set<TokenType> mods = decl.modifiers();
+        validateMemberAccessModifiers(mods, decl.pos());
+        if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_EXTERN)
+                || mods.contains(TokenType.KW_INLINE) || mods.contains(TokenType.KW_ABSTRACT)
+                || mods.contains(TokenType.KW_PUBLIC) || mods.contains(TokenType.KW_PROTECTED)
+                || mods.contains(TokenType.KW_FAMILY) || mods.contains(TokenType.KW_INTERNAL)) {
+            model.diagnostics().error(
+                    "E2065",
+                    decl.pos(),
+                    "Fields in enum variant '" + variant.name().lexeme()
+                            + "' are implicitly private const and cannot use static, extern, inline, abstract, or non-private access modifiers."
+            );
+        }
+        if (isVarType(decl)) {
+            model.diagnostics().error("E2031", decl.type().pos(), "Enum variant fields cannot use 'var'; declare an explicit type.");
+            return;
+        }
+        SemanticType fieldType = typeResolver.resolve(decl.type());
+        if (fieldType.isVoid()) {
+            model.diagnostics().error("E2015", decl.type().pos(), "Field cannot have type 'void'.");
+            fieldType = ErrorType.INSTANCE;
+        }
+        if (mods.contains(TokenType.KW_WEAK) && !isWeakCompatible(fieldType)) {
+            model.diagnostics().error(
+                    "E3045",
+                    decl.pos(),
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+            );
+        }
+
+        EnumSet<TokenType> effectiveMods = mods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(mods);
+        effectiveMods.removeAll(ACCESS_MODIFIERS);
+        effectiveMods.add(TokenType.KW_PRIVATE);
+        effectiveMods.add(TokenType.KW_CONST);
+
+        for (VariableDeclarator declarator : decl.declarators()) {
+            Token name = declarator.name();
+            if (declarator.initializer() == null) {
+                model.diagnostics().error(
+                        "E2017",
+                        name.pos(),
+                        "Field '" + name.lexeme() + "' in enum variant '" + variant.name().lexeme() + "' must be initialized."
+                );
+            }
+            FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, effectiveMods, name.pos(), owner, false);
+            if (!variantInfo.addField(field)) {
+                model.diagnostics().error(
+                        "E2031",
+                        name.pos(),
+                        "Field '" + name.lexeme() + "' is already declared in enum variant '" + variant.name().lexeme() + "'."
+                );
+            } else {
+                model.recordFieldDeclaration(declarator, field);
+                model.recordVariantFieldOwner(field, variantInfo);
+                if (declarator.initializer() != null) {
+                    model.markFieldHasDefault(field);
+                }
+            }
+        }
+    }
+
     private void collectEnumVariantMembers(
             CompositeSemanticType owner,
             EnumVariant variant,
             CompositeSemanticType.EnumVariantInfo variantInfo
     ) {
         for (Statement member : variant.members()) {
+            if (member instanceof VariableDeclarationStatement fieldDecl) {
+                collectEnumVariantField(owner, variant, variantInfo, fieldDecl);
+                continue;
+            }
             if (!(member instanceof FunctionDeclarationStatement method)) {
                 model.diagnostics().error(
                         "E2065",
                         member.pos(),
-                        "Enum variant '" + variant.name().lexeme() + "' can only declare methods."
+                        "Enum variant '" + variant.name().lexeme() + "' can only declare fields and methods."
                 );
                 continue;
             }
@@ -824,6 +893,7 @@ public final class DeclarationCollector {
                 case VariableDeclarationStatement fieldDecl -> collectCompositeField(owner, fieldDecl);
                 case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
                 case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
+                case PropertyDeclarationStatement propDecl -> collectCompositeProperty(owner, propDecl);
                 default -> model.diagnostics().error(
                         "E2036",
                         member.pos(),
@@ -946,6 +1016,506 @@ public final class DeclarationCollector {
         }
     }
 
+    private void collectCompositeProperty(CompositeSemanticType owner, PropertyDeclarationStatement propDecl) {
+        Set<TokenType> rawMods = propDecl.modifiers();
+        Position namePos = propDecl.name().pos();
+        String name = propDecl.name().lexeme();
+        validateMemberAccessModifiers(rawMods, namePos);
+
+        boolean isStatic = rawMods.contains(TokenType.KW_STATIC);
+        boolean isWeak = rawMods.contains(TokenType.KW_WEAK);
+
+        if (rawMods.contains(TokenType.KW_EXTERN) || rawMods.contains(TokenType.KW_INLINE)
+                || rawMods.contains(TokenType.KW_CONST)) {
+            model.diagnostics().error(
+                    "E2067",
+                    propDecl.pos(),
+                    "Properties cannot be declared 'extern', 'inline', or 'const'."
+            );
+        }
+
+        Set<TokenType> effectivePropMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
+        if (owner.isInterface()) {
+            if (!hasAnyAccessModifier(effectivePropMods)) {
+                effectivePropMods.add(TokenType.KW_PUBLIC);
+            }
+            if (effectivePropMods.contains(TokenType.KW_PROTECTED) || effectivePropMods.contains(TokenType.KW_FAMILY)) {
+                model.diagnostics().error(
+                        "E2047",
+                        namePos,
+                        "Interface property '" + name + "' cannot be 'protected' or 'family'."
+                );
+            }
+        }
+
+        boolean isPropAbstract = effectivePropMods.contains(TokenType.KW_ABSTRACT);
+        if (isPropAbstract) {
+            if (!owner.isAbstract()) {
+                model.diagnostics().error(
+                        "E2046",
+                        namePos,
+                        "Abstract property '" + name + "' can only be declared in an abstract class or interface."
+                );
+            }
+            if (isStatic || effectivePropMods.contains(TokenType.KW_PRIVATE)) {
+                model.diagnostics().error(
+                        "E2047",
+                        namePos,
+                        "Abstract property '" + name + "' cannot be 'static' or 'private'."
+                );
+            }
+        }
+
+        if (propDecl.type() instanceof SimpleType st && st.type().type() == TokenType.KW_VAR) {
+            model.diagnostics().error("E2031", propDecl.type().pos(), "Properties cannot use 'var'; declare an explicit type.");
+            return;
+        }
+        SemanticType propType = typeResolver.resolve(propDecl.type());
+        if (propType.isVoid()) {
+            model.diagnostics().error("E2015", propDecl.type().pos(), "Property '" + name + "' cannot have type 'void'.");
+            propType = ErrorType.INSTANCE;
+        }
+        if (isWeak && !isWeakCompatible(propType)) {
+            model.diagnostics().error(
+                    "E3045",
+                    propDecl.pos(),
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+            );
+        }
+
+        if (owner.resolveField(name).isPresent()
+                || owner.resolveProperty(name).isPresent()
+                || (owner.isEnum() && owner.resolveEnumVariant(name).isPresent())) {
+            model.diagnostics().error(
+                    "E2031",
+                    namePos,
+                    "Property '" + name + "' conflicts with an existing member of the same name in '" + owner.name() + "'."
+            );
+            return;
+        }
+
+        if (propDecl.accessors().isEmpty()) {
+            model.diagnostics().error(
+                    "E2067",
+                    namePos,
+                    "Property '" + name + "' must declare at least a 'get' or 'set' accessor."
+            );
+            return;
+        }
+
+        PropertyAccessor getterAst = null;
+        PropertyAccessor setterAst = null;
+        for (PropertyAccessor acc : propDecl.accessors()) {
+            if (acc.isGetter()) {
+                if (getterAst != null) {
+                    model.diagnostics().error("E2067", acc.pos(), "Duplicate 'get' accessor in property '" + name + "'.");
+                } else {
+                    getterAst = acc;
+                }
+            } else {
+                if (setterAst != null) {
+                    model.diagnostics().error("E2067", acc.pos(), "Duplicate 'set' accessor in property '" + name + "'.");
+                } else {
+                    setterAst = acc;
+                }
+            }
+        }
+
+        int restrictedAccessorCount = 0;
+        if (getterAst != null && hasAnyAccessModifier(getterAst.modifiers())) {
+            restrictedAccessorCount++;
+        }
+        if (setterAst != null && hasAnyAccessModifier(setterAst.modifiers())) {
+            restrictedAccessorCount++;
+        }
+        if (restrictedAccessorCount > 1) {
+            model.diagnostics().error(
+                    "E2067",
+                    namePos,
+                    "At most one accessor ('get' or 'set') in property '" + name + "' may specify an access modifier."
+            );
+        }
+
+        boolean getterAbstract = getterAst != null && !getterAst.hasBody() && (isPropAbstract || (owner.isInterface() && !isStatic));
+        boolean setterAbstract = setterAst != null && !setterAst.hasBody() && (isPropAbstract || (owner.isInterface() && !isStatic));
+
+        if (isPropAbstract) {
+            if (getterAst != null && getterAst.hasBody()) {
+                model.diagnostics().error("E2045", getterAst.pos(), "Abstract property getter for '" + name + "' cannot have a body.");
+            }
+            if (setterAst != null && setterAst.hasBody()) {
+                model.diagnostics().error("E2045", setterAst.pos(), "Abstract property setter for '" + name + "' cannot have a body.");
+            }
+        }
+
+        boolean hasAutoGetter = getterAst != null && !getterAst.hasBody() && !getterAbstract;
+        boolean hasAutoSetter = setterAst != null && !setterAst.hasBody() && !setterAbstract;
+        boolean usesField = (getterAst != null && usesContextualField(getterAst))
+                || (setterAst != null && usesContextualField(setterAst));
+        boolean needsBackingField = hasAutoGetter || hasAutoSetter || usesField;
+
+        if (propDecl.initializer() != null && !needsBackingField) {
+            model.diagnostics().error(
+                    "E2067",
+                    propDecl.initializer().pos(),
+                    "Property '" + name + "' cannot have an initializer without a backing field."
+            );
+        }
+
+        FieldSymbol backingField = null;
+        if (needsBackingField) {
+            boolean backingDisallowed = false;
+            if (owner.isInterface()) {
+                model.diagnostics().error(
+                        "E2044",
+                        namePos,
+                        "Interface property '" + name + "' cannot have a backing field."
+                );
+                backingDisallowed = true;
+            } else if (!isStatic && owner.isUnion()) {
+                model.diagnostics().error(
+                        "E2067",
+                        namePos,
+                        "Property '" + name + "' in union '" + owner.name()
+                                + "' cannot have an instance backing field; use a computed property."
+                );
+                backingDisallowed = true;
+            } else if (!isStatic && owner.isRecord()) {
+                model.diagnostics().error(
+                        "E2067",
+                        namePos,
+                        "Property '" + name + "' in record '" + owner.name()
+                                + "' cannot have an instance backing field; use a computed property or declare a record component."
+                );
+                backingDisallowed = true;
+            } else if (!isStatic && owner.isEnum()) {
+                model.diagnostics().error(
+                        "E2067",
+                        namePos,
+                        "Property '" + name + "' in enum '" + owner.name()
+                                + "' cannot have an instance backing field; use a computed property or static property."
+                );
+                backingDisallowed = true;
+            }
+
+            if (!backingDisallowed) {
+                EnumSet<TokenType> backingMods = EnumSet.of(TokenType.KW_PRIVATE);
+                if (isStatic) backingMods.add(TokenType.KW_STATIC);
+                if (isWeak) backingMods.add(TokenType.KW_WEAK);
+                if (setterAst == null && hasAutoGetter) {
+                    backingMods.add(TokenType.KW_CONST);
+                }
+                backingField = new FieldSymbol(
+                        CompositeSemanticType.PropertyInfo.backingFieldName(name),
+                        propType,
+                        backingMods,
+                        namePos,
+                        owner,
+                        isStatic
+                );
+                owner.addField(backingField);
+                if (propDecl.initializer() != null) {
+                    model.markFieldHasDefault(backingField);
+                    if (!isStatic) {
+                        owner.markHasInstanceFieldInitializers();
+                    }
+                }
+            }
+        }
+
+        Optional<AnnotationUse> propOverrideAnno = findAnnotation(propDecl.annotations(), "Override");
+        if (propOverrideAnno.isPresent() && isStatic) {
+            model.diagnostics().error(
+                    "E2052",
+                    propOverrideAnno.get().pos(),
+                    "'@Override' cannot be applied to static property '" + name + "'."
+            );
+        }
+
+        FunctionSymbol getterSym = null;
+        if (getterAst != null) {
+            Set<TokenType> getMods = computeEffectiveAccessorModifiers(name, "get", effectivePropMods, getterAst, getterAbstract, owner);
+            getterSym = new FunctionSymbol(
+                    CompositeSemanticType.PropertyInfo.getterMethodName(name),
+                    new FunctionSemanticType(propType, List.of()),
+                    List.of(),
+                    getMods,
+                    getterAst.pos(),
+                    !getterAbstract
+            );
+            Optional<AnnotationUse> accOverride = findAnnotation(getterAst.annotations(), "Override").or(() -> propOverrideAnno);
+            if (accOverride.isPresent() && !isStatic) {
+                overrideMarkedMethods.put(getterSym, accOverride.get().pos());
+            }
+            if (owner.addMethod(getterSym, isStatic)) {
+                model.recordMethodOwner(getterSym, owner, isStatic);
+            }
+        }
+
+        FunctionSymbol setterSym = null;
+        if (setterAst != null) {
+            Set<TokenType> setMods = computeEffectiveAccessorModifiers(name, "set", effectivePropMods, setterAst, setterAbstract, owner);
+            setterSym = new FunctionSymbol(
+                    CompositeSemanticType.PropertyInfo.setterMethodName(name),
+                    new FunctionSemanticType(PrimitiveType.VOID, List.of(propType)),
+                    List.of("value"),
+                    setMods,
+                    setterAst.pos(),
+                    !setterAbstract
+            );
+            Optional<AnnotationUse> accOverride = findAnnotation(setterAst.annotations(), "Override").or(() -> propOverrideAnno);
+            if (accOverride.isPresent() && !isStatic) {
+                overrideMarkedMethods.put(setterSym, accOverride.get().pos());
+            }
+            if (owner.addMethod(setterSym, isStatic)) {
+                model.recordMethodOwner(setterSym, owner, isStatic);
+            }
+        }
+
+        boolean autoGetOnly = hasAutoGetter && setterAst == null && backingField != null && !isStatic;
+        CompositeSemanticType.PropertyInfo propInfo = new CompositeSemanticType.PropertyInfo(
+                name, propType, effectivePropMods, namePos, owner, isStatic,
+                getterSym, setterSym, backingField, autoGetOnly
+        );
+        Optional<AnnotationUse> exposeAnno = findAnnotation(propDecl.annotations(), "Expose");
+        if (exposeAnno.isPresent()) {
+            if (isStatic) {
+                model.diagnostics().error("E2066", exposeAnno.get().pos(), "'@Expose' cannot be applied to static property '" + name + "'.");
+            } else {
+                owner.markExposedProperty(propInfo);
+            }
+        }
+        owner.addProperty(propInfo);
+        model.recordPropertyDeclaration(propDecl, propInfo);
+    }
+
+    private Set<TokenType> computeEffectiveAccessorModifiers(
+            String propName,
+            String accKind,
+            Set<TokenType> propMods,
+            PropertyAccessor acc,
+            boolean isAbstract,
+            CompositeSemanticType owner
+    ) {
+        Set<TokenType> accMods = acc.modifiers();
+        validateMemberAccessModifiers(accMods, acc.pos());
+        for (TokenType mod : accMods) {
+            if (!ACCESS_MODIFIERS.contains(mod)) {
+                model.diagnostics().error(
+                        "E2067",
+                        acc.pos(),
+                        "Modifier '" + mod.lexeme + "' is not allowed on property '" + accKind + "' accessor."
+                );
+            }
+        }
+
+        EnumSet<TokenType> result = propMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(propMods);
+        if (hasAnyAccessModifier(accMods)) {
+            int propRank = accessLevelRank(propMods);
+            int accRank = accessLevelRank(accMods);
+            if (accRank > propRank) {
+                model.diagnostics().error(
+                        "E2067",
+                        acc.pos(),
+                        "Accessibility of '" + accKind + "' accessor in property '" + propName
+                                + "' cannot be less restrictive than the property itself."
+                );
+            }
+            result.removeAll(ACCESS_MODIFIERS);
+            for (TokenType mod : accMods) {
+                if (ACCESS_MODIFIERS.contains(mod)) {
+                    result.add(mod);
+                }
+            }
+        }
+
+        if (isAbstract) {
+            result.add(TokenType.KW_ABSTRACT);
+            if (result.contains(TokenType.KW_PRIVATE)) {
+                model.diagnostics().error(
+                        "E2047",
+                        acc.pos(),
+                        "Abstract property '" + accKind + "' accessor in '" + propName + "' cannot be 'private'."
+                );
+            }
+        } else {
+            result.remove(TokenType.KW_ABSTRACT);
+        }
+
+        if (owner.isInterface() && (result.contains(TokenType.KW_PROTECTED) || result.contains(TokenType.KW_FAMILY))) {
+            model.diagnostics().error(
+                    "E2047",
+                    acc.pos(),
+                    "Interface property '" + accKind + "' accessor in '" + propName + "' cannot be 'protected' or 'family'."
+            );
+        }
+        return result;
+    }
+
+    private static boolean usesContextualField(PropertyAccessor acc) {
+        if (acc.expressionBody() != null) {
+            return exprUsesContextualField(acc.expressionBody());
+        }
+        if (acc.blockBody() != null) {
+            return stmtUsesContextualField(acc.blockBody(), false);
+        }
+        return false;
+    }
+
+    private static boolean stmtUsesContextualField(Statement stmt, boolean shadowed) {
+        if (stmt == null || shadowed) {
+            return false;
+        }
+        return switch (stmt) {
+            case BlockStatement b -> {
+                boolean localShadow = false;
+                for (Statement s : b.statements()) {
+                    if (s instanceof VariableDeclarationStatement vd) {
+                        for (VariableDeclarator d : vd.declarators()) {
+                            if (d.initializer() != null && exprUsesContextualField(d.initializer())) {
+                                yield true;
+                            }
+                            if ("field".equals(d.name().lexeme())) {
+                                localShadow = true;
+                            }
+                        }
+                        if (localShadow) {
+                            yield false;
+                        }
+                    } else if (stmtUsesContextualField(s, false)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case VariableDeclarationStatement vd -> {
+                for (VariableDeclarator d : vd.declarators()) {
+                    if (d.initializer() != null && exprUsesContextualField(d.initializer())) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case ExpressionStatement es -> exprUsesContextualField(es.expression());
+            case ReturnStatement rs -> exprUsesContextualField(rs.value());
+            case YieldStatement ys -> exprUsesContextualField(ys.expression());
+            case IfStatement is -> exprUsesContextualField(is.condition())
+                    || stmtUsesContextualField(is.thenBranch(), false)
+                    || stmtUsesContextualField(is.elseBranch(), false);
+            case WhileStatement ws -> exprUsesContextualField(ws.condition())
+                    || stmtUsesContextualField(ws.body(), false)
+                    || stmtUsesContextualField(ws.elseBody(), false);
+            case DoWhileStatement dws -> stmtUsesContextualField(dws.body(), false)
+                    || exprUsesContextualField(dws.condition());
+            case ForStatement fs -> {
+                boolean forShadow = false;
+                if (fs.initializer() instanceof VariableDeclarationStatement vd) {
+                    for (VariableDeclarator d : vd.declarators()) {
+                        if (d.initializer() != null && exprUsesContextualField(d.initializer())) {
+                            yield true;
+                        }
+                        if ("field".equals(d.name().lexeme())) {
+                            forShadow = true;
+                        }
+                    }
+                } else if (stmtUsesContextualField(fs.initializer(), false)) {
+                    yield true;
+                }
+                if (forShadow) {
+                    yield false;
+                }
+                if (exprUsesContextualField(fs.condition())) {
+                    yield true;
+                }
+                for (Expression upd : fs.updates()) {
+                    if (exprUsesContextualField(upd)) {
+                        yield true;
+                    }
+                }
+                yield stmtUsesContextualField(fs.body(), false);
+            }
+            case SwitchStatement ss -> {
+                if (exprUsesContextualField(ss.condition())) {
+                    yield true;
+                }
+                for (SwitchCase c : ss.cases()) {
+                    for (Expression ce : c.expressions()) {
+                        if (exprUsesContextualField(ce)) {
+                            yield true;
+                        }
+                    }
+                    boolean caseShadow = false;
+                    for (Statement cs : c.statements()) {
+                        if (cs instanceof VariableDeclarationStatement vd) {
+                            for (VariableDeclarator d : vd.declarators()) {
+                                if (d.initializer() != null && exprUsesContextualField(d.initializer())) {
+                                    yield true;
+                                }
+                                if ("field".equals(d.name().lexeme())) {
+                                    caseShadow = true;
+                                }
+                            }
+                            if (caseShadow) {
+                                break;
+                            }
+                        } else if (stmtUsesContextualField(cs, false)) {
+                            yield true;
+                        }
+                    }
+                }
+                yield false;
+            }
+            case LabeledStatement ls -> stmtUsesContextualField(ls.statement(), false);
+            default -> false;
+        };
+    }
+
+    private static boolean exprUsesContextualField(Expression expr) {
+        if (expr == null) {
+            return false;
+        }
+        return switch (expr) {
+            case IdentifierExpression id -> "field".equals(id.token().lexeme());
+            case UnaryExpression u -> exprUsesContextualField(u.operand());
+            case BinaryExpression b -> exprUsesContextualField(b.left()) || exprUsesContextualField(b.right());
+            case AssignmentExpression a -> exprUsesContextualField(a.target()) || exprUsesContextualField(a.value());
+            case TernaryExpression t -> exprUsesContextualField(t.condition())
+                    || exprUsesContextualField(t.thenBranch()) || exprUsesContextualField(t.elseBranch());
+            case MemberAccessExpression m -> exprUsesContextualField(m.object());
+            case CallExpression c -> {
+                if (exprUsesContextualField(c.callee())) {
+                    yield true;
+                }
+                for (Expression arg : c.arguments()) {
+                    if (exprUsesContextualField(arg)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case IndexExpression i -> exprUsesContextualField(i.target()) || exprUsesContextualField(i.index());
+            case SliceExpression s -> exprUsesContextualField(s.target())
+                    || exprUsesContextualField(s.start()) || exprUsesContextualField(s.end());
+            case NullAssertionExpression na -> exprUsesContextualField(na.expression());
+            case PipelineExpression p -> exprUsesContextualField(p.left()) || exprUsesContextualField(p.right());
+            case CastExpression c -> exprUsesContextualField(c.expression());
+            case TypeCheckExpression tc -> exprUsesContextualField(tc.expression());
+            case AsBindingExpression ab -> exprUsesContextualField(ab.expression());
+            case NewObjectExpression no -> {
+                for (Expression arg : no.arguments()) {
+                    if (exprUsesContextualField(arg)) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
+            case NewArrayExpression na -> exprUsesContextualField(na.size());
+            case StackArrayAllocationExpression sa -> exprUsesContextualField(sa.size());
+            case BlockExpression be -> stmtUsesContextualField(new BlockStatement(be.pos(), be.statements()), false);
+            default -> false;
+        };
+    }
+
     private void collectCompositeField(CompositeSemanticType owner, VariableDeclarationStatement decl) {
         Set<TokenType> modifiers = decl.modifiers();
         validateMemberAccessModifiers(modifiers, decl.pos());
@@ -1048,6 +1618,14 @@ public final class DeclarationCollector {
                 );
                 continue;
             }
+            if (owner.resolveProperty(name.lexeme()).isPresent()) {
+                model.diagnostics().error(
+                        "E2031",
+                        name.pos(),
+                        "Field '" + name.lexeme() + "' conflicts with property of the same name in '" + owner.name() + "'."
+                );
+                continue;
+            }
             FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, effectiveFieldMods, name.pos(), owner, isStatic);
             if (!owner.addField(field)) {
                 model.diagnostics().error(
@@ -1059,6 +1637,14 @@ public final class DeclarationCollector {
                 model.recordFieldDeclaration(declarator, field);
                 if (isRecordComponent) {
                     owner.setRecordComponentAccessorModifiers(field, recordAccessorMods);
+                }
+                Optional<AnnotationUse> exposeAnno = findAnnotation(decl.annotations(), "Expose");
+                if (exposeAnno.isPresent()) {
+                    if (isStatic) {
+                        model.diagnostics().error("E2066", exposeAnno.get().pos(), "'@Expose' cannot be applied to static field '" + name.lexeme() + "'.");
+                    } else {
+                        owner.markExposedField(field);
+                    }
                 }
                 if (declarator.initializer() != null) {
                     model.markFieldHasDefault(field);
@@ -1240,6 +1826,14 @@ public final class DeclarationCollector {
             return;
         }
 
+        Optional<AnnotationUse> exposeAnno = findAnnotation(method.annotations(), "Expose");
+        if (exposeAnno.isPresent()) {
+            if (isStatic) {
+                model.diagnostics().error("E2066", exposeAnno.get().pos(), "'@Expose' cannot be applied to static method '" + name + "'.");
+            } else {
+                owner.markExposedMethod(symbol);
+            }
+        }
         model.recordSymbol(method, symbol);
         model.recordMethodOwner(symbol, owner, isStatic);
     }
@@ -1426,6 +2020,52 @@ public final class DeclarationCollector {
                 }
             }
         }
+
+        // 5. Valida unicidade de '@Expose' por tipo de atributo dentro do mesmo tipo (E2066).
+        validateUniqueExposeAnnotations(owner);
+    }
+
+    private void validateUniqueExposeAnnotations(CompositeSemanticType owner) {
+        Map<SemanticType, String> seenExposedTypes = new LinkedHashMap<>();
+
+        for (FieldSymbol f : owner.instanceFields()) {
+            if (!owner.isExposedField(f)) continue;
+            checkDuplicateExpose(owner, f.type(), f.name(), f.declarationPos(), seenExposedTypes);
+            if (f.type() instanceof FunctionSemanticType fnSig) {
+                checkDuplicateExpose(owner, new ManagedRefSemanticType(fnSig), f.name(), f.declarationPos(), seenExposedTypes);
+            }
+        }
+        for (CompositeSemanticType.PropertyInfo p : owner.allDeclaredProperties()) {
+            if (p.isStatic() || !owner.isExposedProperty(p)) continue;
+            checkDuplicateExpose(owner, p.type(), p.name(), p.declarationPos(), seenExposedTypes);
+            if (p.type() instanceof FunctionSemanticType fnSig) {
+                checkDuplicateExpose(owner, new ManagedRefSemanticType(fnSig), p.name(), p.declarationPos(), seenExposedTypes);
+            }
+        }
+        for (FunctionSymbol m : owner.allDeclaredInstanceMethods()) {
+            if (!owner.isExposedMethod(m)) continue;
+            SemanticType delType = new ManagedRefSemanticType(m.signature());
+            checkDuplicateExpose(owner, delType, m.name() + "()", m.declarationPos(), seenExposedTypes);
+        }
+    }
+
+    private void checkDuplicateExpose(
+            CompositeSemanticType owner,
+            SemanticType attrType,
+            String memberDesc,
+            Position pos,
+            Map<SemanticType, String> seen
+    ) {
+        if (attrType.isError()) return;
+        String prev = seen.putIfAbsent(attrType, memberDesc);
+        if (prev != null && !prev.equals(memberDesc)) {
+            model.diagnostics().error(
+                    "E2066",
+                    pos,
+                    "Duplicate '@Expose' for attribute type '" + attrType.displayName()
+                            + "' in '" + owner.name() + "' (conflicts with '" + prev + "')."
+            );
+        }
     }
 
     private void collectInheritedAbstractMethods(
@@ -1459,6 +2099,19 @@ public final class DeclarationCollector {
             }
         }
         list.add(fn);
+    }
+
+    private static Optional<FunctionSymbol> findDeclaredExactInstanceMethod(
+            CompositeSemanticType owner,
+            String methodName,
+            List<SemanticType> paramTypes
+    ) {
+        for (FunctionSymbol fn : owner.resolveInstanceMethods(methodName)) {
+            if (!fn.isVariadic() && fn.signature().parameterTypes().equals(paramTypes)) {
+                return Optional.of(fn);
+            }
+        }
+        return Optional.empty();
     }
 
     private static boolean isBuiltInObjectMethod(CompositeSemanticType owner, FunctionSymbol fn) {
@@ -1876,18 +2529,5 @@ public final class DeclarationCollector {
 
     static boolean isVarType(VariableDeclarationStatement decl) {
         return decl.type() instanceof SimpleType simple && simple.type().type() == TokenType.KW_VAR;
-    }
-
-    private static Optional<FunctionSymbol> findDeclaredExactInstanceMethod(
-            CompositeSemanticType owner,
-            String methodName,
-            List<SemanticType> paramTypes
-    ) {
-        for (FunctionSymbol fn : owner.resolveInstanceMethods(methodName)) {
-            if (!fn.isVariadic() && fn.signature().parameterTypes().equals(paramTypes)) {
-                return Optional.of(fn);
-            }
-        }
-        return Optional.empty();
     }
 }

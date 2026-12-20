@@ -27,6 +27,13 @@ public class TokenStream {
         return targetIndex >= tokens.size() ? tokens.getLast() : tokens.get(targetIndex);
     }
 
+    public Token previous() {
+        if (index == 0) {
+            throw new IllegalStateException("A starting TokenStream has not a previous token.");
+        }
+        return tokens.get(index - 1);
+    }
+
     public Token advance() {
         Token token = peek();
         if (token.type() != TokenType.EOF) {

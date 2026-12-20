@@ -858,8 +858,8 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { int* a = null; byte* b = null; boolean r = a == b; }"), "E3015");
             assertHasError(analyze("void f() { boolean r = \"a\" < \"b\"; }"), "E3022");
             assertHasError(analyze("void f() { boolean r = 1 && 2; }"), "E3023");
-            assertHasError(analyze("void f() { int x = 1; boolean r = x is SomeType; }"), "E3020");
-            assertHasError(analyze("void f() { int x = 1; boolean r = x has foo; }"), "E3020");
+            assertHasError(analyze("void f() { int x = 1; boolean r = x is SomeType; }"), "E1004");
+            assertHasError(analyze("void f() { int x = 1; boolean r = x has foo; }"), "E1004");
         }
 
         @Test

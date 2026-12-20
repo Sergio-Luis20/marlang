@@ -627,7 +627,7 @@ public class Lexer implements AutoCloseable {
         StringBuilder sb = new StringBuilder();
         TokenType type = TokenType.INT_LIT;
 
-        // Float started with dot: .123
+        // Float started with dot: .123, .5f
         if (c == '.') {
             sb.appendCodePoint(advance());
             type = TokenType.FLOAT_LIT;
@@ -635,7 +635,7 @@ public class Lexer implements AutoCloseable {
 
             consumeDecimalExponent(sb);
 
-            validateNumericTerminator("decimal");
+            consumeNumericSuffix(sb, true, true, "decimal");
             return new Token(type, sb.toString(), pos);
         }
 
@@ -644,7 +644,7 @@ public class Lexer implements AutoCloseable {
             sb.appendCodePoint(advance());
             int p = peek();
 
-            // Hexadecimal: 0x1A, 0x1.A, 0x1.Ap10
+            // Hexadecimal: 0x1A, 0xFFu8, 0x1.Ap10f
             if (p == 'x' || p == 'X') {
                 sb.appendCodePoint(advance());
                 type = TokenType.INT_HEX_LIT;
@@ -668,27 +668,28 @@ public class Lexer implements AutoCloseable {
                     consumeDigits(sb, Lexer::isDecimalDigit, "hexadecimal exponent", false);
                 }
 
-                validateNumericTerminator("hexadecimal");
+                boolean isHexFloat = (type == TokenType.FLOAT_HEX_LIT);
+                consumeNumericSuffix(sb, isHexFloat, isHexFloat, "hexadecimal");
                 return new Token(type, sb.toString(), pos);
             }
 
-            // Binary: 0b1010
+            // Binary: 0b1010, 0b1010u8
             if (p == 'b' || p == 'B') {
                 sb.appendCodePoint(advance());
                 type = TokenType.INT_BIN_LIT;
 
                 consumeDigits(sb, Lexer::isBinaryDigit, "binary", false);
-                validateNumericTerminator("binary");
+                consumeNumericSuffix(sb, false, false, "binary");
 
                 return new Token(type, sb.toString(), pos);
             }
 
-            // Octal: 0123, 01_23
+            // Octal: 0123, 01_23, 077u
             if (Character.isDigit(p) || p == '_') {
                 type = TokenType.INT_OCTAL_LIT;
 
                 consumeDigits(sb, Lexer::isOctalDigit, "octal", true);
-                validateNumericTerminator("octal");
+                consumeNumericSuffix(sb, false, false, "octal");
 
                 return new Token(type, sb.toString(), pos);
             }
@@ -711,7 +712,11 @@ public class Lexer implements AutoCloseable {
             consumeDecimalExponent(sb);
         }
 
-        validateNumericTerminator("decimal");
+        boolean isFloat = (type == TokenType.FLOAT_LIT);
+        boolean suffixIsFloat = consumeNumericSuffix(sb, isFloat, true, "decimal");
+        if (suffixIsFloat) {
+            type = TokenType.FLOAT_LIT;
+        }
         return new Token(type, sb.toString(), pos);
     }
 
@@ -760,12 +765,75 @@ public class Lexer implements AutoCloseable {
         consumeDigits(sb, Lexer::isDecimalDigit, "decimal exponent", false);
     }
 
-    private void validateNumericTerminator(String baseName) throws LexicalException {
+    private boolean consumeNumericSuffix(
+            StringBuilder sb,
+            boolean isFloatLiteral,
+            boolean allowFloatSuffix,
+            String baseName
+    ) throws LexicalException {
         int c = peek();
+        if (c == 0 || (!UCharacter.hasBinaryProperty(c, UProperty.XID_CONTINUE) && c != '_')) {
+            return false;
+        }
 
-        if (c != 0 && (UCharacter.hasBinaryProperty(c, UProperty.XID_CONTINUE) || c == '_')) {
+        if (c == '_' || isDecimalDigit(c)) {
             throw lexicalError("Invalid character '" + Character.toString(c) + "' in " + baseName + " literal.");
         }
+
+        Position suffixPos = new Position(row, col);
+        StringBuilder suffix = new StringBuilder();
+        while (true) {
+            int ch = peek();
+            if (ch != 0 && (UCharacter.hasBinaryProperty(ch, UProperty.XID_CONTINUE) || ch == '_')) {
+                suffix.appendCodePoint(advance());
+            } else {
+                break;
+            }
+        }
+
+        String raw = suffix.toString();
+        String lower = raw.toLowerCase(java.util.Locale.ROOT);
+        boolean isFloatSuf = isFloatSuffix(lower);
+        boolean isIntSuf = isIntSuffix(lower);
+
+        if (isFloatLiteral) {
+            if (!isFloatSuf) {
+                throw lexicalErrorAt(suffixPos, "Invalid floating-point suffix '" + raw + "' in " + baseName + " literal.");
+            }
+            sb.append(raw);
+            return true;
+        }
+
+        if (isIntSuf) {
+            sb.append(raw);
+            return false;
+        }
+        if (allowFloatSuffix && isFloatSuf) {
+            sb.append(raw);
+            return true;
+        }
+
+        throw lexicalErrorAt(suffixPos, "Invalid suffix '" + raw + "' in " + baseName + " literal.");
+    }
+
+    private static boolean isIntSuffix(String lower) {
+        return switch (lower) {
+            case "b", "i8", "ub", "u8",
+                 "s", "i16", "us", "u16",
+                 "i", "i32", "u", "ui", "u32",
+                 "l", "i64", "ul", "u64",
+                 "c", "i128", "uc", "u128" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isFloatSuffix(String lower) {
+        return switch (lower) {
+            case "h", "f16", "bh", "bf16",
+                 "f", "f32", "d", "f64",
+                 "m", "f128" -> true;
+            default -> false;
+        };
     }
 
     private LexicalException lexicalError(String message) {

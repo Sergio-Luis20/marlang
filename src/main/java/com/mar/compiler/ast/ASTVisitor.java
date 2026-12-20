@@ -35,6 +35,9 @@ public interface ASTVisitor<R, C> {
     R visitSizeofExpression(SizeofExpression sizeofExpression, C context);
     R visitThisExpression(ThisExpression thisExpression, C context);
     R visitSuperExpression(SuperExpression superExpression, C context);
+    R visitTypeCheckExpression(TypeCheckExpression typeCheckExpression, C context);
+    R visitAsBindingExpression(AsBindingExpression asBindingExpression, C context);
+    R visitHasCheckExpression(HasCheckExpression hasCheckExpression, C context);
 
     R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
     R visitBlockStatement(BlockStatement blockStatement, C context);
@@ -57,6 +60,7 @@ public interface ASTVisitor<R, C> {
     R visitAnnotationDeclarationStatement(AnnotationDeclarationStatement annotationDeclarationStatement, C context);
     R visitEnumDeclarationStatement(EnumDeclarationStatement enumDeclarationStatement, C context);
     R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
+    R visitPropertyDeclarationStatement(PropertyDeclarationStatement propertyDeclarationStatement, C context);
     R visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, C context);
 
 }

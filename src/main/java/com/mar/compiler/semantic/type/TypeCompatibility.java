@@ -33,17 +33,19 @@ public final class TypeCompatibility {
         if (target.equals(source)) {
             return true;
         }
-        if (intLiteralValue != null
-                && target instanceof PrimitiveType tp && tp.isInteger()
-                && source instanceof PrimitiveType sp && sp.isInteger()) {
-            return tp.fitsIn(intLiteralValue);
-        }
-        if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
-            return isImplicitPrimitiveWidening(tp, sp);
-        }
-        if (target instanceof CompositeSemanticType tc && source instanceof CompositeSemanticType sc) {
-            if (!sc.isAnnotation() && tc.isReferenceType() && sc.isSubtypeOf(tc)) {
-                return true;
+        switch (target) {
+            case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && sp.isInteger() -> {
+                return tp.fitsIn(intLiteralValue);
+            }
+            case PrimitiveType tp when source instanceof PrimitiveType sp -> {
+                return isImplicitPrimitiveWidening(tp, sp);
+            }
+            case CompositeSemanticType tc when source instanceof CompositeSemanticType sc -> {
+                if (!sc.isAnnotation() && tc.isReferenceType() && sc.isSubtypeOf(tc)) {
+                    return true;
+                }
+            }
+            default -> {
             }
         }
         if (target == ObjectSemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isReferenceType()) {
@@ -55,7 +57,19 @@ public final class TypeCompatibility {
             return true;
         }
 
+        // Raw function pointer Ret(P...) implicitly promotes to managed delegate Ret(P...)^
+        if (target instanceof ManagedRefSemanticType(SemanticType tgtTarget)
+                && tgtTarget instanceof FunctionSemanticType
+                && source instanceof FunctionSemanticType
+                && tgtTarget.equals(source)) {
+            return true;
+        }
+
         return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
+    }
+
+    public static boolean isDelegateType(SemanticType type) {
+        return type instanceof ManagedRefSemanticType(SemanticType target) && target instanceof FunctionSemanticType;
     }
 
     public static boolean isImplicitPrimitiveWidening(PrimitiveType target, PrimitiveType source) {
@@ -172,7 +186,12 @@ public final class TypeCompatibility {
         if (isFunctionOrRawPointer(target) && source instanceof PrimitiveType sp && sp.isInteger()) {
             return Optional.of(CastKind.INT_TO_POINTER);
         }
-        if (target instanceof ManagedRefSemanticType && source instanceof ManagedRefSemanticType) {
+        if (isDelegateType(target) && source instanceof FunctionSemanticType
+                && ((ManagedRefSemanticType) target).target().equals(source)) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
+        }
+        if (target instanceof ManagedRefSemanticType && source instanceof ManagedRefSemanticType
+                && isDelegateType(target) == isDelegateType(source)) {
             return Optional.of(CastKind.MANAGED_REF_CAST);
         }
         if (target instanceof SliceSemanticType && source instanceof SliceSemanticType) {
