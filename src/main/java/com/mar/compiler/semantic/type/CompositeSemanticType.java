@@ -2,6 +2,8 @@ package com.mar.compiler.semantic.type;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.model.GenericFunctionTemplate;
+import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.model.MangleCodec;
 import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
@@ -171,6 +173,10 @@ public final class CompositeSemanticType implements SemanticType {
     private final List<FunctionSymbol> constructors = new ArrayList<>();
     private final Map<String, List<FunctionSymbol>> instanceMethods = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> staticMethods = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> genericInstanceMethods = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> genericStaticMethods = new LinkedHashMap<>();
+    private GenericTypeTemplate genericTemplate;
+    private List<SemanticType> genericTypeArguments = List.of();
     private final Map<String, PropertyInfo> propertiesByName = new LinkedHashMap<>();
     private final Set<FieldSymbol> exposedFields = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<PropertyInfo> exposedProperties = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -329,7 +335,7 @@ public final class CompositeSemanticType implements SemanticType {
     }
 
     public boolean isSubtypeOf(CompositeSemanticType target) {
-        if (this == target) {
+        if (this.equals(target)) {
             return true;
         }
         return isSubtypeOf(target, Collections.newSetFromMap(new IdentityHashMap<>()));
@@ -340,12 +346,12 @@ public final class CompositeSemanticType implements SemanticType {
             return false;
         }
         if (superClass != null) {
-            if (superClass == target || superClass.isSubtypeOf(target, visited)) {
+            if (superClass.equals(target) || superClass.isSubtypeOf(target, visited)) {
                 return true;
             }
         }
         for (CompositeSemanticType iface : interfaces) {
-            if (iface == target || iface.isSubtypeOf(target, visited)) {
+            if (iface.equals(target) || iface.isSubtypeOf(target, visited)) {
                 return true;
             }
         }
@@ -957,6 +963,80 @@ public final class CompositeSemanticType implements SemanticType {
     public Optional<FunctionSymbol> synthesizedEnumValues() { return Optional.ofNullable(synthesizedEnumValues); }
     public Optional<FunctionSymbol> synthesizedEnumValueOf() { return Optional.ofNullable(synthesizedEnumValueOf); }
 
+    // ==================== Generics Metadata & Generic Methods ====================
+
+    public void setGenericOrigin(GenericTypeTemplate template, List<SemanticType> typeArguments) {
+        this.genericTemplate = Objects.requireNonNull(template, "template cannot be null");
+        this.genericTypeArguments = List.copyOf(typeArguments);
+    }
+
+    public Optional<GenericTypeTemplate> genericTemplate() {
+        return Optional.ofNullable(genericTemplate);
+    }
+
+    public List<SemanticType> genericTypeArguments() {
+        return genericTypeArguments;
+    }
+
+    public boolean isGenericSpecialization() {
+        return genericTemplate != null;
+    }
+
+    public void addGenericMethod(GenericFunctionTemplate template) {
+        Map<String, List<GenericFunctionTemplate>> target = template.isStatic()
+                ? genericStaticMethods
+                : genericInstanceMethods;
+        target.computeIfAbsent(template.name(), _ -> new ArrayList<>()).add(template);
+    }
+
+    public List<GenericFunctionTemplate> resolveGenericInstanceMethods(String methodName) {
+        List<GenericFunctionTemplate> list = genericInstanceMethods.get(methodName);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<GenericFunctionTemplate> resolveGenericStaticMethods(String methodName) {
+        List<GenericFunctionTemplate> list = genericStaticMethods.get(methodName);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<GenericFunctionTemplate> resolveGenericInstanceMethodsInHierarchy(String methodName) {
+        List<GenericFunctionTemplate> result = new ArrayList<>();
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        CompositeSemanticType cur = this;
+        while (cur != null && visited.add(cur)) {
+            List<GenericFunctionTemplate> own = cur.genericInstanceMethods.get(methodName);
+            if (own != null) {
+                result.addAll(own);
+            }
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            List<GenericFunctionTemplate> ifaceOwn = iface.genericInstanceMethods.get(methodName);
+            if (ifaceOwn != null) {
+                for (GenericFunctionTemplate tpl : ifaceOwn) {
+                    if (!tpl.modifiers().contains(TokenType.KW_PRIVATE)) {
+                        result.add(tpl);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    public List<GenericFunctionTemplate> resolveGenericStaticMethodsInHierarchy(String methodName) {
+        List<GenericFunctionTemplate> result = new ArrayList<>();
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        CompositeSemanticType cur = this;
+        while (cur != null && visited.add(cur)) {
+            List<GenericFunctionTemplate> own = cur.genericStaticMethods.get(methodName);
+            if (own != null) {
+                result.addAll(own);
+            }
+            cur = cur.superClass;
+        }
+        return result;
+    }
+
     // ==================== Layout ====================
 
     public void setLayout(long sizeBytes, long alignBytes) {
@@ -1004,6 +1084,26 @@ public final class CompositeSemanticType implements SemanticType {
             }
         }
         return true;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (this.genericTemplate != null && o instanceof CompositeSemanticType other && other.genericTemplate != null) {
+            return this.genericTemplate == other.genericTemplate
+                    && this.genericTypeArguments.equals(other.genericTypeArguments);
+        }
+        return false;
+    }
+
+    @Override
+    public int hashCode() {
+        if (genericTemplate != null) {
+            return Objects.hash(System.identityHashCode(genericTemplate), genericTypeArguments);
+        }
+        return System.identityHashCode(this);
     }
 
     @Override

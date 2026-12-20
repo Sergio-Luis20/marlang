@@ -429,7 +429,7 @@ class SemanticCheckerTest {
         @Test
         @DisplayName("Reject unsupported generics (E1001), var in type positions (E1002), dummy/type (E1003), and unknown types (E1004)")
         void unsupportedAndUnknownTypes() throws Exception {
-            assertHasError(analyze("void f() { List<int> xs = null; }"), "E1001");
+            assertHasError(analyze("void f() { List<int> xs = null; }"), "E1004");
             assertHasError(analyze("void f(var x) { }"), "E1002");
             assertHasError(analyze("void f() { var* p = null; }"), "E1002");
             assertHasError(analyze("void f() { dummy d = null; }"), "E1003");

@@ -10,8 +10,9 @@ import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
+import com.mar.compiler.semantic.pass.GenericInstantiator;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
 
@@ -61,7 +62,19 @@ public final class SemanticModel {
     private final Map<HasCheckExpression, HasResolution> hasResolutions = new IdentityHashMap<>();
     private final Map<HasCheckExpression, HasSetBinding> hasSetBindingsByCheck = new IdentityHashMap<>();
     private final Map<MemberAccessExpression, HasSetBinding> resolvedHasSetTargets = new IdentityHashMap<>();
-    private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
+    private final Map<IndexExpression, SemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
+    private final Map<String, GenericTypeTemplate> genericTypes = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> genericFunctions = new LinkedHashMap<>();
+    private final Map<String, List<GenericTypeTemplate>> explicitImportedGenericTypes = new LinkedHashMap<>();
+    private final Map<String, List<GenericTypeTemplate>> importedGenericTypes = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> explicitImportedGenericFunctions = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> importedGenericFunctions = new LinkedHashMap<>();
+    private final List<GenericSpecialization.TypeSpecialization> typeSpecializations = new ArrayList<>();
+    private final List<GenericSpecialization.FunctionSpecialization> functionSpecializations = new ArrayList<>();
+    private final Deque<GenericSpecialization.TypeSpecialization> pendingTypeSpecializations = new ArrayDeque<>();
+    private final Deque<GenericSpecialization.FunctionSpecialization> pendingFunctionSpecializations = new ArrayDeque<>();
+    private final Map<FunctionSymbol, GenericSpecialization.FunctionSpecialization> functionSpecBySymbol = new IdentityHashMap<>();
+    private final GenericInstantiator genericInstantiator = new GenericInstantiator(this);
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
     private final Map<String, List<VariableSymbol>> explicitImportedVariables = new LinkedHashMap<>();
@@ -422,12 +435,141 @@ public final class SemanticModel {
         return Optional.ofNullable(resolvedHasSetTargets.get(expr));
     }
 
-    public void recordStackArrayAllocation(IndexExpression idx, CompositeSemanticType elementType) {
+    public void recordStackArrayAllocation(IndexExpression idx, SemanticType elementType) {
         stackArrayIndexAllocations.put(idx, elementType);
     }
 
     public Optional<CompositeSemanticType> getStackArrayAllocation(IndexExpression idx) {
+        SemanticType t = stackArrayIndexAllocations.get(idx);
+        return t instanceof CompositeSemanticType c ? Optional.of(c) : Optional.empty();
+    }
+
+    public Optional<SemanticType> getStackArrayElementType(IndexExpression idx) {
         return Optional.ofNullable(stackArrayIndexAllocations.get(idx));
+    }
+
+    // ==================== Generics Templates & Specializations ====================
+
+    public GenericInstantiator genericInstantiator() {
+        return genericInstantiator;
+    }
+
+    public boolean declareGenericType(GenericTypeTemplate template) {
+        return genericTypes.putIfAbsent(template.name(), template) == null;
+    }
+
+    public Optional<GenericTypeTemplate> resolveLocalGenericType(String name) {
+        return Optional.ofNullable(genericTypes.get(name));
+    }
+
+    public Collection<GenericTypeTemplate> localGenericTypes() {
+        return Collections.unmodifiableCollection(genericTypes.values());
+    }
+
+    public void declareGenericFunction(GenericFunctionTemplate template) {
+        genericFunctions.computeIfAbsent(template.name(), _ -> new ArrayList<>()).add(template);
+    }
+
+    public List<GenericFunctionTemplate> resolveLocalGenericFunctions(String name) {
+        List<GenericFunctionTemplate> list = genericFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<GenericFunctionTemplate> localGenericFunctions() {
+        List<GenericFunctionTemplate> all = new ArrayList<>();
+        for (List<GenericFunctionTemplate> list : genericFunctions.values()) {
+            all.addAll(list);
+        }
+        return Collections.unmodifiableList(all);
+    }
+
+    public void addImportedGenericType(GenericTypeTemplate template) {
+        addUnique(importedGenericTypes.computeIfAbsent(template.name(), _ -> new ArrayList<>()), template);
+    }
+
+    public void addExplicitImportedGenericType(String localName, GenericTypeTemplate template) {
+        addUnique(explicitImportedGenericTypes.computeIfAbsent(localName, _ -> new ArrayList<>()), template);
+    }
+
+    public List<GenericTypeTemplate> resolveExplicitImportedGenericTypes(String name) {
+        List<GenericTypeTemplate> list = explicitImportedGenericTypes.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<GenericTypeTemplate> resolveImportedGenericTypes(String name) {
+        List<GenericTypeTemplate> explicit = explicitImportedGenericTypes.get(name);
+        if (explicit != null && !explicit.isEmpty()) {
+            return List.copyOf(explicit);
+        }
+        List<GenericTypeTemplate> list = importedGenericTypes.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public void addImportedGenericFunction(GenericFunctionTemplate template) {
+        addUnique(importedGenericFunctions.computeIfAbsent(template.name(), _ -> new ArrayList<>()), template);
+    }
+
+    public void addExplicitImportedGenericFunction(String localName, GenericFunctionTemplate template) {
+        addUnique(explicitImportedGenericFunctions.computeIfAbsent(localName, _ -> new ArrayList<>()), template);
+    }
+
+    public List<GenericFunctionTemplate> resolveExplicitImportedGenericFunctions(String name) {
+        List<GenericFunctionTemplate> list = explicitImportedGenericFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<GenericFunctionTemplate> resolveImportedGenericFunctions(String name) {
+        List<GenericFunctionTemplate> explicit = explicitImportedGenericFunctions.get(name);
+        if (explicit != null && !explicit.isEmpty()) {
+            return List.copyOf(explicit);
+        }
+        List<GenericFunctionTemplate> list = importedGenericFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public void recordTypeSpecialization(GenericSpecialization.TypeSpecialization spec) {
+        typeSpecializations.add(spec);
+        pendingTypeSpecializations.addLast(spec);
+    }
+
+    public void recordFunctionSpecialization(GenericSpecialization.FunctionSpecialization spec) {
+        functionSpecializations.add(spec);
+        pendingFunctionSpecializations.addLast(spec);
+        functionSpecBySymbol.put(spec.concreteSymbol(), spec);
+    }
+
+    public List<GenericSpecialization.TypeSpecialization> typeSpecializations() {
+        return Collections.unmodifiableList(typeSpecializations);
+    }
+
+    public List<GenericSpecialization.FunctionSpecialization> functionSpecializations() {
+        return Collections.unmodifiableList(functionSpecializations);
+    }
+
+    public Optional<GenericSpecialization.FunctionSpecialization> getFunctionSpecialization(FunctionSymbol sym) {
+        return Optional.ofNullable(functionSpecBySymbol.get(sym));
+    }
+
+    public boolean hasPendingSpecializations() {
+        return !pendingTypeSpecializations.isEmpty() || !pendingFunctionSpecializations.isEmpty();
+    }
+
+    public List<GenericSpecialization.TypeSpecialization> drainPendingTypeSpecializations() {
+        if (pendingTypeSpecializations.isEmpty()) {
+            return List.of();
+        }
+        List<GenericSpecialization.TypeSpecialization> out = new ArrayList<>(pendingTypeSpecializations);
+        pendingTypeSpecializations.clear();
+        return out;
+    }
+
+    public List<GenericSpecialization.FunctionSpecialization> drainPendingFunctionSpecializations() {
+        if (pendingFunctionSpecializations.isEmpty()) {
+            return List.of();
+        }
+        List<GenericSpecialization.FunctionSpecialization> out = new ArrayList<>(pendingFunctionSpecializations);
+        pendingFunctionSpecializations.clear();
+        return out;
     }
 
     public void registerImportedModuleAlias(String qualifier, SemanticModel target) {

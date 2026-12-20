@@ -460,4 +460,58 @@ class HasEndToEndTest {
         assertEquals(0, run.exitCode());
         assertEquals("11|100|1|1|0|0|0\n", normalizeNewlines(run.output()));
     }
+
+    @Test
+    @DisplayName("Static 'has' on Enum pointer (non-null and null) resolves backing table entry instead of scalar pointer")
+    void enumPointerHasE2E(@TempDir Path tempDir) throws Exception {
+        String src = """
+                extern int printf(byte* fmt, object... args);
+
+                interface Weighted {
+                    int score();
+                }
+
+                enum Tier : ubyte implements Weighted {
+                    BRONZE(10) = 2,
+                    GOLD(50) = 7;
+
+                    public int points;
+
+                    Tier(int p) {
+                        this.points = p;
+                    }
+
+                    @Expose
+                    @Override
+                    public int score() {
+                        return this.points * 2;
+                    }
+                }
+
+                int main() {
+                    Tier t = Tier.GOLD;
+                    Tier* tp = &t;
+                    Tier* nul = null;
+
+                    int pts = 0;
+                    if (tp has int p) {
+                        pts = p; // 50 (from %enum_data.Tier[1], not scalar 7!)
+                    }
+
+                    int delScore = 0;
+                    if (tp has int()^ fn) {
+                        delScore = fn(); // 100
+                    }
+
+                    int nulMatch = (nul has int) ? 1 : 0; // 0
+
+                    printf(c"%d|%d|%d\\n", pts, delScore, nulMatch);
+                    return 0;
+                }
+                """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "has_enum_ptr");
+        assertEquals(0, run.exitCode());
+        assertEquals("50|100|0\n", normalizeNewlines(run.output()));
+    }
 }

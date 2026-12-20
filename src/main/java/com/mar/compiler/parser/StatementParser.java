@@ -11,7 +11,8 @@ import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
@@ -76,11 +77,18 @@ public class StatementParser {
     private Statement parseVariableOrFunctionDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Set<TokenType> modifiers = parser.parseModifiers();
+        List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                ? parser.parseTypeParameterList()
+                : List.of();
         MarType declaredType = parser.parseType();
         Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
 
+        if (!typeParameters.isEmpty()) {
+            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic function name '" + name.lexeme() + "'.");
+            return parseFunctionDeclarationRest(annotations, modifiers, typeParameters, declaredType, name);
+        }
         if (tokens.match(TokenType.OPEN_PAREN)) {
-            return parseFunctionDeclarationRest(annotations, modifiers, declaredType, name);
+            return parseFunctionDeclarationRest(annotations, modifiers, List.of(), declaredType, name);
         }
         return parseVariableDeclarationRest(annotations, modifiers, declaredType, name, false);
     }
@@ -133,30 +141,38 @@ public class StatementParser {
 
         return switch (keyword.type()) {
             case KW_STRUCT -> {
+                List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                        ? parser.parseTypeParameterList() : List.of();
                 List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
                 List<Statement> members = parseTypeMembers(name.lexeme());
-                yield new StructDeclarationStatement(annotations, modifiers, keyword, name, implementedInterfaces, members);
+                yield new StructDeclarationStatement(annotations, modifiers, keyword, name, typeParameters, implementedInterfaces, members);
             }
             case KW_UNION -> {
+                List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                        ? parser.parseTypeParameterList() : List.of();
                 List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
                 List<Statement> members = parseTypeMembers(name.lexeme());
-                yield new UnionDeclarationStatement(annotations, modifiers, keyword, name, implementedInterfaces, members);
+                yield new UnionDeclarationStatement(annotations, modifiers, keyword, name, typeParameters, implementedInterfaces, members);
             }
             case KW_CLASS -> {
+                List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                        ? parser.parseTypeParameterList() : List.of();
                 MarType superClass = tokens.match(TokenType.KW_EXTENDS) ? parser.parseType() : null;
                 List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
                 List<MarType> permittedSubtypes = parseTypeListClause(TokenType.KW_PERMITS);
                 List<Statement> members = parseTypeMembers(name.lexeme());
                 yield new ClassDeclarationStatement(
-                        annotations, modifiers, keyword, name, superClass, implementedInterfaces, permittedSubtypes, members
+                        annotations, modifiers, keyword, name, typeParameters, superClass, implementedInterfaces, permittedSubtypes, members
                 );
             }
             case KW_INTERFACE -> {
+                List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                        ? parser.parseTypeParameterList() : List.of();
                 List<MarType> extendedInterfaces = parseTypeListClause(TokenType.KW_EXTENDS);
                 List<MarType> permittedSubtypes = parseTypeListClause(TokenType.KW_PERMITS);
                 List<Statement> members = parseTypeMembers(name.lexeme());
                 yield new InterfaceDeclarationStatement(
-                        annotations, modifiers, keyword, name, extendedInterfaces, permittedSubtypes, members
+                        annotations, modifiers, keyword, name, typeParameters, extendedInterfaces, permittedSubtypes, members
                 );
             }
             case KW_ANNOTATION -> {
@@ -231,10 +247,17 @@ public class StatementParser {
             return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, body);
         }
         Set<TokenType> mods = parser.parseModifiers();
+        List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                ? parser.parseTypeParameterList()
+                : List.of();
         MarType memberType = parser.parseType();
         Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
+        if (!typeParameters.isEmpty()) {
+            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
+            return parseFunctionDeclarationRest(memberAnnos, mods, typeParameters, memberType, memberName);
+        }
         if (tokens.match(TokenType.OPEN_PAREN)) {
-            return parseFunctionDeclarationRest(memberAnnos, mods, memberType, memberName);
+            return parseFunctionDeclarationRest(memberAnnos, mods, List.of(), memberType, memberName);
         }
         if (tokens.check(TokenType.OPEN_BRACE) || tokens.check(TokenType.THICK_ARROW)) {
             return parsePropertyDeclarationRest(memberAnnos, mods, memberType, memberName);
@@ -396,18 +419,25 @@ public class StatementParser {
     private boolean isDeclarationStart() {
         TokenStream tokens = parser.getTokens();
         int modOffset = parser.getModifierParser().skipModifiers();
-        int typeOffset = parser.getTypeParser().skipType(modOffset);
+        int tpLen = 0;
+        if (tokens.peek(modOffset).type() == TokenType.LT) {
+            tpLen = parser.getTypeParser().skipTypeParameterList(modOffset);
+            if (tpLen == 0) {
+                return false;
+            }
+        }
+        int typeOffset = parser.getTypeParser().skipType(modOffset + tpLen);
         if (typeOffset == 0) {
             return false;
         }
 
-        int nameOffset = modOffset + typeOffset;
+        int nameOffset = modOffset + tpLen + typeOffset;
         if (tokens.peek(nameOffset).type() != TokenType.IDENTIFIER) {
             return false;
         }
 
         TokenType afterName = tokens.peek(nameOffset + 1).type();
-        if (afterName == TokenType.ASSIGN || afterName == TokenType.COMMA || afterName == TokenType.SEMICOLON) {
+        if (tpLen == 0 && (afterName == TokenType.ASSIGN || afterName == TokenType.COMMA || afterName == TokenType.SEMICOLON)) {
             return true;
         }
 
@@ -528,6 +558,7 @@ public class StatementParser {
     private Statement parseFunctionDeclarationRest(
             List<AnnotationUse> annotations,
             Set<TokenType> modifiers,
+            List<TypeParameter> typeParameters,
             MarType returnType,
             Token name
     ) throws SyntaxException {
@@ -542,7 +573,7 @@ public class StatementParser {
             tokens.consume(TokenType.SEMICOLON, "Expected ';' after function declaration.");
         }
 
-        return new FunctionDeclarationStatement(annotations, modifiers, returnType, name, parameters, body);
+        return new FunctionDeclarationStatement(annotations, modifiers, typeParameters, returnType, name, parameters, body);
     }
 
     private Statement parseReturn() throws SyntaxException {

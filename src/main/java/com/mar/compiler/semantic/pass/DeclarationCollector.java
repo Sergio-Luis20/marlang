@@ -13,8 +13,11 @@ import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import com.mar.compiler.ast.concrete.type.SimpleType;
+import com.mar.compiler.semantic.model.GenericFunctionTemplate;
+import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -52,72 +55,120 @@ public final class DeclarationCollector {
     private final Map<FunctionSymbol, Position> overrideMarkedMethods = new IdentityHashMap<>();
 
     public DeclarationCollector(SemanticModel model) {
+        this(model, new TypeResolver(model));
+    }
+
+    public DeclarationCollector(SemanticModel model, TypeResolver typeResolver) {
         this.model = model;
-        this.typeResolver = new TypeResolver(model);
+        this.typeResolver = typeResolver;
+    }
+
+    /**
+     * Populates hierarchy, members, and contracts for a freshly monomorphized composite type.
+     * Layout computation is coordinated by {@link GenericInstantiator} once the full specialization wave settles.
+     */
+    void populateSpecializedTypeMembers(CompositeSemanticType concrete, Statement clonedAst) {
+        resolveTypeHierarchy(clonedAst);
+        List<Statement> members = switch (clonedAst) {
+            case StructDeclarationStatement s -> s.members();
+            case UnionDeclarationStatement u -> u.members();
+            case ClassDeclarationStatement c -> c.members();
+            case InterfaceDeclarationStatement i -> i.members();
+            default -> List.of();
+        };
+        collectCompositeMembers(clonedAst, members);
+        validateTypeContracts(clonedAst);
+    }
+
+    void computeLayoutsFor(Collection<CompositeSemanticType> composites) {
+        Map<CompositeSemanticType, Integer> state = new IdentityHashMap<>();
+        for (CompositeSemanticType composite : composites) {
+            computeLayoutDfs(composite, state);
+        }
     }
 
     public void collect(List<Statement> topLevelDeclarations) {
         List<Statement> typeDecls = new ArrayList<>();
-
-        // Passo 1: registra todos os nomes de tipos (struct, union, class, interface, annotation).
-        for (Statement stmt : topLevelDeclarations) {
-            switch (stmt) {
-                case StructDeclarationStatement s -> {
-                    registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
-                    typeDecls.add(s);
-                }
-                case UnionDeclarationStatement u -> {
-                    registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
-                    typeDecls.add(u);
-                }
-                case ClassDeclarationStatement c -> {
-                    registerCompositeHeader(c, c.modifiers(), c.name(), CompositeSemanticType.Kind.CLASS);
-                    typeDecls.add(c);
-                }
-                case InterfaceDeclarationStatement i -> {
-                    registerCompositeHeader(i, i.modifiers(), i.name(), CompositeSemanticType.Kind.INTERFACE);
-                    typeDecls.add(i);
-                }
-                case AnnotationDeclarationStatement a -> {
-                    registerCompositeHeader(a, a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION);
-                    typeDecls.add(a);
-                }
-                case EnumDeclarationStatement e -> {
-                    registerCompositeHeader(e, e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM);
-                    typeDecls.add(e);
-                }
-                default -> {
-                }
-            }
-        }
-
-        // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
-        for (Statement stmt : typeDecls) {
-            resolveTypeHierarchy(stmt);
-        }
-        validateSealedHierarchies(typeDecls);
-
-        // Passo 2: coleta campos, construtores e métodos de cada tipo.
-        for (Statement stmt : typeDecls) {
-            switch (stmt) {
-                case StructDeclarationStatement s -> collectCompositeMembers(s, s.members());
-                case UnionDeclarationStatement u -> collectCompositeMembers(u, u.members());
-                case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
-                case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
-                case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
-                case EnumDeclarationStatement e -> collectEnumDeclaration(e);
-                default -> {
+        model.genericInstantiator().setDeferLayoutToCollectionPass(true);
+        try {
+            // Passo 1: registra todos os nomes de tipos (struct, union, class, interface, annotation, enum) e templates genéricos.
+            for (Statement stmt : topLevelDeclarations) {
+                switch (stmt) {
+                    case StructDeclarationStatement s -> {
+                        if (s.isGeneric()) {
+                            registerGenericTypeTemplate(s, s.modifiers(), s.name(), s.typeParameters(), CompositeSemanticType.Kind.STRUCT);
+                        } else {
+                            registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
+                            typeDecls.add(s);
+                        }
+                    }
+                    case UnionDeclarationStatement u -> {
+                        if (u.isGeneric()) {
+                            registerGenericTypeTemplate(u, u.modifiers(), u.name(), u.typeParameters(), CompositeSemanticType.Kind.UNION);
+                        } else {
+                            registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
+                            typeDecls.add(u);
+                        }
+                    }
+                    case ClassDeclarationStatement c -> {
+                        if (c.isGeneric()) {
+                            registerGenericTypeTemplate(c, c.modifiers(), c.name(), c.typeParameters(), CompositeSemanticType.Kind.CLASS);
+                        } else {
+                            registerCompositeHeader(c, c.modifiers(), c.name(), CompositeSemanticType.Kind.CLASS);
+                            typeDecls.add(c);
+                        }
+                    }
+                    case InterfaceDeclarationStatement i -> {
+                        if (i.isGeneric()) {
+                            registerGenericTypeTemplate(i, i.modifiers(), i.name(), i.typeParameters(), CompositeSemanticType.Kind.INTERFACE);
+                        } else {
+                            registerCompositeHeader(i, i.modifiers(), i.name(), CompositeSemanticType.Kind.INTERFACE);
+                            typeDecls.add(i);
+                        }
+                    }
+                    case AnnotationDeclarationStatement a -> {
+                        registerCompositeHeader(a, a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION);
+                        typeDecls.add(a);
+                    }
+                    case EnumDeclarationStatement e -> {
+                        registerCompositeHeader(e, e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM);
+                        typeDecls.add(e);
+                    }
+                    default -> {
+                    }
                 }
             }
-        }
 
-        // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
-        for (Statement stmt : typeDecls) {
-            validateTypeContracts(stmt);
-        }
+            // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
+            for (Statement stmt : typeDecls) {
+                resolveTypeHierarchy(stmt);
+            }
+            validateSealedHierarchies(typeDecls);
 
-        // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
-        computeAllCompositeLayouts();
+            // Passo 2: coleta campos, construtores e métodos de cada tipo.
+            for (Statement stmt : typeDecls) {
+                switch (stmt) {
+                    case StructDeclarationStatement s -> collectCompositeMembers(s, s.members());
+                    case UnionDeclarationStatement u -> collectCompositeMembers(u, u.members());
+                    case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
+                    case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
+                    case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
+                    case EnumDeclarationStatement e -> collectEnumDeclaration(e);
+                    default -> {
+                    }
+                }
+            }
+
+            // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
+            for (Statement stmt : typeDecls) {
+                validateTypeContracts(stmt);
+            }
+
+            // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
+            computeAllCompositeLayouts();
+        } finally {
+            model.genericInstantiator().setDeferLayoutToCollectionPass(false);
+        }
 
         // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer tipo declarado).
         for (Statement stmt : topLevelDeclarations) {
@@ -142,6 +193,54 @@ public final class DeclarationCollector {
     }
 
     // ==================== Passo 1: Headers ====================
+
+    private void registerGenericTypeTemplate(
+            Statement declNode,
+            Set<TokenType> modifiers,
+            Token nameToken,
+            List<TypeParameter> typeParameters,
+            CompositeSemanticType.Kind kind
+    ) {
+        validateTopLevelModifiers(modifiers, nameToken.pos(), false);
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
+            model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
+        }
+        boolean allowsOoMods = (kind == CompositeSemanticType.Kind.CLASS || kind == CompositeSemanticType.Kind.INTERFACE);
+        if (!allowsOoMods) {
+            for (TokenType mod : OO_TYPE_MODIFIERS) {
+                if (modifiers.contains(mod)) {
+                    model.diagnostics().error(
+                            "E2030",
+                            nameToken.pos(),
+                            "Modifier '" + mod.lexeme + "' is only allowed on 'class' or 'interface' declarations."
+                    );
+                }
+            }
+        }
+        validateTypeParameterDeclarations(typeParameters, nameToken.lexeme());
+        if (model.moduleScope().resolveLocalType(nameToken.lexeme()).isPresent()
+                || model.resolveLocalGenericType(nameToken.lexeme()).isPresent()) {
+            model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
+            return;
+        }
+        GenericTypeTemplate template = new GenericTypeTemplate(
+                nameToken.lexeme(), kind, modifiers, nameToken.pos(), typeParameters, declNode, model.moduleId(), model
+        );
+        model.declareGenericType(template);
+    }
+
+    private void validateTypeParameterDeclarations(List<TypeParameter> typeParameters, String ownerName) {
+        Set<String> seen = new HashSet<>();
+        for (TypeParameter tp : typeParameters) {
+            if (!seen.add(tp.name().lexeme())) {
+                model.diagnostics().error(
+                        "E1017",
+                        tp.pos(),
+                        "Duplicate type parameter '" + tp.name().lexeme() + "' in '" + ownerName + "'."
+                );
+            }
+        }
+    }
 
     private void registerCompositeHeader(
             Statement declNode,
@@ -196,7 +295,8 @@ public final class DeclarationCollector {
         CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
         composite.setOwnerModule(model.moduleId());
         TypeSymbol sym = new TypeSymbol(composite);
-        if (!model.moduleScope().declareType(sym)) {
+        if (model.resolveLocalGenericType(nameToken.lexeme()).isPresent()
+                || !model.moduleScope().declareType(sym)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
             return;
         }
@@ -1725,6 +1825,40 @@ public final class DeclarationCollector {
         boolean isStatic = rawMods.contains(TokenType.KW_STATIC);
         boolean hasBody = method.body() != null;
 
+        WildcardDesugarer.Result desugared = WildcardDesugarer.desugar(method);
+        if (!desugared.allTypeParameters().isEmpty()) {
+            validateTypeParameterDeclarations(desugared.allTypeParameters(), owner.name() + "." + name);
+            if (rawMods.contains(TokenType.KW_EXTERN)) {
+                model.diagnostics().error("E2002", namePos, "Methods inside '" + owner.name() + "' cannot be 'extern'.");
+            }
+            if (rawMods.contains(TokenType.KW_ABSTRACT) || !hasBody) {
+                model.diagnostics().error(
+                        "E1018",
+                        namePos,
+                        "Generic method '" + name + "' in '" + owner.name() + "' must have a concrete body (cannot be abstract)."
+                );
+            }
+            Set<TokenType> effectiveMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
+            if (owner.isInterface() && !hasAnyAccessModifier(effectiveMods)) {
+                effectiveMods.add(TokenType.KW_PUBLIC);
+            }
+            GenericFunctionTemplate tpl = new GenericFunctionTemplate(
+                    name,
+                    effectiveMods,
+                    namePos,
+                    desugared.allTypeParameters(),
+                    desugared.explicitTypeParamCount(),
+                    desugared.rewrittenAst(),
+                    owner,
+                    isStatic,
+                    owner.ownerModule(),
+                    model,
+                    typeResolver.typeBindings()
+            );
+            owner.addGenericMethod(tpl);
+            return;
+        }
+
         Set<TokenType> effectiveMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
         if (owner.isInterface()) {
             if (!hasAnyAccessModifier(effectiveMods)) {
@@ -2215,6 +2349,34 @@ public final class DeclarationCollector {
         validateTopLevelModifiers(modifiers, namePos, isExtern);
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", namePos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
+
+        WildcardDesugarer.Result desugared = WildcardDesugarer.desugar(fn);
+        if (!desugared.allTypeParameters().isEmpty()) {
+            validateTypeParameterDeclarations(desugared.allTypeParameters(), name);
+            if (isExtern) {
+                model.diagnostics().error("E1018", namePos, "Extern function '" + name + "' cannot be generic.");
+            } else if (fn.body() == null) {
+                model.diagnostics().error("E2005", namePos, "Generic function '" + name + "' must have a body.");
+            }
+            if ("main".equals(name)) {
+                model.diagnostics().error("E2012", namePos, "Entry point 'main' cannot be generic.");
+            }
+            GenericFunctionTemplate tpl = new GenericFunctionTemplate(
+                    name,
+                    modifiers,
+                    namePos,
+                    desugared.allTypeParameters(),
+                    desugared.explicitTypeParamCount(),
+                    desugared.rewrittenAst(),
+                    null,
+                    false,
+                    model.moduleId(),
+                    model,
+                    Map.of()
+            );
+            model.declareGenericFunction(tpl);
+            return;
         }
 
         Optional<AnnotationUse> overrideAnno = findAnnotation(fn.annotations(), "Override");

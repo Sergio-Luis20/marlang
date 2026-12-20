@@ -2,6 +2,8 @@ package com.mar.compiler.parser;
 
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import com.mar.compiler.ast.concrete.type.*;
 import lombok.RequiredArgsConstructor;
 
@@ -34,6 +36,65 @@ public class TypeParser {
         }
     }
 
+    /**
+     * Parses a declaration-site type parameter list:
+     * {@code <T, U extends A & B, V super Sub>} (supports F-bounded {@code <T extends Enum<T>>}).
+     */
+    public List<TypeParameter> parseTypeParameterList() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.LT, "Expected '<' to start type parameter list.");
+        try {
+            List<TypeParameter> params = new ArrayList<>();
+            if (checkClosingAngle(tokens)) {
+                throw new SyntaxException(tokens.peek().pos(), "Type parameter list cannot be empty.");
+            }
+            do {
+                Token name = tokens.consume(TokenType.IDENTIFIER, "Expected type parameter name.");
+                TypeParameter.BoundKind boundKind = TypeParameter.BoundKind.NONE;
+                List<MarType> bounds = new ArrayList<>();
+
+                if (pendingClosingAngles == 0 && tokens.match(TokenType.KW_EXTENDS)) {
+                    boundKind = TypeParameter.BoundKind.EXTENDS;
+                    do {
+                        bounds.add(parseTypeInternal(true));
+                    } while (pendingClosingAngles == 0 && tokens.match(TokenType.AMPERSAND));
+                } else if (pendingClosingAngles == 0 && tokens.match(TokenType.KW_SUPER)) {
+                    boundKind = TypeParameter.BoundKind.SUPER;
+                    bounds.add(parseTypeInternal(true));
+                }
+
+                params.add(new TypeParameter(name, boundKind, bounds));
+            } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
+
+            consumeClosingAngle(tokens, "Expected '>' after type parameter list.");
+            ensureNoPendingClosingAngles();
+            return params;
+        } finally {
+            pendingClosingAngles = 0;
+        }
+    }
+
+    /**
+     * Parses a call/qualifier type argument list: {@code <int, List<string>>} or empty diamond {@code <>}.
+     */
+    public List<MarType> parseTypeArgumentList() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.LT, "Expected '<' to start type arguments.");
+        try {
+            List<MarType> args = new ArrayList<>();
+            if (!checkClosingAngle(tokens)) {
+                do {
+                    args.add(parseTypeInternal(true));
+                } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
+            }
+            consumeClosingAngle(tokens, "Expected '>' after type arguments.");
+            ensureNoPendingClosingAngles();
+            return args;
+        } finally {
+            pendingClosingAngles = 0;
+        }
+    }
+
     private MarType parseTypeInternal(boolean allowFunctionType) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token typeToken = tokens.peek();
@@ -57,7 +118,7 @@ public class TypeParser {
             List<MarType> genericParams = new ArrayList<>();
             if (!checkClosingAngle(tokens)) {
                 do {
-                    genericParams.add(parseTypeInternal(true));
+                    genericParams.add(parseTypeArgument());
                 } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
             }
             consumeClosingAngle(tokens, "Expected '>' after generic type parameters.");
@@ -92,6 +153,21 @@ public class TypeParser {
         }
 
         return type;
+    }
+
+    private MarType parseTypeArgument() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.match(TokenType.QUESTION)) {
+            Token qTok = tokens.previous();
+            if (tokens.match(TokenType.KW_EXTENDS)) {
+                return new WildcardType(qTok, WildcardType.BoundKind.EXTENDS, parseTypeInternal(true));
+            }
+            if (tokens.match(TokenType.KW_SUPER)) {
+                return new WildcardType(qTok, WildcardType.BoundKind.SUPER, parseTypeInternal(true));
+            }
+            return new WildcardType(qTok);
+        }
+        return parseTypeInternal(true);
     }
 
     private void ensureNoPendingClosingAngles() throws SyntaxException {
@@ -138,6 +214,92 @@ public class TypeParser {
         return pendingGt[0] == 0 ? len : 0;
     }
 
+    public int skipTypeParameterList(int baseOffset) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(baseOffset).type() != TokenType.LT) {
+            return 0;
+        }
+        int[] pendingGt = {0};
+        int offset = baseOffset + 1;
+        if (isClosingAngle(tokens, offset, pendingGt)) {
+            return 0; // empty '<>' is not a valid type parameter list
+        }
+
+        while (true) {
+            if (tokens.peek(offset).type() != TokenType.IDENTIFIER) {
+                return 0;
+            }
+            offset++;
+
+            if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.KW_EXTENDS) {
+                offset++;
+                while (true) {
+                    int boundLen = skipTypeInternal(offset, true, pendingGt);
+                    if (boundLen == 0) {
+                        return 0;
+                    }
+                    offset += boundLen;
+                    if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.AMPERSAND) {
+                        offset++;
+                    } else {
+                        break;
+                    }
+                }
+            } else if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.KW_SUPER) {
+                offset++;
+                int boundLen = skipTypeInternal(offset, true, pendingGt);
+                if (boundLen == 0) {
+                    return 0;
+                }
+                offset += boundLen;
+            }
+
+            if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
+                offset++;
+            } else {
+                break;
+            }
+        }
+
+        int closeOffset = advanceClosingAngle(tokens, offset, pendingGt);
+        if (closeOffset < 0 || pendingGt[0] != 0) {
+            return 0;
+        }
+        return closeOffset - baseOffset;
+    }
+
+    public int skipTypeArgumentList(int baseOffset, boolean allowEmpty) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(baseOffset).type() != TokenType.LT) {
+            return 0;
+        }
+        int[] pendingGt = {0};
+        int offset = baseOffset + 1;
+        if (isClosingAngle(tokens, offset, pendingGt)) {
+            if (!allowEmpty) {
+                return 0;
+            }
+        } else {
+            while (true) {
+                int argLen = skipTypeInternal(offset, true, pendingGt);
+                if (argLen == 0) {
+                    return 0;
+                }
+                offset += argLen;
+                if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
+                    offset++;
+                } else {
+                    break;
+                }
+            }
+        }
+        int closeOffset = advanceClosingAngle(tokens, offset, pendingGt);
+        if (closeOffset < 0 || pendingGt[0] != 0) {
+            return 0;
+        }
+        return closeOffset - baseOffset;
+    }
+
     private int skipTypeInternal(int baseOffset, boolean allowFunctionType, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
         Token current = tokens.peek(baseOffset);
@@ -157,7 +319,7 @@ public class TypeParser {
             offset++; // consume '<'
             if (!isClosingAngle(tokens, offset, pendingGt)) {
                 while (true) {
-                    int argLen = skipTypeInternal(offset, true, pendingGt);
+                    int argLen = skipTypeArgument(offset, pendingGt);
                     if (argLen == 0) {
                         return 0;
                     }
@@ -194,6 +356,24 @@ public class TypeParser {
         }
 
         return offset - baseOffset;
+    }
+
+    private int skipTypeArgument(int baseOffset, int[] pendingGt) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(baseOffset).type() == TokenType.QUESTION) {
+            int offset = baseOffset + 1;
+            TokenType next = tokens.peek(offset).type();
+            if (next == TokenType.KW_EXTENDS || next == TokenType.KW_SUPER) {
+                offset++;
+                int boundLen = skipTypeInternal(offset, true, pendingGt);
+                if (boundLen == 0) {
+                    return 0;
+                }
+                offset += boundLen;
+            }
+            return offset - baseOffset;
+        }
+        return skipTypeInternal(baseOffset, true, pendingGt);
     }
 
     private boolean isClosingAngle(TokenStream tokens, int offset, int[] pendingGt) {
@@ -252,5 +432,4 @@ public class TypeParser {
         }
         return (offset + 1) - start;
     }
-
 }

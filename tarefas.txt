@@ -1,8 +1,8 @@
 ORDEM DE EXECUÇÃO PLANEJADA
 1. [CONCLUÍDO] Finalizar sistema de tipos: enum unificado + record struct / record class
 2. [CONCLUÍDO] Operadores 'is' / 'as' (pattern matching + flow-scoping), properties (get/set/=>), 'has' / 'has set' / '@Expose' (composição / ECS), delegates 'Ret(P...)^' e sufixos numéricos
-3. [PRÓXIMO] Generics por monomorfização (bounds extends/super, wildcards em parâmetros, Enum<T extends Enum<T>>)
-4. Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u fora do BMP, cr"...")
+3. [CONCLUÍDO] Generics por monomorfização (bounds extends/super/F-bounded, wildcards PECS em parâmetros, diamond <>, is/has reificados e multi-módulo com linkonce_odr)
+4. [PRÓXIMO] Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u fora do BMP, cr"...")
 5. Demais itens da lista (literais float sem sufixo, pack, dummy, ARC, exceções, marstdlib/collections)
 
 
@@ -20,10 +20,6 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 
 2. Parser e AST
-
-- Parâmetros genéricos com bounds e wildcards (próxima etapa):
-  - TypeParamList em declarações de tipos e funções com bounds superiores (<T extends A & B>, F-bounded <T extends Enum<T>>) e inferiores (<T super Sub>).
-  - Wildcards (?, ? extends T, ? super T) em argumentos de tipo de parâmetros de função/método.
 
 - Modificadores em parâmetros de função: permitir { Modifier } em Parameter (ex.: const int x, weak User u; annotations em parâmetros já funcionam).
 
@@ -50,13 +46,7 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 3. Análise Semântica (com.mar.compiler.semantic)
 
-- Generics por monomorfização (próxima etapa):
-  - Substituição e especialização de tipos/funções genéricas sem boxing (List<int>, Map<string, User>, etc.).
-  - Validação de bounds superiores (extends A & B, F-bounded <T extends Enum<T>>) e inferiores (super Sub).
-  - Desugaring de wildcards (?, ? extends T, ? super T) em parâmetros de função/método para parâmetros genéricos implícitos (PECS sem overhead).
-  - Ligação dos enums unificados com a interface embutida Enum<T extends Enum<T>>.
-
-- Concatenação e interpolação implícita com .toString():
+- Concatenação e interpolação implícita com .toString() (próxima etapa):
   - Permitir "id=" + x, x + "!" e "id=\{x}" chamando .toString() automaticamente em qualquer tipo não-void (respeitando overrides de toString() e retornando "null" para referências nulas).
 
 - Extensões futuras de Annotations:
@@ -101,8 +91,7 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 4. Backend LLVM, Runtime, Stdlib e Driver
 
-- Codegen de Generics e Annotations retidas:
-  - Emissão monomorfizada de instâncias genéricas (tipos e funções) deduplicadas por assinatura concreta.
+- Annotations retidas em runtime:
   - Metadados em .rodata de annotations retidas em runtime (quando @Retention existir).
 
 - ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], boxing struct->interface, boxing struct->delegate, concatenação de string e toString() alocam sem liberar).
@@ -111,7 +100,7 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 - Migração para marstdlib (prelude e collections):
   - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, lookup de has/itables, futuros int.parse, etc.) para arquivos .mar da biblioteca padrão.
-  - Implementar as interfaces e coleções base (Enum<T>, Comparable<T>, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
+  - Implementar as interfaces e coleções base em .mar (Comparable<T>, Enum<T extends Enum<T>> ligada implicitamente aos enums, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
 
 - Organização do compilador Estágio 0: LlvmRuntimeEmitter e OoLayoutBuilder já extraídos; com o crescimento de Properties/has/Generics, fatiar colaboradores internos do SemanticAnalyzer (ex.: MemberResolver, CallResolver, AnnotationValidator) e do LlvmCodeGenerator (ex.: HasCodegen, EnumCodegen) para manter o código enxuto.
 

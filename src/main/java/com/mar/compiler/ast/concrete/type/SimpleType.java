@@ -3,6 +3,7 @@ package com.mar.compiler.ast.concrete.type;
 import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
+import com.mar.compiler.ast.MarType;
 
 public record SimpleType(Token qualifier, Token type, boolean isPrimitive) implements MarType {
 

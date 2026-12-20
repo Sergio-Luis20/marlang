@@ -3,6 +3,7 @@ package com.mar.compiler.semantic;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.statement.ImportDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
 import com.mar.compiler.ast.concrete.type.*;

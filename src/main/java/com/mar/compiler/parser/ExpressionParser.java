@@ -6,7 +6,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
@@ -232,6 +232,28 @@ public class ExpressionParser {
             } else if (tokens.match(TokenType.QUESTION_DOT)) {
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after '?.' for safe member access.");
                 expr = new MemberAccessExpression(expr, name, true);
+            } else if (tokens.check(TokenType.LT) && isGenericPostfixTarget(expr)) {
+                int typeArgLen = parser.getTypeParser().skipTypeArgumentList(0, true);
+                if (typeArgLen > 0) {
+                    TokenType after = tokens.peek(typeArgLen).type();
+                    if (after == TokenType.OPEN_PAREN) {
+                        List<MarType> typeArgs = parser.getTypeParser().parseTypeArgumentList();
+                        boolean diamond = typeArgs.isEmpty();
+                        tokens.advance(); // consume '('
+                        List<Expression> arguments = parseArgumentList();
+                        Token paren = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
+                        expr = new CallExpression(expr, typeArgs, diamond, arguments, paren);
+                        continue;
+                    }
+                    if (after == TokenType.DOT && typeArgLen > 2) {
+                        List<MarType> typeArgs = parser.getTypeParser().parseTypeArgumentList();
+                        tokens.advance(); // consume '.'
+                        Token name = tokens.consume(TokenType.IDENTIFIER, "Expected member name after '.' on generic type.");
+                        expr = new MemberAccessExpression(expr, typeArgs, name, false, false);
+                        continue;
+                    }
+                }
+                break;
             } else if (tokens.match(TokenType.OPEN_PAREN)) {
                 List<Expression> arguments = parseArgumentList();
                 Token paren = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
@@ -337,6 +359,10 @@ public class ExpressionParser {
             } while (tokens.match(TokenType.COMMA));
         }
         return arguments;
+    }
+
+    private boolean isGenericPostfixTarget(Expression expr) {
+        return expr instanceof IdentifierExpression || expr instanceof MemberAccessExpression;
     }
 
     private boolean isStackArrayAllocationStart() {

@@ -3,8 +3,9 @@ package com.mar.compiler.parser;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.Statement;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import lombok.Getter;
 
 import java.util.ArrayList;
@@ -57,4 +58,7 @@ public class Parser {
         return typeParser.parseNonFunctionType();
     }
 
+    public List<TypeParameter> parseTypeParameterList() throws SyntaxException {
+        return typeParser.parseTypeParameterList();
+    }
 }

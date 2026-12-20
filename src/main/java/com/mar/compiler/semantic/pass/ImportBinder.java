@@ -5,6 +5,8 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.ImportDeclarationStatement;
+import com.mar.compiler.semantic.model.GenericFunctionTemplate;
+import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -174,6 +176,16 @@ public final class ImportBinder {
                 consumer.addImportedFunction(fnSym, ownerMod);
             }
         }
+        for (GenericTypeTemplate genType : target.localGenericTypes()) {
+            if (genType.isVisibleTo(consumerMod)) {
+                consumer.addImportedGenericType(genType);
+            }
+        }
+        for (GenericFunctionTemplate genFn : target.localGenericFunctions()) {
+            if (genFn.isVisibleTo(consumerMod)) {
+                consumer.addImportedGenericFunction(genFn);
+            }
+        }
     }
 
     private void bindSingleSymbol(SemanticModel target, String originalName, String localName, Position pos) {
@@ -239,6 +251,48 @@ public final class ImportBinder {
             }
         }
 
+        Optional<GenericTypeTemplate> genTypeOpt = target.resolveLocalGenericType(originalName);
+        if (genTypeOpt.isPresent()) {
+            foundAny = true;
+            GenericTypeTemplate tpl = genTypeOpt.get();
+            if (tpl.isVisibleTo(consumerMod)) {
+                List<GenericTypeTemplate> existing = consumer.resolveExplicitImportedGenericTypes(localName);
+                Optional<ModuleId> conflict = existing.stream()
+                        .map(GenericTypeTemplate::ownerModule)
+                        .filter(m -> !m.equals(ownerMod))
+                        .findFirst();
+                if (conflict.isPresent()) {
+                    reportExplicitConflict(localName, conflict.get(), ownerMod, pos);
+                } else {
+                    consumer.addExplicitImportedGenericType(localName, tpl);
+                }
+                boundAny = true;
+            }
+        }
+
+        List<GenericFunctionTemplate> genFuncs = target.resolveLocalGenericFunctions(originalName);
+        if (!genFuncs.isEmpty()) {
+            foundAny = true;
+            List<GenericFunctionTemplate> visible = genFuncs.stream()
+                    .filter(g -> g.isVisibleTo(consumerMod))
+                    .toList();
+            if (!visible.isEmpty()) {
+                List<GenericFunctionTemplate> existing = consumer.resolveExplicitImportedGenericFunctions(localName);
+                Optional<ModuleId> conflict = existing.stream()
+                        .map(GenericFunctionTemplate::ownerModule)
+                        .filter(m -> !m.equals(ownerMod))
+                        .findFirst();
+                if (conflict.isPresent()) {
+                    reportExplicitConflict(localName, conflict.get(), ownerMod, pos);
+                } else {
+                    for (GenericFunctionTemplate g : visible) {
+                        consumer.addExplicitImportedGenericFunction(localName, g);
+                    }
+                }
+                boundAny = true;
+            }
+        }
+
         if (foundAny && !boundAny) {
             consumer.diagnostics().error(
                     "E2103",
@@ -274,6 +328,12 @@ public final class ImportBinder {
             return true;
         }
         if (target.moduleScope().resolveLocalType(name).isPresent()) {
+            return true;
+        }
+        if (target.resolveLocalGenericType(name).isPresent()) {
+            return true;
+        }
+        if (!target.resolveLocalGenericFunctions(name).isEmpty()) {
             return true;
         }
         return target.moduleScope().resolveLocalFunctions(name).stream()

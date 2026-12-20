@@ -1,0 +1,929 @@
+package com.mar.compiler.semantic.pass;
+
+import com.mar.compiler.Position;
+import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
+import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.semantic.model.*;
+import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.OverloadResolver;
+import com.mar.compiler.semantic.symbol.TypeSymbol;
+import com.mar.compiler.semantic.type.*;
+
+import java.util.*;
+
+/**
+ * Monomorphization, bound validation, wildcard unification, and type/diamond inference engine.
+ */
+public final class GenericInstantiator {
+
+    private static final int MAX_INSTANTIATION_DEPTH = 64;
+
+    private record TypeSpecKey(GenericTypeTemplate template, List<SemanticType> args) {
+    }
+
+    private record FnSpecKey(GenericFunctionTemplate template, List<SemanticType> args) {
+    }
+
+    public sealed interface GenericCallResult permits ResolvedGeneric, AmbiguousGeneric, NoMatchGeneric {
+    }
+
+    public record ResolvedGeneric(FunctionSymbol function) implements GenericCallResult {
+    }
+
+    public record AmbiguousGeneric(List<GenericFunctionTemplate> candidates) implements GenericCallResult {
+    }
+
+    public record NoMatchGeneric(List<GenericFunctionTemplate> candidates, boolean errorAlreadyReported) implements GenericCallResult {
+    }
+
+    private final SemanticModel model;
+    private final Map<TypeSpecKey, CompositeSemanticType> typeCache = new HashMap<>();
+    private final Map<FnSpecKey, FunctionSymbol> fnCache = new HashMap<>();
+    private final List<CompositeSemanticType> pendingLayoutTypes = new ArrayList<>();
+    private int activeDepth = 0;
+    private boolean deferLayoutToCollectionPass = false;
+
+    public GenericInstantiator(SemanticModel model) {
+        this.model = Objects.requireNonNull(model, "model cannot be null");
+    }
+
+    public void setDeferLayoutToCollectionPass(boolean defer) {
+        this.deferLayoutToCollectionPass = defer;
+        if (!defer && activeDepth == 0 && !pendingLayoutTypes.isEmpty()) {
+            flushPendingLayouts();
+        }
+    }
+
+    public Optional<CompositeSemanticType> findCachedType(GenericTypeTemplate template, List<SemanticType> typeArgs) {
+        return Optional.ofNullable(typeCache.get(new TypeSpecKey(template, List.copyOf(typeArgs))));
+    }
+
+    public Optional<FunctionSymbol> findCachedFunction(GenericFunctionTemplate template, List<SemanticType> typeArgs) {
+        return Optional.ofNullable(fnCache.get(new FnSpecKey(template, List.copyOf(typeArgs))));
+    }
+
+    private void flushPendingLayouts() {
+        List<CompositeSemanticType> batch = new ArrayList<>(pendingLayoutTypes);
+        pendingLayoutTypes.clear();
+        new DeclarationCollector(model).computeLayoutsFor(batch);
+    }
+
+    // ==================== Type Monomorphization ====================
+
+    public SemanticType instantiateType(
+            GenericTypeTemplate template,
+            List<SemanticType> typeArgs,
+            Position usePos
+    ) {
+        if (typeArgs.size() != template.arity()) {
+            model.diagnostics().error(
+                    "E1010",
+                    usePos,
+                    "Generic type '" + template.name() + "' expects " + template.arity()
+                            + " type argument(s), got " + typeArgs.size() + "."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        for (SemanticType arg : typeArgs) {
+            if (arg.isError()) {
+                return ErrorType.INSTANCE;
+            }
+            if (arg.isVoid()) {
+                model.diagnostics().error(
+                        "E1012",
+                        usePos,
+                        "Type 'void' cannot be used as a generic type argument for '" + template.name() + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            if (arg instanceof CompositeSemanticType ac && ac.isAnnotation()) {
+                model.diagnostics().error(
+                        "E1009",
+                        usePos,
+                        "Annotation type '" + ac.name() + "' cannot be used as a generic type argument."
+                );
+                return ErrorType.INSTANCE;
+            }
+        }
+
+        TypeSpecKey key = new TypeSpecKey(template, List.copyOf(typeArgs));
+        CompositeSemanticType cached = typeCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        if (template.declaringModel() != model) {
+            Optional<CompositeSemanticType> fromDeclaring =
+                    template.declaringModel().genericInstantiator().findCachedType(template, typeArgs);
+            if (fromDeclaring.isPresent()) {
+                CompositeSemanticType existing = fromDeclaring.get();
+                typeCache.put(key, existing);
+                model.importTypeMetadata(existing, template.declaringModel());
+                return existing;
+            }
+        }
+
+        if (activeDepth >= MAX_INSTANTIATION_DEPTH) {
+            model.diagnostics().error(
+                    "E1015",
+                    usePos,
+                    "Generic instantiation depth limit exceeded while instantiating '"
+                            + formatSpecializedName(template.name(), typeArgs)
+                            + "' (possible infinite generic recursion)."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        String specName = formatSpecializedName(template.name(), typeArgs);
+        CompositeSemanticType concrete = new CompositeSemanticType(
+                specName,
+                template.kind(),
+                template.modifiers(),
+                template.declarationPos()
+        );
+        concrete.setOwnerModule(template.ownerModule());
+        concrete.setGenericOrigin(template, typeArgs);
+
+        // Insert into cache BEFORE bound validation & member population to support self-referential & F-bounded types.
+        typeCache.put(key, concrete);
+
+        Map<String, SemanticType> bindings = buildBindings(template.typeParameters(), typeArgs, Map.of());
+
+        activeDepth++;
+        try {
+            // 1. Validate bounds on each type parameter.
+            validateTypeParameterBounds(template.name(), template.typeParameters(), typeArgs, bindings, usePos);
+
+            // 2. Clone AST as a concrete non-generic type declaration and populate via DeclarationCollector.
+            Statement clonedAst = AstCloner.cloneAsConcreteType(template.declarationAst());
+            model.recordSymbol(clonedAst, new TypeSymbol(concrete));
+            model.registerDeclaredType(concrete);
+
+            DeclarationCollector collector = new DeclarationCollector(model, new TypeResolver(model, bindings));
+            collector.populateSpecializedTypeMembers(concrete, clonedAst);
+            pendingLayoutTypes.add(concrete);
+
+            model.recordTypeSpecialization(new GenericSpecialization.TypeSpecialization(
+                    template, typeArgs, concrete, clonedAst, bindings
+            ));
+            return concrete;
+        } finally {
+            activeDepth--;
+            if (activeDepth == 0 && !deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
+                flushPendingLayouts();
+            }
+        }
+    }
+
+    // ==================== Diamond Inference: new Box<>(args) / Pair<>(args) ====================
+
+    public SemanticType inferDiamondType(
+            GenericTypeTemplate template,
+            SemanticType expectedType,
+            List<OverloadResolver.CallArgument> ctorArgs,
+            Position usePos,
+            TypeResolver callerResolver
+    ) {
+        Set<String> paramNames = new LinkedHashSet<>();
+        for (TypeParameter tp : template.typeParameters()) {
+            paramNames.add(tp.name().lexeme());
+        }
+        Map<String, SemanticType> inferred = new LinkedHashMap<>();
+
+        // 1. Infer from contextual expectedType (e.g. Map<string, int> m = new HashMap<>(); or Box<int>^ b = new Box<>();)
+        if (expectedType != null && !expectedType.isError()) {
+            SemanticType target = expectedType;
+            if (target instanceof ManagedRefSemanticType(SemanticType inner)
+                    && (template.kind() == CompositeSemanticType.Kind.STRUCT
+                    || template.kind() == CompositeSemanticType.Kind.UNION)) {
+                target = inner;
+            }
+            if (target instanceof CompositeSemanticType expectedComp) {
+                if (expectedComp.genericTemplate().map(t -> t == template).orElse(false)) {
+                    List<SemanticType> expArgs = expectedComp.genericTypeArguments();
+                    for (int i = 0; i < Math.min(template.arity(), expArgs.size()); i++) {
+                        inferred.putIfAbsent(template.typeParameters().get(i).name().lexeme(), expArgs.get(i));
+                    }
+                } else {
+                    unifyTemplateSupertypesWithExpected(template, expectedComp, paramNames, inferred, callerResolver);
+                }
+            }
+        }
+
+        // 2. Infer remaining type params from constructor arguments (or record components)
+        if (inferred.size() < template.arity() && !ctorArgs.isEmpty()) {
+            List<List<MarType>> candidateCtorParamTypes = collectTemplateConstructorParamTypes(template);
+            for (List<MarType> ctorParamTypes : candidateCtorParamTypes) {
+                if (ctorParamTypes.size() != ctorArgs.size()) {
+                    continue;
+                }
+                Map<String, SemanticType> trial = new LinkedHashMap<>(inferred);
+                boolean ok = true;
+                for (int i = 0; i < ctorParamTypes.size(); i++) {
+                    if (!unifyType(ctorParamTypes.get(i), ctorArgs.get(i).type(), paramNames, trial, callerResolver)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok && trial.size() == template.arity()) {
+                    inferred.putAll(trial);
+                    break;
+                }
+            }
+        }
+
+        if (inferred.size() < template.arity()) {
+            List<String> missing = new ArrayList<>();
+            for (TypeParameter tp : template.typeParameters()) {
+                if (!inferred.containsKey(tp.name().lexeme())) {
+                    missing.add(tp.name().lexeme());
+                }
+            }
+            model.diagnostics().error(
+                    "E1016",
+                    usePos,
+                    "Cannot infer type argument(s) " + String.join(", ", missing)
+                            + " for '" + template.name() + "<>'; specify type arguments explicitly."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        List<SemanticType> ordered = new ArrayList<>(template.arity());
+        for (TypeParameter tp : template.typeParameters()) {
+            ordered.add(inferred.get(tp.name().lexeme()));
+        }
+        return instantiateType(template, ordered, usePos);
+    }
+
+    private void unifyTemplateSupertypesWithExpected(
+            GenericTypeTemplate template,
+            CompositeSemanticType expectedComp,
+            Set<String> paramNames,
+            Map<String, SemanticType> inferred,
+            TypeResolver callerResolver
+    ) {
+        List<MarType> declaredSupers = new ArrayList<>();
+        switch (template.declarationAst()) {
+            case ClassDeclarationStatement c -> {
+                if (c.superClass() != null) declaredSupers.add(c.superClass());
+                declaredSupers.addAll(c.implementedInterfaces());
+            }
+            case StructDeclarationStatement s -> declaredSupers.addAll(s.implementedInterfaces());
+            case UnionDeclarationStatement u -> declaredSupers.addAll(u.implementedInterfaces());
+            case InterfaceDeclarationStatement i -> declaredSupers.addAll(i.extendedInterfaces());
+            default -> {
+            }
+        }
+        for (MarType supAst : declaredSupers) {
+            unifyType(supAst, expectedComp, paramNames, inferred, callerResolver);
+        }
+    }
+
+    private List<List<MarType>> collectTemplateConstructorParamTypes(GenericTypeTemplate template) {
+        List<Statement> members = switch (template.declarationAst()) {
+            case StructDeclarationStatement s -> s.members();
+            case UnionDeclarationStatement u -> u.members();
+            case ClassDeclarationStatement c -> c.members();
+            default -> List.of();
+        };
+        List<List<MarType>> ctors = new ArrayList<>();
+        for (Statement m : members) {
+            if (m instanceof ConstructorDeclarationStatement ctor) {
+                List<MarType> paramTypes = new ArrayList<>(ctor.parameters().size());
+                for (Parameter p : ctor.parameters()) {
+                    paramTypes.add(p.type());
+                }
+                ctors.add(paramTypes);
+            }
+        }
+        if (ctors.isEmpty() && template.modifiers().contains(TokenType.KW_RECORD)) {
+            List<MarType> fieldTypes = new ArrayList<>();
+            for (Statement m : members) {
+                if (m instanceof VariableDeclarationStatement v && !v.modifiers().contains(TokenType.KW_STATIC)) {
+                    for (int i = 0; i < v.declarators().size(); i++) {
+                        fieldTypes.add(v.type());
+                    }
+                }
+            }
+            ctors.add(fieldTypes);
+        }
+        return ctors;
+    }
+
+    // ==================== Generic Function / Method Resolution & Monomorphization ====================
+
+    public GenericCallResult resolveAndInstantiateCall(
+            List<GenericFunctionTemplate> templates,
+            List<SemanticType> explicitTypeArgs,
+            List<OverloadResolver.CallArgument> callArgs,
+            SemanticType expectedReturnType,
+            Position callPos,
+            TypeResolver callerResolver
+    ) {
+        if (templates.isEmpty()) {
+            return new NoMatchGeneric(List.of(), false);
+        }
+
+        record ScoredCandidate(
+                GenericFunctionTemplate template,
+                List<SemanticType> resolvedTypeArgs,
+                int score
+        ) {
+        }
+
+        List<ScoredCandidate> matching = new ArrayList<>();
+        boolean sawBoundError = false;
+        boolean sawInferenceError = false;
+
+        for (GenericFunctionTemplate tpl : templates) {
+            if (!explicitTypeArgs.isEmpty() && explicitTypeArgs.size() != tpl.explicitTypeParamCount()) {
+                continue;
+            }
+            if (!arityMatchesCall(tpl.declarationAst().parameters(), callArgs.size())) {
+                continue;
+            }
+
+            List<SemanticType> inferredArgs = inferFunctionTypeArguments(
+                    tpl, explicitTypeArgs, callArgs, expectedReturnType, callerResolver
+            );
+            if (inferredArgs == null) {
+                sawInferenceError = true;
+                continue;
+            }
+
+            boolean badArg = false;
+            for (SemanticType a : inferredArgs) {
+                if (a.isError() || a.isVoid() || (a instanceof CompositeSemanticType ac && ac.isAnnotation())) {
+                    badArg = true;
+                    break;
+                }
+            }
+            if (badArg) {
+                continue;
+            }
+
+            Map<String, SemanticType> bindings = buildBindings(
+                    tpl.typeParameters(), inferredArgs, tpl.enclosingTypeBindings()
+            );
+
+            if (templates.size() == 1) {
+                if (!validateTypeParameterBounds(tpl.name(), tpl.typeParameters(), inferredArgs, bindings, callPos)) {
+                    return new NoMatchGeneric(templates, true);
+                }
+            } else {
+                if (!checkTypeParameterBoundsSilently(tpl.typeParameters(), inferredArgs, bindings)) {
+                    sawBoundError = true;
+                    continue;
+                }
+            }
+
+            int score = scoreInstantiatedCall(tpl, bindings, callArgs);
+            if (score >= 0) {
+                matching.add(new ScoredCandidate(tpl, inferredArgs, score));
+            }
+        }
+
+        if (matching.isEmpty()) {
+            if (templates.size() == 1) {
+                GenericFunctionTemplate only = templates.getFirst();
+                if (!explicitTypeArgs.isEmpty() && explicitTypeArgs.size() != only.explicitTypeParamCount()) {
+                    model.diagnostics().error(
+                            "E1010",
+                            callPos,
+                            "Generic function '" + only.name() + "' expects " + only.explicitTypeParamCount()
+                                    + " type argument(s), got " + explicitTypeArgs.size() + "."
+                    );
+                    return new NoMatchGeneric(templates, true);
+                }
+                if (sawInferenceError) {
+                    model.diagnostics().error(
+                            "E1016",
+                            callPos,
+                            "Cannot infer type arguments for generic function '" + only.name()
+                                    + "'; specify type arguments explicitly."
+                    );
+                    return new NoMatchGeneric(templates, true);
+                }
+            }
+            if (sawBoundError) {
+                model.diagnostics().error(
+                        "E1013",
+                        callPos,
+                        "Type arguments do not satisfy generic bounds for '" + templates.getFirst().name() + "'."
+                );
+                return new NoMatchGeneric(templates, true);
+            }
+            return new NoMatchGeneric(templates, false);
+        }
+
+        int bestScore = Integer.MAX_VALUE;
+        List<ScoredCandidate> best = new ArrayList<>();
+        for (ScoredCandidate sc : matching) {
+            if (sc.score() < bestScore) {
+                bestScore = sc.score();
+                best.clear();
+                best.add(sc);
+            } else if (sc.score() == bestScore) {
+                best.add(sc);
+            }
+        }
+
+        if (best.size() > 1) {
+            return new AmbiguousGeneric(best.stream().map(ScoredCandidate::template).toList());
+        }
+
+        ScoredCandidate winner = best.getFirst();
+        FunctionSymbol concrete = instantiateFunction(winner.template(), winner.resolvedTypeArgs(), callPos);
+        if (concrete == null) {
+            return new NoMatchGeneric(templates, true);
+        }
+        return new ResolvedGeneric(concrete);
+    }
+
+    public FunctionSymbol instantiateFunction(
+            GenericFunctionTemplate template,
+            List<SemanticType> typeArgs,
+            Position usePos
+    ) {
+        FnSpecKey key = new FnSpecKey(template, List.copyOf(typeArgs));
+        FunctionSymbol cached = fnCache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+
+        if (template.declaringModel() != model) {
+            Optional<FunctionSymbol> fromDeclaring =
+                    template.declaringModel().genericInstantiator().findCachedFunction(template, typeArgs);
+            if (fromDeclaring.isPresent()) {
+                FunctionSymbol existing = fromDeclaring.get();
+                fnCache.put(key, existing);
+                if (template.isMemberMethod()) {
+                    model.recordMethodOwner(existing, template.ownerType(), template.isStatic());
+                }
+                model.registerExternalSymbol(existing, template.ownerModule());
+                return existing;
+            }
+        }
+
+        if (activeDepth >= MAX_INSTANTIATION_DEPTH) {
+            model.diagnostics().error(
+                    "E1015",
+                    usePos,
+                    "Generic instantiation depth limit exceeded while instantiating '"
+                            + formatSpecializedName(template.name(), typeArgs) + "'."
+            );
+            return null;
+        }
+
+        Map<String, SemanticType> bindings = buildBindings(
+                template.typeParameters(), typeArgs, template.enclosingTypeBindings()
+        );
+
+        activeDepth++;
+        try {
+            FunctionDeclarationStatement clonedAst = AstCloner.cloneAsConcreteFunction(template.declarationAst());
+            TypeResolver resolver = new TypeResolver(model, bindings);
+
+            SemanticType retType = resolver.resolve(clonedAst.returnType());
+            List<SemanticType> paramTypes = new ArrayList<>(clonedAst.parameters().size());
+            List<String> paramNames = new ArrayList<>(clonedAst.parameters().size());
+            boolean variadic = false;
+            for (Parameter p : clonedAst.parameters()) {
+                SemanticType pType = resolver.resolve(p.type());
+                if (pType.isVoid()) {
+                    model.diagnostics().error("E2007", p.type().pos(), "Parameter '" + p.name().lexeme() + "' cannot have type 'void'.");
+                    pType = ErrorType.INSTANCE;
+                }
+                paramTypes.add(pType);
+                paramNames.add(p.name().lexeme());
+                if (p.variadic()) {
+                    variadic = true;
+                }
+            }
+
+            FunctionSemanticType sig = new FunctionSemanticType(retType, paramTypes, variadic);
+            String specializedFnName = formatSpecializedName(template.name(), typeArgs);
+            FunctionSymbol concreteSym = new FunctionSymbol(
+                    specializedFnName,
+                    sig,
+                    paramNames,
+                    template.modifiers(),
+                    template.declarationPos(),
+                    clonedAst.body() != null
+            );
+
+            fnCache.put(key, concreteSym);
+            model.recordSymbol(clonedAst, concreteSym);
+            if (template.isMemberMethod()) {
+                model.recordMethodOwner(concreteSym, template.ownerType(), template.isStatic());
+            }
+            if (!template.ownerModule().equals(model.moduleId())) {
+                model.registerExternalSymbol(concreteSym, template.ownerModule());
+            }
+
+            model.recordFunctionSpecialization(new GenericSpecialization.FunctionSpecialization(
+                    template, typeArgs, concreteSym, clonedAst, bindings
+            ));
+            return concreteSym;
+        } finally {
+            activeDepth--;
+            if (activeDepth == 0 && !deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
+                flushPendingLayouts();
+            }
+        }
+    }
+
+    // ==================== Bound Validation ====================
+
+    private boolean validateTypeParameterBounds(
+            String ownerName,
+            List<TypeParameter> typeParams,
+            List<SemanticType> typeArgs,
+            Map<String, SemanticType> bindings,
+            Position usePos
+    ) {
+        TypeResolver boundResolver = new TypeResolver(model, bindings);
+        boolean allOk = true;
+
+        for (int i = 0; i < typeParams.size(); i++) {
+            TypeParameter tp = typeParams.get(i);
+            SemanticType arg = typeArgs.get(i);
+            if (!tp.hasBounds() || arg.isError()) {
+                continue;
+            }
+            if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
+                for (MarType boundAst : tp.bounds()) {
+                    SemanticType boundType = boundResolver.resolve(boundAst);
+                    if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+                        model.diagnostics().error(
+                                "E1013",
+                                usePos,
+                                "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
+                                        + "' of '" + ownerName + "' does not satisfy bound 'extends "
+                                        + boundType.displayName() + "'."
+                        );
+                        allOk = false;
+                    }
+                }
+            } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
+                SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
+                if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
+                    model.diagnostics().error(
+                            "E1014",
+                            usePos,
+                            "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
+                                    + "' of '" + ownerName + "' does not satisfy bound 'super "
+                                    + boundType.displayName() + "'."
+                    );
+                    allOk = false;
+                }
+            }
+        }
+        return allOk;
+    }
+
+    private boolean checkTypeParameterBoundsSilently(
+            List<TypeParameter> typeParams,
+            List<SemanticType> typeArgs,
+            Map<String, SemanticType> bindings
+    ) {
+        TypeResolver boundResolver = new TypeResolver(model, bindings);
+        for (int i = 0; i < typeParams.size(); i++) {
+            TypeParameter tp = typeParams.get(i);
+            SemanticType arg = typeArgs.get(i);
+            if (!tp.hasBounds() || arg.isError()) {
+                continue;
+            }
+            if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
+                for (MarType boundAst : tp.bounds()) {
+                    SemanticType boundType = boundResolver.resolve(boundAst);
+                    if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+                        return false;
+                    }
+                }
+            } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
+                SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
+                if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public static boolean satisfiesUpperBound(SemanticType arg, SemanticType upperBound) {
+        if (arg.isError() || upperBound.isError()) {
+            return true;
+        }
+        if (arg.equals(upperBound)) {
+            return true;
+        }
+        if (upperBound == ObjectSemanticType.INSTANCE) {
+            return arg == ObjectSemanticType.INSTANCE
+                    || (arg instanceof CompositeSemanticType ac && ac.isReferenceType());
+        }
+        if (upperBound instanceof CompositeSemanticType bc && arg instanceof CompositeSemanticType ac) {
+            return ac.isSubtypeOf(bc);
+        }
+        if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
+                && arg instanceof ManagedRefSemanticType(SemanticType target)
+                && target instanceof CompositeSemanticType ac && ac.isValueType()) {
+            return ac.isSubtypeOf(bc);
+        }
+        return false;
+    }
+
+    public static boolean satisfiesLowerBound(SemanticType arg, SemanticType lowerBound) {
+        return satisfiesUpperBound(lowerBound, arg);
+    }
+
+    // ==================== Unification & Scoring ====================
+
+    private boolean arityMatchesCall(List<Parameter> params, int argCount) {
+        if (params.isEmpty()) {
+            return argCount == 0;
+        }
+        boolean variadic = params.getLast().variadic();
+        if (!variadic) {
+            return argCount == params.size();
+        }
+        return argCount >= params.size() - 1;
+    }
+
+    private List<SemanticType> inferFunctionTypeArguments(
+            GenericFunctionTemplate template,
+            List<SemanticType> explicitTypeArgs,
+            List<OverloadResolver.CallArgument> callArgs,
+            SemanticType expectedReturnType,
+            TypeResolver callerResolver
+    ) {
+        List<TypeParameter> allTps = template.typeParameters();
+        Set<String> inferSet = new LinkedHashSet<>();
+        Map<String, SemanticType> inferred = new LinkedHashMap<>();
+
+        for (int i = 0; i < allTps.size(); i++) {
+            String tpName = allTps.get(i).name().lexeme();
+            if (i < explicitTypeArgs.size()) {
+                inferred.put(tpName, explicitTypeArgs.get(i));
+            } else {
+                inferSet.add(tpName);
+            }
+        }
+
+        TypeResolver unifiedResolver = callerResolver.withBindings(
+                mergeMaps(template.enclosingTypeBindings(), inferred)
+        );
+
+        List<Parameter> params = template.declarationAst().parameters();
+        int fixedCount = (!params.isEmpty() && params.getLast().variadic()) ? params.size() - 1 : params.size();
+
+        for (int i = 0; i < fixedCount && i < callArgs.size(); i++) {
+            unifyType(params.get(i).type(), callArgs.get(i).type(), inferSet, inferred, unifiedResolver);
+        }
+        if (fixedCount < params.size()) {
+            MarType varElemPat = params.getLast().type();
+            if (callArgs.size() == params.size()
+                    && callArgs.getLast().type() instanceof SliceSemanticType) {
+                unifyType(new ArrayType(varElemPat), callArgs.getLast().type(), inferSet, inferred, unifiedResolver);
+            } else {
+                for (int i = fixedCount; i < callArgs.size(); i++) {
+                    unifyType(varElemPat, callArgs.get(i).type(), inferSet, inferred, unifiedResolver);
+                }
+            }
+        }
+
+        if (inferred.size() < allTps.size() && expectedReturnType != null && !expectedReturnType.isError()) {
+            unifyType(template.declarationAst().returnType(), expectedReturnType, inferSet, inferred, unifiedResolver);
+        }
+
+        if (inferred.size() < allTps.size()) {
+            return null;
+        }
+
+        List<SemanticType> ordered = new ArrayList<>(allTps.size());
+        for (TypeParameter tp : allTps) {
+            ordered.add(inferred.get(tp.name().lexeme()));
+        }
+        return ordered;
+    }
+
+    private boolean unifyType(
+            MarType pattern,
+            SemanticType actual,
+            Set<String> inferParams,
+            Map<String, SemanticType> inferred,
+            TypeResolver resolver
+    ) {
+        if (actual == null || actual.isError() || actual == NullType.INSTANCE) {
+            return true;
+        }
+
+        return switch (pattern) {
+            case SimpleType st -> {
+                if (!st.isQualified() && inferParams.contains(st.type().lexeme())) {
+                    String name = st.type().lexeme();
+                    SemanticType existing = inferred.get(name);
+                    if (existing == null) {
+                        inferred.put(name, actual);
+                        yield true;
+                    }
+                    SemanticType unified = unifyConcreteTypes(existing, actual);
+                    if (unified == null) {
+                        yield false;
+                    }
+                    inferred.put(name, unified);
+                    yield true;
+                }
+                yield true;
+            }
+            case PointerType ptr -> actual instanceof PointerSemanticType(SemanticType pointee)
+                    && unifyType(ptr.baseType(), pointee, inferParams, inferred, resolver);
+            case ArrayType arr -> actual instanceof SliceSemanticType(SemanticType elem)
+                    && unifyType(arr.baseType(), elem, inferParams, inferred, resolver);
+            case ManagedReferenceType mref -> {
+                if (actual instanceof ManagedRefSemanticType(SemanticType target)) {
+                    yield unifyType(mref.baseType(), target, inferParams, inferred, resolver);
+                }
+                if (mref.baseType() instanceof FunctionType fnPat && actual instanceof FunctionSemanticType fnAct) {
+                    yield unifyType(fnPat, fnAct, inferParams, inferred, resolver);
+                }
+                yield false;
+            }
+            case FunctionType fnPat -> {
+                if (!(actual instanceof FunctionSemanticType fnAct)) {
+                    yield false;
+                }
+                if (fnPat.parameterTypes().size() != fnAct.parameterTypes().size()) {
+                    yield false;
+                }
+                if (!unifyType(fnPat.returnType(), fnAct.returnType(), inferParams, inferred, resolver)) {
+                    yield false;
+                }
+                for (int i = 0; i < fnPat.parameterTypes().size(); i++) {
+                    if (!unifyType(fnPat.parameterTypes().get(i), fnAct.parameterTypes().get(i), inferParams, inferred, resolver)) {
+                        yield false;
+                    }
+                }
+                yield true;
+            }
+            case ParameterizedType pt -> {
+                if (!(pt.baseType() instanceof SimpleType baseSimple)) {
+                    yield false;
+                }
+                Optional<GenericTypeTemplate> tplOpt = resolver.resolveGenericTypeTemplate(baseSimple);
+                if (tplOpt.isEmpty()) {
+                    yield false;
+                }
+                GenericTypeTemplate targetTpl = tplOpt.get();
+                CompositeSemanticType actualComp = switch (actual) {
+                    case CompositeSemanticType c -> c;
+                    case ManagedRefSemanticType(SemanticType inner) when inner instanceof CompositeSemanticType c -> c;
+                    default -> null;
+                };
+                if (actualComp == null) {
+                    yield false;
+                }
+                CompositeSemanticType match = findSpecializationInHierarchy(actualComp, targetTpl);
+                if (match == null || match.genericTypeArguments().size() != pt.parameterTypes().size()) {
+                    yield false;
+                }
+                for (int i = 0; i < pt.parameterTypes().size(); i++) {
+                    if (!unifyType(pt.parameterTypes().get(i), match.genericTypeArguments().get(i), inferParams, inferred, resolver)) {
+                        yield false;
+                    }
+                }
+                yield true;
+            }
+            default -> true;
+        };
+    }
+
+    private CompositeSemanticType findSpecializationInHierarchy(
+            CompositeSemanticType start,
+            GenericTypeTemplate targetTemplate
+    ) {
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        CompositeSemanticType cur = start;
+        while (cur != null && visited.add(cur)) {
+            if (cur.genericTemplate().map(t -> t == targetTemplate).orElse(false)) {
+                return cur;
+            }
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : start.allSuperInterfaces()) {
+            if (iface.genericTemplate().map(t -> t == targetTemplate).orElse(false)) {
+                return iface;
+            }
+        }
+        return null;
+    }
+
+    private SemanticType unifyConcreteTypes(SemanticType a, SemanticType b) {
+        if (a.equals(b)) return a;
+        if (TypeCompatibility.isAssignable(a, b, null, false)) return a;
+        if (TypeCompatibility.isAssignable(b, a, null, false)) return b;
+        Optional<PrimitiveType> commonNum = TypeCompatibility.commonNumericType(a, b);
+        if (commonNum.isPresent()) return commonNum.get();
+        if (a instanceof CompositeSemanticType ac && ac.isClass()
+                && b instanceof CompositeSemanticType bc && bc.isClass()) {
+            Set<CompositeSemanticType> anc = Collections.newSetFromMap(new IdentityHashMap<>());
+            CompositeSemanticType cur = ac;
+            while (cur != null && anc.add(cur)) {
+                cur = cur.superClass().orElse(null);
+            }
+            cur = bc;
+            while (cur != null) {
+                if (anc.contains(cur)) return cur;
+                cur = cur.superClass().orElse(null);
+            }
+            return ObjectSemanticType.INSTANCE;
+        }
+        return null;
+    }
+
+    private int scoreInstantiatedCall(
+            GenericFunctionTemplate template,
+            Map<String, SemanticType> bindings,
+            List<OverloadResolver.CallArgument> callArgs
+    ) {
+        TypeResolver resolver = new TypeResolver(model, bindings);
+        List<Parameter> params = template.declarationAst().parameters();
+        boolean variadic = !params.isEmpty() && params.getLast().variadic();
+        int fixedCount = variadic ? params.size() - 1 : params.size();
+
+        int totalCost = 0;
+        for (int i = 0; i < fixedCount; i++) {
+            SemanticType expected = resolver.resolve(params.get(i).type());
+            int cost = scoreArg(expected, callArgs.get(i));
+            if (cost < 0) return -1;
+            totalCost += cost;
+        }
+        if (variadic) {
+            SemanticType elemType = resolver.resolve(params.getLast().type());
+            if (callArgs.size() == params.size()
+                    && callArgs.getLast().type().equals(new SliceSemanticType(elemType))) {
+                totalCost += 1;
+            } else {
+                totalCost += 100;
+                for (int i = fixedCount; i < callArgs.size(); i++) {
+                    int cost = scoreArg(elemType, callArgs.get(i));
+                    if (cost < 0) return -1;
+                    totalCost += cost;
+                }
+            }
+        }
+        return totalCost;
+    }
+
+    private int scoreArg(SemanticType expected, OverloadResolver.CallArgument arg) {
+        SemanticType source = arg.type();
+        if (expected.isError() || source.isError()) return 0;
+        if (expected.equals(source)) return 0;
+        if (source == NullType.INSTANCE) return expected.isNullable() ? 1 : -1;
+        if (arg.intLiteralValue() != null
+                && expected instanceof PrimitiveType tp && tp.isInteger()
+                && source instanceof PrimitiveType sp && sp.isInteger()) {
+            return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
+        }
+        if (TypeCompatibility.isAssignable(expected, source, null, false)) return 2;
+        return -1;
+    }
+
+    // ==================== Formatting & Helpers ====================
+
+    public static String formatSpecializedName(String baseName, List<SemanticType> typeArgs) {
+        StringBuilder sb = new StringBuilder(baseName).append('<');
+        for (int i = 0; i < typeArgs.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(typeArgs.get(i).displayName());
+        }
+        sb.append('>');
+        return sb.toString();
+    }
+
+    private static Map<String, SemanticType> buildBindings(
+            List<TypeParameter> params,
+            List<SemanticType> args,
+            Map<String, SemanticType> enclosing
+    ) {
+        Map<String, SemanticType> map = new LinkedHashMap<>(enclosing);
+        for (int i = 0; i < params.size(); i++) {
+            map.put(params.get(i).name().lexeme(), args.get(i));
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static Map<String, SemanticType> mergeMaps(Map<String, SemanticType> a, Map<String, SemanticType> b) {
+        if (a.isEmpty()) return b;
+        if (b.isEmpty()) return a;
+        Map<String, SemanticType> out = new LinkedHashMap<>(a);
+        out.putAll(b);
+        return out;
+    }
+}

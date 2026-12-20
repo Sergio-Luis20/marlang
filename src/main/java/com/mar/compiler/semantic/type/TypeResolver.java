@@ -3,21 +3,45 @@ package com.mar.compiler.semantic.type;
 import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.ImportBinder;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public final class TypeResolver {
 
     private final SemanticModel model;
+    private final Map<String, SemanticType> typeBindings;
 
     public TypeResolver(SemanticModel model) {
+        this(model, Map.of());
+    }
+
+    public TypeResolver(SemanticModel model, Map<String, SemanticType> typeBindings) {
         this.model = model;
+        this.typeBindings = (typeBindings == null || typeBindings.isEmpty())
+                ? Map.of()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(typeBindings));
+    }
+
+    public TypeResolver withBindings(Map<String, SemanticType> newBindings) {
+        if ((newBindings == null || newBindings.isEmpty()) && this.typeBindings.isEmpty()) {
+            return this;
+        }
+        return new TypeResolver(model, newBindings);
+    }
+
+    public Map<String, SemanticType> typeBindings() {
+        return typeBindings;
     }
 
     public SemanticType resolve(MarType marType) {
@@ -38,11 +62,12 @@ public final class TypeResolver {
             case ManagedReferenceType ref -> resolveManagedRef(ref);
             case ArrayType arr -> resolveSlice(arr);
             case FunctionType fn -> resolveFunction(fn);
-            case ParameterizedType param -> {
+            case ParameterizedType param -> resolveParameterized(param);
+            case WildcardType wc -> {
                 model.diagnostics().error(
-                        "E1001",
-                        param.pos(),
-                        "Generic types are not supported yet."
+                        "E1011",
+                        wc.pos(),
+                        "Wildcard type '?' is only allowed as a type argument inside function or method parameters."
                 );
                 yield ErrorType.INSTANCE;
             }
@@ -60,9 +85,130 @@ public final class TypeResolver {
         return resolved;
     }
 
+    public Optional<GenericTypeTemplate> resolveGenericTypeTemplate(SimpleType simple) {
+        Token token = simple.type();
+        if (simple.isQualified()) {
+            String aliasName = simple.qualifier().lexeme();
+            String typeName = token.lexeme();
+            Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(aliasName);
+            if (targetOpt.isEmpty()) {
+                model.diagnostics().error(
+                        "E1004",
+                        simple.qualifier().pos(),
+                        "Unknown module qualifier '" + aliasName + "'."
+                );
+                return Optional.empty();
+            }
+            SemanticModel targetModel = targetOpt.get();
+            Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(typeName);
+            if (tplOpt.isEmpty()) {
+                return Optional.empty();
+            }
+            GenericTypeTemplate tpl = tplOpt.get();
+            if (!tpl.isVisibleTo(model.moduleId())) {
+                model.diagnostics().error(
+                        "E2103",
+                        token.pos(),
+                        "Generic type '" + typeName + "' in module '" + targetModel.moduleId().qualifiedName()
+                                + "' is not accessible from '" + model.moduleId().qualifiedName() + "'."
+                );
+                return Optional.empty();
+            }
+            return Optional.of(tpl);
+        }
+
+        if (token.type() != TokenType.IDENTIFIER) {
+            return Optional.empty();
+        }
+        Optional<GenericTypeTemplate> local = model.resolveLocalGenericType(token.lexeme());
+        if (local.isPresent()) {
+            return local;
+        }
+        List<GenericTypeTemplate> imported = model.resolveImportedGenericTypes(token.lexeme());
+        if (imported.size() == 1) {
+            return Optional.of(imported.getFirst());
+        }
+        if (imported.size() > 1) {
+            model.diagnostics().error(
+                    "E1008",
+                    token.pos(),
+                    "Ambiguous generic type '" + token.lexeme() + "' imported from multiple modules."
+            );
+        }
+        return Optional.empty();
+    }
+
+    private SemanticType resolveParameterized(ParameterizedType param) {
+        if (param.isDiamond()) {
+            model.diagnostics().error(
+                    "E1011",
+                    param.pos(),
+                    "Diamond type arguments '<>' are only allowed in object construction expressions."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        if (!(param.baseType() instanceof SimpleType baseSimple)) {
+            model.diagnostics().error(
+                    "E1010",
+                    param.pos(),
+                    "Invalid generic base type."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        Optional<GenericTypeTemplate> tplOpt = resolveGenericTypeTemplate(baseSimple);
+        if (tplOpt.isEmpty()) {
+            // Avoid duplicate error if resolveGenericTypeTemplate already diagnosed ambiguity/visibility/qualifier.
+            boolean alreadyReported = model.diagnostics().errors().stream()
+                    .anyMatch(d -> d.pos().equals(baseSimple.type().pos()) || d.pos().equals(baseSimple.pos()));
+            if (!alreadyReported) {
+                if (isNonGenericKnownType(baseSimple)) {
+                    model.diagnostics().error(
+                            "E1010",
+                            param.pos(),
+                            "Type '" + baseSimple.type().lexeme() + "' is not generic and cannot take type arguments."
+                    );
+                } else {
+                    model.diagnostics().error(
+                            "E1004",
+                            baseSimple.type().pos(),
+                            "Unknown generic type '" + baseSimple.type().lexeme() + "'."
+                    );
+                }
+            }
+            return ErrorType.INSTANCE;
+        }
+
+        List<SemanticType> resolvedArgs = new ArrayList<>(param.parameterTypes().size());
+        for (MarType argAst : param.parameterTypes()) {
+            resolvedArgs.add(resolve(argAst));
+        }
+
+        return model.genericInstantiator().instantiateType(tplOpt.get(), resolvedArgs, param.pos());
+    }
+
+    private boolean isNonGenericKnownType(SimpleType simple) {
+        Token token = simple.type();
+        if (token.type().isTypeKeyword()) {
+            return true;
+        }
+        if (simple.isQualified()) {
+            Optional<SemanticModel> target = model.getImportedModuleAlias(simple.qualifier().lexeme());
+            return target.isPresent() && target.get().moduleScope().resolveLocalType(token.lexeme()).isPresent();
+        }
+        return typeBindings.containsKey(token.lexeme())
+                || model.moduleScope().resolveType(token.lexeme()).isPresent()
+                || !model.resolveImportedTypes(token.lexeme()).isEmpty();
+    }
+
     private SemanticType resolveSimple(SimpleType simple, boolean allowAnnotation) {
         Token token = simple.type();
         TokenType tokenType = token.type();
+
+        if (!simple.isQualified() && tokenType == TokenType.IDENTIFIER && typeBindings.containsKey(token.lexeme())) {
+            return typeBindings.get(token.lexeme());
+        }
 
         if (tokenType == TokenType.KW_STRING) {
             return StringSemanticType.INSTANCE;
@@ -102,6 +248,15 @@ public final class TypeResolver {
             SemanticModel targetModel = targetOpt.get();
             Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(typeName);
             if (typeOpt.isEmpty()) {
+                Optional<GenericTypeTemplate> genOpt = targetModel.resolveLocalGenericType(typeName);
+                if (genOpt.isPresent()) {
+                    model.diagnostics().error(
+                            "E1010",
+                            simple.type().pos(),
+                            "Generic type '" + typeName + "' requires " + genOpt.get().arity() + " type argument(s)."
+                    );
+                    return ErrorType.INSTANCE;
+                }
                 model.diagnostics().error(
                         "E1004",
                         simple.type().pos(),
@@ -135,6 +290,15 @@ public final class TypeResolver {
             if (localType.isPresent()) {
                 return validateAnnotationUsage(localType.get().type(), token.pos(), allowAnnotation);
             }
+            Optional<GenericTypeTemplate> localGeneric = model.resolveLocalGenericType(token.lexeme());
+            if (localGeneric.isPresent()) {
+                model.diagnostics().error(
+                        "E1010",
+                        token.pos(),
+                        "Generic type '" + token.lexeme() + "' requires " + localGeneric.get().arity() + " type argument(s)."
+                );
+                return ErrorType.INSTANCE;
+            }
             List<TypeSymbol> importedTypes = model.resolveImportedTypes(token.lexeme());
             if (importedTypes.size() == 1) {
                 return validateAnnotationUsage(importedTypes.getFirst().type(), token.pos(), allowAnnotation);
@@ -144,6 +308,15 @@ public final class TypeResolver {
                         "E1008",
                         token.pos(),
                         "Ambiguous type '" + token.lexeme() + "' imported from multiple modules."
+                );
+                return ErrorType.INSTANCE;
+            }
+            List<GenericTypeTemplate> importedGen = model.resolveImportedGenericTypes(token.lexeme());
+            if (!importedGen.isEmpty()) {
+                model.diagnostics().error(
+                        "E1010",
+                        token.pos(),
+                        "Generic type '" + token.lexeme() + "' requires " + importedGen.getFirst().arity() + " type argument(s)."
                 );
                 return ErrorType.INSTANCE;
             }

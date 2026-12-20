@@ -4,10 +4,11 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.ASTVisitor;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 
 import java.util.List;
 import java.util.Set;
@@ -15,18 +16,47 @@ import java.util.Set;
 public record FunctionDeclarationStatement(
         List<AnnotationUse> annotations,
         Set<TokenType> modifiers,
+        List<TypeParameter> typeParameters,
         MarType returnType,
         Token name,
         List<Parameter> parameters,
         BlockStatement body
 ) implements Statement {
-    public FunctionDeclarationStatement(Set<TokenType> modifiers, MarType returnType, Token name, List<Parameter> parameters, BlockStatement body) {
-        this(List.of(), modifiers, returnType, name, parameters, body);
+
+    public FunctionDeclarationStatement {
+        annotations = List.copyOf(annotations);
+        typeParameters = List.copyOf(typeParameters);
+        parameters = List.copyOf(parameters);
+    }
+
+    public FunctionDeclarationStatement(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            MarType returnType,
+            Token name,
+            List<Parameter> parameters,
+            BlockStatement body
+    ) {
+        this(annotations, modifiers, List.of(), returnType, name, parameters, body);
+    }
+
+    public FunctionDeclarationStatement(
+            Set<TokenType> modifiers,
+            MarType returnType,
+            Token name,
+            List<Parameter> parameters,
+            BlockStatement body
+    ) {
+        this(List.of(), modifiers, List.of(), returnType, name, parameters, body);
+    }
+
+    public boolean isGeneric() {
+        return !typeParameters.isEmpty();
     }
 
     @Override
     public Position pos() {
-        return returnType.pos();
+        return typeParameters.isEmpty() ? returnType.pos() : typeParameters.getFirst().pos();
     }
 
     @Override

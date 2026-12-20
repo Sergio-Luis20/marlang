@@ -11,6 +11,9 @@ public interface ASTVisitor<R, C> {
     R visitArrayType(ArrayType arrayType, C context);
     R visitFunctionType(FunctionType functionType, C context);
     R visitManagedReferenceType(ManagedReferenceType managedReferenceType, C context);
+    default R visitWildcardType(WildcardType wildcardType, C context) {
+        throw new UnsupportedOperationException("visitWildcardType is not implemented in " + getClass().getSimpleName());
+    }
 
     R visitLiteralExpression(LiteralExpression expression, C context);
     R visitUnaryExpression(UnaryExpression expression, C context);

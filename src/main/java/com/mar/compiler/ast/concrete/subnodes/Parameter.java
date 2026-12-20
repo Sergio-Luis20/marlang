@@ -1,7 +1,7 @@
 package com.mar.compiler.ast.concrete.subnodes;
 
 import com.mar.compiler.Token;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
 
 import java.util.List;
 

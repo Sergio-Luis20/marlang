@@ -4,7 +4,7 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.concrete.type.MarType;
+import com.mar.compiler.ast.MarType;
 
 import java.util.List;
 

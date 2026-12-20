@@ -8,6 +8,7 @@ import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.SemanticType;
+import com.mar.compiler.semantic.model.GenericSpecialization;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 
@@ -32,15 +33,31 @@ public final class FlowValidator {
 
     public void validate(List<Statement> topLevelDeclarations) {
         for (Statement stmt : topLevelDeclarations) {
-            switch (stmt) {
-                case FunctionDeclarationStatement fn when fn.body() != null -> validateFunction(fn);
-                case StructDeclarationStatement s -> validateTypeMembers(s.members());
-                case UnionDeclarationStatement u -> validateTypeMembers(u.members());
-                case ClassDeclarationStatement cls -> validateTypeMembers(cls.members());
-                case InterfaceDeclarationStatement iface -> validateTypeMembers(iface.members());
-                case EnumDeclarationStatement en -> validateEnum(en);
-                default -> {
+            validateTopLevelOrSpecialized(stmt);
+        }
+        for (GenericSpecialization.TypeSpecialization spec : model.typeSpecializations()) {
+            validateTopLevelOrSpecialized(spec.clonedAst());
+        }
+        for (GenericSpecialization.FunctionSpecialization spec : model.functionSpecializations()) {
+            if (spec.clonedAst().body() != null) {
+                validateFunction(spec.clonedAst());
+            }
+        }
+    }
+
+    private void validateTopLevelOrSpecialized(Statement stmt) {
+        switch (stmt) {
+            case FunctionDeclarationStatement fn when !fn.isGeneric() && fn.body() != null -> {
+                if (model.getSymbol(fn).isPresent()) {
+                    validateFunction(fn);
                 }
+            }
+            case StructDeclarationStatement s when !s.isGeneric() -> validateTypeMembers(s.members());
+            case UnionDeclarationStatement u when !u.isGeneric() -> validateTypeMembers(u.members());
+            case ClassDeclarationStatement cls when !cls.isGeneric() -> validateTypeMembers(cls.members());
+            case InterfaceDeclarationStatement iface when !iface.isGeneric() -> validateTypeMembers(iface.members());
+            case EnumDeclarationStatement en -> validateEnum(en);
+            default -> {
             }
         }
     }
@@ -54,7 +71,10 @@ public final class FlowValidator {
 
     private void validateTypeMembers(List<Statement> members) {
         for (Statement member : members) {
-            if (member instanceof FunctionDeclarationStatement method && method.body() != null) {
+            if (member instanceof FunctionDeclarationStatement method
+                    && !method.isGeneric()
+                    && method.body() != null
+                    && model.getSymbol(method).isPresent()) {
                 validateFunction(method);
             } else if (member instanceof ConstructorDeclarationStatement ctor && ctor.body() != null) {
                 analyzeStatement(ctor.body(), true);
