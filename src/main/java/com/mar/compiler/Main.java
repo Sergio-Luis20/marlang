@@ -29,6 +29,7 @@ public final class Main {
 		Path inputFile = null;
 		Path outputFile = null;
 		Path sourceRoot = null;
+		String entryModule = null;
 		LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O2;
 		List<String> programArgs = new ArrayList<>();
 
@@ -52,6 +53,13 @@ public final class Main {
 						return 1;
 					}
 					sourceRoot = Path.of(args[++i]);
+				}
+				case "--entry" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing module name after --entry");
+						return 1;
+					}
+					entryModule = args[++i];
 				}
 				case "-O0" -> optLevel = LlvmNativeBackend.OptLevel.O0;
 				case "-O1" -> optLevel = LlvmNativeBackend.OptLevel.O1;
@@ -80,9 +88,9 @@ public final class Main {
 		MarProjectCompiler compiler = new MarProjectCompiler();
 
 		return switch (command) {
-			case "ir" -> handleIr(compiler, inputFile, sourceRoot);
-			case "build" -> handleBuild(compiler, inputFile, sourceRoot, outputFile, optLevel);
-			case "run" -> handleRun(compiler, inputFile, sourceRoot, optLevel, programArgs);
+			case "ir" -> handleIr(compiler, inputFile, sourceRoot, entryModule);
+			case "build" -> handleBuild(compiler, inputFile, sourceRoot, outputFile, optLevel, entryModule);
+			case "run" -> handleRun(compiler, inputFile, sourceRoot, optLevel, programArgs, entryModule);
 			default -> {
 				System.err.println("Unknown command: " + command);
 				printUsage();
@@ -91,8 +99,8 @@ public final class Main {
 		};
 	}
 
-	private static int handleIr(MarProjectCompiler compiler, Path inputFile, Path sourceRoot) {
-		MarProjectCompiler.CompilationResult res = compiler.emitIr(inputFile, sourceRoot);
+	private static int handleIr(MarProjectCompiler compiler, Path inputFile, Path sourceRoot, String entryModule) {
+		MarProjectCompiler.CompilationResult res = compiler.emitIr(inputFile, sourceRoot, entryModule);
 		if (!res.succeeded()) {
 			res.errors().forEach(System.err::println);
 			return 1;
@@ -109,10 +117,11 @@ public final class Main {
 			Path inputFile,
 			Path sourceRoot,
 			Path outputFile,
-			LlvmNativeBackend.OptLevel optLevel
+			LlvmNativeBackend.OptLevel optLevel,
+			String entryModule
 	) {
 		Path finalOut = outputFile != null ? outputFile : defaultExecutablePath(inputFile);
-		MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, finalOut, optLevel);
+		MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, finalOut, optLevel, entryModule);
 		if (!res.succeeded()) {
 			res.errors().forEach(System.err::println);
 			return 1;
@@ -126,13 +135,14 @@ public final class Main {
 			Path inputFile,
 			Path sourceRoot,
 			LlvmNativeBackend.OptLevel optLevel,
-			List<String> programArgs
+			List<String> programArgs,
+			String entryModule
 	) {
 		Path tempDir = null;
 		try {
 			tempDir = Files.createTempDirectory("mar-run-");
 			Path exe = tempDir.resolve("app");
-			MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, exe, optLevel);
+			MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, exe, optLevel, entryModule);
 			if (!res.succeeded()) {
 				res.errors().forEach(System.err::println);
 				return 1;

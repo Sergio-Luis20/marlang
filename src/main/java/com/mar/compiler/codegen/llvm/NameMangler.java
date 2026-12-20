@@ -1,5 +1,6 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.MangleCodec;
 import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
@@ -22,18 +23,24 @@ public final class NameMangler {
         if (owner.isPresent()) {
             return mangleMemberFunction(owner.get(), fn, model.isConstructor(fn), model.isStaticMethod(fn));
         }
-        return mangleFunction(fn, model.getOwnerModule(fn));
+        boolean isEntryMain = model.isEntryModule()
+                && model.getMainFunction().map(m -> m == fn).orElse(false);
+        return mangleFunction(fn, model.getOwnerModule(fn), isEntryMain);
     }
 
     public static String mangleFunction(FunctionSymbol fn) {
-        return mangleFunction(fn, ModuleId.ANONYMOUS);
+        return mangleFunction(fn, ModuleId.ANONYMOUS, true);
     }
 
     public static String mangleFunction(FunctionSymbol fn, ModuleId moduleId) {
+        return mangleFunction(fn, moduleId, true);
+    }
+
+    public static String mangleFunction(FunctionSymbol fn, ModuleId moduleId, boolean isEntryPoint) {
         if (fn.isExtern()) {
             return fn.name();
         }
-        if ("main".equals(fn.name())) {
+        if (isEntryPoint && "main".equals(fn.name())) {
             FunctionSemanticType sig = fn.signature();
             if (sig.returnType() == PrimitiveType.INT && sig.parameterTypes().isEmpty()) {
                 return "main";
@@ -41,9 +48,9 @@ public final class NameMangler {
             return USER_MAIN_SYMBOL;
         }
 
-        StringBuilder sb = new StringBuilder("mar_");
+        StringBuilder sb = new StringBuilder("mar_f_");
         sb.append(moduleId.manglePrefix());
-        sb.append(sanitize(fn.name()));
+        sb.append(MangleCodec.encodeIdent(fn.name()));
         appendParamSignature(sb, fn.signature());
         return sb.toString();
     }
@@ -54,40 +61,42 @@ public final class NameMangler {
             boolean isConstructor,
             boolean isStatic
     ) {
-        StringBuilder sb = new StringBuilder("mar_");
-        sb.append(owner.ownerModule().manglePrefix());
-        sb.append(sanitize(owner.name())).append("__");
+        StringBuilder sb = new StringBuilder();
         if (isConstructor) {
-            sb.append("ctor");
-        } else if (isStatic) {
-            sb.append("s_").append(sanitize(fn.name()));
+            sb.append("mar_c_");
+            sb.append(owner.ownerModule().manglePrefix());
+            sb.append(MangleCodec.encodeIdent(owner.name()));
         } else {
-            sb.append("m_").append(sanitize(fn.name()));
+            sb.append(isStatic ? "mar_s_" : "mar_m_");
+            sb.append(owner.ownerModule().manglePrefix());
+            sb.append(MangleCodec.encodeIdent(owner.name())).append('_');
+            sb.append(MangleCodec.encodeIdent(fn.name()));
         }
         appendParamSignature(sb, fn.signature());
         return sb.toString();
     }
 
     public static String mangleFieldInitializer(CompositeSemanticType owner) {
-        return "__mar_field_init_" + owner.ownerModule().manglePrefix() + sanitize(owner.name());
+        return "__mar_field_init_" + owner.ownerModule().manglePrefix() + MangleCodec.encodeIdent(owner.name());
     }
 
     public static String mangleStaticField(CompositeSemanticType owner, FieldSymbol field) {
-        return "mar_sf_" + owner.ownerModule().manglePrefix() + sanitize(owner.name()) + "_" + sanitize(field.name());
+        return "mar_sf_" + owner.ownerModule().manglePrefix()
+                + MangleCodec.encodeIdent(owner.name()) + "_" + MangleCodec.encodeIdent(field.name());
     }
 
     public static String mangleGlobalVariable(VariableSymbol var, SemanticModel model) {
         if (var.isExtern()) {
             return var.name();
         }
-        return "mar_g_" + model.getOwnerModule(var).manglePrefix() + sanitize(var.name());
+        return "mar_g_" + model.getOwnerModule(var).manglePrefix() + MangleCodec.encodeIdent(var.name());
     }
 
     public static String mangleGlobalVariable(VariableSymbol var) {
         if (var.isExtern()) {
             return var.name();
         }
-        return "mar_g_" + sanitize(var.name());
+        return "mar_g_" + MangleCodec.encodeIdent(var.name());
     }
 
     public static String mangleModuleInit(ModuleId moduleId) {
@@ -97,26 +106,26 @@ public final class NameMangler {
     // ==================== OO Metadata & Dispatch Symbols ====================
 
     public static String mangleVtable(CompositeSemanticType cls) {
-        return "__mar_vtable_" + cls.ownerModule().manglePrefix() + sanitize(cls.name());
+        return "__mar_vtable_" + cls.ownerModule().manglePrefix() + MangleCodec.encodeIdent(cls.name());
     }
 
     public static String mangleTypeInfo(CompositeSemanticType type) {
-        return "__mar_typeinfo_" + type.ownerModule().manglePrefix() + sanitize(type.name());
+        return "__mar_typeinfo_" + type.ownerModule().manglePrefix() + MangleCodec.encodeIdent(type.name());
     }
 
     public static String mangleIfaceEntries(CompositeSemanticType type) {
-        return "__mar_iface_entries_" + type.ownerModule().manglePrefix() + sanitize(type.name());
+        return "__mar_iface_entries_" + type.ownerModule().manglePrefix() + MangleCodec.encodeIdent(type.name());
     }
 
     public static String mangleIfaceId(CompositeSemanticType iface) {
-        return "__mar_iface_id_" + iface.ownerModule().manglePrefix() + sanitize(iface.name());
+        return "__mar_iface_id_" + iface.ownerModule().manglePrefix() + MangleCodec.encodeIdent(iface.name());
     }
 
     public static String mangleItable(CompositeSemanticType concrete, CompositeSemanticType iface) {
         return "__mar_itable_"
-                + concrete.ownerModule().manglePrefix() + sanitize(concrete.name())
+                + concrete.ownerModule().manglePrefix() + MangleCodec.encodeIdent(concrete.name())
                 + "__"
-                + iface.ownerModule().manglePrefix() + sanitize(iface.name());
+                + iface.ownerModule().manglePrefix() + MangleCodec.encodeIdent(iface.name());
     }
 
     public static String mangleDefaultMethodBridge(
@@ -124,11 +133,21 @@ public final class NameMangler {
             CompositeSemanticType iface,
             FunctionSymbol method
     ) {
+        return mangleDefaultMethodBridge(concrete, iface, method, method.signature().returnType());
+    }
+
+    public static String mangleDefaultMethodBridge(
+            CompositeSemanticType concrete,
+            CompositeSemanticType iface,
+            FunctionSymbol method,
+            SemanticType slotReturnType
+    ) {
         StringBuilder sb = new StringBuilder("__mar_bridge_");
-        sb.append(concrete.ownerModule().manglePrefix()).append(sanitize(concrete.name()));
-        sb.append("__").append(iface.ownerModule().manglePrefix()).append(sanitize(iface.name()));
-        sb.append("__").append(sanitize(method.name()));
+        sb.append(concrete.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(concrete.name()));
+        sb.append("__").append(iface.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(iface.name()));
+        sb.append("__").append(MangleCodec.encodeIdent(method.name()));
         appendParamSignature(sb, method.signature());
+        sb.append("__R").append(encodeType(slotReturnType));
         return sb.toString();
     }
 
@@ -138,8 +157,8 @@ public final class NameMangler {
             SemanticType expectedReturnType
     ) {
         StringBuilder sb = new StringBuilder("__mar_thunk_");
-        sb.append(concrete.ownerModule().manglePrefix()).append(sanitize(concrete.name()));
-        sb.append("__").append(sanitize(implMethod.name()));
+        sb.append(concrete.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(concrete.name()));
+        sb.append("__").append(MangleCodec.encodeIdent(implMethod.name()));
         appendParamSignature(sb, implMethod.signature());
         sb.append("__R").append(encodeType(expectedReturnType));
         return sb.toString();
@@ -147,55 +166,52 @@ public final class NameMangler {
 
     private static void appendParamSignature(StringBuilder sb, FunctionSemanticType sig) {
         List<SemanticType> params = sig.parameterTypes();
-        if (params.isEmpty()) {
-            sb.append("__v");
-        } else {
-            sb.append("__");
-            for (int i = 0; i < params.size(); i++) {
-                if (i > 0) {
-                    sb.append('_');
-                }
-                sb.append(encodeType(params.get(i)));
-                if (sig.variadic() && i == params.size() - 1) {
-                    sb.append("var");
-                }
-            }
+        sb.append("__").append(params.size()).append(sig.variadic() ? "V_" : "F_");
+        for (SemanticType p : params) {
+            sb.append(encodeType(p));
         }
     }
 
     private static String encodeType(SemanticType type) {
         return switch (type) {
-            case PrimitiveType p -> p.displayName();
-            case StringSemanticType _ -> "str";
-            case ObjectSemanticType _ -> "obj";
-            case CompositeSemanticType c -> "T" + c.ownerModule().manglePrefix() + sanitize(c.name());
+            case PrimitiveType p -> switch (p) {
+                case BYTE -> "pb";
+                case UBYTE -> "pB";
+                case SHORT -> "ps";
+                case USHORT -> "pS";
+                case INT -> "pi";
+                case UINT -> "pI";
+                case LONG -> "pl";
+                case ULONG -> "pL";
+                case CENT -> "pc";
+                case UCENT -> "pC";
+                case HALF -> "ph";
+                case BHALF -> "pH";
+                case FLOAT -> "pf";
+                case DOUBLE -> "pd";
+                case DECIMAL -> "pD";
+                case CHAR -> "pu";
+                case BOOLEAN -> "pz";
+                case VOID -> "pv";
+            };
+            case StringSemanticType _ -> "S";
+            case ObjectSemanticType _ -> "O";
+            case CompositeSemanticType c -> "T" + c.ownerModule().manglePrefix() + MangleCodec.encodeIdent(c.name());
             case PointerSemanticType ptr -> "P" + encodeType(ptr.pointee());
             case ManagedRefSemanticType ref -> "R" + encodeType(ref.target());
-            case SliceSemanticType slice -> "S" + encodeType(slice.elementType());
+            case SliceSemanticType slice -> "A" + encodeType(slice.elementType());
             case FunctionSemanticType fn -> {
-                StringBuilder sb = new StringBuilder("F").append(encodeType(fn.returnType()));
+                StringBuilder sb = new StringBuilder("F")
+                        .append(fn.parameterTypes().size())
+                        .append(fn.variadic() ? "V_" : "F_")
+                        .append(encodeType(fn.returnType()));
                 for (SemanticType p : fn.parameterTypes()) {
-                    sb.append('_').append(encodeType(p));
+                    sb.append(encodeType(p));
                 }
-                sb.append('E');
                 yield sb.toString();
             }
-            case NullType _ -> "null";
-            case ErrorType _ -> "err";
+            case NullType _ -> "N";
+            case ErrorType _ -> "E";
         };
-    }
-
-    private static String sanitize(String identifier) {
-        StringBuilder sb = new StringBuilder(identifier.length());
-        for (int i = 0; i < identifier.length(); i++) {
-            char ch = identifier.charAt(i);
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                    || (ch >= '0' && ch <= '9') || ch == '_') {
-                sb.append(ch);
-            } else {
-                sb.append(String.format("u%04x", (int) ch));
-            }
-        }
-        return sb.toString();
     }
 }

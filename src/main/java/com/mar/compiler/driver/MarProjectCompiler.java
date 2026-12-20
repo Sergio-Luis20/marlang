@@ -58,7 +58,11 @@ public final class MarProjectCompiler {
     }
 
     public CompilationResult emitIr(Path entryFile, Path sourceRoot) {
-        return compileInternal(entryFile, sourceRoot, null, LlvmNativeBackend.OptLevel.O0, false);
+        return emitIr(entryFile, sourceRoot, null);
+    }
+
+    public CompilationResult emitIr(Path entryFile, Path sourceRoot, String entryModuleName) {
+        return compileInternal(entryFile, sourceRoot, null, LlvmNativeBackend.OptLevel.O0, false, entryModuleName);
     }
 
     public CompilationResult buildExecutable(
@@ -67,7 +71,17 @@ public final class MarProjectCompiler {
             Path outputExecutable,
             LlvmNativeBackend.OptLevel optLevel
     ) {
-        return compileInternal(entryFile, sourceRoot, outputExecutable, optLevel, true);
+        return buildExecutable(entryFile, sourceRoot, outputExecutable, optLevel, null);
+    }
+
+    public CompilationResult buildExecutable(
+            Path entryFile,
+            Path sourceRoot,
+            Path outputExecutable,
+            LlvmNativeBackend.OptLevel optLevel,
+            String entryModuleName
+    ) {
+        return compileInternal(entryFile, sourceRoot, outputExecutable, optLevel, true, entryModuleName);
     }
 
     private CompilationResult compileInternal(
@@ -75,7 +89,8 @@ public final class MarProjectCompiler {
             Path sourceRoot,
             Path outputExecutable,
             LlvmNativeBackend.OptLevel optLevel,
-            boolean linkExecutable
+            boolean linkExecutable,
+            String entryModuleName
     ) {
         Path absEntry = entryFile.toAbsolutePath().normalize();
         if (!Files.isRegularFile(absEntry)) {
@@ -138,25 +153,88 @@ public final class MarProjectCompiler {
             return new CompilationResult(false, List.of(), errors, null);
         }
 
-        // Emissão de LLVM IR em ordem topológica, coletando inits das dependências antes do módulo de entrada.
-        List<CompiledModule> compiledModules = new ArrayList<>(topoOrder.size());
+        // Seleção e validação do módulo de entrada quando múltiplos 'main' existem no grafo.
+        List<Path> mainModules = new ArrayList<>();
+        for (Path file : topoOrder) {
+            if (modelsByPath.get(file).getMainFunction().isPresent()) {
+                mainModules.add(file);
+            }
+        }
+
+        Path selectedEntryFile;
+        if (entryModuleName != null && !entryModuleName.isBlank()) {
+            Path matched = null;
+            for (Path file : topoOrder) {
+                if (modelsByPath.get(file).moduleId().qualifiedName().equals(entryModuleName)) {
+                    matched = file;
+                    break;
+                }
+            }
+            if (matched == null) {
+                return new CompilationResult(
+                        false,
+                        List.of(),
+                        List.of("Entry module '" + entryModuleName + "' was not found in the compilation graph."),
+                        null
+                );
+            }
+            if (modelsByPath.get(matched).getMainFunction().isEmpty()) {
+                return new CompilationResult(
+                        false,
+                        List.of(),
+                        List.of("Selected entry module '" + entryModuleName + "' does not declare a 'main' function."),
+                        null
+                );
+            }
+            selectedEntryFile = matched;
+        } else if (mainModules.size() > 1) {
+            List<String> names = mainModules.stream()
+                    .map(p -> modelsByPath.get(p).moduleId().qualifiedName())
+                    .toList();
+            return new CompilationResult(
+                    false,
+                    List.of(),
+                    List.of("Multiple 'main' functions found in modules: " + names
+                            + ". Specify which one to use with '--entry <module>'."),
+                    null
+            );
+        } else if (mainModules.size() == 1) {
+            selectedEntryFile = mainModules.getFirst();
+        } else {
+            selectedEntryFile = absEntry;
+        }
+
+        for (Path file : topoOrder) {
+            modelsByPath.get(file).setEntryModule(file.equals(selectedEntryFile));
+        }
+
+        // Emite IR das dependências primeiro (coletando inits em ordem topológica), e por fim o módulo de entrada.
+        Map<Path, CompiledModule> compiledByPath = new LinkedHashMap<>();
         List<String> dependencyInits = new ArrayList<>();
 
         for (Path file : topoOrder) {
+            if (file.equals(selectedEntryFile)) {
+                continue;
+            }
             SemanticModel model = modelsByPath.get(file);
             List<Statement> stmts = parsedFiles.get(file);
+            String ir = new LlvmCodeGenerator(model).generate(stmts);
+            compiledByPath.put(file, new CompiledModule(model.moduleId(), file, stmts, model, ir));
+            model.getModuleInitFunctionName().ifPresent(dependencyInits::add);
+        }
 
-            if (file.equals(absEntry)) {
-                model.setDependencyInitFunctions(dependencyInits);
-            }
+        SemanticModel entryModel = modelsByPath.get(selectedEntryFile);
+        List<Statement> entryStmts = parsedFiles.get(selectedEntryFile);
+        entryModel.setDependencyInitFunctions(dependencyInits);
+        String entryIr = new LlvmCodeGenerator(entryModel).generate(entryStmts);
+        compiledByPath.put(
+                selectedEntryFile,
+                new CompiledModule(entryModel.moduleId(), selectedEntryFile, entryStmts, entryModel, entryIr)
+        );
 
-            LlvmCodeGenerator codegen = new LlvmCodeGenerator(model);
-            String ir = codegen.generate(stmts);
-            compiledModules.add(new CompiledModule(model.moduleId(), file, stmts, model, ir));
-
-            if (!file.equals(absEntry)) {
-                model.getModuleInitFunctionName().ifPresent(dependencyInits::add);
-            }
+        List<CompiledModule> compiledModules = new ArrayList<>(topoOrder.size());
+        for (Path file : topoOrder) {
+            compiledModules.add(compiledByPath.get(file));
         }
 
         if (!linkExecutable) {

@@ -139,7 +139,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             }
         }
 
-        model.getMainFunction().ifPresent(this::emitMainWrapperIfNeeded);
+        if (model.isEntryModule()) {
+            model.getMainFunction().ifPresent(this::emitMainWrapperIfNeeded);
+        }
+
         runtime.emitRequestedHelpers();
 
         return module.build();
@@ -186,9 +189,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private void emitFunctionDefinition(FunctionDeclarationStatement decl) {
         FunctionSymbol sym = getFunctionSymbol(decl);
         String mangled = NameMangler.mangleFunction(sym, model);
-        boolean isUserMainWrapperTarget = NameMangler.USER_MAIN_SYMBOL.equals(mangled);
-        boolean isDirectMain = "main".equals(mangled);
-        boolean isPrivate = sym.isModulePrivate() || isUserMainWrapperTarget;
+        boolean isEntryMain = model.isEntryModule()
+                && model.getMainFunction().map(m -> m == sym).orElse(false);
+        boolean isUserMainWrapperTarget = isEntryMain && NameMangler.USER_MAIN_SYMBOL.equals(mangled);
+        boolean isDirectMain = isEntryMain && "main".equals(mangled);
+        boolean isNonEntryMain = !isEntryMain && "main".equals(sym.name());
+        boolean isPrivate = sym.isModulePrivate() || isUserMainWrapperTarget || isNonEntryMain;
 
         emitCallableDefinition(null, sym, mangled, decl.parameters(), decl.body(), false, isPrivate, isDirectMain, null);
     }
@@ -512,10 +518,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionSymbol defaultMethod,
             SemanticType slotReturnType
     ) {
-        String bridgeName = NameMangler.mangleDefaultMethodBridge(concreteOwner, ifaceOwner, defaultMethod);
-        if (!LlvmTypeMapper.map(defaultMethod.signature().returnType()).equals(LlvmTypeMapper.map(slotReturnType))) {
-            bridgeName = bridgeName + "__cov";
-        }
+        String bridgeName = NameMangler.mangleDefaultMethodBridge(concreteOwner, ifaceOwner, defaultMethod, slotReturnType);
         if (!emittedThunks.add(bridgeName)) {
             return bridgeName;
         }

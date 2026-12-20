@@ -2,6 +2,7 @@ package com.mar.compiler.semantic.type;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.model.MangleCodec;
 import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -227,18 +228,7 @@ public final class CompositeSemanticType implements SemanticType {
             case INTERFACE -> "%iface.";
             case ANNOTATION -> "%anno.";
         };
-        StringBuilder sb = new StringBuilder(prefix);
-        sb.append(ownerModule.manglePrefix());
-        for (int i = 0; i < name.length(); i++) {
-            char ch = name.charAt(i);
-            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                    || (ch >= '0' && ch <= '9') || ch == '_') {
-                sb.append(ch);
-            } else {
-                sb.append(String.format("u%04x", (int) ch));
-            }
-        }
-        return sb.toString();
+        return prefix + ownerModule.manglePrefix() + MangleCodec.encodeIdent(name);
     }
 
     // ==================== Fields, Constructors & Methods ====================
@@ -364,6 +354,9 @@ public final class CompositeSemanticType implements SemanticType {
      * Resolves all instance methods with the given name across this type, its superclass chain,
      * and all superinterfaces, deduplicating overridden signatures in favor of the most specific type.
      */
+    public record InterfaceMethodCandidate(CompositeSemanticType declaringInterface, FunctionSymbol method) {
+    }
+
     public List<FunctionSymbol> resolveInstanceMethodsInHierarchy(String methodName) {
         List<FunctionSymbol> result = new ArrayList<>();
 
@@ -373,10 +366,98 @@ public final class CompositeSemanticType implements SemanticType {
             addNonOverridden(result, cur.resolveInstanceMethods(methodName));
             cur = cur.superClass;
         }
+
+        List<FunctionSymbol> ifaceSignatures = new ArrayList<>();
         for (CompositeSemanticType iface : allSuperInterfaces()) {
-            addNonOverridden(result, iface.resolveInstanceMethods(methodName));
+            for (FunctionSymbol m : iface.resolveInstanceMethods(methodName)) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE)) {
+                    addNonOverridden(ifaceSignatures, List.of(m));
+                }
+            }
+        }
+        for (FunctionSymbol sig : ifaceSignatures) {
+            if (hasMatchingSignature(result, sig)) {
+                continue;
+            }
+            List<InterfaceMethodCandidate> maxSpecific = findMaximallySpecificInterfaceMethods(sig);
+            if (!maxSpecific.isEmpty()) {
+                result.add(maxSpecific.getFirst().method());
+            }
         }
         return Collections.unmodifiableList(result);
+    }
+
+    /**
+     * Returns the maximally specific superinterfaces (excluding {@code this} itself) that directly declare
+     * a non-private instance method matching {@code signature}'s name and parameter signature.
+     */
+    public List<InterfaceMethodCandidate> findMaximallySpecificInterfaceMethods(FunctionSymbol signature) {
+        List<InterfaceMethodCandidate> declaring = new ArrayList<>();
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.resolveInstanceMethods(signature.name())) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE) && m.hasSameParameterSignature(signature)) {
+                    declaring.add(new InterfaceMethodCandidate(iface, m));
+                }
+            }
+        }
+        List<InterfaceMethodCandidate> maxSpecific = new ArrayList<>();
+        for (InterfaceMethodCandidate cand : declaring) {
+            boolean shadowedBySubInterface = false;
+            for (InterfaceMethodCandidate other : declaring) {
+                if (other.declaringInterface() != cand.declaringInterface()
+                        && other.declaringInterface().isSubtypeOf(cand.declaringInterface())) {
+                    shadowedBySubInterface = true;
+                    break;
+                }
+            }
+            if (!shadowedBySubInterface) {
+                maxSpecific.add(cand);
+            }
+        }
+        return Collections.unmodifiableList(maxSpecific);
+    }
+
+    /**
+     * Returns true if this type (when non-interface) or any class in its superclass chain declares
+     * a concrete (non-abstract, non-private) instance method matching {@code signature}.
+     */
+    public boolean hasConcreteClassOrValueMethod(FunctionSymbol signature) {
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            if (!cur.isInterface()) {
+                for (FunctionSymbol m : cur.resolveInstanceMethods(signature.name())) {
+                    if (!m.modifiers().contains(TokenType.KW_PRIVATE)
+                            && !m.modifiers().contains(TokenType.KW_ABSTRACT)
+                            && m.hasSameParameterSignature(signature)) {
+                        return true;
+                    }
+                }
+            }
+            cur = cur.superClass;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true if this type itself directly declares a non-private instance method matching {@code signature}.
+     */
+    public boolean declaresOwnNonPrivateInstanceMethod(FunctionSymbol signature) {
+        for (FunctionSymbol m : resolveInstanceMethods(signature.name())) {
+            if (!m.modifiers().contains(TokenType.KW_PRIVATE) && m.hasSameParameterSignature(signature)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasMatchingSignature(List<FunctionSymbol> list, FunctionSymbol target) {
+        for (FunctionSymbol existing : list) {
+            if (existing.hasSameParameterSignature(target)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public List<FunctionSymbol> resolveStaticMethodsInHierarchy(String methodName) {

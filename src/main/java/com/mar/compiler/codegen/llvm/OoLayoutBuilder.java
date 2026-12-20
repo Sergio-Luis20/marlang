@@ -7,8 +7,8 @@ import com.mar.compiler.semantic.type.CompositeSemanticType;
 import java.util.*;
 
 /**
- * Computes deterministic vtable and itable layouts directly from {@link CompositeSemanticType}
- * metadata so separate modules agree on slot indices without sharing codegen state.
+ * Computes deterministic, declaration-order-independent vtable and itable layouts directly
+ * from {@link CompositeSemanticType} metadata so separate modules agree on slot indices.
  */
 final class OoLayoutBuilder {
 
@@ -60,22 +60,39 @@ final class OoLayoutBuilder {
             }
         }
 
-        // Fill or append concrete default methods from implemented interfaces when not already overridden.
+        // Resolve interface default methods using maximal subinterface specificity (order-independent).
+        List<FunctionSymbol> ifaceSignatures = new ArrayList<>();
         for (CompositeSemanticType iface : cls.allSuperInterfaces()) {
             for (FunctionSymbol ifaceMethod : iface.allDeclaredInstanceMethods()) {
-                if (ifaceMethod.modifiers().contains(TokenType.KW_PRIVATE)
-                        || ifaceMethod.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                if (ifaceMethod.modifiers().contains(TokenType.KW_PRIVATE)) {
                     continue;
                 }
-                int existingIdx = findMatchingSlotIndex(slots, ifaceMethod);
-                if (existingIdx >= 0) {
-                    if (slots.get(existingIdx).isAbstract()) {
-                        VtableSlot prev = slots.get(existingIdx);
-                        slots.set(existingIdx, new VtableSlot(prev.slotSignature(), ifaceMethod, iface, true));
-                    }
-                } else {
-                    slots.add(new VtableSlot(ifaceMethod, ifaceMethod, iface, true));
+                if (findMatchingMethodIndex(ifaceSignatures, ifaceMethod) < 0) {
+                    ifaceSignatures.add(ifaceMethod);
                 }
+            }
+        }
+
+        for (FunctionSymbol sig : ifaceSignatures) {
+            if (cls.hasConcreteClassOrValueMethod(sig)) {
+                continue;
+            }
+            Optional<CompositeSemanticType.InterfaceMethodCandidate> bestDefault =
+                    cls.findMaximallySpecificInterfaceMethods(sig).stream()
+                            .filter(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT))
+                            .findFirst();
+            if (bestDefault.isEmpty()) {
+                continue;
+            }
+            CompositeSemanticType.InterfaceMethodCandidate best = bestDefault.get();
+            int existingIdx = findMatchingSlotIndex(slots, sig);
+            if (existingIdx >= 0) {
+                VtableSlot prev = slots.get(existingIdx);
+                if (prev.isAbstract() || prev.isInterfaceDefault()) {
+                    slots.set(existingIdx, new VtableSlot(prev.slotSignature(), best.method(), best.declaringInterface(), true));
+                }
+            } else {
+                slots.add(new VtableSlot(best.method(), best.method(), best.declaringInterface(), true));
             }
         }
 
@@ -135,8 +152,9 @@ final class OoLayoutBuilder {
     }
 
     /**
-     * Resolves the concrete method implementation of {@code requiredMethod} for {@code concreteType}
-     * (walking concreteType -> superclass chain first, then implemented interface default methods).
+     * Resolves the concrete method implementation of {@code requiredMethod} for {@code concreteType}:
+     * concrete class/value methods always win over interfaces; otherwise selects the maximally specific
+     * superinterface default method (order-independent).
      */
     static Optional<ResolvedImpl> resolveConcreteImplementation(
             CompositeSemanticType concreteType,
@@ -155,17 +173,10 @@ final class OoLayoutBuilder {
             cur = cur.superClass().orElse(null);
         }
 
-        for (CompositeSemanticType iface : concreteType.allSuperInterfaces()) {
-            for (FunctionSymbol candidate : iface.resolveInstanceMethods(requiredMethod.name())) {
-                if (!candidate.modifiers().contains(TokenType.KW_PRIVATE)
-                        && !candidate.modifiers().contains(TokenType.KW_ABSTRACT)
-                        && candidate.hasSameParameterSignature(requiredMethod)) {
-                    return Optional.of(new ResolvedImpl(candidate, iface, true));
-                }
-            }
-        }
-
-        return Optional.empty();
+        return concreteType.findMaximallySpecificInterfaceMethods(requiredMethod).stream()
+                .filter(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT))
+                .findFirst()
+                .map(c -> new ResolvedImpl(c.method(), c.declaringInterface(), true));
     }
 
     private static int findMatchingSlotIndex(List<VtableSlot> slots, FunctionSymbol target) {

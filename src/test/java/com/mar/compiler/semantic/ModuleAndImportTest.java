@@ -212,13 +212,13 @@ class ModuleAndImportTest {
             assertEquals("main", rootFile.qualifiedName());
             assertEquals("main", rootFile.moduleSimpleName());
             assertEquals(List.of(), rootFile.directorySegments());
-            assertEquals("main_", rootFile.manglePrefix());
+            assertEquals("M1_4_main_", rootFile.manglePrefix());
 
             ModuleId nested = ModuleId.fromRelativePath(root, root.resolve("math/geom/vec.mar"));
             assertEquals("math.geom.vec", nested.qualifiedName());
             assertEquals("vec", nested.moduleSimpleName());
             assertEquals(List.of("math", "geom"), nested.directorySegments());
-            assertEquals("math_geom_vec_", nested.manglePrefix());
+            assertEquals("M3_4_math_4_geom_3_vec_", nested.manglePrefix());
         }
 
         @Test
@@ -1071,8 +1071,8 @@ class ModuleAndImportTest {
             FunctionSymbol alphaWork = alpha.moduleScope().resolveLocalFunctions("work").getFirst();
             FunctionSymbol betaWork = beta.moduleScope().resolveLocalFunctions("work").getFirst();
             assertNotEquals(NameMangler.mangleFunction(alphaWork, alpha), NameMangler.mangleFunction(betaWork, beta));
-            assertEquals("mar_alpha_mod_work__int", NameMangler.mangleFunction(alphaWork, alpha));
-            assertEquals("mar_beta_mod_work__int", NameMangler.mangleFunction(betaWork, beta));
+            assertEquals("mar_f_M2_5_alpha_3_mod_4_work__1F_pi", NameMangler.mangleFunction(alphaWork, alpha));
+            assertEquals("mar_f_M2_4_beta_3_mod_4_work__1F_pi", NameMangler.mangleFunction(betaWork, beta));
 
             // extern and main remain unprefixed
             FunctionSymbol alphaPuts = alpha.moduleScope().resolveLocalFunctions("puts").getFirst();
@@ -1083,14 +1083,14 @@ class ModuleAndImportTest {
             // globals
             VariableSymbol alphaG = alpha.moduleScope().resolveLocalVariable("G").orElseThrow();
             VariableSymbol betaG = beta.moduleScope().resolveLocalVariable("G").orElseThrow();
-            assertEquals("mar_g_alpha_mod_G", NameMangler.mangleGlobalVariable(alphaG, alpha));
-            assertEquals("mar_g_beta_mod_G", NameMangler.mangleGlobalVariable(betaG, beta));
+            assertEquals("mar_g_M2_5_alpha_3_mod_1_G", NameMangler.mangleGlobalVariable(alphaG, alpha));
+            assertEquals("mar_g_M2_4_beta_3_mod_1_G", NameMangler.mangleGlobalVariable(betaG, beta));
 
             // composite types, field initializers, static fields, ctors, methods
             CompositeSemanticType alphaBox = alpha.moduleScope().resolveLocalType("Box").orElseThrow().type();
             CompositeSemanticType betaBox = beta.moduleScope().resolveLocalType("Box").orElseThrow().type();
-            assertEquals("%struct.alpha_mod_Box", alphaBox.llvmTypeName());
-            assertEquals("%struct.beta_mod_Box", betaBox.llvmTypeName());
+            assertEquals("%struct.M2_5_alpha_3_mod_3_Box", alphaBox.llvmTypeName());
+            assertEquals("%struct.M2_4_beta_3_mod_3_Box", betaBox.llvmTypeName());
             assertNotEquals(NameMangler.mangleFieldInitializer(alphaBox), NameMangler.mangleFieldInitializer(betaBox));
 
             FieldSymbol alphaCount = alphaBox.resolveField("count").orElseThrow();
@@ -1101,8 +1101,8 @@ class ModuleAndImportTest {
             );
 
             // module init functions
-            assertEquals("__mar_init_alpha_mod_globals", NameMangler.mangleModuleInit(alpha.moduleId()));
-            assertEquals("__mar_init_beta_mod_globals", NameMangler.mangleModuleInit(beta.moduleId()));
+            assertEquals("__mar_init_M2_5_alpha_3_mod_globals", NameMangler.mangleModuleInit(alpha.moduleId()));
+            assertEquals("__mar_init_M2_4_beta_3_mod_globals", NameMangler.mangleModuleInit(beta.moduleId()));
         }
     }
 

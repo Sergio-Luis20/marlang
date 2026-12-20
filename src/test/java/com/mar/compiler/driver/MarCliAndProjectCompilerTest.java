@@ -92,7 +92,7 @@ class MarCliAndProjectCompilerTest {
             assertEquals("solo", mod.moduleId().qualifiedName());
             assertEquals(entry.toAbsolutePath().normalize(), mod.sourceFile());
             assertTrue(mod.llvmIr().contains("define i32 @main()"));
-            assertTrue(mod.llvmIr().contains("@mar_solo_add__int_int"));
+            assertTrue(mod.llvmIr().contains("@mar_f_M1_4_solo_3_add__2F_pipi"));
         }
 
         @Test
@@ -118,8 +118,8 @@ class MarCliAndProjectCompilerTest {
             assertEquals(List.of("lib.base", "lib.mid", "app.main"), names);
 
             String entryIr = res.modules().getLast().llvmIr();
-            int baseInitIdx = entryIr.indexOf("call void @__mar_init_lib_base_globals()");
-            int midInitIdx = entryIr.indexOf("call void @__mar_init_lib_mid_globals()");
+            int baseInitIdx = entryIr.indexOf("call void @__mar_init_M2_3_lib_4_base_globals()");
+            int midInitIdx = entryIr.indexOf("call void @__mar_init_M2_3_lib_3_mid_globals()");
             assertTrue(baseInitIdx > 0, () -> "Missing base init call in entry IR:\n" + entryIr);
             assertTrue(midInitIdx > baseInitIdx, () -> "Expected base init before mid init in entry IR:\n" + entryIr);
         }
@@ -504,7 +504,7 @@ class MarCliAndProjectCompilerTest {
             assertEquals("", ok.stderr());
             assertTrue(ok.stdout().contains("; ===== Module: math.util ====="));
             assertTrue(ok.stdout().contains("; ===== Module: app.main ====="));
-            assertTrue(ok.stdout().contains("@mar_math_util_dbl__int"));
+            assertTrue(ok.stdout().contains("@mar_f_M2_4_math_4_util_3_dbl__1F_pi"));
             assertTrue(ok.stdout().contains("define i32 @main()"));
 
             // Error case: missing file

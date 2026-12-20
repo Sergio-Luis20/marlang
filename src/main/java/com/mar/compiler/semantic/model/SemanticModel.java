@@ -59,6 +59,7 @@ public final class SemanticModel {
 
     private FunctionSymbol mainFunction;
     private String moduleInitFunctionName;
+    private boolean entryModule = true;
 
     public SemanticModel(TargetLayout layout, ModuleId moduleId) {
         this.layout = Objects.requireNonNull(layout, "layout cannot be null");
@@ -179,6 +180,14 @@ public final class SemanticModel {
 
     public Optional<FunctionSymbol> getMainFunction() {
         return Optional.ofNullable(mainFunction);
+    }
+
+    public boolean isEntryModule() {
+        return entryModule;
+    }
+
+    public void setEntryModule(boolean entryModule) {
+        this.entryModule = entryModule;
     }
 
     public void recordVariableDeclaration(VariableDeclarator declarator, VariableSymbol symbol) {

@@ -62,22 +62,6 @@ public record ModuleId(List<String> segments, Path sourceFile) {
     }
 
     public String manglePrefix() {
-        if (segments.isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (String seg : segments) {
-            for (int i = 0; i < seg.length(); i++) {
-                char ch = seg.charAt(i);
-                if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
-                        || (ch >= '0' && ch <= '9') || ch == '_') {
-                    sb.append(ch);
-                } else {
-                    sb.append(String.format("u%04x", (int) ch));
-                }
-            }
-            sb.append('_');
-        }
-        return sb.toString();
+        return MangleCodec.encodeModulePrefix(segments);
     }
 }

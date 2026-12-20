@@ -731,13 +731,57 @@ public final class DeclarationCollector {
             }
         }
 
-        // 3. Se o tipo for concreto (não abstract e não interface), todos os métodos abstratos herdados devem ser implementados.
+        // 3. Valida conflitos entre métodos default de interfaces não relacionadas (E2058).
+        List<FunctionSymbol> conflictedInterfaceSignatures = new ArrayList<>();
+        Map<String, List<FunctionSymbol>> allIfaceMethods = new LinkedHashMap<>();
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE)) {
+                    addUniqueSignature(allIfaceMethods, m);
+                }
+            }
+        }
+        for (List<FunctionSymbol> group : allIfaceMethods.values()) {
+            for (FunctionSymbol sig : group) {
+                if (owner.declaresOwnNonPrivateInstanceMethod(sig) || owner.hasConcreteClassOrValueMethod(sig)) {
+                    continue;
+                }
+                List<CompositeSemanticType.InterfaceMethodCandidate> maxSpecific =
+                        owner.findMaximallySpecificInterfaceMethods(sig);
+                if (maxSpecific.size() > 1) {
+                    boolean hasConcreteDefault = maxSpecific.stream()
+                            .anyMatch(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT));
+                    if (hasConcreteDefault) {
+                        conflictedInterfaceSignatures.add(sig);
+                        String ifaceNames = String.join(
+                                ", ",
+                                maxSpecific.stream().map(c -> "'" + c.declaringInterface().name() + "'").toList()
+                        );
+                        model.diagnostics().error(
+                                "E2058",
+                                owner.declarationPos(),
+                                "Type '" + owner.name() + "' inherits conflicting interface methods for '"
+                                        + sig.name() + "(" + formatParamTypes(sig.signature())
+                                        + ")' from unrelated interfaces " + ifaceNames
+                                        + "; override the method explicitly to resolve the ambiguity."
+                        );
+                    }
+                }
+            }
+        }
+
+        // 4. Se o tipo for concreto (não abstract e não interface), todos os métodos abstratos herdados devem ser implementados.
         if (!owner.isAbstract()) {
             Map<String, List<FunctionSymbol>> requiredAbstracts = new LinkedHashMap<>();
             collectInheritedAbstractMethods(owner, requiredAbstracts);
 
             for (List<FunctionSymbol> group : requiredAbstracts.values()) {
                 for (FunctionSymbol abstractReq : group) {
+                    boolean alreadyConflicted = conflictedInterfaceSignatures.stream()
+                            .anyMatch(c -> c.name().equals(abstractReq.name()) && c.hasSameParameterSignature(abstractReq));
+                    if (alreadyConflicted) {
+                        continue;
+                    }
                     boolean implemented = false;
                     for (FunctionSymbol candidate : owner.resolveInstanceMethodsInHierarchy(abstractReq.name())) {
                         if (candidate.hasSameParameterSignature(abstractReq)
