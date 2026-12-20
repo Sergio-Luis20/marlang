@@ -5,6 +5,7 @@ import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
@@ -37,6 +38,16 @@ public class StatementParser {
             case KW_CONTINUE -> parseContinue();
             case KW_YIELD -> parseYield();
             case KW_RETURN -> parseReturn();
+            case AT -> {
+                List<AnnotationUse> annotations = parser.getModifierParser().parseAnnotations();
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(annotations);
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(annotations);
+                }
+                throw new SyntaxException(tokens.peek().pos(), "Expected declaration after annotation.");
+            }
             default -> {
                 Token nextToken = tokens.peek(1);
 
@@ -48,24 +59,28 @@ public class StatementParser {
                 }
 
                 if (isTypeDeclarationStart()) {
-                    yield parseTypeDeclaration();
+                    yield parseTypeDeclaration(List.of());
                 }
 
                 if (isDeclarationStart()) {
-                    Set<TokenType> modifiers = parser.parseModifiers();
-                    MarType declaredType = parser.parseType();
-                    Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
-
-                    if (tokens.match(TokenType.OPEN_PAREN)) {
-                        yield parseFunctionDeclarationRest(modifiers, declaredType, name);
-                    } else {
-                        yield parseVariableDeclarationRest(modifiers, declaredType, name, false);
-                    }
+                    yield parseVariableOrFunctionDeclaration(List.of());
                 }
 
                 yield parseExpressionStatement();
             }
         };
+    }
+
+    private Statement parseVariableOrFunctionDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Set<TokenType> modifiers = parser.parseModifiers();
+        MarType declaredType = parser.parseType();
+        Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
+
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            return parseFunctionDeclarationRest(annotations, modifiers, declaredType, name);
+        }
+        return parseVariableDeclarationRest(annotations, modifiers, declaredType, name, false);
     }
 
     private Statement parseImport() throws SyntaxException {
@@ -100,32 +115,87 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         int modOffset = parser.getModifierParser().skipModifiers();
         TokenType kw = tokens.peek(modOffset).type();
-        return kw == TokenType.KW_STRUCT || kw == TokenType.KW_UNION;
+        return kw == TokenType.KW_STRUCT
+                || kw == TokenType.KW_UNION
+                || kw == TokenType.KW_CLASS
+                || kw == TokenType.KW_INTERFACE
+                || kw == TokenType.KW_ANNOTATION;
     }
 
-    private Statement parseTypeDeclaration() throws SyntaxException {
+    private Statement parseTypeDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Set<TokenType> modifiers = parser.parseModifiers();
-        Token keyword = tokens.advance(); // 'struct' or 'union'
+        Token keyword = tokens.advance(); // 'struct', 'union', 'class', 'interface', or 'annotation'
         Token name = tokens.consume(TokenType.IDENTIFIER, "Expected type name after '" + keyword.lexeme() + "'.");
-        List<MarType> implementedInterfaces = parseImplementsList();
-        List<Statement> members = parseTypeMembers(name.lexeme());
 
-        if (keyword.type() == TokenType.KW_STRUCT) {
-            return new StructDeclarationStatement(modifiers, keyword, name, implementedInterfaces, members);
-        }
-        return new UnionDeclarationStatement(modifiers, keyword, name, implementedInterfaces, members);
+        return switch (keyword.type()) {
+            case KW_STRUCT -> {
+                List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
+                List<Statement> members = parseTypeMembers(name.lexeme());
+                yield new StructDeclarationStatement(annotations, modifiers, keyword, name, implementedInterfaces, members);
+            }
+            case KW_UNION -> {
+                List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
+                List<Statement> members = parseTypeMembers(name.lexeme());
+                yield new UnionDeclarationStatement(annotations, modifiers, keyword, name, implementedInterfaces, members);
+            }
+            case KW_CLASS -> {
+                MarType superClass = tokens.match(TokenType.KW_EXTENDS) ? parser.parseType() : null;
+                List<MarType> implementedInterfaces = parseTypeListClause(TokenType.KW_IMPLEMENTS);
+                List<MarType> permittedSubtypes = parseTypeListClause(TokenType.KW_PERMITS);
+                List<Statement> members = parseTypeMembers(name.lexeme());
+                yield new ClassDeclarationStatement(
+                        annotations, modifiers, keyword, name, superClass, implementedInterfaces, permittedSubtypes, members
+                );
+            }
+            case KW_INTERFACE -> {
+                List<MarType> extendedInterfaces = parseTypeListClause(TokenType.KW_EXTENDS);
+                List<MarType> permittedSubtypes = parseTypeListClause(TokenType.KW_PERMITS);
+                List<Statement> members = parseTypeMembers(name.lexeme());
+                yield new InterfaceDeclarationStatement(
+                        annotations, modifiers, keyword, name, extendedInterfaces, permittedSubtypes, members
+                );
+            }
+            case KW_ANNOTATION -> {
+                List<VariableDeclarationStatement> fields = parseAnnotationFields(name.lexeme());
+                yield new AnnotationDeclarationStatement(annotations, modifiers, keyword, name, fields);
+            }
+            default -> throw new SyntaxException(keyword.pos(), "Unexpected type declaration keyword '" + keyword.lexeme() + "'.");
+        };
     }
 
-    private List<MarType> parseImplementsList() throws SyntaxException {
+    private List<MarType> parseTypeListClause(TokenType clauseKeyword) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        List<MarType> interfaces = new ArrayList<>();
-        if (tokens.match(TokenType.KW_IMPLEMENTS)) {
+        List<MarType> types = new ArrayList<>();
+        if (tokens.match(clauseKeyword)) {
             do {
-                interfaces.add(parser.parseType());
+                types.add(parser.parseType());
             } while (tokens.match(TokenType.COMMA));
         }
-        return interfaces;
+        return types;
+    }
+
+    private List<VariableDeclarationStatement> parseAnnotationFields(String ownerName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start body of annotation '" + ownerName + "'.");
+        List<VariableDeclarationStatement> fields = new ArrayList<>();
+
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
+            Set<TokenType> mods = parser.parseModifiers();
+            MarType fieldType = parser.parseType();
+            if (tokens.check(TokenType.OPEN_PAREN)) {
+                throw new SyntaxException(tokens.peek().pos(), "Annotation declarations cannot declare constructors.");
+            }
+            Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name in annotation '" + ownerName + "'.");
+            if (tokens.check(TokenType.OPEN_PAREN)) {
+                throw new SyntaxException(tokens.peek().pos(), "Annotation declarations cannot declare methods.");
+            }
+            fields.add((VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true));
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of annotation '" + ownerName + "'.");
+        return fields;
     }
 
     private List<Statement> parseTypeMembers(String ownerName) throws SyntaxException {
@@ -134,8 +204,9 @@ public class StatementParser {
         List<Statement> members = new ArrayList<>();
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            List<AnnotationUse> memberAnnos = parser.getModifierParser().parseAnnotations();
             if (isTypeDeclarationStart()) {
-                members.add(parseTypeDeclaration());
+                members.add(parseTypeDeclaration(memberAnnos));
             } else if (isConstructorDeclarationStart(ownerName)) {
                 Set<TokenType> mods = parser.parseModifiers();
                 Token ctorName = tokens.advance(); // consume ownerName
@@ -143,15 +214,15 @@ public class StatementParser {
                 List<Parameter> params = parseParameterList();
                 tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
                 BlockStatement body = (BlockStatement) parseBlock();
-                members.add(new ConstructorDeclarationStatement(mods, ctorName, params, body));
+                members.add(new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, body));
             } else {
                 Set<TokenType> mods = parser.parseModifiers();
                 MarType memberType = parser.parseType();
                 Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
                 if (tokens.match(TokenType.OPEN_PAREN)) {
-                    members.add(parseFunctionDeclarationRest(mods, memberType, memberName));
+                    members.add(parseFunctionDeclarationRest(memberAnnos, mods, memberType, memberName));
                 } else {
-                    members.add(parseVariableDeclarationRest(mods, memberType, memberName, false));
+                    members.add(parseVariableDeclarationRest(memberAnnos, mods, memberType, memberName, false));
                 }
             }
         }
@@ -203,6 +274,11 @@ public class StatementParser {
                 offset++;
             } else {
                 while (true) {
+                    int annoLen = parser.getModifierParser().skipAnnotations(offset);
+                    if (annoLen < 0) {
+                        return false;
+                    }
+                    offset += annoLen;
                     int paramTypeLen = parser.getTypeParser().skipType(offset);
                     if (paramTypeLen == 0) {
                         return false;
@@ -239,10 +315,11 @@ public class StatementParser {
                 tokens.advance(); // consume 'void'
             } else {
                 do {
+                    List<AnnotationUse> paramAnnos = parser.getModifierParser().parseAnnotations();
                     MarType paramType = parser.parseType();
                     boolean variadic = tokens.match(TokenType.ELLIPSIS);
                     Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
-                    parameters.add(new Parameter(paramType, paramName, variadic));
+                    parameters.add(new Parameter(paramAnnos, paramType, paramName, variadic));
 
                     if (variadic) {
                         if (tokens.check(TokenType.COMMA)) {
@@ -257,6 +334,7 @@ public class StatementParser {
     }
 
     private Statement parseVariableDeclarationRest(
+            List<AnnotationUse> annotations,
             Set<TokenType> modifiers,
             MarType type,
             Token firstName,
@@ -291,10 +369,15 @@ public class StatementParser {
             tokens.match(TokenType.SEMICOLON);
         }
 
-        return new VariableDeclarationStatement(modifiers, type, declarators);
+        return new VariableDeclarationStatement(annotations, modifiers, type, declarators);
     }
 
-    private Statement parseFunctionDeclarationRest(Set<TokenType> modifiers, MarType returnType, Token name) throws SyntaxException {
+    private Statement parseFunctionDeclarationRest(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            MarType returnType,
+            Token name
+    ) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         List<Parameter> parameters = parseParameterList();
         tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function parameters.");
@@ -306,7 +389,7 @@ public class StatementParser {
             tokens.consume(TokenType.SEMICOLON, "Expected ';' after function declaration.");
         }
 
-        return new FunctionDeclarationStatement(modifiers, returnType, name, parameters, body);
+        return new FunctionDeclarationStatement(annotations, modifiers, returnType, name, parameters, body);
     }
 
     private Statement parseReturn() throws SyntaxException {
@@ -459,7 +542,7 @@ public class StatementParser {
                 Set<TokenType> modifiers = parser.parseModifiers();
                 MarType type = parser.parseType();
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
-                initializer = parseVariableDeclarationRest(modifiers, type, name, true);
+                initializer = parseVariableDeclarationRest(List.of(), modifiers, type, name, true);
             } else {
                 initializer = parseExpressionStatement();
             }

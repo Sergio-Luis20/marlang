@@ -5,7 +5,7 @@ import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import com.mar.compiler.semantic.type.StringSemanticType;
 
 /**
- * Emits on-demand LLVM IR runtime helpers and external libc declarations.
+ * Emits on-demand LLVM IR runtime helpers, OO dispatch/cast helpers, and external libc declarations.
  * Package-private collaborator of {@link LlvmCodeGenerator}.
  */
 final class LlvmRuntimeEmitter {
@@ -28,8 +28,16 @@ final class LlvmRuntimeEmitter {
     static final String LEN_TO_INT_FN = "__mar_len_to_i32";
     static final String LEN_TO_UINT_FN = "__mar_len_to_u32";
 
+    static final String OO_IS_SUBTYPE_FN = "__mar_is_subtype";
+    static final String OO_CHECK_TYPEINFO_FN = "__mar_check_typeinfo";
+    static final String OO_CHECK_CLASS_CAST_FN = "__mar_check_class_cast";
+    static final String OO_LOOKUP_ITABLE_FN = "__mar_lookup_itable";
+    static final String OO_DYN_TO_IFACE_FN = "__mar_dyn_to_iface";
+    static final String OO_IFACE_CAST_FN = "__mar_iface_cast";
+
     private final IrModuleBuilder module;
 
+    private boolean emittedOoTypes = false;
     private boolean needStrCString = false;
     private boolean needStrIsNullTerm = false;
     private boolean needStrToCReady = false;
@@ -48,11 +56,18 @@ final class LlvmRuntimeEmitter {
     private boolean needLenToInt = false;
     private boolean needLenToUint = false;
 
+    private boolean needOoIsSubtype = false;
+    private boolean needOoCheckTypeInfo = false;
+    private boolean needOoCheckClassCast = false;
+    private boolean needOoLookupItable = false;
+    private boolean needOoDynToIface = false;
+    private boolean needOoIfaceCast = false;
+
     LlvmRuntimeEmitter(IrModuleBuilder module) {
         this.module = module;
     }
 
-    // ==================== Shared Slice & String IR Helpers ====================
+    // ==================== Shared Slice, Interface & String IR Helpers ====================
 
     static String packSlice(FunctionBuilder fn, String ptrOperand, String lenOperand, String hint) {
         String s0 = fn.nextTemp(hint + ".0");
@@ -62,9 +77,26 @@ final class LlvmRuntimeEmitter {
         return s1;
     }
 
+    static String packInterface(FunctionBuilder fn, String objPtr, String itablePtr, String hint) {
+        String i0 = fn.nextTemp(hint + ".0");
+        String i1 = fn.nextTemp(hint);
+        fn.emit(i0 + " = insertvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " undef, ptr " + objPtr + ", 0");
+        fn.emit(i1 + " = insertvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + i0 + ", ptr " + itablePtr + ", 1");
+        return i1;
+    }
+
     static LlvmValue buildConstantStringValue(StringGlobal global, FunctionBuilder fn) {
         String packed = packSlice(fn, global.globalName(), Long.toString(global.utf8ByteLength()), "str");
         return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, StringSemanticType.INSTANCE);
+    }
+
+    void declareOoTypes() {
+        if (emittedOoTypes) {
+            return;
+        }
+        emittedOoTypes = true;
+        module.addTypeDefinition(LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + " = type { ptr, ptr }");
+        module.addTypeDefinition(LlvmTypeMapper.TYPEINFO_LLVM_TYPE + " = type { ptr, ptr, i64, ptr }");
     }
 
     // ==================== On-Demand Request Flags ====================
@@ -86,6 +118,32 @@ final class LlvmRuntimeEmitter {
     void requireBytesHash() { needBytesHash = true; }
     void requireLenToInt() { needLenToInt = true; }
     void requireLenToUint() { needLenToUint = true; }
+
+    void requireOoCheckTypeInfo() {
+        declareOoTypes();
+        needOoCheckTypeInfo = true;
+        needOoIsSubtype = true;
+    }
+
+    void requireOoCheckClassCast() {
+        requireOoCheckTypeInfo();
+        needOoCheckClassCast = true;
+    }
+
+    void requireOoLookupItable() {
+        declareOoTypes();
+        needOoLookupItable = true;
+    }
+
+    void requireOoDynToIface() {
+        requireOoLookupItable();
+        needOoDynToIface = true;
+    }
+
+    void requireOoIfaceCast() {
+        requireOoLookupItable();
+        needOoIfaceCast = true;
+    }
 
     // ==================== Libc Extern Declarations ====================
 
@@ -123,6 +181,218 @@ final class LlvmRuntimeEmitter {
         if (needF64ToStr) emitF64ToStringHelper();
         if (needPtrToStr) emitPtrToStringHelper();
         if (needBytesHash) emitBytesHashHelper();
+
+        if (needOoIsSubtype) emitOoIsSubtypeHelper();
+        if (needOoCheckTypeInfo) emitOoCheckTypeInfoHelper();
+        if (needOoCheckClassCast) emitOoCheckClassCastHelper();
+        if (needOoLookupItable) emitOoLookupItableHelper();
+        if (needOoDynToIface) emitOoDynToIfaceHelper();
+        if (needOoIfaceCast) emitOoIfaceCastHelper();
+    }
+
+    // ==================== OO Runtime Helpers ====================
+
+    private void emitOoIsSubtypeHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal i1 @" + OO_IS_SUBTYPE_FN + "(ptr %actual, ptr %target)"
+        );
+        String curAddr = fn.emitEntryAlloca("ptr", "cur");
+        fn.emit("store ptr %actual, ptr " + curAddr);
+
+        String loopLbl = fn.nextLabel("sub.loop");
+        String chkLbl = fn.nextLabel("sub.chk");
+        String nextLbl = fn.nextLabel("sub.next");
+        String yesLbl = fn.nextLabel("sub.yes");
+        String noLbl = fn.nextLabel("sub.no");
+
+        fn.emitTerminator("br label %" + loopLbl);
+
+        fn.startBlock(loopLbl);
+        String cur = fn.nextTemp("c");
+        String isNull = fn.nextTemp("isnull");
+        fn.emit(cur + " = load ptr, ptr " + curAddr);
+        fn.emit(isNull + " = icmp eq ptr " + cur + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + noLbl + ", label %" + chkLbl);
+
+        fn.startBlock(chkLbl);
+        String eq = fn.nextTemp("eq");
+        fn.emit(eq + " = icmp eq ptr " + cur + ", %target");
+        fn.emitTerminator("br i1 " + eq + ", label %" + yesLbl + ", label %" + nextLbl);
+
+        fn.startBlock(nextLbl);
+        String superPtr = fn.nextTemp("sup.p");
+        String sup = fn.nextTemp("sup");
+        fn.emit(superPtr + " = getelementptr " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE + ", ptr " + cur + ", i32 0, i32 1");
+        fn.emit(sup + " = load ptr, ptr " + superPtr);
+        fn.emit("store ptr " + sup + ", ptr " + curAddr);
+        fn.emitTerminator("br label %" + loopLbl);
+
+        fn.startBlock(yesLbl);
+        fn.emitTerminator("ret i1 true");
+
+        fn.startBlock(noLbl);
+        fn.emitTerminator("ret i1 false");
+        module.addFunction(fn);
+    }
+
+    private void emitOoCheckTypeInfoHelper() {
+        declareAbort();
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal void @" + OO_CHECK_TYPEINFO_FN + "(ptr %actual, ptr %target)"
+        );
+        String ok = fn.nextTemp("ok");
+        String okLbl = fn.nextLabel("cast.ok");
+        String failLbl = fn.nextLabel("cast.fail");
+        fn.emit(ok + " = call i1 @" + OO_IS_SUBTYPE_FN + "(ptr %actual, ptr %target)");
+        fn.emitTerminator("br i1 " + ok + ", label %" + okLbl + ", label %" + failLbl);
+
+        fn.startBlock(failLbl);
+        fn.emit("call void @abort()");
+        fn.emitTerminator("unreachable");
+
+        fn.startBlock(okLbl);
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+    }
+
+    private void emitOoCheckClassCastHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal ptr @" + OO_CHECK_CLASS_CAST_FN + "(ptr %obj, ptr %target)"
+        );
+        String isNull = fn.nextTemp("isnull");
+        String nullLbl = fn.nextLabel("cc.null");
+        String checkLbl = fn.nextLabel("cc.check");
+        fn.emit(isNull + " = icmp eq ptr %obj, null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + checkLbl);
+
+        fn.startBlock(nullLbl);
+        fn.emitTerminator("ret ptr null");
+
+        fn.startBlock(checkLbl);
+        String vtable = fn.nextTemp("vt");
+        String ti = fn.nextTemp("ti");
+        fn.emit(vtable + " = load ptr, ptr %obj");
+        fn.emit(ti + " = load ptr, ptr " + vtable);
+        fn.emit("call void @" + OO_CHECK_TYPEINFO_FN + "(ptr " + ti + ", ptr %target)");
+        fn.emitTerminator("ret ptr %obj");
+        module.addFunction(fn);
+    }
+
+    private void emitOoLookupItableHelper() {
+        declareAbort();
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal ptr @" + OO_LOOKUP_ITABLE_FN + "(ptr %ti, ptr %ifaceId)"
+        );
+        String countPtr = fn.nextTemp("cnt.p");
+        String count = fn.nextTemp("cnt");
+        String arrPtr = fn.nextTemp("arr.p");
+        String arr = fn.nextTemp("arr");
+        String idxAddr = fn.emitEntryAlloca("i64", "idx");
+
+        fn.emit(countPtr + " = getelementptr " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE + ", ptr %ti, i32 0, i32 2");
+        fn.emit(count + " = load i64, ptr " + countPtr);
+        fn.emit(arrPtr + " = getelementptr " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE + ", ptr %ti, i32 0, i32 3");
+        fn.emit(arr + " = load ptr, ptr " + arrPtr);
+        fn.emit("store i64 0, ptr " + idxAddr);
+
+        String condLbl = fn.nextLabel("it.cond");
+        String bodyLbl = fn.nextLabel("it.body");
+        String hitLbl = fn.nextLabel("it.hit");
+        String stepLbl = fn.nextLabel("it.step");
+        String failLbl = fn.nextLabel("it.fail");
+
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(condLbl);
+        String i = fn.nextTemp("i");
+        String cmp = fn.nextTemp("cmp");
+        fn.emit(i + " = load i64, ptr " + idxAddr);
+        fn.emit(cmp + " = icmp ult i64 " + i + ", " + count);
+        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + failLbl);
+
+        fn.startBlock(bodyLbl);
+        String entryPtr = fn.nextTemp("ep");
+        String idPtr = fn.nextTemp("idp");
+        String idVal = fn.nextTemp("idv");
+        String match = fn.nextTemp("match");
+        fn.emit(entryPtr + " = getelementptr " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + ", ptr " + arr + ", i64 " + i);
+        fn.emit(idPtr + " = getelementptr " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 0");
+        fn.emit(idVal + " = load ptr, ptr " + idPtr);
+        fn.emit(match + " = icmp eq ptr " + idVal + ", %ifaceId");
+        fn.emitTerminator("br i1 " + match + ", label %" + hitLbl + ", label %" + stepLbl);
+
+        fn.startBlock(hitLbl);
+        String itPtr = fn.nextTemp("itp");
+        String itVal = fn.nextTemp("itv");
+        fn.emit(itPtr + " = getelementptr " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 1");
+        fn.emit(itVal + " = load ptr, ptr " + itPtr);
+        fn.emitTerminator("ret ptr " + itVal);
+
+        fn.startBlock(stepLbl);
+        String nextI = fn.nextTemp("ni");
+        fn.emit(nextI + " = add i64 " + i + ", 1");
+        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(failLbl);
+        fn.emit("call void @abort()");
+        fn.emitTerminator("unreachable");
+        module.addFunction(fn);
+    }
+
+    private void emitOoDynToIfaceHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + OO_DYN_TO_IFACE_FN
+                        + "(ptr %obj, ptr %ifaceId)"
+        );
+        String isNull = fn.nextTemp("isnull");
+        String nullLbl = fn.nextLabel("d2i.null");
+        String lookupLbl = fn.nextLabel("d2i.lookup");
+        fn.emit(isNull + " = icmp eq ptr %obj, null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + lookupLbl);
+
+        fn.startBlock(nullLbl);
+        fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " zeroinitializer");
+
+        fn.startBlock(lookupLbl);
+        String vt = fn.nextTemp("vt");
+        String ti = fn.nextTemp("ti");
+        String itable = fn.nextTemp("it");
+        fn.emit(vt + " = load ptr, ptr %obj");
+        fn.emit(ti + " = load ptr, ptr " + vt);
+        fn.emit(itable + " = call ptr @" + OO_LOOKUP_ITABLE_FN + "(ptr " + ti + ", ptr %ifaceId)");
+        String packed = packInterface(fn, "%obj", itable, "iface");
+        fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
+    }
+
+    private void emitOoIfaceCastHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + OO_IFACE_CAST_FN
+                        + "(" + LlvmTypeMapper.IFACE_LLVM_TYPE + " %src, ptr %ifaceId)"
+        );
+        String obj = fn.nextTemp("obj");
+        String oldIt = fn.nextTemp("oldit");
+        String isNull = fn.nextTemp("isnull");
+        String nullLbl = fn.nextLabel("ic.null");
+        String lookupLbl = fn.nextLabel("ic.lookup");
+
+        fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " %src, 0");
+        fn.emit(oldIt + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " %src, 1");
+        fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + lookupLbl);
+
+        fn.startBlock(nullLbl);
+        fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " zeroinitializer");
+
+        fn.startBlock(lookupLbl);
+        String ti = fn.nextTemp("ti");
+        String newIt = fn.nextTemp("newit");
+        fn.emit(ti + " = load ptr, ptr " + oldIt);
+        fn.emit(newIt + " = call ptr @" + OO_LOOKUP_ITABLE_FN + "(ptr " + ti + ", ptr %ifaceId)");
+        String packed = packInterface(fn, obj, newIt, "iface");
+        fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
     }
 
     // ==================== Individual Runtime Helpers ====================

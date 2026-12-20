@@ -12,13 +12,20 @@ public final class CompositeSemanticType implements SemanticType {
 
     public enum Kind {
         STRUCT,
-        UNION
+        UNION,
+        CLASS,
+        INTERFACE,
+        ANNOTATION
     }
 
     private final String name;
     private final Kind kind;
     private final Set<TokenType> modifiers;
     private final Position declarationPos;
+
+    private CompositeSemanticType superClass;
+    private final List<CompositeSemanticType> interfaces = new ArrayList<>();
+    private final List<CompositeSemanticType> permittedSubtypes = new ArrayList<>();
 
     private final List<FieldSymbol> instanceFields = new ArrayList<>();
     private final List<FieldSymbol> staticFields = new ArrayList<>();
@@ -59,6 +66,38 @@ public final class CompositeSemanticType implements SemanticType {
         return kind == Kind.UNION;
     }
 
+    public boolean isClass() {
+        return kind == Kind.CLASS;
+    }
+
+    public boolean isInterface() {
+        return kind == Kind.INTERFACE;
+    }
+
+    public boolean isAnnotation() {
+        return kind == Kind.ANNOTATION;
+    }
+
+    public boolean isReferenceType() {
+        return kind == Kind.CLASS || kind == Kind.INTERFACE;
+    }
+
+    public boolean isValueType() {
+        return kind == Kind.STRUCT || kind == Kind.UNION;
+    }
+
+    public boolean isAbstract() {
+        return kind == Kind.INTERFACE || modifiers.contains(TokenType.KW_ABSTRACT);
+    }
+
+    public boolean isSealed() {
+        return modifiers.contains(TokenType.KW_SEALED);
+    }
+
+    public boolean isNonSealed() {
+        return modifiers.contains(TokenType.KW_NONSEALED);
+    }
+
     public Set<TokenType> modifiers() {
         return modifiers;
     }
@@ -83,6 +122,93 @@ public final class CompositeSemanticType implements SemanticType {
         this.hasInstanceFieldInitializers = true;
     }
 
+    // ==================== Hierarchy (extends / implements / permits) ====================
+
+    public Optional<CompositeSemanticType> superClass() {
+        return Optional.ofNullable(superClass);
+    }
+
+    public void setSuperClass(CompositeSemanticType superClass) {
+        this.superClass = superClass;
+    }
+
+    public List<CompositeSemanticType> interfaces() {
+        return Collections.unmodifiableList(interfaces);
+    }
+
+    public boolean addInterface(CompositeSemanticType iface) {
+        for (CompositeSemanticType existing : interfaces) {
+            if (existing == iface) {
+                return false;
+            }
+        }
+        interfaces.add(iface);
+        return true;
+    }
+
+    public List<CompositeSemanticType> permittedSubtypes() {
+        return Collections.unmodifiableList(permittedSubtypes);
+    }
+
+    public boolean addPermittedSubtype(CompositeSemanticType subtype) {
+        for (CompositeSemanticType existing : permittedSubtypes) {
+            if (existing == subtype) {
+                return false;
+            }
+        }
+        permittedSubtypes.add(subtype);
+        return true;
+    }
+
+    public boolean isSubtypeOf(CompositeSemanticType target) {
+        if (this == target) {
+            return true;
+        }
+        return isSubtypeOf(target, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private boolean isSubtypeOf(CompositeSemanticType target, Set<CompositeSemanticType> visited) {
+        if (!visited.add(this)) {
+            return false;
+        }
+        if (superClass != null) {
+            if (superClass == target || superClass.isSubtypeOf(target, visited)) {
+                return true;
+            }
+        }
+        for (CompositeSemanticType iface : interfaces) {
+            if (iface == target || iface.isSubtypeOf(target, visited)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public Set<CompositeSemanticType> allSuperInterfaces() {
+        Set<CompositeSemanticType> result = new LinkedHashSet<>();
+        collectSuperInterfaces(this, result, Collections.newSetFromMap(new IdentityHashMap<>()));
+        return Collections.unmodifiableSet(result);
+    }
+
+    private static void collectSuperInterfaces(
+            CompositeSemanticType current,
+            Set<CompositeSemanticType> result,
+            Set<CompositeSemanticType> visited
+    ) {
+        if (!visited.add(current)) {
+            return;
+        }
+        if (current.superClass != null) {
+            collectSuperInterfaces(current.superClass, result, visited);
+        }
+        for (CompositeSemanticType iface : current.interfaces) {
+            result.add(iface);
+            collectSuperInterfaces(iface, result, visited);
+        }
+    }
+
+    // ==================== SemanticType Implementation ====================
+
     @Override
     public String displayName() {
         return name;
@@ -90,11 +216,18 @@ public final class CompositeSemanticType implements SemanticType {
 
     @Override
     public boolean isNullable() {
-        return false;
+        return isReferenceType();
     }
 
     public String llvmTypeName() {
-        StringBuilder sb = new StringBuilder(isStruct() ? "%struct." : "%union.");
+        String prefix = switch (kind) {
+            case STRUCT -> "%struct.";
+            case UNION -> "%union.";
+            case CLASS -> "%class.";
+            case INTERFACE -> "%iface.";
+            case ANNOTATION -> "%anno.";
+        };
+        StringBuilder sb = new StringBuilder(prefix);
         sb.append(ownerModule.manglePrefix());
         for (int i = 0; i < name.length(); i++) {
             char ch = name.charAt(i);
@@ -107,6 +240,8 @@ public final class CompositeSemanticType implements SemanticType {
         }
         return sb.toString();
     }
+
+    // ==================== Fields, Constructors & Methods ====================
 
     public boolean addField(FieldSymbol field) {
         if (fieldsByName.putIfAbsent(field.name(), field) != null) {
@@ -124,8 +259,49 @@ public final class CompositeSemanticType implements SemanticType {
         return Optional.ofNullable(fieldsByName.get(fieldName));
     }
 
+    public Optional<FieldSymbol> resolveFieldInHierarchy(String fieldName) {
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            FieldSymbol own = cur.fieldsByName.get(fieldName);
+            if (own != null) {
+                return Optional.of(own);
+            }
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            FieldSymbol ifaceField = iface.fieldsByName.get(fieldName);
+            if (ifaceField != null && ifaceField.isStatic()) {
+                return Optional.of(ifaceField);
+            }
+        }
+        return Optional.empty();
+    }
+
     public List<FieldSymbol> instanceFields() {
         return Collections.unmodifiableList(instanceFields);
+    }
+
+    /**
+     * Returns all instance fields in layout order: ancestor class fields first, then own fields.
+     */
+    public List<FieldSymbol> allInstanceFields() {
+        if (!isClass() || superClass == null) {
+            return instanceFields();
+        }
+        List<CompositeSemanticType> chain = new ArrayList<>();
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            chain.add(cur);
+            cur = cur.superClass;
+        }
+        Collections.reverse(chain);
+        List<FieldSymbol> all = new ArrayList<>();
+        for (CompositeSemanticType cls : chain) {
+            all.addAll(cls.instanceFields);
+        }
+        return Collections.unmodifiableList(all);
     }
 
     public List<FieldSymbol> staticFields() {
@@ -163,19 +339,131 @@ public final class CompositeSemanticType implements SemanticType {
         return list == null ? List.of() : List.copyOf(list);
     }
 
+    public List<FunctionSymbol> allDeclaredInstanceMethods() {
+        List<FunctionSymbol> all = new ArrayList<>();
+        for (List<FunctionSymbol> overloads : instanceMethods.values()) {
+            all.addAll(overloads);
+        }
+        return Collections.unmodifiableList(all);
+    }
+
     public List<FunctionSymbol> resolveStaticMethods(String methodName) {
         List<FunctionSymbol> list = staticMethods.get(methodName);
         return list == null ? List.of() : List.copyOf(list);
     }
 
+    public List<FunctionSymbol> allDeclaredStaticMethods() {
+        List<FunctionSymbol> all = new ArrayList<>();
+        for (List<FunctionSymbol> overloads : staticMethods.values()) {
+            all.addAll(overloads);
+        }
+        return Collections.unmodifiableList(all);
+    }
+
+    /**
+     * Resolves all instance methods with the given name across this type, its superclass chain,
+     * and all superinterfaces, deduplicating overridden signatures in favor of the most specific type.
+     */
+    public List<FunctionSymbol> resolveInstanceMethodsInHierarchy(String methodName) {
+        List<FunctionSymbol> result = new ArrayList<>();
+
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            addNonOverridden(result, cur.resolveInstanceMethods(methodName));
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            addNonOverridden(result, iface.resolveInstanceMethods(methodName));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    public List<FunctionSymbol> resolveStaticMethodsInHierarchy(String methodName) {
+        List<FunctionSymbol> result = new ArrayList<>();
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            addNonOverridden(result, cur.resolveStaticMethods(methodName));
+            cur = cur.superClass;
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /**
+     * Finds the first matching method signature in any ancestor class or superinterface (excluding this type itself).
+     */
+    public Optional<FunctionSymbol> findInheritedInstanceMethod(FunctionSymbol candidate) {
+        CompositeSemanticType cur = this.superClass;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            for (FunctionSymbol m : cur.resolveInstanceMethods(candidate.name())) {
+                if (m.hasSameParameterSignature(candidate)) {
+                    return Optional.of(m);
+                }
+            }
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.resolveInstanceMethods(candidate.name())) {
+                if (m.hasSameParameterSignature(candidate)) {
+                    return Optional.of(m);
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Collects all inherited matching signatures across superclass and superinterfaces (excluding this type itself).
+     */
+    public List<FunctionSymbol> findAllInheritedInstanceMethods(FunctionSymbol candidate) {
+        List<FunctionSymbol> matches = new ArrayList<>();
+        CompositeSemanticType cur = this.superClass;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            for (FunctionSymbol m : cur.resolveInstanceMethods(candidate.name())) {
+                if (m.hasSameParameterSignature(candidate)) {
+                    matches.add(m);
+                }
+            }
+            cur = cur.superClass;
+        }
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.resolveInstanceMethods(candidate.name())) {
+                if (m.hasSameParameterSignature(candidate)) {
+                    matches.add(m);
+                }
+            }
+        }
+        return matches;
+    }
+
+    private static void addNonOverridden(List<FunctionSymbol> dest, List<FunctionSymbol> incoming) {
+        for (FunctionSymbol cand : incoming) {
+            boolean alreadyCovered = false;
+            for (FunctionSymbol existing : dest) {
+                if (existing.hasSameParameterSignature(cand)) {
+                    alreadyCovered = true;
+                    break;
+                }
+            }
+            if (!alreadyCovered) {
+                dest.add(cand);
+            }
+        }
+    }
+
     public Optional<FunctionSymbol> findExactInstanceMethod(String methodName, List<SemanticType> paramTypes) {
-        for (FunctionSymbol fn : resolveInstanceMethods(methodName)) {
+        for (FunctionSymbol fn : resolveInstanceMethodsInHierarchy(methodName)) {
             if (!fn.isVariadic() && fn.signature().parameterTypes().equals(paramTypes)) {
                 return Optional.of(fn);
             }
         }
         return Optional.empty();
     }
+
+    // ==================== Layout ====================
 
     public void setLayout(long sizeBytes, long alignBytes) {
         this.sizeBytes = sizeBytes;
@@ -197,6 +485,10 @@ public final class CompositeSemanticType implements SemanticType {
         return layoutInvalid;
     }
 
+    /**
+     * For structs/unions: value size in bytes.
+     * For classes: heap object size in bytes (vtable pointer + inherited fields + own fields).
+     */
     public long sizeBytes() {
         return sizeBytes;
     }
@@ -206,7 +498,7 @@ public final class CompositeSemanticType implements SemanticType {
     }
 
     public boolean isCApiCompatible() {
-        if (layoutInvalid) {
+        if (!isValueType() || layoutInvalid) {
             return false;
         }
         for (FieldSymbol field : instanceFields) {
@@ -219,6 +511,13 @@ public final class CompositeSemanticType implements SemanticType {
 
     @Override
     public String toString() {
-        return (isStruct() ? "struct " : "union ") + name;
+        String kw = switch (kind) {
+            case STRUCT -> "struct ";
+            case UNION -> "union ";
+            case CLASS -> "class ";
+            case INTERFACE -> "interface ";
+            case ANNOTATION -> "annotation ";
+        };
+        return kw + name;
     }
 }

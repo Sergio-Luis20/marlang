@@ -14,6 +14,7 @@ public enum MemberKind {
     BUILTIN_TO_STRING,
     STRUCT_FIELD,
     UNION_FIELD,
+    CLASS_FIELD,
     STATIC_FIELD,
     USER_METHOD,
     STATIC_METHOD,

@@ -5,6 +5,7 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
@@ -12,6 +13,7 @@ import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.Symbol;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
 import com.mar.compiler.semantic.type.*;
@@ -33,8 +35,15 @@ public final class DeclarationCollector {
             TokenType.KW_FAMILY
     );
 
+    private static final Set<TokenType> OO_TYPE_MODIFIERS = EnumSet.of(
+            TokenType.KW_ABSTRACT,
+            TokenType.KW_SEALED,
+            TokenType.KW_NONSEALED
+    );
+
     private final SemanticModel model;
     private final TypeResolver typeResolver;
+    private final Map<FunctionSymbol, Position> overrideMarkedMethods = new IdentityHashMap<>();
 
     public DeclarationCollector(SemanticModel model) {
         this.model = model;
@@ -44,33 +53,70 @@ public final class DeclarationCollector {
     public void collect(List<Statement> topLevelDeclarations) {
         List<Statement> typeDecls = new ArrayList<>();
 
-        // Passo 1: registra todos os nomes de struct/union para permitir referências antecipadas e recursivas.
+        // Passo 1: registra todos os nomes de tipos (struct, union, class, interface, annotation).
         for (Statement stmt : topLevelDeclarations) {
-            if (stmt instanceof StructDeclarationStatement s) {
-                registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
-                typeDecls.add(s);
-            } else if (stmt instanceof UnionDeclarationStatement u) {
-                registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
-                typeDecls.add(u);
+            switch (stmt) {
+                case StructDeclarationStatement s -> {
+                    registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
+                    typeDecls.add(s);
+                }
+                case UnionDeclarationStatement u -> {
+                    registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
+                    typeDecls.add(u);
+                }
+                case ClassDeclarationStatement c -> {
+                    registerCompositeHeader(c, c.modifiers(), c.name(), CompositeSemanticType.Kind.CLASS);
+                    typeDecls.add(c);
+                }
+                case InterfaceDeclarationStatement i -> {
+                    registerCompositeHeader(i, i.modifiers(), i.name(), CompositeSemanticType.Kind.INTERFACE);
+                    typeDecls.add(i);
+                }
+                case AnnotationDeclarationStatement a -> {
+                    registerCompositeHeader(a, a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION);
+                    typeDecls.add(a);
+                }
+                default -> {
+                }
             }
         }
 
-        // Passo 2: coleta campos, construtores e métodos de cada struct/union.
+        // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
         for (Statement stmt : typeDecls) {
-            if (stmt instanceof StructDeclarationStatement s) {
-                collectCompositeMembers(s, s.implementedInterfaces(), s.members());
-            } else if (stmt instanceof UnionDeclarationStatement u) {
-                collectCompositeMembers(u, u.implementedInterfaces(), u.members());
+            resolveTypeHierarchy(stmt);
+        }
+        validateSealedHierarchies(typeDecls);
+
+        // Passo 2: coleta campos, construtores e métodos de cada tipo.
+        for (Statement stmt : typeDecls) {
+            switch (stmt) {
+                case StructDeclarationStatement s -> collectCompositeMembers(s, s.members());
+                case UnionDeclarationStatement u -> collectCompositeMembers(u, u.members());
+                case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
+                case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
+                case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
+                default -> {
+                }
             }
+        }
+
+        // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
+        for (Statement stmt : typeDecls) {
+            validateTypeContracts(stmt);
         }
 
         // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
         computeAllCompositeLayouts();
 
-        // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer struct/union).
+        // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer tipo declarado).
         for (Statement stmt : topLevelDeclarations) {
             switch (stmt) {
-                case ImportDeclarationStatement _, StructDeclarationStatement _, UnionDeclarationStatement _ -> {
+                case ImportDeclarationStatement _,
+                     StructDeclarationStatement _,
+                     UnionDeclarationStatement _,
+                     ClassDeclarationStatement _,
+                     InterfaceDeclarationStatement _,
+                     AnnotationDeclarationStatement _ -> {
                 }
                 case FunctionDeclarationStatement fn -> collectFunction(fn);
                 case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
@@ -83,6 +129,8 @@ public final class DeclarationCollector {
         }
     }
 
+    // ==================== Passo 1: Headers ====================
+
     private void registerCompositeHeader(
             Statement declNode,
             Set<TokenType> modifiers,
@@ -92,6 +140,25 @@ public final class DeclarationCollector {
         validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
+        }
+
+        boolean allowsOoMods = (kind == CompositeSemanticType.Kind.CLASS || kind == CompositeSemanticType.Kind.INTERFACE);
+        if (!allowsOoMods) {
+            for (TokenType mod : OO_TYPE_MODIFIERS) {
+                if (modifiers.contains(mod)) {
+                    model.diagnostics().error(
+                            "E2030",
+                            nameToken.pos(),
+                            "Modifier '" + mod.lexeme + "' is only allowed on 'class' or 'interface' declarations."
+                    );
+                }
+            }
+        } else if (modifiers.contains(TokenType.KW_SEALED) && modifiers.contains(TokenType.KW_NONSEALED)) {
+            model.diagnostics().error(
+                    "E2042",
+                    nameToken.pos(),
+                    "Type '" + nameToken.lexeme() + "' cannot be both 'sealed' and 'nonsealed'."
+            );
         }
 
         CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
@@ -105,23 +172,255 @@ public final class DeclarationCollector {
         model.registerDeclaredType(composite);
     }
 
-    private void collectCompositeMembers(
-            Statement declNode,
-            List<MarType> implementedInterfaces,
-            List<Statement> members
-    ) {
-        Optional<com.mar.compiler.semantic.symbol.Symbol> maybeSym = model.getSymbol(declNode);
-        if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
+    // ==================== Passo 1.5: Hierarchy & Sealed ====================
+
+    private void resolveTypeHierarchy(Statement declNode) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(declNode);
+        if (ownerOpt.isEmpty()) {
             return;
         }
+        CompositeSemanticType owner = ownerOpt.get();
 
-        if (!implementedInterfaces.isEmpty()) {
+        switch (declNode) {
+            case ClassDeclarationStatement c -> {
+                if (c.superClass() != null) {
+                    SemanticType resolved = typeResolver.resolve(c.superClass());
+                    if (!resolved.isError()) {
+                        if (!(resolved instanceof CompositeSemanticType superCls) || !superCls.isClass()) {
+                            model.diagnostics().error(
+                                    "E2041",
+                                    c.superClass().pos(),
+                                    "Class '" + owner.name() + "' can only extend another class, not '" + resolved.displayName() + "'."
+                            );
+                        } else if (superCls == owner || superCls.isSubtypeOf(owner)) {
+                            model.diagnostics().error(
+                                    "E2040",
+                                    c.superClass().pos(),
+                                    "Cyclic inheritance detected involving class '" + owner.name() + "' and '" + superCls.name() + "'."
+                            );
+                        } else {
+                            owner.setSuperClass(superCls);
+                        }
+                    }
+                }
+                bindInterfaceList(owner, c.implementedInterfaces(), "implement");
+                bindPermittedSubtypes(owner, c.permittedSubtypes(), c.name().pos());
+            }
+            case InterfaceDeclarationStatement i -> {
+                bindInterfaceList(owner, i.extendedInterfaces(), "extend");
+                bindPermittedSubtypes(owner, i.permittedSubtypes(), i.name().pos());
+            }
+            case StructDeclarationStatement s -> bindInterfaceList(owner, s.implementedInterfaces(), "implement");
+            case UnionDeclarationStatement u -> bindInterfaceList(owner, u.implementedInterfaces(), "implement");
+            default -> {
+            }
+        }
+    }
+
+    private void bindInterfaceList(CompositeSemanticType owner, List<MarType> ifaceNodes, String verb) {
+        for (MarType ifaceAst : ifaceNodes) {
+            SemanticType resolved = typeResolver.resolve(ifaceAst);
+            if (resolved.isError()) {
+                continue;
+            }
+            if (!(resolved instanceof CompositeSemanticType iface) || !iface.isInterface()) {
+                model.diagnostics().error(
+                        "E2041",
+                        ifaceAst.pos(),
+                        "Type '" + owner.name() + "' can only " + verb + " an interface, not '" + resolved.displayName() + "'."
+                );
+                continue;
+            }
+            if (owner.isInterface() && (iface == owner || iface.isSubtypeOf(owner))) {
+                model.diagnostics().error(
+                        "E2040",
+                        ifaceAst.pos(),
+                        "Cyclic interface inheritance detected involving '" + owner.name() + "' and '" + iface.name() + "'."
+                );
+                continue;
+            }
+            if (!owner.addInterface(iface)) {
+                model.diagnostics().error(
+                        "E2041",
+                        ifaceAst.pos(),
+                        "Duplicate interface '" + iface.name() + "' in declaration of '" + owner.name() + "'."
+                );
+            }
+        }
+    }
+
+    private void bindPermittedSubtypes(CompositeSemanticType owner, List<MarType> permittedNodes, Position ownerPos) {
+        if (permittedNodes.isEmpty()) {
+            return;
+        }
+        if (!owner.isSealed()) {
             model.diagnostics().error(
-                    "E2035",
-                    implementedInterfaces.getFirst().pos(),
-                    "Interfaces in 'implements' are not supported yet."
+                    "E2042",
+                    permittedNodes.getFirst().pos(),
+                    "'permits' clause is only allowed on 'sealed' types."
+            );
+            return;
+        }
+        for (MarType permAst : permittedNodes) {
+            SemanticType resolved = typeResolver.resolve(permAst);
+            if (resolved.isError()) {
+                continue;
+            }
+            if (!(resolved instanceof CompositeSemanticType sub) || sub.isAnnotation()) {
+                model.diagnostics().error(
+                        "E2042",
+                        permAst.pos(),
+                        "Invalid permitted subtype '" + resolved.displayName() + "' in '" + owner.name() + "'."
+                );
+                continue;
+            }
+            if (owner.isClass() && !sub.isClass()) {
+                model.diagnostics().error(
+                        "E2042",
+                        permAst.pos(),
+                        "Sealed class '" + owner.name() + "' can only permit classes, not '" + sub.name() + "'."
+                );
+                continue;
+            }
+            if (sub == owner) {
+                model.diagnostics().error(
+                        "E2042",
+                        permAst.pos(),
+                        "Sealed type '" + owner.name() + "' cannot permit itself."
+                );
+                continue;
+            }
+            owner.addPermittedSubtype(sub);
+        }
+    }
+
+    private void validateSealedHierarchies(List<Statement> typeDecls) {
+        for (Statement declNode : typeDecls) {
+            Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(declNode);
+            if (ownerOpt.isEmpty()) {
+                continue;
+            }
+            CompositeSemanticType sub = ownerOpt.get();
+
+            if (sub.superClass().isPresent()) {
+                checkSealedParent(sub, sub.superClass().get());
+            }
+            for (CompositeSemanticType iface : sub.interfaces()) {
+                checkSealedParent(sub, iface);
+            }
+            if (sub.isSealed()) {
+                for (CompositeSemanticType permitted : sub.permittedSubtypes()) {
+                    boolean directlyExtends = permitted.superClass().map(s -> s == sub).orElse(false)
+                            || permitted.interfaces().contains(sub);
+                    if (!directlyExtends) {
+                        model.diagnostics().error(
+                                "E2042",
+                                sub.declarationPos(),
+                                "Permitted subtype '" + permitted.name() + "' does not directly extend or implement sealed type '"
+                                        + sub.name() + "'."
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private void checkSealedParent(CompositeSemanticType sub, CompositeSemanticType parent) {
+        if (!parent.isSealed()) {
+            return;
+        }
+        List<CompositeSemanticType> permitted = parent.permittedSubtypes();
+        if (!permitted.isEmpty()) {
+            if (!permitted.contains(sub)) {
+                model.diagnostics().error(
+                        "E2042",
+                        sub.declarationPos(),
+                        "Type '" + sub.name() + "' is not permitted to extend or implement sealed type '" + parent.name() + "'."
+                );
+            }
+        } else if (!sub.ownerModule().equals(parent.ownerModule())) {
+            model.diagnostics().error(
+                    "E2042",
+                    sub.declarationPos(),
+                    "Type '" + sub.name() + "' cannot extend or implement sealed type '" + parent.name()
+                            + "' declared in another module without a 'permits' clause."
             );
         }
+    }
+
+    // ==================== Passo 2: Members ====================
+
+    private void collectAnnotationFields(AnnotationDeclarationStatement annoDecl) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(annoDecl);
+        if (ownerOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType owner = ownerOpt.get();
+
+        for (VariableDeclarationStatement fieldDecl : annoDecl.fields()) {
+            Set<TokenType> mods = fieldDecl.modifiers();
+            validateMemberAccessModifiers(mods, fieldDecl.pos());
+            if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_WEAK)
+                    || mods.contains(TokenType.KW_EXTERN) || mods.contains(TokenType.KW_INLINE)
+                    || mods.contains(TokenType.KW_ABSTRACT)) {
+                model.diagnostics().error(
+                        "E2055",
+                        fieldDecl.pos(),
+                        "Invalid modifier on field of annotation '" + owner.name() + "'."
+                );
+            }
+            if (isVarType(fieldDecl)) {
+                model.diagnostics().error("E2055", fieldDecl.type().pos(), "Annotation fields must declare an explicit type.");
+                continue;
+            }
+            SemanticType fieldType = typeResolver.resolve(fieldDecl.type());
+            if (!isAllowedAnnotationFieldType(fieldType)) {
+                model.diagnostics().error(
+                        "E2055",
+                        fieldDecl.type().pos(),
+                        "Annotation field type '" + fieldType.displayName()
+                                + "' is not supported; use primitives, 'string', or slices of primitives/'string'."
+                );
+                fieldType = ErrorType.INSTANCE;
+            }
+            for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                Token name = declarator.name();
+                FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, mods, name.pos(), owner, false);
+                if (!owner.addField(field)) {
+                    model.diagnostics().error(
+                            "E2031",
+                            name.pos(),
+                            "Field '" + name.lexeme() + "' is already declared in annotation '" + owner.name() + "'."
+                    );
+                } else {
+                    model.recordFieldDeclaration(declarator, field);
+                }
+            }
+        }
+    }
+
+    private static boolean isAllowedAnnotationFieldType(SemanticType type) {
+        if (type.isError()) {
+            return true;
+        }
+        if (type instanceof PrimitiveType p && !p.isVoid()) {
+            return true;
+        }
+        if (type == StringSemanticType.INSTANCE) {
+            return true;
+        }
+        if (type instanceof SliceSemanticType(SemanticType elem)) {
+            return (elem instanceof PrimitiveType p && !p.isVoid()) || elem == StringSemanticType.INSTANCE;
+        }
+        return false;
+    }
+
+    private void collectCompositeMembers(Statement declNode, List<Statement> members) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(declNode);
+        if (ownerOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType owner = ownerOpt.get();
 
         for (Statement member : members) {
             switch (member) {
@@ -145,8 +444,27 @@ public final class DeclarationCollector {
         boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
         boolean isConst = modifiers.contains(TokenType.KW_CONST);
 
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
-            model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern' or 'inline'.");
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
+                || modifiers.contains(TokenType.KW_ABSTRACT)) {
+            model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern', 'inline', or 'abstract'.");
+        }
+
+        if (owner.isInterface()) {
+            if (!isStatic) {
+                model.diagnostics().error(
+                        "E2044",
+                        decl.pos(),
+                        "Interface '" + owner.name() + "' cannot declare non-static instance fields."
+                );
+                return;
+            }
+            if (!isConst) {
+                model.diagnostics().error(
+                        "E2044",
+                        decl.pos(),
+                        "Static fields in interface '" + owner.name() + "' must be 'const'."
+                );
+            }
         }
 
         if (isVarType(decl)) {
@@ -159,8 +477,12 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2015", decl.type().pos(), "Field cannot have type 'void'.");
             fieldType = ErrorType.INSTANCE;
         }
-        if (isWeak && !(fieldType instanceof ManagedRefSemanticType) && !fieldType.isError()) {
-            model.diagnostics().error("E3045", decl.pos(), "Modifier 'weak' can only be applied to managed ARC references ('T^').");
+        if (isWeak && !isWeakCompatible(fieldType)) {
+            model.diagnostics().error(
+                    "E3045",
+                    decl.pos(),
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+            );
         }
 
         for (VariableDeclarator declarator : decl.declarators()) {
@@ -185,11 +507,21 @@ public final class DeclarationCollector {
     }
 
     private void collectCompositeConstructor(CompositeSemanticType owner, ConstructorDeclarationStatement ctor) {
+        if (owner.isInterface()) {
+            model.diagnostics().error(
+                    "E2043",
+                    ctor.pos(),
+                    "Interface '" + owner.name() + "' cannot declare constructors."
+            );
+            return;
+        }
+
         Set<TokenType> modifiers = ctor.modifiers();
         validateMemberAccessModifiers(modifiers, ctor.pos());
 
-        if (modifiers.contains(TokenType.KW_STATIC) || modifiers.contains(TokenType.KW_EXTERN)) {
-            model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static' or 'extern'.");
+        if (modifiers.contains(TokenType.KW_STATIC) || modifiers.contains(TokenType.KW_EXTERN)
+                || modifiers.contains(TokenType.KW_ABSTRACT)) {
+            model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', or 'abstract'.");
         }
 
         ResolvedParams resolved = resolveParameters(owner.name(), ctor.parameters(), false);
@@ -217,17 +549,60 @@ public final class DeclarationCollector {
     }
 
     private void collectCompositeMethod(CompositeSemanticType owner, FunctionDeclarationStatement method) {
-        Set<TokenType> modifiers = method.modifiers();
-        validateMemberAccessModifiers(modifiers, method.name().pos());
+        Set<TokenType> rawMods = method.modifiers();
+        validateMemberAccessModifiers(rawMods, method.name().pos());
 
         String name = method.name().lexeme();
         Position namePos = method.name().pos();
-        boolean isStatic = modifiers.contains(TokenType.KW_STATIC);
+        boolean isStatic = rawMods.contains(TokenType.KW_STATIC);
+        boolean hasBody = method.body() != null;
 
-        if (modifiers.contains(TokenType.KW_EXTERN)) {
+        Set<TokenType> effectiveMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
+        if (owner.isInterface()) {
+            if (!hasAnyAccessModifier(effectiveMods)) {
+                effectiveMods.add(TokenType.KW_PUBLIC);
+            }
+            if (!hasBody && !isStatic) {
+                effectiveMods.add(TokenType.KW_ABSTRACT);
+            }
+            if (effectiveMods.contains(TokenType.KW_PROTECTED) || effectiveMods.contains(TokenType.KW_FAMILY)) {
+                model.diagnostics().error(
+                        "E2047",
+                        namePos,
+                        "Interface method '" + name + "' cannot be 'protected' or 'family'."
+                );
+            }
+        }
+
+        boolean isAbstract = effectiveMods.contains(TokenType.KW_ABSTRACT);
+
+        if (effectiveMods.contains(TokenType.KW_EXTERN)) {
             model.diagnostics().error("E2002", namePos, "Methods inside '" + owner.name() + "' cannot be 'extern'.");
         }
-        if (method.body() == null) {
+
+        if (isAbstract) {
+            if (!owner.isAbstract()) {
+                model.diagnostics().error(
+                        "E2046",
+                        namePos,
+                        "Abstract method '" + name + "' can only be declared in an abstract class or interface."
+                );
+            }
+            if (hasBody) {
+                model.diagnostics().error(
+                        "E2045",
+                        namePos,
+                        "Abstract method '" + name + "' in '" + owner.name() + "' cannot have a body."
+                );
+            }
+            if (isStatic || effectiveMods.contains(TokenType.KW_PRIVATE)) {
+                model.diagnostics().error(
+                        "E2047",
+                        namePos,
+                        "Abstract method '" + name + "' cannot be 'static' or 'private'."
+                );
+            }
+        } else if (!hasBody) {
             model.diagnostics().error("E2005", namePos, "Method '" + name + "' in '" + owner.name() + "' must have a body.");
         }
 
@@ -238,10 +613,23 @@ public final class DeclarationCollector {
                 name,
                 signature,
                 resolved.names(),
-                modifiers,
+                effectiveMods,
                 namePos,
-                method.body() != null
+                hasBody
         );
+
+        Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
+        if (overrideAnno.isPresent()) {
+            if (isStatic) {
+                model.diagnostics().error(
+                        "E2052",
+                        overrideAnno.get().pos(),
+                        "'@Override' cannot be applied to static method '" + name + "'."
+                );
+            } else {
+                overrideMarkedMethods.put(symbol, overrideAnno.get().pos());
+            }
+        }
 
         if (!owner.addMethod(symbol, isStatic)) {
             model.diagnostics().error(
@@ -256,6 +644,187 @@ public final class DeclarationCollector {
         model.recordSymbol(method, symbol);
         model.recordMethodOwner(symbol, owner, isStatic);
     }
+
+    // ==================== Passo 2.5: Override & Abstract Contract Checks ====================
+
+    private void validateTypeContracts(Statement declNode) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(declNode);
+        if (ownerOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType owner = ownerOpt.get();
+        if (owner.isAnnotation()) {
+            return;
+        }
+
+        // 1. Checa cada método de instância declarado contra métodos herdados (retorno, visibilidade, @Override).
+        for (FunctionSymbol method : owner.allDeclaredInstanceMethods()) {
+            List<FunctionSymbol> inheritedMatches = owner.findAllInheritedInstanceMethods(method);
+            Position overrideAnnoPos = overrideMarkedMethods.get(method);
+
+            if (inheritedMatches.isEmpty()) {
+                if (overrideAnnoPos != null && !isBuiltInObjectMethod(owner, method)) {
+                    model.diagnostics().error(
+                            "E2052",
+                            overrideAnnoPos,
+                            "Method '" + method.name() + "' in '" + owner.name()
+                                    + "' is marked '@Override' but does not override any superclass or interface method."
+                    );
+                }
+            } else {
+                for (FunctionSymbol base : inheritedMatches) {
+                    if (base.modifiers().contains(TokenType.KW_PRIVATE)) {
+                        continue;
+                    }
+                    if (!TypeCompatibility.isCovariantReturnCompatible(
+                            method.signature().returnType(),
+                            base.signature().returnType()
+                    )) {
+                        model.diagnostics().error(
+                                "E2049",
+                                method.declarationPos(),
+                                "Method '" + method.name() + "' in '" + owner.name()
+                                        + "' has incompatible return type '" + method.signature().returnType().displayName()
+                                        + "' (expected '" + base.signature().returnType().displayName() + "' or subtype)."
+                        );
+                    }
+                    if (accessLevelRank(method.modifiers()) < accessLevelRank(base.modifiers())) {
+                        model.diagnostics().error(
+                                "E2050",
+                                method.declarationPos(),
+                                "Method '" + method.name() + "' in '" + owner.name()
+                                        + "' cannot reduce the visibility of inherited method '" + base.name() + "'."
+                        );
+                    }
+                }
+            }
+
+            // Conflito com método estático herdado de mesma assinatura.
+            if (owner.superClass().isPresent()) {
+                for (FunctionSymbol staticBase : owner.superClass().get().resolveStaticMethodsInHierarchy(method.name())) {
+                    if (staticBase.hasSameParameterSignature(method)) {
+                        model.diagnostics().error(
+                                "E2051",
+                                method.declarationPos(),
+                                "Instance method '" + method.name() + "' in '" + owner.name()
+                                        + "' cannot override static method with the same signature."
+                        );
+                    }
+                }
+            }
+        }
+
+        // 2. Checa se método estático tenta ocultar método de instância herdado com mesma assinatura.
+        if (owner.superClass().isPresent()) {
+            for (FunctionSymbol staticMethod : owner.allDeclaredStaticMethods()) {
+                for (FunctionSymbol instBase : owner.superClass().get().resolveInstanceMethodsInHierarchy(staticMethod.name())) {
+                    if (!instBase.modifiers().contains(TokenType.KW_PRIVATE)
+                            && instBase.hasSameParameterSignature(staticMethod)) {
+                        model.diagnostics().error(
+                                "E2051",
+                                staticMethod.declarationPos(),
+                                "Static method '" + staticMethod.name() + "' in '" + owner.name()
+                                        + "' cannot hide instance method with the same signature."
+                        );
+                    }
+                }
+            }
+        }
+
+        // 3. Se o tipo for concreto (não abstract e não interface), todos os métodos abstratos herdados devem ser implementados.
+        if (!owner.isAbstract()) {
+            Map<String, List<FunctionSymbol>> requiredAbstracts = new LinkedHashMap<>();
+            collectInheritedAbstractMethods(owner, requiredAbstracts);
+
+            for (List<FunctionSymbol> group : requiredAbstracts.values()) {
+                for (FunctionSymbol abstractReq : group) {
+                    boolean implemented = false;
+                    for (FunctionSymbol candidate : owner.resolveInstanceMethodsInHierarchy(abstractReq.name())) {
+                        if (candidate.hasSameParameterSignature(abstractReq)
+                                && !candidate.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                            implemented = true;
+                            break;
+                        }
+                    }
+                    if (!implemented) {
+                        model.diagnostics().error(
+                                "E2048",
+                                owner.declarationPos(),
+                                "Concrete type '" + owner.name() + "' must implement abstract method '"
+                                        + abstractReq.name() + "(" + formatParamTypes(abstractReq.signature()) + ")'."
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    private void collectInheritedAbstractMethods(
+            CompositeSemanticType owner,
+            Map<String, List<FunctionSymbol>> out
+    ) {
+        CompositeSemanticType cur = owner.superClass().orElse(null);
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            for (FunctionSymbol m : cur.allDeclaredInstanceMethods()) {
+                if (m.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                    addUniqueSignature(out, m);
+                }
+            }
+            cur = cur.superClass().orElse(null);
+        }
+        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
+                if (m.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                    addUniqueSignature(out, m);
+                }
+            }
+        }
+    }
+
+    private static void addUniqueSignature(Map<String, List<FunctionSymbol>> map, FunctionSymbol fn) {
+        List<FunctionSymbol> list = map.computeIfAbsent(fn.name(), _ -> new ArrayList<>());
+        for (FunctionSymbol existing : list) {
+            if (existing.hasSameParameterSignature(fn)) {
+                return;
+            }
+        }
+        list.add(fn);
+    }
+
+    private static boolean isBuiltInObjectMethod(CompositeSemanticType owner, FunctionSymbol fn) {
+        if (fn.isVariadic()) {
+            return false;
+        }
+        List<SemanticType> params = fn.signature().parameterTypes();
+        return switch (fn.name()) {
+            case "toString" -> params.isEmpty() && fn.signature().returnType() == StringSemanticType.INSTANCE;
+            case "hashCode" -> params.isEmpty() && fn.signature().returnType() == PrimitiveType.LONG;
+            case "equals" -> params.size() == 1
+                    && fn.signature().returnType() == PrimitiveType.BOOLEAN
+                    && (params.getFirst().equals(owner) || params.getFirst() == ObjectSemanticType.INSTANCE);
+            default -> false;
+        };
+    }
+
+    private static int accessLevelRank(Set<TokenType> mods) {
+        if (mods.contains(TokenType.KW_PRIVATE)) return 0;
+        if (mods.contains(TokenType.KW_INTERNAL)) return 1;
+        if (mods.contains(TokenType.KW_PROTECTED)) return 2;
+        if (mods.contains(TokenType.KW_FAMILY)) return 3;
+        return 4; // public (explicit or default)
+    }
+
+    private static String formatParamTypes(FunctionSemanticType sig) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sig.parameterTypes().size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(sig.parameterTypes().get(i).displayName());
+        }
+        return sb.toString();
+    }
+
+    // ==================== Passo 3: Layouts ====================
 
     private void computeAllCompositeLayouts() {
         Map<CompositeSemanticType, Integer> state = new IdentityHashMap<>(); // 0=unvisited, 1=visiting, 2=done
@@ -275,8 +844,19 @@ public final class DeclarationCollector {
         }
 
         state.put(composite, 1);
+
+        if (composite.isClass() && composite.superClass().isPresent()) {
+            CompositeSemanticType superCls = composite.superClass().get();
+            if (superCls.ownerModule().equals(model.moduleId())) {
+                computeLayoutDfs(superCls, state);
+            }
+            if (superCls.isLayoutInvalid()) {
+                composite.markLayoutInvalid();
+            }
+        }
+
         for (FieldSymbol field : composite.instanceFields()) {
-            if (field.type() instanceof CompositeSemanticType nested) {
+            if (field.type() instanceof CompositeSemanticType nested && nested.isValueType()) {
                 if (state.getOrDefault(nested, 0) == 1) {
                     model.diagnostics().error(
                             "E2033",
@@ -286,7 +866,7 @@ public final class DeclarationCollector {
                     );
                     composite.markLayoutInvalid();
                     nested.markLayoutInvalid();
-                } else {
+                } else if (nested.ownerModule().equals(model.moduleId())) {
                     computeLayoutDfs(nested, state);
                     if (nested.isLayoutInvalid()) {
                         composite.markLayoutInvalid();
@@ -301,6 +881,8 @@ public final class DeclarationCollector {
         state.put(composite, 2);
     }
 
+    // ==================== Passo 4: Top-Level Functions & Globals ====================
+
     private void collectFunction(FunctionDeclarationStatement fn) {
         Set<TokenType> modifiers = fn.modifiers();
         String name = fn.name().lexeme();
@@ -309,6 +891,15 @@ public final class DeclarationCollector {
         boolean isInline = modifiers.contains(TokenType.KW_INLINE);
 
         validateTopLevelModifiers(modifiers, namePos, isExtern);
+
+        Optional<AnnotationUse> overrideAnno = findAnnotation(fn.annotations(), "Override");
+        if (overrideAnno.isPresent()) {
+            model.diagnostics().error(
+                    "E2052",
+                    overrideAnno.get().pos(),
+                    "'@Override' can only be applied to instance methods inside types."
+            );
+        }
 
         if (isExtern) {
             if (fn.body() != null) {
@@ -483,11 +1074,11 @@ public final class DeclarationCollector {
                     "Extern variable type '" + varType.displayName() + "' is not compatible with the C ABI."
             );
         }
-        if (isWeak && !(varType instanceof ManagedRefSemanticType) && !varType.isError()) {
+        if (isWeak && !isWeakCompatible(varType)) {
             model.diagnostics().error(
                     "E3045",
                     decl.pos(),
-                    "Modifier 'weak' can only be applied to managed ARC references ('T^')."
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
             );
         }
 
@@ -527,6 +1118,41 @@ public final class DeclarationCollector {
                 model.recordVariableDeclaration(declarator, symbol);
             }
         }
+    }
+
+    // ==================== Utilities ====================
+
+    private Optional<CompositeSemanticType> getRegisteredComposite(Statement declNode) {
+        Optional<Symbol> maybeSym = model.getSymbol(declNode);
+        if (maybeSym.isPresent() && maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner)) {
+            return Optional.of(owner);
+        }
+        return Optional.empty();
+    }
+
+    private static Optional<AnnotationUse> findAnnotation(List<AnnotationUse> annotations, String simpleName) {
+        for (AnnotationUse use : annotations) {
+            if (use.nameSegments().size() == 1 && simpleName.equals(use.simpleName())) {
+                return Optional.of(use);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isWeakCompatible(SemanticType type) {
+        return type.isError()
+                || type instanceof ManagedRefSemanticType
+                || type == ObjectSemanticType.INSTANCE
+                || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
+    }
+
+    private static boolean hasAnyAccessModifier(Set<TokenType> modifiers) {
+        for (TokenType mod : modifiers) {
+            if (ACCESS_MODIFIERS.contains(mod)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void validateTopLevelModifiers(Set<TokenType> modifiers, Position pos, boolean isExtern) {

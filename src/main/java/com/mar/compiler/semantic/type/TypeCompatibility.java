@@ -38,6 +38,19 @@ public final class TypeCompatibility {
         if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
             return isImplicitPrimitiveWidening(tp, sp);
         }
+        if (target instanceof CompositeSemanticType tc && source instanceof CompositeSemanticType sc) {
+            if (!sc.isAnnotation() && tc.isReferenceType() && sc.isSubtypeOf(tc)) {
+                return true;
+            }
+        }
+        if (target == ObjectSemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isReferenceType()) {
+            return true;
+        }
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && source instanceof ManagedRefSemanticType(SemanticType refTarget)
+                && refTarget instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc)) {
+            return true;
+        }
 
         return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
     }
@@ -162,7 +175,59 @@ public final class TypeCompatibility {
         if (target instanceof SliceSemanticType && source instanceof SliceSemanticType) {
             return Optional.of(CastKind.SLICE_REINTERPRET);
         }
+        // OO polymorphic casts (upcast / downcast between class, interface, object, and implementing value types)
+        if (isValidPolymorphicCast(target, source)) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
+        }
         return Optional.empty();
+    }
+
+    private static boolean isValidPolymorphicCast(SemanticType target, SemanticType source) {
+        if (target == ObjectSemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isReferenceType()) {
+            return true;
+        }
+        if (source == ObjectSemanticType.INSTANCE && target instanceof CompositeSemanticType tc && tc.isReferenceType()) {
+            return true;
+        }
+        if (target instanceof CompositeSemanticType tc && source instanceof CompositeSemanticType sc) {
+            if (tc.isAnnotation() || sc.isAnnotation()) {
+                return false;
+            }
+            if (tc.isClass() && sc.isClass()) {
+                return tc.isSubtypeOf(sc) || sc.isSubtypeOf(tc);
+            }
+            if (tc.isInterface() && sc.isInterface()) {
+                return true;
+            }
+            if ((tc.isClass() && sc.isInterface()) || (tc.isInterface() && sc.isClass())) {
+                return true;
+            }
+            if (tc.isInterface() && sc.isValueType()) {
+                return sc.isSubtypeOf(tc);
+            }
+            if (sc.isInterface() && tc.isValueType()) {
+                return tc.isSubtypeOf(sc);
+            }
+        }
+        return false;
+    }
+
+    public static boolean isCovariantReturnCompatible(SemanticType overridingReturn, SemanticType baseReturn) {
+        if (overridingReturn.isError() || baseReturn.isError()) {
+            return true;
+        }
+        if (overridingReturn.equals(baseReturn)) {
+            return true;
+        }
+        if (overridingReturn instanceof CompositeSemanticType oc && oc.isReferenceType()) {
+            if (baseReturn == ObjectSemanticType.INSTANCE) {
+                return true;
+            }
+            if (baseReturn instanceof CompositeSemanticType bc && bc.isReferenceType()) {
+                return oc.isSubtypeOf(bc);
+            }
+        }
+        return false;
     }
 
     private static boolean isFunctionOrRawPointer(SemanticType type) {
@@ -198,10 +263,6 @@ public final class TypeCompatibility {
         return type;
     }
 
-    /**
-     * Aceita as 4 variações válidas de main:
-     * int main(), void main(), int main(string[] args), void main(string[] args).
-     */
     public static boolean isValidMainSignature(FunctionSemanticType sig) {
         if (sig.variadic()) {
             return false;

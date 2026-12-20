@@ -94,6 +94,57 @@ public final class NameMangler {
         return "__mar_init_" + moduleId.manglePrefix() + "globals";
     }
 
+    // ==================== OO Metadata & Dispatch Symbols ====================
+
+    public static String mangleVtable(CompositeSemanticType cls) {
+        return "__mar_vtable_" + cls.ownerModule().manglePrefix() + sanitize(cls.name());
+    }
+
+    public static String mangleTypeInfo(CompositeSemanticType type) {
+        return "__mar_typeinfo_" + type.ownerModule().manglePrefix() + sanitize(type.name());
+    }
+
+    public static String mangleIfaceEntries(CompositeSemanticType type) {
+        return "__mar_iface_entries_" + type.ownerModule().manglePrefix() + sanitize(type.name());
+    }
+
+    public static String mangleIfaceId(CompositeSemanticType iface) {
+        return "__mar_iface_id_" + iface.ownerModule().manglePrefix() + sanitize(iface.name());
+    }
+
+    public static String mangleItable(CompositeSemanticType concrete, CompositeSemanticType iface) {
+        return "__mar_itable_"
+                + concrete.ownerModule().manglePrefix() + sanitize(concrete.name())
+                + "__"
+                + iface.ownerModule().manglePrefix() + sanitize(iface.name());
+    }
+
+    public static String mangleDefaultMethodBridge(
+            CompositeSemanticType concrete,
+            CompositeSemanticType iface,
+            FunctionSymbol method
+    ) {
+        StringBuilder sb = new StringBuilder("__mar_bridge_");
+        sb.append(concrete.ownerModule().manglePrefix()).append(sanitize(concrete.name()));
+        sb.append("__").append(iface.ownerModule().manglePrefix()).append(sanitize(iface.name()));
+        sb.append("__").append(sanitize(method.name()));
+        appendParamSignature(sb, method.signature());
+        return sb.toString();
+    }
+
+    public static String mangleCovariantThunk(
+            CompositeSemanticType concrete,
+            FunctionSymbol implMethod,
+            SemanticType expectedReturnType
+    ) {
+        StringBuilder sb = new StringBuilder("__mar_thunk_");
+        sb.append(concrete.ownerModule().manglePrefix()).append(sanitize(concrete.name()));
+        sb.append("__").append(sanitize(implMethod.name()));
+        appendParamSignature(sb, implMethod.signature());
+        sb.append("__R").append(encodeType(expectedReturnType));
+        return sb.toString();
+    }
+
     private static void appendParamSignature(StringBuilder sb, FunctionSemanticType sig) {
         List<SemanticType> params = sig.parameterTypes();
         if (params.isEmpty()) {

@@ -1,5 +1,6 @@
 package com.mar.compiler.semantic.type;
 
+import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.concrete.type.*;
@@ -20,8 +21,19 @@ public final class TypeResolver {
     }
 
     public SemanticType resolve(MarType marType) {
+        return resolveInternal(marType, false);
+    }
+
+    /**
+     * Resolves a type reference in a context where annotation types are allowed (e.g. '@MyAnno').
+     */
+    public SemanticType resolveAllowingAnnotation(MarType marType) {
+        return resolveInternal(marType, true);
+    }
+
+    private SemanticType resolveInternal(MarType marType, boolean allowAnnotation) {
         SemanticType resolved = switch (marType) {
-            case SimpleType simple -> resolveSimple(simple);
+            case SimpleType simple -> resolveSimple(simple, allowAnnotation);
             case PointerType ptr -> resolvePointer(ptr);
             case ManagedReferenceType ref -> resolveManagedRef(ref);
             case ArrayType arr -> resolveSlice(arr);
@@ -48,7 +60,7 @@ public final class TypeResolver {
         return resolved;
     }
 
-    private SemanticType resolveSimple(SimpleType simple) {
+    private SemanticType resolveSimple(SimpleType simple, boolean allowAnnotation) {
         Token token = simple.type();
         TokenType tokenType = token.type();
 
@@ -110,7 +122,7 @@ public final class TypeResolver {
             }
             model.registerExternalSymbol(typeSym, targetModel.moduleId());
             model.importTypeMetadata(typeSym.type(), targetModel);
-            return typeSym.type();
+            return validateAnnotationUsage(typeSym.type(), simple.type().pos(), allowAnnotation);
         }
 
         Optional<PrimitiveType> primitive = PrimitiveType.fromTokenType(tokenType);
@@ -121,11 +133,11 @@ public final class TypeResolver {
         if (tokenType == TokenType.IDENTIFIER) {
             Optional<TypeSymbol> localType = model.moduleScope().resolveType(token.lexeme());
             if (localType.isPresent()) {
-                return localType.get().type();
+                return validateAnnotationUsage(localType.get().type(), token.pos(), allowAnnotation);
             }
             List<TypeSymbol> importedTypes = model.resolveImportedTypes(token.lexeme());
             if (importedTypes.size() == 1) {
-                return importedTypes.getFirst().type();
+                return validateAnnotationUsage(importedTypes.getFirst().type(), token.pos(), allowAnnotation);
             }
             if (importedTypes.size() > 1) {
                 model.diagnostics().error(
@@ -143,6 +155,18 @@ public final class TypeResolver {
                 "Unknown type '" + token.lexeme() + "'."
         );
         return ErrorType.INSTANCE;
+    }
+
+    private SemanticType validateAnnotationUsage(CompositeSemanticType type, Position pos, boolean allowAnnotation) {
+        if (type.isAnnotation() && !allowAnnotation) {
+            model.diagnostics().error(
+                    "E1009",
+                    pos,
+                    "Annotation type '" + type.name() + "' cannot be used as a value or reference type."
+            );
+            return ErrorType.INSTANCE;
+        }
+        return type;
     }
 
     private SemanticType resolvePointer(PointerType ptr) {
@@ -163,6 +187,16 @@ public final class TypeResolver {
                     "E1005",
                     ref.pos(),
                     "Cannot create a managed ARC reference to 'void'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if ((target instanceof CompositeSemanticType comp && comp.isReferenceType())
+                || target == ObjectSemanticType.INSTANCE) {
+            model.diagnostics().error(
+                    "E1005",
+                    ref.pos(),
+                    "Type '" + target.displayName() + "' is already an implicit managed reference; remove '^' (use '"
+                            + target.displayName() + "*' for a raw pointer to the reference slot)."
             );
             return ErrorType.INSTANCE;
         }

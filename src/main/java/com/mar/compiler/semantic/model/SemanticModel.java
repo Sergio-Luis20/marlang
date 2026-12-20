@@ -3,6 +3,8 @@ package com.mar.compiler.semantic.model;
 import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
+import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MarType;
@@ -39,6 +41,10 @@ public final class SemanticModel {
     private final Map<MemberAccessExpression, FieldSymbol> resolvedFields = new IdentityHashMap<>();
     private final Map<ASTNode, FunctionSymbol> resolvedConstructors = new IdentityHashMap<>();
     private final Map<ASTNode, CompositeSemanticType> implicitDefaultConstructors = new IdentityHashMap<>();
+    private final Map<ConstructorDeclarationStatement, FunctionSymbol> implicitSuperConstructors = new IdentityHashMap<>();
+    private final Set<CallExpression> superCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<AnnotationUse, CompositeSemanticType> resolvedAnnotations = new IdentityHashMap<>();
+    private final Set<FieldSymbol> fieldsWithDefaultValue = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<IndexExpression, CompositeSemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
@@ -255,6 +261,38 @@ public final class SemanticModel {
         return Optional.ofNullable(implicitDefaultConstructors.get(node));
     }
 
+    public void recordImplicitSuperConstructor(ConstructorDeclarationStatement ctor, FunctionSymbol superCtor) {
+        implicitSuperConstructors.put(ctor, superCtor);
+    }
+
+    public Optional<FunctionSymbol> getImplicitSuperConstructor(ConstructorDeclarationStatement ctor) {
+        return Optional.ofNullable(implicitSuperConstructors.get(ctor));
+    }
+
+    public void markSuperCall(CallExpression call) {
+        superCalls.add(call);
+    }
+
+    public boolean isSuperCall(CallExpression call) {
+        return superCalls.contains(call);
+    }
+
+    public void recordResolvedAnnotation(AnnotationUse use, CompositeSemanticType annotationType) {
+        resolvedAnnotations.put(use, annotationType);
+    }
+
+    public Optional<CompositeSemanticType> getResolvedAnnotation(AnnotationUse use) {
+        return Optional.ofNullable(resolvedAnnotations.get(use));
+    }
+
+    public void markFieldHasDefault(FieldSymbol field) {
+        fieldsWithDefaultValue.add(field);
+    }
+
+    public boolean hasFieldDefault(FieldSymbol field) {
+        return fieldsWithDefaultValue.contains(field);
+    }
+
     public void recordStackArrayAllocation(IndexExpression idx, CompositeSemanticType elementType) {
         stackArrayIndexAllocations.put(idx, elementType);
     }
@@ -319,6 +357,22 @@ public final class SemanticModel {
                     registerExternalSymbol(fn, composite.ownerModule());
                 }
             }
+            for (FieldSymbol field : composite.instanceFields()) {
+                if (sourceModel.fieldsWithDefaultValue.contains(field)) {
+                    fieldsWithDefaultValue.add(field);
+                }
+            }
+            for (FieldSymbol field : composite.staticFields()) {
+                if (sourceModel.fieldsWithDefaultValue.contains(field)) {
+                    fieldsWithDefaultValue.add(field);
+                }
+            }
+        }
+        if (composite.superClass().isPresent()) {
+            registerImportedComposite(composite.superClass().get(), sourceModel);
+        }
+        for (CompositeSemanticType iface : composite.interfaces()) {
+            registerImportedComposite(iface, sourceModel);
         }
         for (FieldSymbol field : composite.instanceFields()) {
             registerNestedComposites(field.type(), sourceModel);

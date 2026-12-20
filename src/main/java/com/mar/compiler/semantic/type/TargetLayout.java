@@ -2,6 +2,7 @@ package com.mar.compiler.semantic.type;
 
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 
+import java.util.List;
 import java.util.OptionalLong;
 
 public final class TargetLayout {
@@ -42,10 +43,14 @@ public final class TargetLayout {
                     OptionalLong.of(pointerSizeBytes + 8L);
             case StringSemanticType _ ->
                     OptionalLong.of(stringSizeBytes);
-            case CompositeSemanticType c ->
-                    c.isLayoutComputed() && !c.isLayoutInvalid()
-                            ? OptionalLong.of(c.sizeBytes())
-                            : OptionalLong.empty();
+            case CompositeSemanticType c -> switch (c.kind()) {
+                case CLASS -> OptionalLong.of(pointerSizeBytes);
+                case INTERFACE -> OptionalLong.of(pointerSizeBytes * 2L);
+                case ANNOTATION -> OptionalLong.empty();
+                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                        ? OptionalLong.of(c.sizeBytes())
+                        : OptionalLong.empty();
+            };
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
@@ -60,10 +65,13 @@ public final class TargetLayout {
                     OptionalLong.of(Math.max(pointerAlignBytes, 8L));
             case StringSemanticType _ ->
                     OptionalLong.of(stringAlignBytes);
-            case CompositeSemanticType c ->
-                    c.isLayoutComputed() && !c.isLayoutInvalid()
-                            ? OptionalLong.of(c.alignBytes())
-                            : OptionalLong.empty();
+            case CompositeSemanticType c -> switch (c.kind()) {
+                case CLASS, INTERFACE -> OptionalLong.of(pointerAlignBytes);
+                case ANNOTATION -> OptionalLong.empty();
+                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                        ? OptionalLong.of(c.alignBytes())
+                        : OptionalLong.empty();
+            };
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
@@ -73,6 +81,16 @@ public final class TargetLayout {
         if (composite.isLayoutInvalid()) {
             return;
         }
+        if (composite.isInterface() || composite.isAnnotation()) {
+            composite.setLayout(0L, 1L);
+            return;
+        }
+
+        if (composite.isClass()) {
+            computeClassHeapLayout(composite);
+            return;
+        }
+
         var fields = composite.instanceFields();
         if (fields.isEmpty()) {
             composite.setLayout(1L, 1L);
@@ -114,6 +132,40 @@ public final class TargetLayout {
             }
             composite.setLayout(alignUp(maxSize, maxAlign), maxAlign);
         }
+    }
+
+    /**
+     * Class heap layout:
+     *   index 0: vtable / TypeInfo pointer (pointerSizeBytes, pointerAlignBytes)
+     *   index 1..k: ancestor fields (prefix-identical to superclass)
+     *   index k+1..n: own instance fields
+     */
+    private void computeClassHeapLayout(CompositeSemanticType cls) {
+        long offset = pointerSizeBytes;
+        long maxAlign = pointerAlignBytes;
+        int idx = 1;
+
+        List<FieldSymbol> allFields = cls.allInstanceFields();
+        int ownStart = allFields.size() - cls.instanceFields().size();
+
+        for (int i = 0; i < allFields.size(); i++) {
+            FieldSymbol field = allFields.get(i);
+            OptionalLong fSize = sizeOf(field.type());
+            OptionalLong fAlign = alignOf(field.type());
+            if (fSize.isEmpty() || fAlign.isEmpty()) {
+                cls.markLayoutInvalid();
+                return;
+            }
+            long align = fAlign.getAsLong();
+            offset = alignUp(offset, align);
+            if (i >= ownStart) {
+                field.setLayout(idx, offset);
+            }
+            idx++;
+            offset += fSize.getAsLong();
+            maxAlign = Math.max(maxAlign, align);
+        }
+        cls.setLayout(alignUp(offset, maxAlign), maxAlign);
     }
 
     public static long alignUp(long value, long alignment) {

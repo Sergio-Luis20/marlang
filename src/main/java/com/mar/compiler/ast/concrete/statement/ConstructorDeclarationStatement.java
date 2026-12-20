@@ -5,17 +5,23 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 
 import java.util.List;
 import java.util.Set;
 
 public record ConstructorDeclarationStatement(
+        List<AnnotationUse> annotations,
         Set<TokenType> modifiers,
         Token name,
         List<Parameter> parameters,
         BlockStatement body
 ) implements Statement {
+    public ConstructorDeclarationStatement(Set<TokenType> modifiers, Token name, List<Parameter> parameters, BlockStatement body) {
+        this(List.of(), modifiers, name, parameters, body);
+    }
+
     @Override
     public Position pos() {
         return name.pos();

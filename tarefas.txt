@@ -1,8 +1,16 @@
+ORDEM DE EXECUÇÃO PLANEJADA
+1. Finalizar sistema de tipos: enum unificado + record
+2. Operadores 'is' (herança/tipo via TypeInfo) e 'has' (composição / suporte a ECS)
+3. Generics por monomorfização (bounds extends/super, wildcards em parâmetros, Enum<T extends Enum<T>>)
+4. Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u fora do BMP, cr"...")
+5. Demais itens da lista (literais sem sufixo, pack, dummy, ARC, exceções, marstdlib/collections)
+
+
 1. Léxico (TokenType e Lexer)
 
 - Interpolação de strings ("hi \{expr}"): o Lexer.string() fecha na primeira " não escapada, então expressões com aspas/chaves internas ("hi \{user.name ?? "anon"}") quebram no lexer, e o LiteralDecoder barra \{ com E3010. Precisa de um modo de interpolação no Lexer (com pilha de {/}) e um nó StringInterpolationExpression no Parser.
 
-- Sufixos de literais numéricos: adicionar suporte a sufixos explícitos (incluindo half e bhalf, ex.: h/bh ou f16/bf16, além de f, u, l, ul) para desambiguação quando desejado.
+- Sufixos de literais numéricos: adicionar suporte a sufixos explícitos (h para half, bh para bhalf, além de f, d, m, u, l, ul) para desambiguação quando desejado.
 
 - Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
 
@@ -13,31 +21,28 @@
 - Raw C string (cr"..."): hoje c"..." e r"..." são mutuamente exclusivos.
 
 
-
 2. Parser e AST
+
+- Enums e Records (próxima etapa):
+  - Declaração de 'enum' unificado: tipo base inteiro opcional (': ubyte', etc.), implements, variantes com valor ('= expr'), argumentos de construtor ('(...)') e corpo customizado por variante ('{ ... }'), além de annotations nas variantes.
+  - Declaração de 'record' (parâmetros de componente, implements, corpo opcional ou ';').
+
+- Parsing dedicado de 'is' e 'has': ambos ainda entram como BinaryExpression comum no ExpressionParser, então x is int, x is byte[], x is User falham já no parser. Precisam de nós próprios (ex.: TypeCheckExpression usando parser.parseType() para 'is', e nó estrutural/composição para 'has').
+
+- Parâmetros genéricos com bounds e wildcards:
+  - TypeParamList em declarações de tipos e funções com bounds superiores (<T extends A & B>, F-bounded <T extends Enum<T>>) e inferiores (<T super Sub>).
+  - Wildcards (?, ? extends T, ? super T) em argumentos de tipo de parâmetros de função/método.
+
+- Modificadores em parâmetros de função: permitir { Modifier } em Parameter (ex.: const int x, weak User u; annotations em parâmetros já funcionam).
 
 - Acesso a membros estáticos em tipos primitivos: permitir int.parse("123"), int.MAX_VALUE, double.isNaN(x), etc., no ExpressionParser.parsePrimary() (hoje KW_INT só é aceito seguido de '[').
 
-- Modificadores em parâmetros de função: permitir modificadores como 'const' e 'weak' em Parameter (hoje Parameter só aceita Type ['...'] IDENTIFIER).
-
-- Parsing dedicado de is e has: ambos ainda entram como BinaryExpression comum no ExpressionParser, então x is int, x is byte[] e x is User^ falham já no parser. Precisam de nós próprios (ex.: TypeCheckExpression usando parser.parseType() para is).
-
-- Inicializadores inline: diferenciar os 3 usos de '{ ... }':
-
-  - BlockExpression (statements com ';')
-
-  - Struct/union nomeado ({ .x = 10, .y = 20 }) e posicional ({ 1, 2, 3 })
-
-  - Dummy literal ({ username: "Fulano", registered: true } e, em dummy dinâmico, com tipo opcional como { float x: 1, int(int, int) sum: null })
-
-- Declaração e desestruturação de dummy: adicionar parsing de 'dummy User { ... }' (estático) e parâmetros desestruturados (User { username, registered }, dummy { float x, float y }, { float x, float y }, { x, y }).
-
-- Declarações de tipos restantes: import, struct, union, campos, construtores, métodos, this e super já estão no parser/AST; ainda faltam class, interface, enum, record e annotation.
+- Inicializadores inline e dummy:
+  - Diferenciar os 3 usos de '{ ... }': BlockExpression (';'), struct/union ({ .x = 10 } / { 1, 2 }) e dummy literal ({ username: "Fulano", registered: true } e com tipo opcional em dummy dinâmico { float x: 1, int(int, int) sum: null }).
+  - Declaração 'dummy User { ... }' (estático) e parâmetros desestruturados (User { username, registered }, dummy { float x, float y }, { float x, float y }, { x, y }).
 
 - Desambiguações pendentes no parser:
-
   - a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
-
   - (fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
 
 - Limites opcionais em slices: arr[..5] e arr[2..] ainda não são aceitos (SliceExpression exige start e end).
@@ -46,41 +51,49 @@
 
 - Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
 
-- Qualificadores granulares de tipo: weak e const moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User^[] ou ponteiro para dado constante (const byte* const estilo C) e não guarda a posição individual de cada modificador para mensagens de erro.
+- Qualificadores granulares de tipo: weak e const moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User[] ou ponteiro para dado constante (const byte* const estilo C) e não guarda a posição individual de cada modificador para mensagens de erro.
 
-- Outras palavras-chave já no TokenType, mas sem parser/AST: try/catch/finally/throw/throws, synchronized, abstract/sealed/nonsealed/permits, extends, volatile em variáveis e defer (E3021).
-
+- Outras palavras-chave já no TokenType, mas sem parser/AST: try/catch/finally/throw/throws, synchronized, volatile em variáveis e defer (E3021).
 
 
 3. Análise Semântica (com.mar.compiler.semantic)
 
+- Enums e Records (próxima etapa):
+  - Enum unificado: tipo base inteiro (zero overhead), campos de instância implicitamente const (tabela .rodata imutável; bloquear mutação em campos de instância), membros embutidos (ordinal(), name(), values(), valueOf()), implementação de interfaces, e futura ligação com a interface embutida Enum<T extends Enum<T>> quando Generics entrar; checagem de exaustividade em switch.
+  - Record: geração automática de campos const dos componentes, construtor canônico, equals/hashCode/toString estruturais e suporte a implements e métodos auxiliares.
+
+- Operadores 'is' e 'has' (e ergonomia ECS):
+  - 'is': checagem estática e dinâmica de tipo usando TypeInfo/itable (equivalente a instanceof), considerando smart narrowing opcional.
+  - 'has': checagem de composição (campos/métodos/componentes) e recursos ergonômicos complementares para ECS (Entity Component System) a definir no início do lote.
+
+- Generics por monomorfização:
+  - Substituição e especialização de tipos/funções genéricas sem boxing (List<int>, Map<string, User>, etc.).
+  - Validação de bounds superiores (extends A & B, F-bounded <T extends Enum<T>>) e inferiores (super Sub).
+  - Desugaring de wildcards (?, ? extends T, ? super T) em parâmetros de função/método para parâmetros genéricos implícitos (PECS sem overhead).
+
+- Concatenação e interpolação implícita com .toString():
+  - Permitir "id=" + x, x + "!" e "id=\{x}" chamando .toString() automaticamente em qualquer tipo não-void (respeitando overrides de toString() e retornando "null" para referências nulas).
+
+- Extensões futuras de Annotations:
+  - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).
+  - Emitir warning de uso para símbolos marcados com @Deprecated.
+
 - Literais numéricos sem sufixo e resolução de sobrecarga:
-
   - Permitir float x = 0.5; / half h = 1.5; sem sufixo quando o literal couber na faixa finita do tipo alvo.
-
   - Alinhar OverloadResolver para priorizar match exato do tipo padrão (int/double) sobre adaptação de literal, e reportar ambiguidade (E3071) em empate entre adaptações (ex.: sobrecargas apenas para byte e short).
 
 - Modificador pack: validar que 'pack' só seja permitido em declarações de tipo (struct/union/class), removendo padding interno no TargetLayout e emitindo acessos alinhados a 1 byte no backend.
 
 - Sistema de dummy (estático e dinâmico):
-
   - Semântica de dummy estático (layout + metadados em tempo de execução) e dummy dinâmico (campos mutáveis/criáveis em runtime, acesso ausente retornando null, CastException em tipo incompatível, cast explícito '(int) x.missingField' virando 0).
-
   - Validação estrutural em tempo de compilação para parâmetros desestruturados tipados ({ float x, float y }).
-
   - Métodos de reflexão/acesso (.get, .has, .typeOf, .fieldCount, .fields, Iterable, e .set/.setIfAbsent/.remove em dinâmicos) e suporte a campos do tipo função (x.sum(1, 2)).
 
-- Exceções em .intLength() / .uintLength(): atualmente abortam com @abort() em overflow; migrar para lançamento de exceção quando try/catch/throw existir.
+- Pipeline com símbolos importados: estender visitPipelineExpression para consultar model.resolveImportedFunctions / resolveImportedVariables (ex.: x |> fnImportada).
 
-- Interfaces (implements) e tipos aninhados: o parser já aceita implements em struct/union e tipos aninhados no corpo, mas o DeclarationCollector ainda rejeita com E2035 e E2036 até existirem interface e escopos de tipo aninhados.
+- Tipos aninhados: o parser já aceita tipos aninhados no corpo, mas o DeclarationCollector ainda rejeita com E2036 até existirem escopos de tipo aninhados.
 
-- Herança, super e visibilidade family: super já tem nó na AST, mas é rejeitado com E3082 até existirem class e extends (que também destravam family/protected entre módulos).
-
-- Imports circulares entre módulos: atualmente o MarProjectCompiler reporta erro em ciclos de import; no futuro, suportar análise em duas fases globais para permitir referências mútuas entre arquivos.
-
-- Genéricos (ParameterizedType): o TypeParser já parseia List<List<int>>, mas o TypeResolver rejeita com E1001.
-
-- Tipo type: rejeitado com E1003 até existir representação de metadados de tipo em runtime (TypeInfo).
+- Tipo type: rejeitado com E1003 até expormos o TypeInfo já existente no runtime como valor de primeira classe.
 
 - swap e asm: swap apenas visita filhos e emite W3005; asm não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
 
@@ -94,18 +107,29 @@
 
 - Navegação segura ?. sobre membros não-nuláveis: sp?.length e sp?.toCReady() retornam E3068 porque não existe tipo opcional (T?) para valores na stack.
 
-- Verificação de main e inline/volatile: falta checar presença de main quando o alvo for executável (vs. biblioteca), além de regras extras para inline, volatile e futura desambiguação com static class.
+- Verificação de main e inline/volatile: falta checar presença de main semanticamente quando o alvo for executável (vs. biblioteca), além de regras extras para inline e volatile.
 
-- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean (e futuros enums).
+- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean e futuros enums.
 
 - Ponto de atenção em extern object...: char é promovido para uint em promoteCVariadicArgument; vale revisar se a ABI esperada em funções C (printf("%lc", c)) bate com o alvo.
 
 
-
 4. Backend LLVM, Runtime, Stdlib e Driver
 
-- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak e liberação de memória (hoje new T(...), new T[n], concatenação de string e toString() alocam sem liberar).
+- Codegen de Enums, Records, is/has e Generics:
+  - Tabelas estáticas .rodata para campos/nomes de enum, dispatch por switch/tabela para métodos por variante e boxing para interface.
+  - Emissão de 'is' sobre TypeInfo/itable (reaproveitando __mar_is_subtype e lookup de itable) e metadados/lowering de 'has'.
+  - Emissão monomorfizada de instâncias genéricas (tipos e funções) deduplicadas por assinatura concreta.
+  - Metadados em .rodata de annotations retidas em runtime (quando @Retention existir).
 
-- Migração para marstdlib (prelude): mover helpers de runtime emitidos à mão em LLVM IR (toString de primitivos/slices/ponteiros, hashCode de string/bytes, métodos de string como cString/toCReady/concat e futuros métodos como int.parse) para arquivos .mar da biblioteca padrão.
+- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], boxing struct->interface, concatenação de string e toString() alocam sem liberar).
 
-- Organização e DRY no Estágio 0: extrair os helpers de runtime do LlvmCodeGenerator para uma classe dedicada (LlvmRuntimeEmitter), unificar emitStrHashHelper/emitBytesHashHelper, empacotamento de varargs Mar, safe navigation (?.) e packSlice, além de fatiar colaboradores internos do SemanticAnalyzer conforme o projeto crescer.
+- Exceções (try/catch/finally/throw): substituir os traps de @abort() atuais (!!, intLength/uintLength overflow, invalid downcast/unbox, CastException em dummy) pelo mecanismo real de exceções.
+
+- Migração para marstdlib (prelude e collections):
+  - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, futuros int.parse, etc.) para arquivos .mar da biblioteca padrão.
+  - Implementar as interfaces e coleções base (Enum<T>, Comparable<T>, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
+
+- Organização do compilador Estágio 0: LlvmRuntimeEmitter e OoLayoutBuilder já extraídos; conforme Enums/Records/Generics crescerem, fatiar colaboradores internos do SemanticAnalyzer (ex.: MemberResolver, CallResolver, AnnotationValidator) para manter o código enxuto.
+
+- Detalhe cosmético opcional: remover a variável String src sem uso em SemanticCheckerTest.castClassificationsAndErrors(), caso ainda exista.

@@ -29,6 +29,8 @@ public final class FlowValidator {
                 case FunctionDeclarationStatement fn when fn.body() != null -> validateFunction(fn);
                 case StructDeclarationStatement s -> validateTypeMembers(s.members());
                 case UnionDeclarationStatement u -> validateTypeMembers(u.members());
+                case ClassDeclarationStatement cls -> validateTypeMembers(cls.members());
+                case InterfaceDeclarationStatement iface -> validateTypeMembers(iface.members());
                 default -> {
                 }
             }

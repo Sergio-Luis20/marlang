@@ -1,13 +1,18 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.type.*;
 
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Locale;
 
 public final class LlvmTypeMapper {
 
     public static final String SLICE_LLVM_TYPE = "{ ptr, i64 }";
+    public static final String IFACE_LLVM_TYPE = "{ ptr, ptr }";
+    public static final String TYPEINFO_LLVM_TYPE = "%__mar_typeinfo";
+    public static final String IFACE_ENTRY_LLVM_TYPE = "%__mar_iface_entry";
 
     private LlvmTypeMapper() {
     }
@@ -28,11 +33,19 @@ public final class LlvmTypeMapper {
                 case BOOLEAN -> "i1";
                 case VOID -> "void";
             };
-            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _, NullType _ -> "ptr";
+            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
+                 ObjectSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
-            case CompositeSemanticType c -> c.llvmTypeName();
-            case ObjectSemanticType _, ErrorType _ ->
-                    throw new IllegalStateException("Cannot lower non-concrete type to LLVM IR: " + type.displayName());
+            case CompositeSemanticType c -> switch (c.kind()) {
+                case CLASS -> "ptr";
+                case INTERFACE -> IFACE_LLVM_TYPE;
+                case STRUCT, UNION -> c.llvmTypeName();
+                case ANNOTATION -> throw new IllegalStateException(
+                        "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
+                );
+            };
+            case ErrorType _ ->
+                    throw new IllegalStateException("Cannot lower error type to LLVM IR.");
         };
     }
 
@@ -45,10 +58,12 @@ public final class LlvmTypeMapper {
                 case VOID -> throw new IllegalStateException("void has no zero value");
                 default -> "0";
             };
-            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _, NullType _ -> "null";
-            case SliceSemanticType _, StringSemanticType _, CompositeSemanticType _ -> "zeroinitializer";
-            case ObjectSemanticType _, ErrorType _ ->
-                    throw new IllegalStateException("No zero value for " + type.displayName());
+            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
+                 ObjectSemanticType _, NullType _ -> "null";
+            case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
+            case CompositeSemanticType c -> c.isClass() ? "null" : "zeroinitializer";
+            case ErrorType _ ->
+                    throw new IllegalStateException("No zero value for error type");
         };
     }
 
@@ -110,7 +125,6 @@ public final class LlvmTypeMapper {
                 hi = sign << 63;
                 lo = 0L;
             } else {
-                // Todo subnormal binary64 cabe como normal em binary128.
                 int shift = Long.numberOfLeadingZeros(frac64) - 11;
                 long normFrac = (frac64 << shift) & 0x000F_FFFF_FFFF_FFFFL;
                 int exp128 = 15361 - shift;
@@ -129,6 +143,16 @@ public final class LlvmTypeMapper {
     }
 
     public static String defineCompositeType(CompositeSemanticType composite) {
+        if (composite.isClass()) {
+            List<FieldSymbol> allFields = composite.allInstanceFields();
+            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(" = type { ptr");
+            for (FieldSymbol field : allFields) {
+                sb.append(", ").append(map(field.type()));
+            }
+            sb.append(" }");
+            return sb.toString();
+        }
+
         if (composite.isStruct()) {
             var fields = composite.instanceFields();
             if (fields.isEmpty()) {
@@ -178,5 +202,4 @@ public final class LlvmTypeMapper {
         sb.append("\\00\"");
         return new EncodedBytes(sb.toString(), bytes.length + 1, bytes.length);
     }
-
 }
