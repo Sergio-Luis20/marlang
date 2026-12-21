@@ -226,6 +226,20 @@ public final class NameMangler {
         }
     }
 
+    // ==================== Static Dummy Metadata Symbols ====================
+
+    public static String mangleDummyDesc(CompositeSemanticType dummyType) {
+        return "__mar_dummy_desc_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
+    }
+
+    public static String mangleDummyMetaArray(CompositeSemanticType dummyType) {
+        return "__mar_dummy_meta_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
+    }
+
+    public static String mangleDummyNamesArray(CompositeSemanticType dummyType) {
+        return "__mar_dummy_names_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
+    }
+
     // ==================== Dynamic 'has' & Delegate Symbols ====================
 
     public static String mangleAttrEntries(CompositeSemanticType type) {
@@ -289,6 +303,15 @@ public final class NameMangler {
                         .append(encodeType(fn.returnType()));
                 for (SemanticType p : fn.parameterTypes()) {
                     sb.append(encodeType(p));
+                }
+                yield sb.toString();
+            }
+            case DummySemanticType _ -> "D";
+            case DynamicValueType _ -> "Y";
+            case StructuralDummyType sd -> {
+                StringBuilder sb = new StringBuilder("K").append(sd.fields().size()).append('_');
+                for (StructuralDummyType.FieldSpec f : sd.fields()) {
+                    sb.append(MangleCodec.encodeIdent(f.name())).append('_').append(encodeType(f.type()));
                 }
                 yield sb.toString();
             }

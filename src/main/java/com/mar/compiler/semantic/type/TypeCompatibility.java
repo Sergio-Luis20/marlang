@@ -80,7 +80,57 @@ public final class TypeCompatibility {
             return true;
         }
 
+        if (source == DynamicValueType.INSTANCE) {
+            return !target.isVoid();
+        }
+        if (target == DynamicValueType.INSTANCE) {
+            return !source.isVoid();
+        }
+        if (target == DummySemanticType.INSTANCE) {
+            if (source instanceof CompositeSemanticType sc && sc.isDummy()) {
+                return true;
+            }
+        }
+        if (target instanceof StructuralDummyType sd) {
+            return satisfiesStructuralDummy(sd, source);
+        }
+
         return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
+    }
+
+    public static boolean satisfiesStructuralDummy(StructuralDummyType target, SemanticType source) {
+        if (source.isError() || source == DummySemanticType.INSTANCE) {
+            return true;
+        }
+        if (source instanceof StructuralDummyType srcSd) {
+            for (StructuralDummyType.FieldSpec req : target.fields()) {
+                boolean found = false;
+                for (StructuralDummyType.FieldSpec avail : srcSd.fields()) {
+                    if (avail.name().equals(req.name())
+                            && isAssignable(req.type(), avail.type(), null, null, false)) {
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (source instanceof CompositeSemanticType comp && (comp.isDummy() || comp.isStruct())) {
+            for (StructuralDummyType.FieldSpec req : target.fields()) {
+                var fieldOpt = comp.resolveField(req.name());
+                if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
+                    return false;
+                }
+                if (!isAssignable(req.type(), fieldOpt.get().type(), null, null, false)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        return false;
     }
 
     public static boolean isDelegateType(SemanticType type) {
@@ -164,6 +214,12 @@ public final class TypeCompatibility {
         }
         if (source == NullType.INSTANCE) {
             return target.isNullable() ? Optional.of(CastKind.IDENTITY) : Optional.empty();
+        }
+        if (source == DynamicValueType.INSTANCE) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
+        }
+        if (target == DummySemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isDummy()) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
         }
         if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
             if (tp.isInteger() && sp.isInteger()) {
@@ -279,6 +335,7 @@ public final class TypeCompatibility {
             case ObjectSemanticType _ -> allowObjectVararg;
             case SliceSemanticType _, ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
             case CompositeSemanticType composite -> composite.isCApiCompatible();
+            case DummySemanticType _, DynamicValueType _, StructuralDummyType _ -> false;
         };
     }
 

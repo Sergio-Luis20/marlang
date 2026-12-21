@@ -224,7 +224,10 @@ public final class TypeResolver {
             );
             return ErrorType.INSTANCE;
         }
-        if (tokenType == TokenType.KW_DUMMY || tokenType == TokenType.KW_TYPE) {
+        if (tokenType == TokenType.KW_DUMMY) {
+            return DummySemanticType.INSTANCE;
+        }
+        if (tokenType == TokenType.KW_TYPE) {
             model.diagnostics().error(
                     "E1003",
                     token.pos(),
@@ -364,7 +367,8 @@ public final class TypeResolver {
             return ErrorType.INSTANCE;
         }
         if ((target instanceof CompositeSemanticType comp && comp.isReferenceType())
-                || target == ObjectSemanticType.INSTANCE) {
+                || target == ObjectSemanticType.INSTANCE
+                || target == DummySemanticType.INSTANCE) {
             model.diagnostics().error(
                     "E1005",
                     ref.pos(),

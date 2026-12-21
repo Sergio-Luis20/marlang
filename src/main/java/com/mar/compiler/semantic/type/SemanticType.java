@@ -10,7 +10,10 @@ public sealed interface SemanticType permits
         ManagedRefSemanticType,
         SliceSemanticType,
         FunctionSemanticType,
-        CompositeSemanticType {
+        CompositeSemanticType,
+        DummySemanticType,
+        DynamicValueType,
+        StructuralDummyType {
 
     String displayName();
 

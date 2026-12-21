@@ -434,7 +434,6 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { List<int> xs = null; }"), "E1004");
             assertHasError(analyze("void f(var x) { }"), "E1002");
             assertHasError(analyze("void f() { var* p = null; }"), "E1002");
-            assertHasError(analyze("void f() { dummy d = null; }"), "E1003");
             assertHasError(analyze("void f() { type t = null; }"), "E1003");
             assertHasError(analyze("void f() { UnknownType u = null; }"), "E1004");
         }

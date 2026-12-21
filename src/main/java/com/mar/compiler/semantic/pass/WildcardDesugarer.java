@@ -37,9 +37,13 @@ public final class WildcardDesugarer {
         int[] counter = {0};
 
         for (Parameter param : fn.parameters()) {
+            if (param.isDestructured()) {
+                rewrittenParams.add(param);
+                continue;
+            }
             MarType rewrittenType = rewriteWildcards(param.type(), allParams, counter);
             if (rewrittenType != param.type()) {
-                rewrittenParams.add(new Parameter(param.annotations(), param.modifiers(), rewrittenType, param.name(), param.variadic()));
+                rewrittenParams.add(new Parameter(param.annotations(), param.modifiers(), rewrittenType, param.name(), param.variadic(), null));
             } else {
                 rewrittenParams.add(param);
             }

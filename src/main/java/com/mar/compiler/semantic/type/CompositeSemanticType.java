@@ -20,7 +20,8 @@ public final class CompositeSemanticType implements SemanticType {
         CLASS,
         INTERFACE,
         ANNOTATION,
-        ENUM
+        ENUM,
+        DUMMY
     }
 
     public static final class PropertyInfo {
@@ -248,12 +249,16 @@ public final class CompositeSemanticType implements SemanticType {
         return kind == Kind.ENUM;
     }
 
+    public boolean isDummy() {
+        return kind == Kind.DUMMY;
+    }
+
     public boolean isReferenceType() {
         return kind == Kind.CLASS || kind == Kind.INTERFACE;
     }
 
     public boolean isValueType() {
-        return kind == Kind.STRUCT || kind == Kind.UNION || kind == Kind.ENUM;
+        return kind == Kind.STRUCT || kind == Kind.UNION || kind == Kind.ENUM || kind == Kind.DUMMY;
     }
 
     public boolean isAbstract() {
@@ -405,6 +410,7 @@ public final class CompositeSemanticType implements SemanticType {
             case INTERFACE -> "%iface.";
             case ANNOTATION -> "%anno.";
             case ENUM -> "%enum.";
+            case DUMMY -> "%dummy.";
         };
         return prefix + ownerModule.manglePrefix() + MangleCodec.encodeIdent(name);
     }
@@ -1119,6 +1125,7 @@ public final class CompositeSemanticType implements SemanticType {
             case INTERFACE -> "interface ";
             case ANNOTATION -> "annotation ";
             case ENUM -> "enum ";
+            case DUMMY -> "dummy ";
         };
         return kw + name;
     }

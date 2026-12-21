@@ -50,10 +50,13 @@ public final class TargetLayout {
                 case INTERFACE -> OptionalLong.of(pointerSizeBytes * 2L);
                 case ANNOTATION -> OptionalLong.empty();
                 case ENUM -> OptionalLong.of(c.enumBackingType().sizeBytes());
-                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                case STRUCT, UNION, DUMMY -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.sizeBytes())
                         : OptionalLong.empty();
             };
+            case DummySemanticType _ -> OptionalLong.of(pointerSizeBytes);
+            case DynamicValueType _ -> OptionalLong.of(32L);
+            case StructuralDummyType sd -> structuralSizeOf(sd);
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
@@ -72,10 +75,13 @@ public final class TargetLayout {
                 case CLASS, INTERFACE -> OptionalLong.of(pointerAlignBytes);
                 case ANNOTATION -> OptionalLong.empty();
                 case ENUM -> OptionalLong.of(c.enumBackingType().alignBytes());
-                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                case STRUCT, UNION, DUMMY -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.alignBytes())
                         : OptionalLong.empty();
             };
+            case DummySemanticType _ -> OptionalLong.of(pointerAlignBytes);
+            case DynamicValueType _ -> OptionalLong.of(pointerAlignBytes);
+            case StructuralDummyType sd -> structuralAlignOf(sd);
             case ObjectSemanticType _, NullType _, ErrorType _ ->
                     OptionalLong.empty();
         };
@@ -107,7 +113,7 @@ public final class TargetLayout {
         }
 
         boolean packed = composite.isPacked();
-        if (composite.isStruct()) {
+        if (composite.isStruct() || composite.isDummy()) {
             long offset = 0L;
             long maxAlign = 1L;
             int idx = 0;
@@ -203,6 +209,38 @@ public final class TargetLayout {
             field.setLayout(idx++, offset);
             offset += fSize.getAsLong();
         }
+    }
+
+    private OptionalLong structuralSizeOf(StructuralDummyType sd) {
+        if (sd.fields().isEmpty()) {
+            return OptionalLong.of(1L);
+        }
+        long offset = 0L;
+        long maxAlign = 1L;
+        for (StructuralDummyType.FieldSpec f : sd.fields()) {
+            OptionalLong fSize = sizeOf(f.type());
+            OptionalLong fAlign = alignOf(f.type());
+            if (fSize.isEmpty() || fAlign.isEmpty()) {
+                return OptionalLong.empty();
+            }
+            long align = fAlign.getAsLong();
+            offset = alignUp(offset, align);
+            offset += fSize.getAsLong();
+            maxAlign = Math.max(maxAlign, align);
+        }
+        return OptionalLong.of(alignUp(offset, maxAlign));
+    }
+
+    private OptionalLong structuralAlignOf(StructuralDummyType sd) {
+        long maxAlign = 1L;
+        for (StructuralDummyType.FieldSpec f : sd.fields()) {
+            OptionalLong fAlign = alignOf(f.type());
+            if (fAlign.isEmpty()) {
+                return OptionalLong.empty();
+            }
+            maxAlign = Math.max(maxAlign, fAlign.getAsLong());
+        }
+        return OptionalLong.of(maxAlign);
     }
 
     public static long alignUp(long value, long alignment) {

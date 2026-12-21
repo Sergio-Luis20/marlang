@@ -146,7 +146,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     || (stmt instanceof UnionDeclarationStatement u && !u.isGeneric())
                     || (stmt instanceof ClassDeclarationStatement c && !c.isGeneric())
                     || (stmt instanceof InterfaceDeclarationStatement i && !i.isGeneric())
-                    || stmt instanceof EnumDeclarationStatement) {
+                    || stmt instanceof EnumDeclarationStatement
+                    || stmt instanceof DummyDeclarationStatement) {
                 stmt.accept(this, moduleContext);
             }
         }
@@ -367,6 +368,47 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             for (Statement vm : variant.members()) {
                 if (vm instanceof FunctionDeclarationStatement methodDecl) {
                     methodDecl.accept(this, variantCtx);
+                }
+            }
+        }
+        return PrimitiveType.VOID;
+    }
+
+    @Override
+    public SemanticType visitDummyDeclarationStatement(DummyDeclarationStatement stmt, AnalysisContext context) {
+        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        Optional<Symbol> maybeSym = model.getSymbol(stmt);
+        if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
+            return PrimitiveType.VOID;
+        }
+        AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
+        for (VariableDeclarationStatement fieldDecl : stmt.fields()) {
+            validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
+            for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                Expression init = declarator.initializer();
+                if (init == null) {
+                    continue;
+                }
+                Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
+                if (fieldOpt.isEmpty()) {
+                    continue;
+                }
+                FieldSymbol field = fieldOpt.get();
+                SemanticType fieldType = field.type();
+                SemanticType initType = visitExpression(init, typeCtx.withExpectedType(fieldType));
+                BigInteger litVal = extractIntLiteralValue(init);
+                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
+                    model.markZeroInitialized(init);
+                } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
+                    model.diagnostics().error(
+                            "E3048",
+                            init.pos(),
+                            "Cannot initialize dummy field '" + field.name() + "' of type '" + fieldType.displayName()
+                                    + "' with value of type '" + initType.displayName() + "'."
+                    );
+                } else {
+                    adaptFloatLiteralIfUntyped(init, fieldType);
                 }
             }
         }
@@ -728,6 +770,39 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             );
             targetScope.declareVariable(paramSym);
             model.recordParameterDeclaration(param, paramSym);
+
+            if (param.isDestructured()) {
+                Parameter.DestructureInfo dInfo = param.destructure();
+                List<SemanticModel.DestructureBinding.DestructuredFieldBinding> boundFields = new ArrayList<>();
+                for (Parameter.DestructureField df : dInfo.fields()) {
+                    String fName = df.name().lexeme();
+                    FieldSymbol staticField = null;
+                    SemanticType fType;
+                    if (localType instanceof CompositeSemanticType comp && (comp.isDummy() || comp.isStruct())) {
+                        Optional<FieldSymbol> sf = comp.resolveField(fName);
+                        staticField = sf.orElse(null);
+                        if (df.hasExplicitType()) {
+                            fType = model.getResolvedType(df.explicitType()).orElseGet(() -> resolver(context).resolve(df.explicitType()));
+                        } else {
+                            fType = sf.map(FieldSymbol::type).orElse(ErrorType.INSTANCE);
+                        }
+                    } else if (df.hasExplicitType()) {
+                        fType = model.getResolvedType(df.explicitType()).orElseGet(() -> resolver(context).resolve(df.explicitType()));
+                    } else {
+                        fType = DynamicValueType.INSTANCE;
+                    }
+                    VariableSymbol localSym = new VariableSymbol(
+                            fName, fType, Set.of(), df.name().pos(), false, false, false
+                    );
+                    targetScope.declareVariable(localSym);
+                    boundFields.add(new SemanticModel.DestructureBinding.DestructuredFieldBinding(
+                            fName, fType, staticField, localSym
+                    ));
+                }
+                model.recordDestructureBinding(param, new SemanticModel.DestructureBinding(
+                        dInfo.kind(), localType, boundFields
+                ));
+            }
         }
     }
 
@@ -2473,7 +2548,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         String memberName = expr.identifier().lexeme();
 
-        // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface.
+        // Caso 1.5: dummy dinâmico (campos dinâmicos mutáveis + reflexão).
+        if (baseType == DummySemanticType.INSTANCE) {
+            return resolveDynamicDummyMemberAccess(expr, memberName, autoDeref, context);
+        }
+
+        // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface/dummy estático.
         if (baseType instanceof CompositeSemanticType composite) {
             List<FunctionSymbol> userMethods = composite.resolveInstanceMethodsInHierarchy(memberName);
             List<GenericFunctionTemplate> genericMethods = composite.resolveGenericInstanceMethodsInHierarchy(memberName);
@@ -2565,6 +2645,23 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
+        // Caso 2.5: reflexão em dummy estático (.fieldCount, .fields, .hasField, .get, .typeOf).
+        if (baseType instanceof CompositeSemanticType staticDummy && staticDummy.isDummy()) {
+            ResolvedMember staticDummyMem = resolveStaticDummyReflectionMember(memberName, autoDeref);
+            if (staticDummyMem != null) {
+                if (staticDummyMem.isMethod() && !context.isExpectingCallee()) {
+                    model.diagnostics().error("E3067", expr.identifier().pos(), "Dummy method '" + memberName + "' must be called with '()'.");
+                    return ErrorType.INSTANCE;
+                }
+                if (expr.safe() && !staticDummyMem.isMethod() && !staticDummyMem.type().isNullable()) {
+                    model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + staticDummyMem.type().displayName() + "'.");
+                    return ErrorType.INSTANCE;
+                }
+                model.recordMember(expr, staticDummyMem);
+                return staticDummyMem.type();
+            }
+        }
+
         // Caso 3: membros e métodos embutidos (string, slices, equals/hashCode/toString).
         ResolvedMember member = resolveBuiltInMember(baseType, memberName, autoDeref);
         if (member == null) {
@@ -2605,6 +2702,119 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         model.recordMember(expr, member);
         return member.type();
+    }
+
+    private ResolvedMember resolveStaticDummyReflectionMember(String memberName, boolean autoDeref) {
+        return switch (memberName) {
+            case "fieldCount" -> new ResolvedMember(
+                    MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref
+            );
+            case "fields" -> new ResolvedMember(
+                    MemberKind.DUMMY_FIELDS, "fields", TypeCompatibility.STRING_SLICE_TYPE, false, true, autoDeref
+            );
+            case "hasField" -> new ResolvedMember(
+                    MemberKind.DUMMY_HAS, "hasField",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            case "get" -> new ResolvedMember(
+                    MemberKind.DUMMY_GET, "get",
+                    new FunctionSemanticType(DynamicValueType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            case "typeOf" -> new ResolvedMember(
+                    MemberKind.DUMMY_TYPE_OF, "typeOf",
+                    new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            default -> null;
+        };
+    }
+
+    private SemanticType resolveDynamicDummyMemberAccess(
+            MemberAccessExpression expr,
+            String memberName,
+            boolean autoDeref,
+            AnalysisContext context
+    ) {
+        if (!context.isWriteOnlyTarget()) {
+            ResolvedMember refl = switch (memberName) {
+                case "fieldCount" -> new ResolvedMember(
+                        MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "fields" -> new ResolvedMember(
+                        MemberKind.DUMMY_FIELDS, "fields", TypeCompatibility.STRING_SLICE_TYPE, false, true, autoDeref
+                );
+                case "hasField" -> new ResolvedMember(
+                        MemberKind.DUMMY_HAS, "hasField",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "get" -> new ResolvedMember(
+                        MemberKind.DUMMY_GET, "get",
+                        new FunctionSemanticType(DynamicValueType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "typeOf" -> new ResolvedMember(
+                        MemberKind.DUMMY_TYPE_OF, "typeOf",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "set" -> new ResolvedMember(
+                        MemberKind.DUMMY_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "setIfAbsent" -> new ResolvedMember(
+                        MemberKind.DUMMY_SET_IF_ABSENT, "setIfAbsent",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "remove" -> new ResolvedMember(
+                        MemberKind.DUMMY_REMOVE, "remove",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "toString" -> new ResolvedMember(
+                        MemberKind.BUILTIN_TO_STRING, "toString",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "hashCode" -> new ResolvedMember(
+                        MemberKind.BUILTIN_HASH_CODE, "hashCode",
+                        new FunctionSemanticType(PrimitiveType.LONG, List.of()),
+                        true, true, autoDeref
+                );
+                case "equals" -> new ResolvedMember(
+                        MemberKind.BUILTIN_EQUALS, "equals",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                default -> null;
+            };
+            if (refl != null) {
+                if (refl.isMethod()) {
+                    if (context.isExpectingCallee()) {
+                        model.recordMember(expr, refl);
+                        return refl.type();
+                    }
+                    // If NOT called with '()', allow dynamic field of the same name (e.g. d.get = 5)
+                } else {
+                    if (expr.safe() && !refl.type().isNullable()) {
+                        model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + refl.type().displayName() + "'.");
+                        return ErrorType.INSTANCE;
+                    }
+                    model.recordMember(expr, refl);
+                    return refl.type();
+                }
+            }
+        }
+
+        ResolvedMember dynField = new ResolvedMember(
+                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, false, autoDeref
+        );
+        model.recordMember(expr, dynField);
+        return DynamicValueType.INSTANCE;
     }
 
     private SemanticType resolvePrimitiveStaticMemberAccess(
@@ -2968,7 +3178,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 genMemberMethods.addAll(owner.resolveGenericStaticMethodsInHierarchy(name));
 
                 if (!memberMethods.isEmpty() || !genMemberMethods.isEmpty()) {
-                    List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+                    List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, memberMethods, context);
                     if (!memberMethods.isEmpty()) {
                         List<FunctionSymbol> accessible = filterAccessibleMethods(memberMethods, owner, context);
                         List<FunctionSymbol> pool = accessible.isEmpty() ? memberMethods : accessible;
@@ -3003,7 +3213,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             List<FunctionSymbol> candidates = context.scope().resolveFunctions(name);
             List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
             if (!candidates.isEmpty() || !localGenFuncs.isEmpty()) {
-                List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
                 if (!candidates.isEmpty()) {
                     OverloadResolver.ResolutionResult res = OverloadResolver.resolve(candidates, callArgs);
                     if (!(res instanceof OverloadResolver.NoMatch) || localGenFuncs.isEmpty()) {
@@ -3046,7 +3256,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     visitArguments(rawArgs, context);
                     return ErrorType.INSTANCE;
                 }
-                List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, importedFuncs, context);
                 if (!importedFuncs.isEmpty()) {
                     OverloadResolver.ResolutionResult res = OverloadResolver.resolve(importedFuncs, callArgs);
                     if (!(res instanceof OverloadResolver.NoMatch) || importedGenFuncs.isEmpty()) {
@@ -3116,6 +3326,20 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
+        if (calleeType == DynamicValueType.INSTANCE) {
+            List<SemanticType> argTypes = new ArrayList<>(rawArgs.size());
+            for (Expression arg : rawArgs) {
+                argTypes.add(visitExpression(arg, context.withoutCalleeAndExpectedType()));
+            }
+            SemanticType retType = (context.expectedType() != null
+                    && !context.expectedType().isError()
+                    && context.expectedType() != DynamicValueType.INSTANCE)
+                    ? context.expectedType()
+                    : PrimitiveType.VOID;
+            model.recordDynamicDummyCall(call, new FunctionSemanticType(retType, argTypes));
+            return retType;
+        }
+
         return checkCallableValueCall(calleeType, rawArgs, callee.pos(), context);
     }
 
@@ -3174,7 +3398,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         List<FunctionSymbol> accessibleCandidates = filterAccessibleMethods(allCandidates, effectiveReceiver, context);
         List<FunctionSymbol> candidates = accessibleCandidates.isEmpty() ? allCandidates : accessibleCandidates;
 
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+        List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
 
         if (call.hasExplicitTypeArguments()) {
             if (call.diamond()) {
@@ -3863,6 +4087,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitBlockExpression(BlockExpression expr, AnalysisContext context) {
+        if (expr.statements().isEmpty() && context.expectedType() != null) {
+            SemanticType exp = context.expectedType();
+            if (exp == DummySemanticType.INSTANCE
+                    || (exp instanceof CompositeSemanticType comp && (comp.isStruct() || comp.isUnion() || comp.isDummy()))) {
+                model.recordEmptyBraceTarget(expr, exp);
+                return exp;
+            }
+        }
         Scope blockScope = new Scope(ScopeKind.BLOCK_EXPRESSION, context.scope());
         AnalysisContext.YieldCollector collector = new AnalysisContext.YieldCollector();
         AnalysisContext innerCtx = context.enterBlockExpression(blockScope, collector);
@@ -4003,7 +4235,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitCastExpression(CastExpression expr, AnalysisContext context) {
         SemanticType targetType = resolver(context).resolve(expr.targetType());
-        SemanticType sourceType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
+        AnalysisContext castExprCtx = context.withoutCalleeAndExpectedType();
+        if (!targetType.isError() && (expr.expression() instanceof InitializerExpression
+                || expr.expression() instanceof DummyLiteralExpression
+                || expr.expression() instanceof CallExpression
+                || (expr.expression() instanceof BlockExpression b && b.statements().isEmpty()))) {
+            castExprCtx = castExprCtx.withExpectedType(targetType);
+        }
+        SemanticType sourceType = visitExpression(expr.expression(), castExprCtx);
 
         if (targetType.isError() || sourceType.isError()) {
             return ErrorType.INSTANCE;
@@ -4128,6 +4367,278 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         visitStatement(expr.body(), context.withoutCalleeAndExpectedType());
         model.diagnostics().warning("W3005", expr.pos(), "Semantic validation for 'swap' is not implemented yet.");
         return PrimitiveType.VOID;
+    }
+
+    @Override
+    public SemanticType visitInitializerExpression(InitializerExpression expr, AnalysisContext context) {
+        SemanticType expected = context.expectedType();
+        if (!(expected instanceof CompositeSemanticType target)
+                || (!target.isStruct() && !target.isUnion() && !target.isDummy())) {
+            for (InitializerExpression.FieldInit fi : expr.fields()) {
+                visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+            }
+            model.diagnostics().error(
+                    "E3048",
+                    expr.pos(),
+                    "Inline initializer '{ ... }' requires a target struct, union, or static dummy type."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (target.isRecord()) {
+            for (InitializerExpression.FieldInit fi : expr.fields()) {
+                visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+            }
+            model.diagnostics().error(
+                    "E3048",
+                    expr.pos(),
+                    "Record type '" + target.name() + "' cannot use inline brace initializer; use its constructor."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        Map<FieldSymbol, Expression> fieldMap = new LinkedHashMap<>();
+        List<FieldSymbol> instanceFields = target.instanceFields();
+
+        if (expr.designated()) {
+            if (target.isUnion() && expr.fields().size() > 1) {
+                model.diagnostics().error("E3048", expr.pos(), "Union initializer for '" + target.name() + "' can initialize at most one field.");
+            }
+            for (InitializerExpression.FieldInit fi : expr.fields()) {
+                String fname = fi.fieldName().lexeme();
+                Optional<FieldSymbol> fieldOpt = target.resolveField(fname);
+                if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
+                    visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+                    model.diagnostics().error("E3066", fi.fieldName().pos(), "Type '" + target.name() + "' has no instance field named '" + fname + "'.");
+                    continue;
+                }
+                FieldSymbol field = fieldOpt.get();
+                if (!isMemberAccessible(field.modifiers(), field.owner(), target, true, context)) {
+                    reportInaccessibleMember(fi.fieldName().pos(), "Field", fname, field.owner());
+                }
+                if (fieldMap.containsKey(field)) {
+                    model.diagnostics().error("E3048", fi.fieldName().pos(), "Duplicate field '" + fname + "' in initializer for '" + target.name() + "'.");
+                }
+                SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
+                BigInteger intLit = extractIntLiteralValue(fi.value());
+                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
+                if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                    model.markZeroInitialized(fi.value());
+                } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                    model.diagnostics().error(
+                            "E3048",
+                            fi.value().pos(),
+                            "Cannot initialize field '" + fname + "' of type '" + field.type().displayName()
+                                    + "' with value of type '" + valType.displayName() + "'."
+                    );
+                } else {
+                    adaptFloatLiteralIfUntyped(fi.value(), field.type());
+                }
+                fieldMap.put(field, fi.value());
+            }
+        } else {
+            int maxAllowed = target.isUnion() ? Math.min(1, instanceFields.size()) : instanceFields.size();
+            if (expr.fields().size() > maxAllowed) {
+                model.diagnostics().error(
+                        "E3048",
+                        expr.pos(),
+                        "Too many initializer values for '" + target.name() + "' (expected at most "
+                                + maxAllowed + ", got " + expr.fields().size() + ")."
+                );
+            }
+            for (int i = 0; i < expr.fields().size(); i++) {
+                Expression valExpr = expr.fields().get(i).value();
+                if (i >= maxAllowed) {
+                    visitExpression(valExpr, context.withoutCalleeAndExpectedType());
+                    continue;
+                }
+                FieldSymbol field = instanceFields.get(i);
+                if (!isMemberAccessible(field.modifiers(), field.owner(), target, true, context)) {
+                    reportInaccessibleMember(valExpr.pos(), "Field", field.name(), field.owner());
+                }
+                SemanticType valType = visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
+                BigInteger intLit = extractIntLiteralValue(valExpr);
+                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(valExpr);
+                if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                    model.markZeroInitialized(valExpr);
+                } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                    model.diagnostics().error(
+                            "E3048",
+                            valExpr.pos(),
+                            "Cannot initialize field '" + field.name() + "' of type '" + field.type().displayName()
+                                    + "' with value of type '" + valType.displayName() + "'."
+                    );
+                } else {
+                    adaptFloatLiteralIfUntyped(valExpr, field.type());
+                }
+                fieldMap.put(field, valExpr);
+            }
+        }
+
+        model.recordInitializerPlan(expr, new SemanticModel.InitializerPlan(target, fieldMap));
+        return target;
+    }
+
+    @Override
+    public SemanticType visitDummyLiteralExpression(DummyLiteralExpression expr, AnalysisContext context) {
+        SemanticType expected = context.expectedType();
+
+        // Case 1: Static dummy literal (e.g. User u = { username: "Fulano", registered: true };)
+        if (expected instanceof CompositeSemanticType comp && comp.isDummy()) {
+            Set<String> seen = new HashSet<>();
+            List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
+            for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
+                String fname = fi.name().lexeme();
+                if (!seen.add(fname)) {
+                    model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dummy literal for '" + comp.name() + "'.");
+                }
+                Optional<FieldSymbol> fieldOpt = comp.resolveField(fname);
+                if (fieldOpt.isEmpty()) {
+                    if (fi.hasValue()) {
+                        visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+                    }
+                    model.diagnostics().error("E3066", fi.name().pos(), "Static dummy '" + comp.name() + "' has no field named '" + fname + "'.");
+                    continue;
+                }
+                FieldSymbol field = fieldOpt.get();
+                if (fi.hasExplicitType()) {
+                    SemanticType expType = resolver(context).resolve(fi.explicitType());
+                    if (!expType.isError() && !expType.equals(field.type())) {
+                        model.diagnostics().error(
+                                "E3048",
+                                fi.explicitType().pos(),
+                                "Explicit type '" + expType.displayName() + "' does not match field '" + fname
+                                        + "' of type '" + field.type().displayName() + "' in '" + comp.name() + "'."
+                        );
+                    }
+                }
+                if (fi.hasValue()) {
+                    SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
+                    BigInteger intLit = extractIntLiteralValue(fi.value());
+                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
+                    if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                        model.markZeroInitialized(fi.value());
+                    } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
+                        model.diagnostics().error(
+                                "E3048",
+                                fi.value().pos(),
+                                "Cannot initialize field '" + fname + "' of type '" + field.type().displayName()
+                                        + "' with value of type '" + valType.displayName() + "'."
+                        );
+                    } else {
+                        adaptFloatLiteralIfUntyped(fi.value(), field.type());
+                    }
+                }
+                plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, field.type(), field, fi.value()));
+            }
+            model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(comp, plans));
+            return comp;
+        }
+
+        // Case 2: Structural dummy target (e.g. move({ x: 1.0f, y: 2.0f }))
+        if (expected instanceof StructuralDummyType sd) {
+            Map<String, StructuralDummyType.FieldSpec> reqByName = new LinkedHashMap<>();
+            for (StructuralDummyType.FieldSpec fs : sd.fields()) {
+                reqByName.put(fs.name(), fs);
+            }
+            Set<String> seen = new HashSet<>();
+            List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
+            for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
+                String fname = fi.name().lexeme();
+                if (!seen.add(fname)) {
+                    model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dummy literal.");
+                }
+                StructuralDummyType.FieldSpec req = reqByName.get(fname);
+                SemanticType fieldType = req != null ? req.type() : null;
+                if (fi.hasExplicitType()) {
+                    SemanticType explicit = resolver(context).resolve(fi.explicitType());
+                    if (fieldType == null) fieldType = explicit;
+                }
+                if (fi.hasValue()) {
+                    AnalysisContext valCtx = context.withoutCalleeAndExpectedType();
+                    if (fieldType != null) valCtx = valCtx.withExpectedType(fieldType);
+                    SemanticType valType = visitExpression(fi.value(), valCtx);
+                    if (fieldType != null) {
+                        BigInteger intLit = extractIntLiteralValue(fi.value());
+                        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
+                        if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
+                            model.markZeroInitialized(fi.value());
+                        } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
+                            model.diagnostics().error(
+                                    "E3048",
+                                    fi.value().pos(),
+                                    "Cannot initialize field '" + fname + "' of type '" + fieldType.displayName()
+                                            + "' with value of type '" + valType.displayName() + "'."
+                            );
+                        } else {
+                            adaptFloatLiteralIfUntyped(fi.value(), fieldType);
+                        }
+                    } else {
+                        fieldType = valType;
+                    }
+                }
+                if (req != null) {
+                    plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, req.type(), null, fi.value()));
+                }
+            }
+            for (StructuralDummyType.FieldSpec req : sd.fields()) {
+                if (!seen.contains(req.name())) {
+                    model.diagnostics().error(
+                            "E3048",
+                            expr.pos(),
+                            "Missing required field '" + req.name() + "' of type '" + req.type().displayName()
+                                    + "' for structural parameter '" + sd.displayName() + "'."
+                    );
+                }
+            }
+            model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(sd, plans));
+            return sd;
+        }
+
+        // Case 3: Dynamic dummy literal ({ a: 1, float x: 2, int(int, int) sum: null })
+        Set<String> seen = new HashSet<>();
+        List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
+        for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
+            String fname = fi.name().lexeme();
+            if (!seen.add(fname)) {
+                model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dynamic dummy literal.");
+            }
+            SemanticType fieldType;
+            if (fi.hasExplicitType()) {
+                fieldType = resolver(context).resolve(fi.explicitType());
+                if (fieldType.isVoid()) {
+                    model.diagnostics().error("E2015", fi.explicitType().pos(), "Dummy field '" + fname + "' cannot have type 'void'.");
+                    fieldType = ErrorType.INSTANCE;
+                }
+                if (fi.hasValue()) {
+                    SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(fieldType));
+                    BigInteger intLit = extractIntLiteralValue(fi.value());
+                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
+                    if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
+                        model.markZeroInitialized(fi.value());
+                    } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
+                        model.diagnostics().error(
+                                "E3048",
+                                fi.value().pos(),
+                                "Cannot initialize dynamic dummy field '" + fname + "' of type '" + fieldType.displayName()
+                                        + "' with value of type '" + valType.displayName() + "'."
+                        );
+                    } else {
+                        adaptFloatLiteralIfUntyped(fi.value(), fieldType);
+                    }
+                }
+            } else {
+                SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+                if (valType.isVoid()) {
+                    model.diagnostics().error("E3042", fi.value().pos(), "Cannot initialize dynamic dummy field '" + fname + "' with 'void'.");
+                    fieldType = ErrorType.INSTANCE;
+                } else {
+                    fieldType = valType;
+                }
+            }
+            plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, fieldType, null, fi.value()));
+        }
+        model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(DummySemanticType.INSTANCE, plans));
+        return DummySemanticType.INSTANCE;
     }
 
     @Override
@@ -4606,6 +5117,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return type.isError()
                 || type instanceof ManagedRefSemanticType
                 || type == ObjectSemanticType.INSTANCE
+                || type == DummySemanticType.INSTANCE
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
     }
 
@@ -5431,7 +5943,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         }
                         if (m.kind() == MemberKind.STATIC_FIELD
                                 || m.kind() == MemberKind.MODULE_VARIABLE
-                                || m.kind() == MemberKind.CLASS_FIELD) {
+                                || m.kind() == MemberKind.CLASS_FIELD
+                                || m.kind() == MemberKind.DUMMY_DYNAMIC_FIELD) {
                             return true;
                         }
                         return m.autoDereferenced() || isModifiableLValue(mem.object(), context);
@@ -5839,6 +6352,40 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
         for (Expression arg : rawArgs) {
             SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
+            callArgs.add(buildCallArgument(arg, argType));
+        }
+        return callArgs;
+    }
+
+    private List<OverloadResolver.CallArgument> evalCallArgumentsWithCandidates(
+            List<Expression> rawArgs,
+            List<FunctionSymbol> candidates,
+            AnalysisContext context
+    ) {
+        List<FunctionSymbol> arityMatching = candidates.stream()
+                .filter(c -> c.isVariadic()
+                        ? rawArgs.size() >= c.signature().minArity()
+                        : rawArgs.size() == c.signature().parameterTypes().size())
+                .toList();
+        List<SemanticType> paramHints = (arityMatching.size() == 1)
+                ? arityMatching.getFirst().signature().parameterTypes()
+                : null;
+        boolean hintVariadic = arityMatching.size() == 1 && arityMatching.getFirst().isVariadic();
+
+        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
+        for (int i = 0; i < rawArgs.size(); i++) {
+            Expression arg = rawArgs.get(i);
+            AnalysisContext argCtx = context.withoutCalleeAndExpectedType();
+            if (paramHints != null && (arg instanceof InitializerExpression || arg instanceof DummyLiteralExpression
+                    || (arg instanceof BlockExpression b && b.statements().isEmpty()))) {
+                SemanticType hint = i < paramHints.size()
+                        ? paramHints.get(i)
+                        : (hintVariadic && !paramHints.isEmpty() ? paramHints.getLast() : null);
+                if (hint != null) {
+                    argCtx = argCtx.withExpectedType(hint);
+                }
+            }
+            SemanticType argType = visitExpression(arg, argCtx);
             callArgs.add(buildCallArgument(arg, argType));
         }
         return callArgs;

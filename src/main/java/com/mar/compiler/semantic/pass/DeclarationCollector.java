@@ -134,6 +134,10 @@ public final class DeclarationCollector {
                         registerCompositeHeader(e, e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM);
                         typeDecls.add(e);
                     }
+                    case DummyDeclarationStatement d -> {
+                        registerCompositeHeader(d, d.modifiers(), d.name(), CompositeSemanticType.Kind.DUMMY);
+                        typeDecls.add(d);
+                    }
                     default -> {
                     }
                 }
@@ -154,6 +158,7 @@ public final class DeclarationCollector {
                     case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
                     case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
                     case EnumDeclarationStatement e -> collectEnumDeclaration(e);
+                    case DummyDeclarationStatement d -> collectDummyFields(d);
                     default -> {
                     }
                 }
@@ -179,7 +184,8 @@ public final class DeclarationCollector {
                      ClassDeclarationStatement _,
                      InterfaceDeclarationStatement _,
                      AnnotationDeclarationStatement _,
-                     EnumDeclarationStatement _ -> {
+                     EnumDeclarationStatement _,
+                     DummyDeclarationStatement _ -> {
                 }
                 case FunctionDeclarationStatement fn -> collectFunction(fn);
                 case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
@@ -208,7 +214,8 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_PACK)
                 && kind != CompositeSemanticType.Kind.STRUCT
                 && kind != CompositeSemanticType.Kind.UNION
-                && kind != CompositeSemanticType.Kind.CLASS) {
+                && kind != CompositeSemanticType.Kind.CLASS
+                && kind != CompositeSemanticType.Kind.DUMMY) {
             model.diagnostics().error(
                     "E2030",
                     nameToken.pos(),
@@ -265,7 +272,8 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_PACK)
                 && kind != CompositeSemanticType.Kind.STRUCT
                 && kind != CompositeSemanticType.Kind.UNION
-                && kind != CompositeSemanticType.Kind.CLASS) {
+                && kind != CompositeSemanticType.Kind.CLASS
+                && kind != CompositeSemanticType.Kind.DUMMY) {
             model.diagnostics().error(
                     "E2030",
                     nameToken.pos(),
@@ -539,6 +547,67 @@ public final class DeclarationCollector {
     }
 
     // ==================== Passo 2: Members ====================
+
+    private void collectDummyFields(DummyDeclarationStatement dummyDecl) {
+        Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(dummyDecl);
+        if (ownerOpt.isEmpty()) {
+            return;
+        }
+        CompositeSemanticType owner = ownerOpt.get();
+
+        for (VariableDeclarationStatement fieldDecl : dummyDecl.fields()) {
+            Set<TokenType> mods = fieldDecl.modifiers();
+            validateMemberAccessModifiers(mods, fieldDecl.pos());
+            if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_CONST)
+                    || mods.contains(TokenType.KW_EXTERN) || mods.contains(TokenType.KW_INLINE)
+                    || mods.contains(TokenType.KW_ABSTRACT) || mods.contains(TokenType.KW_PRIVATE)
+                    || mods.contains(TokenType.KW_PROTECTED) || mods.contains(TokenType.KW_INTERNAL)
+                    || mods.contains(TokenType.KW_FAMILY)) {
+                model.diagnostics().error(
+                        "E2031",
+                        fieldDecl.pos(),
+                        "All fields in static dummy '" + owner.name() + "' are implicitly public and mutable."
+                );
+            }
+            if (isVarType(fieldDecl)) {
+                model.diagnostics().error("E2031", fieldDecl.type().pos(), "Dummy fields must declare an explicit type.");
+                continue;
+            }
+            SemanticType fieldType = typeResolver.resolve(fieldDecl.type());
+            if (fieldType.isVoid()) {
+                model.diagnostics().error("E2015", fieldDecl.type().pos(), "Dummy field cannot have type 'void'.");
+                fieldType = ErrorType.INSTANCE;
+            }
+            if (mods.contains(TokenType.KW_WEAK) && !isWeakCompatible(fieldType)) {
+                model.diagnostics().error(
+                        "E3045",
+                        fieldDecl.pos(),
+                        "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+                );
+            }
+            EnumSet<TokenType> effectiveMods = EnumSet.of(TokenType.KW_PUBLIC);
+            if (mods.contains(TokenType.KW_WEAK)) {
+                effectiveMods.add(TokenType.KW_WEAK);
+            }
+            for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                Token name = declarator.name();
+                FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, effectiveMods, name.pos(), owner, false);
+                if (!owner.addField(field)) {
+                    model.diagnostics().error(
+                            "E2031",
+                            name.pos(),
+                            "Field '" + name.lexeme() + "' is already declared in dummy '" + owner.name() + "'."
+                    );
+                } else {
+                    model.recordFieldDeclaration(declarator, field);
+                    if (declarator.initializer() != null) {
+                        model.markFieldHasDefault(field);
+                        owner.markHasInstanceFieldInitializers();
+                    }
+                }
+            }
+        }
+    }
 
     private void collectAnnotationFields(AnnotationDeclarationStatement annoDecl) {
         Optional<CompositeSemanticType> ownerOpt = getRegisteredComposite(annoDecl);
@@ -2525,6 +2594,12 @@ public final class DeclarationCollector {
 
         for (int i = 0; i < rawParams.size(); i++) {
             Parameter param = rawParams.get(i);
+            if (param.isDestructured()) {
+                SemanticType destructType = resolveDestructuredParameterType(fnName, param, seenNames, isExtern);
+                paramTypes.add(destructType);
+                paramNames.add(param.name().lexeme());
+                continue;
+            }
             String paramName = param.name().lexeme();
 
             if (!seenNames.add(paramName)) {
@@ -2657,6 +2732,111 @@ public final class DeclarationCollector {
 
     // ==================== Utilities ====================
 
+    private SemanticType resolveDestructuredParameterType(
+            String fnName,
+            Parameter param,
+            Set<String> seenNames,
+            boolean isExtern
+    ) {
+        Parameter.DestructureInfo info = param.destructure();
+        if (isExtern) {
+            model.diagnostics().error("E2007", info.pos(), "Extern functions cannot use destructuring parameters.");
+            return ErrorType.INSTANCE;
+        }
+        Set<String> localFieldNames = new HashSet<>();
+        for (Parameter.DestructureField f : info.fields()) {
+            String fName = f.name().lexeme();
+            if (!localFieldNames.add(fName) || !seenNames.add(fName)) {
+                model.diagnostics().error(
+                        "E2008",
+                        f.name().pos(),
+                        "Duplicate destructured parameter name '" + fName + "' in function '" + fnName + "'."
+                );
+            }
+        }
+
+        return switch (info.kind()) {
+            case STATIC_TYPE -> {
+                SemanticType ownerType = typeResolver.resolve(info.ownerType());
+                if (ownerType.isError()) {
+                    yield ErrorType.INSTANCE;
+                }
+                if (!(ownerType instanceof CompositeSemanticType comp) || (!comp.isDummy() && !comp.isStruct())) {
+                    model.diagnostics().error(
+                            "E2007",
+                            info.ownerType().pos(),
+                            "Destructuring parameter requires a static 'dummy' or 'struct' type (got '" + ownerType.displayName() + "')."
+                    );
+                    yield ErrorType.INSTANCE;
+                }
+                for (Parameter.DestructureField f : info.fields()) {
+                    String fName = f.name().lexeme();
+                    Optional<FieldSymbol> fieldOpt = comp.resolveField(fName);
+                    if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
+                        model.diagnostics().error(
+                                "E3066",
+                                f.name().pos(),
+                                "Type '" + comp.name() + "' has no instance field named '" + fName + "'."
+                        );
+                        continue;
+                    }
+                    if (f.hasExplicitType()) {
+                        SemanticType expType = typeResolver.resolve(f.explicitType());
+                        if (!expType.isError() && !TypeCompatibility.isAssignable(expType, fieldOpt.get().type(), null, false)) {
+                            model.diagnostics().error(
+                                    "E3048",
+                                    f.explicitType().pos(),
+                                    "Field '" + fName + "' of '" + comp.name() + "' has type '"
+                                            + fieldOpt.get().type().displayName() + "', not '" + expType.displayName() + "'."
+                            );
+                        }
+                    }
+                }
+                yield comp;
+            }
+            case DYNAMIC_DUMMY -> {
+                for (Parameter.DestructureField f : info.fields()) {
+                    if (f.hasExplicitType()) {
+                        SemanticType ft = typeResolver.resolve(f.explicitType());
+                        if (ft.isVoid()) {
+                            model.diagnostics().error("E2019", f.explicitType().pos(), "Destructured field '" + f.name().lexeme() + "' cannot have type 'void'.");
+                        }
+                    }
+                }
+                yield DummySemanticType.INSTANCE;
+            }
+            case STRUCTURAL -> {
+                boolean allTyped = !info.fields().isEmpty()
+                        && info.fields().stream().allMatch(Parameter.DestructureField::hasExplicitType);
+                if (!allTyped) {
+                    for (Parameter.DestructureField f : info.fields()) {
+                        if (f.hasExplicitType()) {
+                            SemanticType ft = typeResolver.resolve(f.explicitType());
+                            if (ft.isVoid()) {
+                                model.diagnostics().error("E2019", f.explicitType().pos(), "Destructured field '" + f.name().lexeme() + "' cannot have type 'void'.");
+                            }
+                        }
+                    }
+                    yield DummySemanticType.INSTANCE;
+                }
+                List<StructuralDummyType.FieldSpec> specs = new ArrayList<>(info.fields().size());
+                boolean hasErr = false;
+                for (Parameter.DestructureField f : info.fields()) {
+                    SemanticType ft = typeResolver.resolve(f.explicitType());
+                    if (ft.isVoid()) {
+                        model.diagnostics().error("E2019", f.explicitType().pos(), "Destructured field '" + f.name().lexeme() + "' cannot have type 'void'.");
+                        hasErr = true;
+                    } else if (ft.isError()) {
+                        hasErr = true;
+                    } else {
+                        specs.add(new StructuralDummyType.FieldSpec(f.name().lexeme(), ft));
+                    }
+                }
+                yield hasErr ? ErrorType.INSTANCE : new StructuralDummyType(specs);
+            }
+        };
+    }
+
     private void validateParameterModifiers(Parameter param, SemanticType paramType) {
         Set<TokenType> mods = param.modifiers();
         if (mods.isEmpty()) {
@@ -2706,6 +2886,7 @@ public final class DeclarationCollector {
         return type.isError()
                 || type instanceof ManagedRefSemanticType
                 || type == ObjectSemanticType.INSTANCE
+                || type == DummySemanticType.INSTANCE
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
     }
 

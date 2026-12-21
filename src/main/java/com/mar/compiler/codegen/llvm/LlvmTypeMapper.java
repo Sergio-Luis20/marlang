@@ -16,6 +16,11 @@ public final class LlvmTypeMapper {
     public static final String TYPEINFO_LLVM_TYPE = "%__mar_typeinfo";
     public static final String IFACE_ENTRY_LLVM_TYPE = "%__mar_iface_entry";
     public static final String ATTR_ENTRY_LLVM_TYPE = "%__mar_attr_entry";
+    public static final String DYN_VAL_LLVM_TYPE = "%__mar_dyn_val";
+    public static final String DYN_ENTRY_LLVM_TYPE = "%__mar_dyn_entry";
+    public static final String DYN_DUMMY_LLVM_TYPE = "%__mar_dyn_dummy";
+    public static final String STATIC_DUMMY_FIELD_LLVM_TYPE = "%__mar_static_dummy_field";
+    public static final String STATIC_DUMMY_DESC_LLVM_TYPE = "%__mar_static_dummy_desc";
 
     private LlvmTypeMapper() {
     }
@@ -44,12 +49,26 @@ public final class LlvmTypeMapper {
             case CompositeSemanticType c -> switch (c.kind()) {
                 case CLASS -> "ptr";
                 case INTERFACE -> IFACE_LLVM_TYPE;
-                case STRUCT, UNION -> c.llvmTypeName();
+                case STRUCT, UNION, DUMMY -> c.llvmTypeName();
                 case ENUM -> map(c.enumBackingType());
                 case ANNOTATION -> throw new IllegalStateException(
                         "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
                 );
             };
+            case DummySemanticType _ -> "ptr";
+            case DynamicValueType _ -> DYN_VAL_LLVM_TYPE;
+            case StructuralDummyType sd -> {
+                if (sd.fields().isEmpty()) {
+                    yield "{ i8 }";
+                }
+                StringBuilder sb = new StringBuilder("{ ");
+                for (int i = 0; i < sd.fields().size(); i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(map(sd.fields().get(i).type()));
+                }
+                sb.append(" }");
+                yield sb.toString();
+            }
             case ErrorType _ ->
                     throw new IllegalStateException("Cannot lower error type to LLVM IR.");
         };
@@ -70,6 +89,8 @@ public final class LlvmTypeMapper {
                  ObjectSemanticType _, NullType _ -> "null";
             case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> c.isClass() ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
+            case DummySemanticType _ -> "null";
+            case DynamicValueType _, StructuralDummyType _ -> "zeroinitializer";
             case ErrorType _ ->
                     throw new IllegalStateException("No zero value for error type");
         };
@@ -183,7 +204,7 @@ public final class LlvmTypeMapper {
             return sb.toString();
         }
 
-        if (composite.isStruct()) {
+        if (composite.isStruct() || composite.isDummy()) {
             var fields = composite.instanceFields();
             if (fields.isEmpty()) {
                 return composite.llvmTypeName() + open + "i8" + close;

@@ -130,7 +130,10 @@ public class StatementParser {
                 || kw == TokenType.KW_CLASS
                 || kw == TokenType.KW_INTERFACE
                 || kw == TokenType.KW_ANNOTATION
-                || kw == TokenType.KW_ENUM;
+                || kw == TokenType.KW_ENUM
+                || (kw == TokenType.KW_DUMMY
+                && tokens.peek(modOffset + 1).type() == TokenType.IDENTIFIER
+                && tokens.peek(modOffset + 2).type() == TokenType.OPEN_BRACE);
     }
 
     private Statement parseTypeDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
@@ -180,6 +183,10 @@ public class StatementParser {
                 yield new AnnotationDeclarationStatement(annotations, modifiers, keyword, name, fields);
             }
             case KW_ENUM -> parseEnumDeclarationRest(annotations, modifiers, keyword, name);
+            case KW_DUMMY -> {
+                List<VariableDeclarationStatement> fields = parseDummyFields(name.lexeme());
+                yield new DummyDeclarationStatement(annotations, modifiers, keyword, name, fields);
+            }
             default -> throw new SyntaxException(keyword.pos(), "Unexpected type declaration keyword '" + keyword.lexeme() + "'.");
         };
     }
@@ -193,6 +200,29 @@ public class StatementParser {
             } while (tokens.match(TokenType.COMMA));
         }
         return types;
+    }
+
+    private List<VariableDeclarationStatement> parseDummyFields(String ownerName) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' to start body of dummy '" + ownerName + "'.");
+        List<VariableDeclarationStatement> fields = new ArrayList<>();
+
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
+            Set<TokenType> mods = parser.parseModifiers();
+            MarType fieldType = parser.parseType();
+            if (tokens.check(TokenType.OPEN_PAREN)) {
+                throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare constructors.");
+            }
+            Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name in dummy '" + ownerName + "'.");
+            if (tokens.check(TokenType.OPEN_PAREN)) {
+                throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare methods.");
+            }
+            fields.add((VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true));
+        }
+
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of dummy '" + ownerName + "'.");
+        return fields;
     }
 
     private List<VariableDeclarationStatement> parseAnnotationFields(String ownerName) throws SyntaxException {
@@ -462,21 +492,26 @@ public class StatementParser {
                         return false;
                     }
                     offset += annoLen;
-                    while (tokens.peek(offset).type().isModifierKeyword()) {
+                    int destructLen = skipDestructureParam(offset);
+                    if (destructLen > 0) {
+                        offset += destructLen;
+                    } else {
+                        while (tokens.peek(offset).type().isModifierKeyword()) {
+                            offset++;
+                        }
+                        int paramTypeLen = parser.getTypeParser().skipType(offset);
+                        if (paramTypeLen == 0) {
+                            return false;
+                        }
+                        offset += paramTypeLen;
+                        if (tokens.peek(offset).type() == TokenType.ELLIPSIS) {
+                            offset++;
+                        }
+                        if (tokens.peek(offset).type() != TokenType.IDENTIFIER) {
+                            return false;
+                        }
                         offset++;
                     }
-                    int paramTypeLen = parser.getTypeParser().skipType(offset);
-                    if (paramTypeLen == 0) {
-                        return false;
-                    }
-                    offset += paramTypeLen;
-                    if (tokens.peek(offset).type() == TokenType.ELLIPSIS) {
-                        offset++;
-                    }
-                    if (tokens.peek(offset).type() != TokenType.IDENTIFIER) {
-                        return false;
-                    }
-                    offset++;
                     if (tokens.peek(offset).type() == TokenType.COMMA) {
                         offset++;
                     } else {
@@ -502,22 +537,114 @@ public class StatementParser {
             } else {
                 do {
                     List<AnnotationUse> paramAnnos = parser.getModifierParser().parseAnnotations();
-                    Set<TokenType> paramMods = parser.parseModifiers();
-                    MarType paramType = parser.parseType();
-                    boolean variadic = tokens.match(TokenType.ELLIPSIS);
-                    Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
-                    parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
+                    if (skipDestructureParam(0) > 0) {
+                        parameters.add(parseDestructureParameter(paramAnnos, parameters.size()));
+                    } else {
+                        Set<TokenType> paramMods = parser.parseModifiers();
+                        MarType paramType = parser.parseType();
+                        boolean variadic = tokens.match(TokenType.ELLIPSIS);
+                        Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
+                        parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
 
-                    if (variadic) {
-                        if (tokens.check(TokenType.COMMA)) {
-                            throw new SyntaxException(tokens.peek().pos(), "Variadic parameter must be the last parameter.");
+                        if (variadic) {
+                            if (tokens.check(TokenType.COMMA)) {
+                                throw new SyntaxException(tokens.peek().pos(), "Variadic parameter must be the last parameter.");
+                            }
+                            break;
                         }
-                        break;
                     }
                 } while (tokens.match(TokenType.COMMA));
             }
         }
         return parameters;
+    }
+
+    private int skipDestructureParam(int baseOffset) {
+        TokenStream tokens = parser.getTokens();
+        int offset = baseOffset;
+        Token first = tokens.peek(offset);
+        if (first.type() == TokenType.OPEN_BRACE) {
+            // { ... }
+        } else if (first.type() == TokenType.KW_DUMMY && tokens.peek(offset + 1).type() == TokenType.OPEN_BRACE) {
+            offset += 1;
+        } else {
+            int typeLen = parser.getTypeParser().skipType(offset);
+            if (typeLen == 0 || tokens.peek(offset + typeLen).type() != TokenType.OPEN_BRACE) {
+                return 0;
+            }
+            offset += typeLen;
+        }
+        // Now at '{'
+        offset++;
+        if (tokens.peek(offset).type() == TokenType.CLOSE_BRACE) {
+            return (offset + 1) - baseOffset;
+        }
+        while (true) {
+            if (tokens.peek(offset).type() == TokenType.CLOSE_BRACE) {
+                break;
+            }
+            int fTypeLen = parser.getTypeParser().skipType(offset);
+            if (fTypeLen > 0 && tokens.peek(offset + fTypeLen).type() == TokenType.IDENTIFIER) {
+                offset += fTypeLen + 1;
+            } else if (tokens.peek(offset).type() == TokenType.IDENTIFIER) {
+                offset++;
+            } else {
+                return 0;
+            }
+            if (tokens.peek(offset).type() == TokenType.COMMA) {
+                offset++;
+            } else {
+                break;
+            }
+        }
+        if (tokens.peek(offset).type() != TokenType.CLOSE_BRACE) {
+            return 0;
+        }
+        return (offset + 1) - baseOffset;
+    }
+
+    private Parameter parseDestructureParameter(List<AnnotationUse> annotations, int paramIndex) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token startTok = tokens.peek();
+        Parameter.DestructureKind kind;
+        MarType ownerType = null;
+
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            kind = Parameter.DestructureKind.STRUCTURAL;
+        } else if (tokens.check(TokenType.KW_DUMMY) && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+            tokens.advance(); // consume 'dummy'
+            kind = Parameter.DestructureKind.DYNAMIC_DUMMY;
+        } else {
+            ownerType = parser.parseType();
+            kind = Parameter.DestructureKind.STATIC_TYPE;
+        }
+
+        Token openBrace = tokens.consume(TokenType.OPEN_BRACE, "Expected '{' in destructuring parameter.");
+        List<Parameter.DestructureField> fields = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_BRACE)) {
+            do {
+                if (tokens.check(TokenType.CLOSE_BRACE)) {
+                    break;
+                }
+                MarType fieldType = null;
+                int fTypeLen = parser.getTypeParser().skipType(0);
+                if (fTypeLen > 0 && tokens.peek(fTypeLen).type() == TokenType.IDENTIFIER) {
+                    fieldType = parser.parseType();
+                }
+                Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name in destructuring parameter.");
+                fields.add(new Parameter.DestructureField(fieldType, fieldName));
+            } while (tokens.match(TokenType.COMMA));
+        }
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after destructuring parameter fields.");
+
+        Token synthName = new Token(TokenType.IDENTIFIER, "$destruct$" + paramIndex, startTok.pos());
+        Parameter.DestructureInfo info = new Parameter.DestructureInfo(kind, ownerType, fields, openBrace.pos());
+        MarType placeholderType = ownerType != null
+                ? ownerType
+                : new com.mar.compiler.ast.concrete.type.SimpleType(
+                new Token(TokenType.KW_DUMMY, "dummy", startTok.pos()), true
+        );
+        return new Parameter(annotations, Set.of(), placeholderType, synthName, false, info);
     }
 
     private Statement parseVariableDeclarationRest(

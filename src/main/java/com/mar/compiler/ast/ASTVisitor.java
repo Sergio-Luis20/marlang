@@ -32,6 +32,12 @@ public interface ASTVisitor<R, C> {
     R visitAsmExpression(AsmExpression asmExpression, C context);
     R visitSwapExpression(SwapExpression swapExpression, C context);
     R visitDummyExpression(DummyExpression dummyExpression, C context);
+    default R visitInitializerExpression(InitializerExpression initializerExpression, C context) {
+        throw new UnsupportedOperationException("visitInitializerExpression is not implemented in " + getClass().getSimpleName());
+    }
+    default R visitDummyLiteralExpression(DummyLiteralExpression dummyLiteralExpression, C context) {
+        throw new UnsupportedOperationException("visitDummyLiteralExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitBlockExpression(BlockExpression blockExpression, C context);
     R visitNewObjectExpression(NewObjectExpression newObjectExpression, C context);
     R visitNewArrayExpression(NewArrayExpression newArrayExpression, C context);
@@ -65,6 +71,9 @@ public interface ASTVisitor<R, C> {
     R visitInterfaceDeclarationStatement(InterfaceDeclarationStatement interfaceDeclarationStatement, C context);
     R visitAnnotationDeclarationStatement(AnnotationDeclarationStatement annotationDeclarationStatement, C context);
     R visitEnumDeclarationStatement(EnumDeclarationStatement enumDeclarationStatement, C context);
+    default R visitDummyDeclarationStatement(DummyDeclarationStatement dummyDeclarationStatement, C context) {
+        throw new UnsupportedOperationException("visitDummyDeclarationStatement is not implemented in " + getClass().getSimpleName());
+    }
     R visitConstructorDeclarationStatement(ConstructorDeclarationStatement constructorDeclarationStatement, C context);
     R visitPropertyDeclarationStatement(PropertyDeclarationStatement propertyDeclarationStatement, C context);
     R visitImportDeclarationStatement(ImportDeclarationStatement importDeclarationStatement, C context);

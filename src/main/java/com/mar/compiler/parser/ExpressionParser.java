@@ -299,10 +299,7 @@ public class ExpressionParser {
             tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after expression.");
             return expr;
         } else if (tokens.check(TokenType.OPEN_BRACE)) {
-            Token openBrace = tokens.advance();
-            List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
-            tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
-            return new BlockExpression(openBrace.pos(), statements);
+            return parseBraceExpression();
         } else if (token.type() == TokenType.KW_NEW) {
             return parseNewExpression();
         } else if (token.type() == TokenType.KW_SIZEOF) {
@@ -327,6 +324,171 @@ public class ExpressionParser {
         } else {
             throw new SyntaxException(token.pos(), "Unexpected token '" + token.lexeme() + "', expected expression.");
         }
+    }
+
+
+    private Expression parseBraceExpression() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token openBrace = tokens.peek();
+
+        // Empty '{}' -> BlockExpression (also accepted as empty initializer/dummy semantically when contextual type applies)
+        if (tokens.peek(1).type() == TokenType.CLOSE_BRACE) {
+            tokens.advance();
+            tokens.advance();
+            return new BlockExpression(openBrace.pos(), List.of());
+        }
+
+        // Designated struct/union initializer: { .x = 10, .y = 20 }
+        if (tokens.peek(1).type() == TokenType.DOT
+                && tokens.peek(2).type() == TokenType.IDENTIFIER
+                && tokens.peek(3).type() == TokenType.ASSIGN) {
+            return parseDesignatedInitializer();
+        }
+
+        // Dummy literal: { username: "Fulano", registered: true } or { float x: 1, int y }
+        if (isDummyLiteralStart()) {
+            return parseDummyLiteral();
+        }
+
+        // Positional struct/union initializer: { expr1, expr2 } (no ';' at top level inside braces)
+        if (isPositionalInitializerStart()) {
+            return parsePositionalInitializer();
+        }
+
+        tokens.advance(); // consume '{'
+        List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
+        return new BlockExpression(openBrace.pos(), statements);
+    }
+
+    private boolean isDummyLiteralStart() {
+        TokenStream tokens = parser.getTokens();
+        // Check: no top-level ';' inside braces before matching '}'
+        if (hasTopLevelSemicolonInBraces()) {
+            return false;
+        }
+        Token first = tokens.peek(1);
+        // Form 1: IDENTIFIER ':' expr  (but NOT labeled statement like 'lbl: while (...)')
+        if (first.type() == TokenType.IDENTIFIER && tokens.peek(2).type() == TokenType.COLON) {
+            TokenType afterColon = tokens.peek(3).type();
+            return !isStatementOnlyKeyword(afterColon) && afterColon != TokenType.OPEN_BRACE;
+        }
+        // Form 2: Type IDENTIFIER (':' | ',' | '}')
+        int typeLen = parser.getTypeParser().skipType(1);
+        if (typeLen > 0 && tokens.peek(1 + typeLen).type() == TokenType.IDENTIFIER) {
+            TokenType afterName = tokens.peek(1 + typeLen + 1).type();
+            return afterName == TokenType.COLON || afterName == TokenType.COMMA || afterName == TokenType.CLOSE_BRACE;
+        }
+        return false;
+    }
+
+    private boolean isPositionalInitializerStart() {
+        TokenStream tokens = parser.getTokens();
+        TokenType first = tokens.peek(1).type();
+        if (isStatementOnlyKeyword(first) || first == TokenType.KW_SWAP || first == TokenType.KW_ASM) {
+            return false;
+        }
+        return !hasTopLevelSemicolonInBraces();
+    }
+
+    private boolean hasTopLevelSemicolonInBraces() {
+        TokenStream tokens = parser.getTokens();
+        int depth = 0;
+        int offset = 1;
+        while (true) {
+            TokenType t = tokens.peek(offset).type();
+            if (t == TokenType.EOF) {
+                return false;
+            }
+            if (t == TokenType.OPEN_BRACE || t == TokenType.OPEN_PAREN || t == TokenType.OPEN_BRACKET) {
+                depth++;
+            } else if (t == TokenType.CLOSE_BRACE || t == TokenType.CLOSE_PAREN || t == TokenType.CLOSE_BRACKET) {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+            } else if (t == TokenType.SEMICOLON && depth == 0) {
+                return true;
+            }
+            offset++;
+        }
+    }
+
+    private static boolean isStatementOnlyKeyword(TokenType type) {
+        return switch (type) {
+            case KW_IF, KW_WHILE, KW_DO, KW_FOR, KW_SWITCH,
+                 KW_BREAK, KW_CONTINUE, KW_YIELD, KW_RETURN,
+                 KW_IMPORT, KW_STRUCT, KW_UNION, KW_CLASS,
+                 KW_INTERFACE, KW_ANNOTATION, KW_ENUM, AT -> true;
+            default -> false;
+        };
+    }
+
+    private InitializerExpression parseDesignatedInitializer() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token openBrace = tokens.advance(); // consume '{'
+        List<InitializerExpression.FieldInit> fields = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_BRACE)) {
+            do {
+                if (tokens.check(TokenType.CLOSE_BRACE)) {
+                    break; // trailing comma
+                }
+                tokens.consume(TokenType.DOT, "Expected '.' before field name in designated initializer.");
+                Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name after '.' in designated initializer.");
+                tokens.consume(TokenType.ASSIGN, "Expected '=' after field name '." + fieldName.lexeme() + "'.");
+                Expression value = parseExpression();
+                fields.add(new InitializerExpression.FieldInit(fieldName, value));
+            } while (tokens.match(TokenType.COMMA));
+        }
+        Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after designated initializer.");
+        return new InitializerExpression(openBrace.pos(), true, fields, closeBrace);
+    }
+
+    private InitializerExpression parsePositionalInitializer() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token openBrace = tokens.advance(); // consume '{'
+        List<InitializerExpression.FieldInit> fields = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_BRACE)) {
+            do {
+                if (tokens.check(TokenType.CLOSE_BRACE)) {
+                    break; // trailing comma
+                }
+                Expression value = parseExpression();
+                fields.add(new InitializerExpression.FieldInit(null, value));
+            } while (tokens.match(TokenType.COMMA));
+        }
+        Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after initializer.");
+        return new InitializerExpression(openBrace.pos(), false, fields, closeBrace);
+    }
+
+    private DummyLiteralExpression parseDummyLiteral() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token openBrace = tokens.advance(); // consume '{'
+        List<DummyLiteralExpression.DummyFieldInit> fields = new ArrayList<>();
+        if (!tokens.check(TokenType.CLOSE_BRACE)) {
+            do {
+                if (tokens.check(TokenType.CLOSE_BRACE)) {
+                    break; // trailing comma
+                }
+                MarType explicitType = null;
+                if (!(tokens.check(TokenType.IDENTIFIER) && tokens.peek(1).type() == TokenType.COLON)) {
+                    int typeLen = parser.getTypeParser().skipType(0);
+                    if (typeLen > 0 && tokens.peek(typeLen).type() == TokenType.IDENTIFIER) {
+                        explicitType = parser.parseType();
+                    }
+                }
+                Token name = tokens.consume(TokenType.IDENTIFIER, "Expected field name in dummy literal.");
+                Expression value = null;
+                if (tokens.match(TokenType.COLON)) {
+                    value = parseExpression();
+                } else if (explicitType == null) {
+                    throw new SyntaxException(tokens.peek().pos(), "Expected ':' after field name '" + name.lexeme() + "' in dummy literal.");
+                }
+                fields.add(new DummyLiteralExpression.DummyFieldInit(explicitType, name, value));
+            } while (tokens.match(TokenType.COMMA));
+        }
+        Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after dummy literal.");
+        return new DummyLiteralExpression(openBrace.pos(), fields, closeBrace);
     }
 
     private StringInterpolationExpression parseStringInterpolation() throws SyntaxException {

@@ -36,6 +36,44 @@ public final class SemanticModel {
     private final Map<LiteralExpression, PrimitiveType> adaptedFloatLiterals = new IdentityHashMap<>();
     private final Map<SizeofExpression, SemanticType> sizeofTypes = new IdentityHashMap<>();
     private final Map<MemberAccessExpression, PrimitiveStaticMember> primitiveStaticMembers = new IdentityHashMap<>();
+    private final Map<InitializerExpression, InitializerPlan> initializerPlans = new IdentityHashMap<>();
+    private final Map<DummyLiteralExpression, DummyLiteralPlan> dummyLiteralPlans = new IdentityHashMap<>();
+    private final Map<BlockExpression, SemanticType> emptyBraceTargets = new IdentityHashMap<>();
+    private final Map<Parameter, DestructureBinding> destructureBindings = new IdentityHashMap<>();
+    private final Map<CallExpression, FunctionSemanticType> dynamicDummyCalls = new IdentityHashMap<>();
+
+    public record InitializerPlan(CompositeSemanticType targetType, Map<FieldSymbol, Expression> fieldValues) {
+        public InitializerPlan {
+            fieldValues = Collections.unmodifiableMap(new LinkedHashMap<>(fieldValues));
+        }
+    }
+
+    public record DummyLiteralPlan(SemanticType targetType, List<DummyFieldPlan> fields) {
+        public record DummyFieldPlan(String name, SemanticType fieldType, FieldSymbol staticField, Expression value) {
+        }
+
+        public DummyLiteralPlan {
+            fields = List.copyOf(fields);
+        }
+    }
+
+    public record DestructureBinding(
+            Parameter.DestructureKind kind,
+            SemanticType paramType,
+            List<DestructuredFieldBinding> fields
+    ) {
+        public record DestructuredFieldBinding(
+                String fieldName,
+                SemanticType fieldType,
+                FieldSymbol staticField,
+                VariableSymbol localSymbol
+        ) {
+        }
+
+        public DestructureBinding {
+            fields = List.copyOf(fields);
+        }
+    }
     private final Map<CallExpression, CVariadicCallInfo> cVariadicCalls = new IdentityHashMap<>();
     private final Map<CallExpression, MarVariadicCallInfo> marVariadicCalls = new IdentityHashMap<>();
     private final Set<ASTNode> zeroInitializedTargets = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -213,6 +251,46 @@ public final class SemanticModel {
 
     public Optional<PrimitiveStaticMember> getPrimitiveStaticMember(MemberAccessExpression expr) {
         return Optional.ofNullable(primitiveStaticMembers.get(expr));
+    }
+
+    public void recordInitializerPlan(InitializerExpression expr, InitializerPlan plan) {
+        initializerPlans.put(expr, plan);
+    }
+
+    public Optional<InitializerPlan> getInitializerPlan(InitializerExpression expr) {
+        return Optional.ofNullable(initializerPlans.get(expr));
+    }
+
+    public void recordDummyLiteralPlan(DummyLiteralExpression expr, DummyLiteralPlan plan) {
+        dummyLiteralPlans.put(expr, plan);
+    }
+
+    public Optional<DummyLiteralPlan> getDummyLiteralPlan(DummyLiteralExpression expr) {
+        return Optional.ofNullable(dummyLiteralPlans.get(expr));
+    }
+
+    public void recordEmptyBraceTarget(BlockExpression expr, SemanticType targetType) {
+        emptyBraceTargets.put(expr, targetType);
+    }
+
+    public Optional<SemanticType> getEmptyBraceTarget(BlockExpression expr) {
+        return Optional.ofNullable(emptyBraceTargets.get(expr));
+    }
+
+    public void recordDestructureBinding(Parameter param, DestructureBinding binding) {
+        destructureBindings.put(param, binding);
+    }
+
+    public Optional<DestructureBinding> getDestructureBinding(Parameter param) {
+        return Optional.ofNullable(destructureBindings.get(param));
+    }
+
+    public void recordDynamicDummyCall(CallExpression call, FunctionSemanticType sig) {
+        dynamicDummyCalls.put(call, sig);
+    }
+
+    public Optional<FunctionSemanticType> getDynamicDummyCall(CallExpression call) {
+        return Optional.ofNullable(dynamicDummyCalls.get(call));
     }
 
     public void recordCVariadicCall(CallExpression call, CVariadicCallInfo info) {
