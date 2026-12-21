@@ -6,11 +6,9 @@ import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
-import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
@@ -21,9 +19,9 @@ import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
-
 import java.math.BigInteger;
 import java.util.*;
+import com.mar.compiler.semantic.pass.SemanticAnnotationValidator.AnnotationTarget;
 
 public final class SemanticAnalyzer implements ASTVisitor<SemanticType, AnalysisContext> {
 
@@ -35,27 +33,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             TokenType.KW_FAMILY
     );
 
-    private enum AnnotationTarget {
-        TYPE,
-        ANNOTATION_TYPE,
-        ENUM_VARIANT,
-        FIELD,
-        PROPERTY,
-        PROPERTY_ACCESSOR,
-        METHOD,
-        CONSTRUCTOR,
-        PARAMETER,
-        FUNCTION,
-        GLOBAL_VARIABLE,
-        LOCAL_VARIABLE
+    static final Object THIS_RECEIVER_KEY = new Object();
+
+    record HasSetKey(Object receiver, String name) {
     }
 
-    private static final Object THIS_RECEIVER_KEY = new Object();
-
-    private record HasSetKey(Object receiver, String name) {
-    }
-
-    private record FlowBindings(
+    record FlowBindings(
             Map<String, VariableSymbol> whenTrue,
             Map<String, VariableSymbol> whenFalse,
             Map<HasSetKey, HasSetBinding> hasSetWhenTrue,
@@ -113,14 +96,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private final SemanticModel model;
-    private final TypeResolver typeResolver;
+    final SemanticModel model;
+
+    final TypeResolver typeResolver;
+
+    final SemanticAnnotationValidator annoVal;
+    final SemanticPatternAnalyzer patPass;
+    final SemanticMemberResolver memRes;
+    final SemanticCallAnalyzer callPass;
+    final SemanticDummyAnalyzer dummyPass;
+
     private final Map<Expression, FlowBindings> expressionFlows = new IdentityHashMap<>();
-    private final Map<Scope, Map<HasSetKey, HasSetBinding>> scopeHasSetBindings = new IdentityHashMap<>();
+
+    final Map<Scope, Map<HasSetKey, HasSetBinding>> scopeHasSetBindings = new IdentityHashMap<>();
 
     public SemanticAnalyzer(SemanticModel model) {
         this.model = model;
         this.typeResolver = new TypeResolver(model);
+        this.annoVal = new SemanticAnnotationValidator(this);
+        this.patPass = new SemanticPatternAnalyzer(this);
+        this.memRes = new SemanticMemberResolver(this);
+        this.callPass = new SemanticCallAnalyzer(this);
+        this.dummyPass = new SemanticDummyAnalyzer(this);
     }
 
     public void analyze(List<Statement> topLevelDeclarations) {
@@ -176,11 +173,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private TypeResolver resolver(AnalysisContext context) {
+    TypeResolver resolver(AnalysisContext context) {
         return typeResolver.withBindings(context.typeBindings());
     }
 
-    private SemanticType visitExpression(Expression expr, AnalysisContext context) {
+    SemanticType visitExpression(Expression expr, AnalysisContext context) {
         SemanticType type = expr.accept(this, context);
         if (type == null) {
             type = ErrorType.INSTANCE;
@@ -192,8 +189,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     private void visitStatement(Statement stmt, AnalysisContext context) {
         stmt.accept(this, context);
     }
-
-    // ==================== Types ====================
 
     @Override
     public SemanticType visitSimpleType(SimpleType simpleType, AnalysisContext context) {
@@ -230,12 +225,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return resolver(context).resolve(wildcardType);
     }
 
-    // ==================== Composite & Annotation Type Declarations ====================
-
     @Override
     public SemanticType visitStructDeclarationStatement(StructDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         analyzeCompositeDeclaration(stmt, stmt.members(), context);
         return PrimitiveType.VOID;
     }
@@ -243,7 +236,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitUnionDeclarationStatement(UnionDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         analyzeCompositeDeclaration(stmt, stmt.members(), context);
         return PrimitiveType.VOID;
     }
@@ -251,7 +244,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitClassDeclarationStatement(ClassDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isPresent() && maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner)) {
             if (owner.superClass().isPresent() && owner.constructors().isEmpty()) {
@@ -265,14 +258,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitInterfaceDeclarationStatement(InterfaceDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         analyzeCompositeDeclaration(stmt, stmt.members(), context);
         return PrimitiveType.VOID;
     }
 
     @Override
     public SemanticType visitEnumDeclarationStatement(EnumDeclarationStatement stmt, AnalysisContext context) {
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
@@ -284,7 +277,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // Analisa anotações, valores explícitos, argumentos de construtor e corpos das variantes.
         AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
         for (EnumVariant variant : stmt.variants()) {
-            validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
+            annoVal.validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
 
             if (variant.explicitValue() != null) {
                 visitExpression(variant.explicitValue(), typeCtx.withExpectedType(owner.enumBackingType()));
@@ -293,7 +286,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(variant.arguments().size());
             for (Expression arg : variant.arguments()) {
                 SemanticType argType = visitExpression(arg, typeCtx.withoutCalleeAndExpectedType());
-                callArgs.add(buildCallArgument(arg, argType));
+                callArgs.add(callPass.buildCallArgument(arg, argType));
             }
 
             List<FunctionSymbol> ctors = owner.constructors();
@@ -334,7 +327,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
             for (Statement vm : variant.members()) {
                 if (vm instanceof VariableDeclarationStatement fieldDecl) {
-                    validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
+                    annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
                     for (VariableDeclarator declarator : fieldDecl.declarators()) {
                         Expression init = declarator.initializer();
                         if (init == null) {
@@ -376,14 +369,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitDummyDeclarationStatement(DummyDeclarationStatement stmt, AnalysisContext context) {
-        validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
         }
         AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
         for (VariableDeclarationStatement fieldDecl : stmt.fields()) {
-            validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
+            annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
             for (VariableDeclarator declarator : fieldDecl.declarators()) {
                 Expression init = declarator.initializer();
                 if (init == null) {
@@ -417,7 +410,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitAnnotationDeclarationStatement(AnnotationDeclarationStatement stmt, AnalysisContext context) {
-        validateAnnotations(stmt.annotations(), AnnotationTarget.ANNOTATION_TYPE, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.ANNOTATION_TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
@@ -425,7 +418,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         AnalysisContext annoCtx = context.forType(model.moduleScope(), owner);
         for (VariableDeclarationStatement fieldDecl : stmt.fields()) {
-            validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, annoCtx);
+            annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, annoCtx);
             for (VariableDeclarator declarator : fieldDecl.declarators()) {
                 Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
                 if (fieldOpt.isEmpty()) {
@@ -438,7 +431,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 SemanticType fieldType = field.type();
                 SemanticType initType = visitExpression(init, annoCtx.withExpectedType(fieldType));
-                if (!isCompileTimeConstant(init)) {
+                if (!annoVal.isCompileTimeConstant(init)) {
                     model.diagnostics().error(
                             "E2057",
                             init.pos(),
@@ -470,7 +463,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // Primeiro valida inicializadores de campos e properties (estáticos e de instância) e suas annotations.
         for (Statement member : members) {
             if (member instanceof PropertyDeclarationStatement propDecl) {
-                validateAnnotations(propDecl.annotations(), AnnotationTarget.PROPERTY, typeCtx);
+                annoVal.validateAnnotations(propDecl.annotations(), AnnotationTarget.PROPERTY, typeCtx);
                 Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getPropertyDeclaration(propDecl);
                 if (propOpt.isPresent() && propDecl.initializer() != null && propOpt.get().hasBackingField()) {
                     CompositeSemanticType.PropertyInfo prop = propOpt.get();
@@ -496,7 +489,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     }
                 }
             } else if (member instanceof VariableDeclarationStatement fieldDecl) {
-                validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
+                annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
                 for (VariableDeclarator declarator : fieldDecl.declarators()) {
                     Expression init = declarator.initializer();
                     if (init == null) {
@@ -555,7 +548,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitConstructorDeclarationStatement(ConstructorDeclarationStatement stmt, AnalysisContext context) {
-        validateAnnotations(stmt.annotations(), AnnotationTarget.CONSTRUCTOR, context);
+        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.CONSTRUCTOR, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof FunctionSymbol ctorSym)) {
             return PrimitiveType.VOID;
@@ -603,7 +596,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         CompositeSemanticType owner = info.owner();
 
         for (PropertyAccessor acc : stmt.accessors()) {
-            validateAnnotations(acc.annotations(), AnnotationTarget.PROPERTY_ACCESSOR, context);
+            annoVal.validateAnnotations(acc.annotations(), AnnotationTarget.PROPERTY_ACCESSOR, context);
             if (!acc.hasBody()) {
                 continue;
             }
@@ -665,17 +658,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     ) {
         if (!owner.isClass()) {
             model.diagnostics().error("E3082", superExpr.pos(), "'super(...)' is only allowed in class constructors.");
-            visitArguments(call.arguments(), ctorCtx);
+            callPass.visitArguments(call.arguments(), ctorCtx);
             return;
         }
         if (owner.superClass().isEmpty()) {
             model.diagnostics().error("E3082", superExpr.pos(), "Class '" + owner.name() + "' has no superclass.");
-            visitArguments(call.arguments(), ctorCtx);
+            callPass.visitArguments(call.arguments(), ctorCtx);
             return;
         }
         CompositeSemanticType superCls = owner.superClass().get();
         model.recordExpressionType(superExpr, superCls);
-        resolveConstructorCall(call, superCls, call.arguments(), superExpr.pos(), ctorCtx, true);
+        callPass.resolveConstructorCall(call, superCls, call.arguments(), superExpr.pos(), ctorCtx, true);
         model.markSuperCall(call);
     }
 
@@ -714,8 +707,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         );
     }
 
-    // ==================== Declarations & Statements ====================
-
     @Override
     public SemanticType visitFunctionDeclarationStatement(FunctionDeclarationStatement stmt, AnalysisContext context) {
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
@@ -725,11 +716,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(fnSym);
         AnnotationTarget target = ownerOpt.isPresent() ? AnnotationTarget.METHOD : AnnotationTarget.FUNCTION;
-        validateAnnotations(stmt.annotations(), target, context);
+        annoVal.validateAnnotations(stmt.annotations(), target, context);
 
         if (stmt.body() == null) {
             for (Parameter param : stmt.parameters()) {
-                validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
+                annoVal.validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
             }
             return PrimitiveType.VOID;
         }
@@ -755,7 +746,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     ) {
         for (int i = 0; i < rawParams.size(); i++) {
             Parameter param = rawParams.get(i);
-            validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
+            annoVal.validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
             SemanticType declaredType = resolvedParamTypes.get(i);
             SemanticType localType = param.variadic() ? new SliceSemanticType(declaredType) : declaredType;
 
@@ -809,7 +800,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitVariableDeclarationStatement(VariableDeclarationStatement stmt, AnalysisContext context) {
         boolean isGlobal = context.scope().kind() == ScopeKind.MODULE;
-        validateAnnotations(
+        annoVal.validateAnnotations(
                 stmt.annotations(),
                 isGlobal ? AnnotationTarget.GLOBAL_VARIABLE : AnnotationTarget.LOCAL_VARIABLE,
                 context
@@ -1192,8 +1183,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return PrimitiveType.VOID;
     }
 
-    // ==================== Expressions ====================
-
     @Override
     public SemanticType visitThisExpression(ThisExpression expr, AnalysisContext context) {
         if (!context.isThisAllowed()) {
@@ -1223,510 +1212,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitTypeCheckExpression(TypeCheckExpression expr, AnalysisContext context) {
-        SemanticType sourceType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
-        FlowBindings innerFlow = flowOf(expr.expression());
-        Map<String, VariableSymbol> uncond = innerFlow.unconditional();
-
-        SemanticType targetType = resolver(context).resolve(expr.targetType());
-        TypeCheckKind kind = classifyTypeCheck(sourceType, targetType, expr.operator().pos());
-        model.recordTypeCheckKind(expr, kind);
-
-        if (expr.hasBinding()) {
-            Token nameTok = expr.bindingName();
-            String name = nameTok.lexeme();
-            if (uncond.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
-                model.diagnostics().error(
-                        "E3047",
-                        nameTok.pos(),
-                        "Pattern variable '" + name + "' is already declared in this scope."
-                );
-            }
-            SemanticType bindingType = targetType.isVoid() ? ErrorType.INSTANCE : targetType;
-            VariableSymbol sym = new VariableSymbol(name, bindingType, Set.of(), nameTok.pos(), false, false, false);
-            model.recordPatternBinding(expr, sym);
-
-            Map<String, VariableSymbol> whenTrue = new LinkedHashMap<>(uncond);
-            whenTrue.put(name, sym);
-            Map<HasSetKey, HasSetBinding> uncondHs = innerFlow.unconditionalHasSet();
-            recordFlow(expr, new FlowBindings(Collections.unmodifiableMap(whenTrue), uncond, uncondHs, uncondHs));
-        } else {
-            recordFlow(expr, FlowBindings.unconditionalOf(uncond, innerFlow.unconditionalHasSet()));
-        }
-        return PrimitiveType.BOOLEAN;
+        return patPass.analyzeTypeCheck(expr, context);
     }
 
     @Override
     public SemanticType visitAsBindingExpression(AsBindingExpression expr, AnalysisContext context) {
-        SemanticType valueType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
-        FlowBindings innerFlow = flowOf(expr.expression());
-        Map<String, VariableSymbol> uncond = innerFlow.unconditional();
-
-        if (valueType == NullType.INSTANCE) {
-            model.diagnostics().error("E3041", expr.expression().pos(), "Cannot infer type of 'as' binding from 'null'.");
-            valueType = ErrorType.INSTANCE;
-        } else if (valueType.isVoid()) {
-            model.diagnostics().error("E3042", expr.expression().pos(), "Cannot bind 'void' expression with 'as'.");
-            valueType = ErrorType.INSTANCE;
-        }
-
-        Token nameTok = expr.bindingName();
-        String name = nameTok.lexeme();
-        if (uncond.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
-            model.diagnostics().error(
-                    "E3047",
-                    nameTok.pos(),
-                    "Variable '" + name + "' is already declared in this scope."
-            );
-        }
-        VariableSymbol sym = new VariableSymbol(name, valueType, Set.of(), nameTok.pos(), false, false, false);
-        model.recordPatternBinding(expr, sym);
-
-        Map<String, VariableSymbol> next = new LinkedHashMap<>(uncond);
-        next.put(name, sym);
-        recordFlow(expr, FlowBindings.unconditionalOf(next, innerFlow.unconditionalHasSet()));
-        return valueType;
+        return patPass.analyzeAsBinding(expr, context);
     }
 
     @Override
     public SemanticType visitHasCheckExpression(HasCheckExpression expr, AnalysisContext context) {
-        SemanticType sourceType = visitExpression(expr.expression(), context.withoutCalleeAndExpectedType());
-        FlowBindings innerFlow = flowOf(expr.expression());
-        Map<String, VariableSymbol> uncondVars = innerFlow.unconditional();
-        Map<HasSetKey, HasSetBinding> uncondHs = innerFlow.unconditionalHasSet();
-
-        SemanticType attrType = resolver(context).resolve(expr.attributeType());
-
-        boolean attrInvalid = false;
-        if (attrType.isVoid()) {
-            model.diagnostics().error("E3064", expr.attributeType().pos(), "Cannot apply 'has' with attribute type 'void'.");
-            attrInvalid = true;
-        } else if (attrType instanceof CompositeSemanticType ac && ac.isAnnotation()) {
-            model.diagnostics().error("E1009", expr.attributeType().pos(), "Annotation type '" + ac.name() + "' cannot be used with 'has'.");
-            attrInvalid = true;
-        }
-
-        VariableSymbol recvVar = null;
-        Object recvKey = null;
-        if (expr.writable() && expr.hasBinding()) {
-            if (expr.expression() instanceof ThisExpression && context.isThisAllowed()) {
-                recvKey = THIS_RECEIVER_KEY;
-            } else {
-                recvVar = extractReceiverVariableForHasSet(expr.expression());
-                recvKey = recvVar;
-            }
-            if (recvKey == null) {
-                model.diagnostics().error(
-                        "E3064",
-                        expr.expression().pos(),
-                        "Writable 'has set' with binding requires a variable, 'this', or 'expr as name' on the left-hand side."
-                );
-            } else if (recvVar != null && sourceType instanceof CompositeSemanticType sc && sc.isValueType() && recvVar.isConst()) {
-                model.diagnostics().error(
-                        "E3064",
-                        expr.expression().pos(),
-                        "Cannot use 'has set' on 'const' value variable '" + recvVar.name() + "'."
-                );
-            }
-        }
-
-        HasResolution resolution;
-        if (attrInvalid || sourceType.isError() || attrType.isError()) {
-            resolution = HasResolution.alwaysFalse();
-        } else {
-            boolean needRead = !expr.writable() || expr.hasBinding();
-            boolean needWrite = expr.writable();
-            resolution = classifyHasCheck(sourceType, attrType, needRead, needWrite, expr.operator().pos(), context);
-        }
-        model.recordHasResolution(expr, resolution);
-
-        if (expr.hasBinding()) {
-            Token nameTok = expr.bindingName();
-            String name = nameTok.lexeme();
-            if (uncondVars.containsKey(name) || resolveNonModuleVariable(context.scope(), name).isPresent()) {
-                model.diagnostics().error(
-                        "E3047",
-                        nameTok.pos(),
-                        "Pattern variable '" + name + "' is already declared in this scope."
-                );
-            }
-            SemanticType bindingType = attrInvalid ? ErrorType.INSTANCE : attrType;
-            VariableSymbol sym = new VariableSymbol(name, bindingType, Set.of(), nameTok.pos(), false, false, false);
-            model.recordPatternBinding(expr, sym);
-
-            Map<String, VariableSymbol> whenTrue = new LinkedHashMap<>(uncondVars);
-            whenTrue.put(name, sym);
-
-            Map<HasSetKey, HasSetBinding> hsWhenTrue = uncondHs;
-            if (expr.writable() && recvKey != null) {
-                VariableSymbol entrySlot = new VariableSymbol(
-                        "$has_entry$" + name, TypeCompatibility.VOID_POINTER_TYPE, Set.of(), nameTok.pos(), false, false, false
-                );
-                VariableSymbol recvSlot = new VariableSymbol(
-                        "$has_recv$" + name, TypeCompatibility.VOID_POINTER_TYPE, Set.of(), nameTok.pos(), false, false, false
-                );
-                HasSetBinding hsBinding = new HasSetBinding(recvVar, name, bindingType, expr, entrySlot, recvSlot);
-                model.recordHasSetBinding(expr, hsBinding);
-
-                Map<HasSetKey, HasSetBinding> nextHs = new LinkedHashMap<>(uncondHs);
-                nextHs.put(new HasSetKey(recvKey, name), hsBinding);
-                hsWhenTrue = Collections.unmodifiableMap(nextHs);
-            }
-
-            recordFlow(expr, new FlowBindings(Collections.unmodifiableMap(whenTrue), uncondVars, hsWhenTrue, uncondHs));
-        } else {
-            recordFlow(expr, FlowBindings.unconditionalOf(uncondVars, uncondHs));
-        }
-
-        return PrimitiveType.BOOLEAN;
-    }
-
-    private VariableSymbol extractReceiverVariableForHasSet(Expression expr) {
-        if (expr instanceof IdentifierExpression id
-                && model.getSymbol(id).orElse(null) instanceof VariableSymbol v) {
-            return v;
-        }
-        if (expr instanceof AsBindingExpression asExpr) {
-            return model.getPatternBinding(asExpr).orElse(null);
-        }
-        return null;
-    }
-
-    private HasResolution classifyHasCheck(
-            SemanticType source,
-            SemanticType attrType,
-            boolean needRead,
-            boolean needWrite,
-            Position pos,
-            AnalysisContext context
-    ) {
-        if (source == NullType.INSTANCE) {
-            return HasResolution.alwaysFalse();
-        }
-
-        boolean needsNullCheck = source.isNullable();
-        SemanticType base = source;
-        if (source instanceof PointerSemanticType(SemanticType pointee)) {
-            base = pointee;
-            needsNullCheck = true;
-        } else if (source instanceof ManagedRefSemanticType(SemanticType target) && !TypeCompatibility.isDelegateType(source)) {
-            base = target;
-            needsNullCheck = true;
-        }
-
-        if (base == ObjectSemanticType.INSTANCE) {
-            return HasResolution.dynamic(true);
-        }
-        if (!(base instanceof CompositeSemanticType comp) || comp.isAnnotation()) {
-            model.diagnostics().error(
-                    "E3064",
-                    pos,
-                    "Operator 'has' requires a struct, union, class, interface, enum, or object receiver (got '"
-                            + source.displayName() + "')."
-            );
-            return HasResolution.alwaysFalse();
-        }
-
-        // Non-record classes and interfaces are polymorphic -> dynamic lookup via TypeInfo at runtime.
-        if ((comp.isClass() && !comp.isRecord()) || comp.isInterface()) {
-            return HasResolution.dynamic(true);
-        }
-
-        // Concrete final types: struct, union, enum, record class -> static resolution!
-        return resolveStaticHas(comp, attrType, needRead, needWrite, needsNullCheck, context);
-    }
-
-    private record StaticHasCandidate(
-            HasResolution resolution,
-            boolean exposed,
-            boolean exactMatch
-    ) {
-    }
-
-    private HasResolution resolveStaticHas(
-            CompositeSemanticType owner,
-            SemanticType attrType,
-            boolean needRead,
-            boolean needWrite,
-            boolean needsNullCheck,
-            AnalysisContext context
-    ) {
-        List<StaticHasCandidate> candidates = new ArrayList<>();
-
-        // 1. Instance fields (excluding synthetic property backing fields '$field$...').
-        for (FieldSymbol field : owner.allInstanceFields()) {
-            if (field.name().startsWith("$field$")) {
-                continue;
-            }
-            if (owner.isRecord()) {
-                // Record components are read-only and checked via their accessor visibility.
-                if (needWrite) continue;
-                Set<TokenType> accMods = owner.recordComponentAccessorModifiers(field);
-                if (!isMemberAccessible(accMods, owner, owner, true, context)) continue;
-                int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
-                if (matchKind == 0) continue;
-                Optional<FunctionSymbol> accessorOpt = owner.findExactInstanceMethod(field.name(), List.of());
-                if (accessorOpt.isEmpty()) continue;
-                boolean exposed = owner.isExposedField(field) || owner.isExposedMethod(accessorOpt.get());
-                candidates.add(new StaticHasCandidate(
-                        HasResolution.staticRecordAccessor(owner, accessorOpt.get(), field.type(), needsNullCheck),
-                        exposed,
-                        matchKind == 2
-                ));
-                continue;
-            }
-
-            if (!isMemberAccessible(field.modifiers(), field.owner(), owner, true, context)) {
-                continue;
-            }
-            if (needWrite && field.isConst()) {
-                continue;
-            }
-            int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
-            if (matchKind == 0) {
-                continue;
-            }
-            boolean exposed = field.owner().isExposedField(field);
-            candidates.add(new StaticHasCandidate(
-                    HasResolution.staticField(owner, field, needsNullCheck),
-                    exposed,
-                    matchKind == 2
-            ));
-        }
-
-        // 2. Instance properties (deduplicated by name in hierarchy).
-        Set<String> seenProps = new LinkedHashSet<>();
-        for (CompositeSemanticType.PropertyInfo p : owner.allDeclaredProperties()) {
-            if (!p.isStatic()) seenProps.add(p.name());
-        }
-        for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
-            for (CompositeSemanticType.PropertyInfo p : iface.allDeclaredProperties()) {
-                if (!p.isStatic() && !p.modifiers().contains(TokenType.KW_PRIVATE)) seenProps.add(p.name());
-            }
-        }
-        for (String propName : seenProps) {
-            Optional<CompositeSemanticType.PropertyInfo> propOpt = owner.resolvePropertyInHierarchy(propName);
-            if (propOpt.isEmpty()) continue;
-            CompositeSemanticType.PropertyInfo prop = propOpt.get();
-            if (prop.isStatic()) continue;
-            if (needRead) {
-                if (prop.getter().isEmpty()) continue;
-                FunctionSymbol getter = prop.getter().get();
-                CompositeSemanticType declOwner = model.getMemberOwner(getter).orElse(prop.owner());
-                if (!isMemberAccessible(getter.modifiers(), declOwner, owner, true, context)) continue;
-            }
-            if (needWrite) {
-                if (prop.setter().isEmpty()) continue;
-                FunctionSymbol setter = prop.setter().get();
-                CompositeSemanticType declOwner = model.getMemberOwner(setter).orElse(prop.owner());
-                if (!isMemberAccessible(setter.modifiers(), declOwner, owner, true, context)) continue;
-            }
-            int matchKind = classifyAttributeTypeMatch(prop.type(), attrType, needWrite);
-            if (matchKind == 0) continue;
-            boolean exposed = prop.owner().isExposedProperty(prop);
-            candidates.add(new StaticHasCandidate(
-                    HasResolution.staticProperty(owner, prop, needsNullCheck),
-                    exposed,
-                    matchKind == 2
-            ));
-        }
-
-        // 3. Instance methods when querying a delegate type Ret(P...)^ and read-only.
-        if (!needWrite && attrType instanceof ManagedRefSemanticType(SemanticType delTarget)
-                && delTarget instanceof FunctionSemanticType targetFnSig) {
-            Set<String> methodNames = new LinkedHashSet<>();
-            for (FunctionSymbol m : owner.allDeclaredInstanceMethods()) methodNames.add(m.name());
-            for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
-                for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) methodNames.add(m.name());
-            }
-            for (String mName : methodNames) {
-                if (mName.startsWith("$get$") || mName.startsWith("$set$")) continue;
-                if ("toString".equals(mName) || "hashCode".equals(mName) || "equals".equals(mName)) continue;
-                for (FunctionSymbol m : owner.resolveInstanceMethodsInHierarchy(mName)) {
-                    if (m.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
-                    CompositeSemanticType declOwner = model.getMemberOwner(m).orElse(owner);
-                    if (!isMemberAccessible(m.modifiers(), declOwner, owner, true, context)) continue;
-                    if (!m.signature().equals(targetFnSig)) continue;
-                    boolean exposed = declOwner.isExposedMethod(m);
-                    candidates.add(new StaticHasCandidate(
-                            HasResolution.staticMethod(owner, m, attrType, needsNullCheck),
-                            exposed,
-                            true
-                    ));
-                }
-            }
-        }
-
-        if (candidates.isEmpty()) {
-            return HasResolution.alwaysFalse();
-        }
-        List<StaticHasCandidate> exposedList = candidates.stream().filter(StaticHasCandidate::exposed).toList();
-        if (exposedList.size() == 1) {
-            return exposedList.getFirst().resolution();
-        }
-        if (exposedList.size() > 1) {
-            return HasResolution.alwaysFalse();
-        }
-        if (candidates.size() == 1) {
-            return candidates.getFirst().resolution();
-        }
-        List<StaticHasCandidate> exactList = candidates.stream().filter(StaticHasCandidate::exactMatch).toList();
-        if (exactList.size() == 1) {
-            return exactList.getFirst().resolution();
-        }
-        return HasResolution.alwaysFalse();
-    }
-
-    /**
-     * Returns 2 for exact match, 1 for subtype/delegate-promotion match, 0 for no match.
-     */
-    private static int classifyAttributeTypeMatch(SemanticType memberType, SemanticType queryType, boolean needWrite) {
-        if (memberType.equals(queryType)) {
-            return 2;
-        }
-        if (queryType == ObjectSemanticType.INSTANCE) {
-            if (memberType instanceof CompositeSemanticType mc && mc.isReferenceType()) {
-                return 1;
-            }
-            return 0;
-        }
-        if (queryType instanceof CompositeSemanticType qc && qc.isReferenceType()
-                && memberType instanceof CompositeSemanticType mc && !mc.isAnnotation()
-                && mc.isSubtypeOf(qc)) {
-            return 1;
-        }
-        if (queryType instanceof CompositeSemanticType qc && qc.isInterface()
-                && memberType instanceof ManagedRefSemanticType(SemanticType refTarget)
-                && refTarget instanceof CompositeSemanticType mc && mc.isValueType() && mc.isSubtypeOf(qc)) {
-            return 1;
-        }
-        if (!needWrite
-                && queryType instanceof ManagedRefSemanticType(SemanticType delTarget)
-                && delTarget instanceof FunctionSemanticType
-                && memberType instanceof FunctionSemanticType
-                && delTarget.equals(memberType)) {
-            return 1;
-        }
-        return 0;
-    }
-
-    private TypeCheckKind classifyTypeCheck(SemanticType source, SemanticType target, Position pos) {
-        if (source.isError() || target.isError()) {
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (source.isVoid() || target.isVoid()) {
-            model.diagnostics().error("E3063", pos, "Cannot apply 'is' with type 'void'.");
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (target instanceof CompositeSemanticType tc && tc.isAnnotation()) {
-            model.diagnostics().error("E1009", pos, "Annotation type '" + tc.name() + "' cannot be used with 'is'.");
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (source == NullType.INSTANCE) {
-            if (target.isNullable() || (target instanceof CompositeSemanticType tc && tc.isValueType())) {
-                return TypeCheckKind.ALWAYS_FALSE;
-            }
-            model.diagnostics().error(
-                    "E3063",
-                    pos,
-                    "Incompatible types in 'is' check: 'null' cannot be tested against '" + target.displayName() + "'."
-            );
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (source.equals(target)) {
-            return source.isNullable() ? TypeCheckKind.NON_NULL_ONLY : TypeCheckKind.ALWAYS_TRUE;
-        }
-        if (target == ObjectSemanticType.INSTANCE) {
-            if (source == ObjectSemanticType.INSTANCE
-                    || (source instanceof CompositeSemanticType sc && sc.isReferenceType())) {
-                return TypeCheckKind.NON_NULL_ONLY;
-            }
-            model.diagnostics().error(
-                    "E3063",
-                    pos,
-                    "Incompatible types in 'is' check: '" + source.displayName() + "' is not a reference type compatible with 'object'."
-            );
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (source == ObjectSemanticType.INSTANCE) {
-            if (target instanceof CompositeSemanticType tc) {
-                if (tc.isClass()) return TypeCheckKind.CLASS_CHECK;
-                if (tc.isInterface()) return TypeCheckKind.OBJ_TO_IFACE_CHECK;
-            }
-            model.diagnostics().error(
-                    "E3063",
-                    pos,
-                    "Incompatible types in 'is' check: cannot test whether 'object' is '" + target.displayName() + "'."
-            );
-            return TypeCheckKind.ALWAYS_FALSE;
-        }
-        if (source instanceof CompositeSemanticType sc && target instanceof CompositeSemanticType tc) {
-            if (sc.isClass() && tc.isClass()) {
-                if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
-                if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
-                model.diagnostics().error(
-                        "E3063",
-                        pos,
-                        "Inconvertible types: cannot test whether '" + sc.displayName() + "' is '" + tc.displayName() + "'."
-                );
-                return TypeCheckKind.ALWAYS_FALSE;
-            }
-            if (sc.isClass() && tc.isInterface()) {
-                if (sc.isRecord() && !sc.isSubtypeOf(tc)) {
-                    model.diagnostics().error(
-                            "E3063",
-                            pos,
-                            "Final record class '" + sc.displayName() + "' does not implement interface '" + tc.displayName() + "'."
-                    );
-                    return TypeCheckKind.ALWAYS_FALSE;
-                }
-                return TypeCheckKind.OBJ_TO_IFACE_CHECK;
-            }
-            if (sc.isInterface() && tc.isClass()) {
-                if (tc.isRecord() && !tc.isSubtypeOf(sc)) {
-                    model.diagnostics().error(
-                            "E3063",
-                            pos,
-                            "Final record class '" + tc.displayName() + "' does not implement interface '" + sc.displayName() + "'."
-                    );
-                    return TypeCheckKind.ALWAYS_FALSE;
-                }
-                return TypeCheckKind.IFACE_TO_CLASS_OR_VALUE_CHECK;
-            }
-            if (sc.isInterface() && tc.isInterface()) {
-                return TypeCheckKind.IFACE_TO_IFACE_CHECK;
-            }
-            if (sc.isValueType() && tc.isInterface()) {
-                if (sc.isSubtypeOf(tc)) return TypeCheckKind.ALWAYS_TRUE;
-                model.diagnostics().error(
-                        "E3063",
-                        pos,
-                        "Value type '" + sc.displayName() + "' does not implement interface '" + tc.displayName() + "'."
-                );
-                return TypeCheckKind.ALWAYS_FALSE;
-            }
-            if (sc.isInterface() && tc.isValueType()) {
-                if (tc.isSubtypeOf(sc)) return TypeCheckKind.IFACE_TO_CLASS_OR_VALUE_CHECK;
-                model.diagnostics().error(
-                        "E3063",
-                        pos,
-                        "Value type '" + tc.displayName() + "' does not implement interface '" + sc.displayName() + "'."
-                );
-                return TypeCheckKind.ALWAYS_FALSE;
-            }
-        }
-        if (source instanceof ManagedRefSemanticType(SemanticType refTarget)
-                && refTarget instanceof CompositeSemanticType sc && sc.isValueType()
-                && target instanceof CompositeSemanticType tc && tc.isInterface()
-                && sc.isSubtypeOf(tc)) {
-            return TypeCheckKind.NON_NULL_ONLY;
-        }
-        model.diagnostics().error(
-                "E3063",
-                pos,
-                "Incompatible types in 'is' check: cannot test whether '"
-                        + source.displayName() + "' is '" + target.displayName() + "'."
-        );
-        return TypeCheckKind.ALWAYS_FALSE;
+        return patPass.analyzeHasCheck(expr, context);
     }
 
     @Override
@@ -1864,7 +1360,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // 4. Função livre como valor (ponteiro de função).
         List<FunctionSymbol> funcs = context.scope().resolveFunctions(name);
         if (!funcs.isEmpty()) {
-            FunctionSymbol selected = selectFunctionValue(funcs, context.expectedType(), token.pos(), name);
+            FunctionSymbol selected = callPass.selectFunctionValue(funcs, context.expectedType(), token.pos(), name);
             if (selected != null) {
                 model.recordSymbol(identifierExpression, selected);
                 return selected.signature();
@@ -1880,18 +1376,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return sym.type();
         }
         if (importedVars.size() > 1) {
-            reportAmbiguousImport(token.pos(), name, importedVars);
+            memRes.reportAmbiguousImport(token.pos(), name, importedVars);
             return ErrorType.INSTANCE;
         }
 
         // 6. Função importada como valor (ponteiro de função).
         List<FunctionSymbol> importedFuncs = model.resolveImportedFunctions(name);
         if (!importedFuncs.isEmpty()) {
-            if (spansMultipleModules(importedFuncs)) {
-                reportAmbiguousImport(token.pos(), name, importedFuncs);
+            if (memRes.spansMultipleModules(importedFuncs)) {
+                memRes.reportAmbiguousImport(token.pos(), name, importedFuncs);
                 return ErrorType.INSTANCE;
             }
-            FunctionSymbol selected = selectFunctionValue(importedFuncs, context.expectedType(), token.pos(), name);
+            FunctionSymbol selected = callPass.selectFunctionValue(importedFuncs, context.expectedType(), token.pos(), name);
             if (selected != null) {
                 model.recordSymbol(identifierExpression, selected);
                 return selected.signature();
@@ -2299,1600 +1795,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitMemberAccessExpression(MemberAccessExpression expr, AnalysisContext context) {
-        // Caso 0: acesso via 'super.campo' ou 'super.metodo(...)'.
-        if (expr.object() instanceof SuperExpression superExpr) {
-            return resolveSuperMemberAccess(expr, superExpr, context);
-        }
-
-        // Caso 0.5: acesso via binding ativo de 'has set' (ex.: obj.vec = ... ou this.h = ...), ignorado quando '.this.'.
-        if (!expr.directThis()) {
-            Object recvKey = null;
-            VariableSymbol recvVar = null;
-            if (expr.object() instanceof IdentifierExpression idExpr) {
-                Optional<VariableSymbol> recvVarOpt = resolveVariableForHasSet(idExpr.token().lexeme(), context);
-                if (recvVarOpt.isPresent()) {
-                    recvVar = recvVarOpt.get();
-                    recvKey = recvVar;
-                }
-            } else if (expr.object() instanceof ThisExpression && context.isThisAllowed()) {
-                recvKey = THIS_RECEIVER_KEY;
-            }
-            if (recvKey != null) {
-                Optional<HasSetBinding> hsOpt = resolveHasSetBinding(context.scope(), recvKey, expr.identifier().lexeme());
-                if (hsOpt.isPresent()) {
-                    HasSetBinding hs = hsOpt.get();
-                    if (recvVar != null) {
-                        model.recordSymbol(expr.object(), recvVar);
-                        model.recordExpressionType(expr.object(), recvVar.type());
-                    } else {
-                        CompositeSemanticType curOwner = context.currentType();
-                        SemanticType thisType = (curOwner.isReferenceType() || curOwner.isEnum())
-                                ? curOwner
-                                : new PointerSemanticType(curOwner);
-                        model.recordExpressionType(expr.object(), thisType);
-                    }
-                    if (expr.safe()) {
-                        model.diagnostics().error("E3065", expr.identifier().pos(), "Safe member access '?.' cannot be used on 'has set' binding.");
-                        return ErrorType.INSTANCE;
-                    }
-                    ResolvedMember member = new ResolvedMember(
-                            MemberKind.HAS_SET_BINDING, hs.bindingName(), hs.attributeType(), false, false, false
-                    );
-                    model.recordMember(expr, member);
-                    model.recordHasSetTarget(expr, hs);
-                    return hs.attributeType();
-                }
-            }
-        }
-
-        // Caso 0.75: acesso estático em tipo genérico parametrizado (ex.: Box<int>.COUNT, mod.Box<int>.create(...)).
-        if (expr.hasObjectTypeArguments()) {
-            Optional<GenericTypeTemplate> tplOpt = resolveGenericTypeTemplateFromExpr(expr.object(), context);
-            if (tplOpt.isEmpty()) {
-                return ErrorType.INSTANCE;
-            }
-            List<SemanticType> resolvedTypeArgs = new ArrayList<>(expr.objectTypeArguments().size());
-            for (MarType argAst : expr.objectTypeArguments()) {
-                resolvedTypeArgs.add(resolver(context).resolve(argAst));
-            }
-            SemanticType specialized = model.genericInstantiator().instantiateType(tplOpt.get(), resolvedTypeArgs, expr.pos());
-            if (!(specialized instanceof CompositeSemanticType concrete)) {
-                return ErrorType.INSTANCE;
-            }
-            TypeSymbol specSym = new TypeSymbol(concrete);
-            model.recordSymbol(expr.object(), specSym);
-            model.recordExpressionType(expr.object(), concrete);
-            return resolveStaticTypeMemberAccess(expr, null, specSym, context);
-        }
-
-        // Caso 0.8: membros estáticos em tipos primitivos (ex.: int.MAX_VALUE, int.parse("42"), double.isNaN(x)).
-        if (expr.object() instanceof IdentifierExpression idExpr && idExpr.token().type().isTypeKeyword()) {
-            return resolvePrimitiveStaticMemberAccess(expr, idExpr, context);
-        }
-
-        // Caso 0a: qualificador de módulo (ex.: vec.PI, vec.dot(...), vec.Vec2(...)).
-        if (expr.object() instanceof IdentifierExpression idExpr
-                && !isValueIdentifierInScope(idExpr.token().lexeme(), context)) {
-            Optional<SemanticModel> aliasOpt = model.getImportedModuleAlias(idExpr.token().lexeme());
-            if (aliasOpt.isPresent()) {
-                return resolveModuleMemberAccess(expr, idExpr, aliasOpt.get(), context);
-            }
-            Optional<TypeSymbol> typeOpt = resolveTypeSymbol(idExpr.token().lexeme(), idExpr.pos(), context);
-            if (typeOpt.isPresent()) {
-                return resolveStaticTypeMemberAccess(expr, idExpr, typeOpt.get(), context);
-            }
-        }
-
-        // Caso 0b: acesso encadeado sobre qualificador de módulo (ex.: v.Point.origin(), v.globalPt.x).
-        if (expr.object() instanceof MemberAccessExpression objMem
-                && objMem.object() instanceof IdentifierExpression(Token token)
-                && !isValueIdentifierInScope(token.lexeme(), context)
-                && model.getImportedModuleAlias(token.lexeme()).isPresent()) {
-            SemanticType objType = visitExpression(objMem, context.withoutCalleeAndExpectedType());
-            if (model.getResolvedMember(objMem).map(m -> m.kind() == MemberKind.MODULE_TYPE).orElse(false)
-                    && model.getSymbol(objMem).orElse(null) instanceof TypeSymbol typeSym) {
-                return resolveStaticTypeMemberAccess(expr, null, typeSym, context);
-            }
-            return finishMemberAccessOnValue(expr, objType, context);
-        }
-
-        SemanticType rawObjectType = visitExpression(expr.object(), context.withoutCalleeAndExpectedType());
-        return finishMemberAccessOnValue(expr, rawObjectType, context);
-    }
-
-    private SemanticType resolveSuperMemberAccess(
-            MemberAccessExpression expr,
-            SuperExpression superExpr,
-            AnalysisContext context
-    ) {
-        if (!context.isThisAllowed() || context.currentType() == null || !context.currentType().isClass()) {
-            model.diagnostics().error(
-                    "E3082",
-                    superExpr.pos(),
-                    "'super' can only be used inside an instance method or constructor of a class."
-            );
-            return ErrorType.INSTANCE;
-        }
-        CompositeSemanticType currentClass = context.currentType();
-        if (currentClass.superClass().isEmpty()) {
-            model.diagnostics().error(
-                    "E3082",
-                    superExpr.pos(),
-                    "Class '" + currentClass.name() + "' has no superclass."
-            );
-            return ErrorType.INSTANCE;
-        }
-        if (expr.safe()) {
-            model.diagnostics().error(
-                    "E3065",
-                    expr.identifier().pos(),
-                    "Safe member access '?.' cannot be used on 'super'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        CompositeSemanticType superCls = currentClass.superClass().get();
-        model.recordExpressionType(superExpr, superCls);
-        String memberName = expr.identifier().lexeme();
-
-        List<FunctionSymbol> superMethods = superCls.resolveInstanceMethodsInHierarchy(memberName);
-        if (context.isExpectingCallee() && !superMethods.isEmpty()) {
-            ResolvedMember member = new ResolvedMember(
-                    MemberKind.USER_METHOD, memberName, superMethods.getFirst().signature(), true, true, false
-            );
-            model.recordMember(expr, member);
-            return member.type();
-        }
-
-        Optional<FieldSymbol> fieldOpt = superCls.resolveFieldInHierarchy(memberName);
-        if (fieldOpt.isPresent()) {
-            FieldSymbol field = fieldOpt.get();
-            if (!isMemberAccessible(field.modifiers(), field.owner(), currentClass, !field.isStatic(), context)) {
-                reportInaccessibleMember(expr.identifier().pos(), "Field", memberName, field.owner());
-                return ErrorType.INSTANCE;
-            }
-            MemberKind kind = field.isStatic() ? MemberKind.STATIC_FIELD : MemberKind.CLASS_FIELD;
-            ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, field.isConst(), false);
-            model.recordMember(expr, member);
-            model.recordResolvedField(expr, field);
-            return field.type();
-        }
-
-        Optional<CompositeSemanticType.PropertyInfo> superPropOpt = superCls.resolvePropertyInHierarchy(memberName);
-        if (superPropOpt.isPresent()) {
-            CompositeSemanticType.PropertyInfo prop = superPropOpt.get();
-            if (!validatePropertyAccess(prop, currentClass, !prop.isStatic(), expr.identifier().pos(), context, expr, false)) {
-                return ErrorType.INSTANCE;
-            }
-            if (context.isWriteOnlyTarget() && prop.setter().isPresent()
-                    && prop.setter().get().modifiers().contains(TokenType.KW_ABSTRACT)) {
-                model.diagnostics().error("E3088", expr.identifier().pos(), "Cannot directly invoke abstract property setter '" + memberName + "' via 'super'.");
-                return ErrorType.INSTANCE;
-            }
-            if (!context.isWriteOnlyTarget() && prop.getter().isPresent()
-                    && prop.getter().get().modifiers().contains(TokenType.KW_ABSTRACT)) {
-                model.diagnostics().error("E3088", expr.identifier().pos(), "Cannot directly invoke abstract property getter '" + memberName + "' via 'super'.");
-                return ErrorType.INSTANCE;
-            }
-            ResolvedMember member = new ResolvedMember(MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), false);
-            model.recordMember(expr, member);
-            model.recordResolvedProperty(expr, prop);
-            return prop.type();
-        }
-
-        if (!superMethods.isEmpty()) {
-            if (!context.isExpectingCallee()) {
-                model.diagnostics().error(
-                        "E3067",
-                        expr.identifier().pos(),
-                        "Method '" + memberName + "' must be called with '()'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            ResolvedMember member = new ResolvedMember(
-                    MemberKind.USER_METHOD, memberName, superMethods.getFirst().signature(), true, true, false
-            );
-            model.recordMember(expr, member);
-            return member.type();
-        }
-
-        ResolvedMember builtIn = resolveBuiltInMember(superCls, memberName, false);
-        if (builtIn != null) {
-            if (builtIn.isMethod() && !context.isExpectingCallee()) {
-                model.diagnostics().error(
-                        "E3067",
-                        expr.identifier().pos(),
-                        "Built-in method '" + memberName + "' must be called with '()'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            model.recordMember(expr, builtIn);
-            return builtIn.type();
-        }
-
-        model.diagnostics().error(
-                "E3066",
-                expr.identifier().pos(),
-                "Superclass '" + superCls.name() + "' has no member named '" + memberName + "'."
-        );
-        return ErrorType.INSTANCE;
-    }
-
-    private SemanticType finishMemberAccessOnValue(
-            MemberAccessExpression expr,
-            SemanticType rawObjectType,
-            AnalysisContext context
-    ) {
-        if (rawObjectType.isError()) {
-            return ErrorType.INSTANCE;
-        }
-
-        if (expr.safe() && !rawObjectType.isNullable()) {
-            model.diagnostics().error(
-                    "E3065",
-                    expr.identifier().pos(),
-                    "Safe member access '?.' requires a nullable type (got '" + rawObjectType.displayName() + "')."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        boolean autoDeref = false;
-        SemanticType baseType = rawObjectType;
-        if (rawObjectType instanceof PointerSemanticType(SemanticType pointee)) {
-            baseType = pointee;
-            autoDeref = true;
-        } else if (rawObjectType instanceof ManagedRefSemanticType(SemanticType target)) {
-            baseType = target;
-            autoDeref = true;
-        }
-
-        String memberName = expr.identifier().lexeme();
-
-        // Caso 1.5: dummy dinâmico (campos dinâmicos mutáveis + reflexão).
-        if (baseType == DummySemanticType.INSTANCE) {
-            return resolveDynamicDummyMemberAccess(expr, memberName, autoDeref, context);
-        }
-
-        // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface/dummy estático.
-        if (baseType instanceof CompositeSemanticType composite) {
-            List<FunctionSymbol> userMethods = composite.resolveInstanceMethodsInHierarchy(memberName);
-            List<GenericFunctionTemplate> genericMethods = composite.resolveGenericInstanceMethodsInHierarchy(memberName);
-            if (context.isExpectingCallee() && (!userMethods.isEmpty() || !genericMethods.isEmpty())) {
-                SemanticType placeholderSig = !userMethods.isEmpty()
-                        ? userMethods.getFirst().signature()
-                        : new FunctionSemanticType(ErrorType.INSTANCE, List.of());
-                ResolvedMember member = new ResolvedMember(
-                        MemberKind.USER_METHOD, memberName, placeholderSig, true, true, autoDeref
-                );
-                model.recordMember(expr, member);
-                return member.type();
-            }
-
-            Optional<FieldSymbol> fieldOpt = (composite.isEnum()
-                    && expr.object() instanceof ThisExpression
-                    && context.currentEnumVariant() != null)
-                    ? context.currentEnumVariant().resolveField(memberName)
-                    .or(() -> composite.resolveFieldInHierarchy(memberName))
-                    : composite.resolveFieldInHierarchy(memberName);
-            if (fieldOpt.isPresent()) {
-                FieldSymbol field = fieldOpt.get();
-                if (!isMemberAccessible(field.modifiers(), field.owner(), composite, !field.isStatic(), context)) {
-                    reportInaccessibleMember(expr.identifier().pos(), "Field", memberName, field.owner());
-                    return ErrorType.INSTANCE;
-                }
-                MemberKind kind = field.isStatic()
-                        ? MemberKind.STATIC_FIELD
-                        : switch (composite.kind()) {
-                    case CLASS -> MemberKind.CLASS_FIELD;
-                    case STRUCT -> MemberKind.STRUCT_FIELD;
-                    case ENUM -> MemberKind.ENUM_FIELD;
-                    default -> MemberKind.UNION_FIELD;
-                };
-                ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, field.isConst(), autoDeref);
-                if (expr.safe() && !member.type().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            expr.identifier().pos(),
-                            "Safe navigation '?.' cannot produce non-nullable type '" + member.type().displayName() + "'."
-                    );
-                    return ErrorType.INSTANCE;
-                }
-                model.recordMember(expr, member);
-                model.recordResolvedField(expr, field);
-                return field.type();
-            }
-
-            Optional<CompositeSemanticType.PropertyInfo> propOpt = composite.resolvePropertyInHierarchy(memberName);
-            if (propOpt.isPresent()) {
-                CompositeSemanticType.PropertyInfo prop = propOpt.get();
-                boolean onThis = expr.object() instanceof ThisExpression;
-                if (!validatePropertyAccess(prop, composite, !prop.isStatic(), expr.identifier().pos(), context, expr, onThis)) {
-                    return ErrorType.INSTANCE;
-                }
-                if (expr.safe() && !prop.type().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            expr.identifier().pos(),
-                            "Safe navigation '?.' cannot produce non-nullable type '" + prop.type().displayName() + "'."
-                    );
-                    return ErrorType.INSTANCE;
-                }
-                ResolvedMember member = new ResolvedMember(
-                        MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), autoDeref
-                );
-                model.recordMember(expr, member);
-                model.recordResolvedProperty(expr, prop);
-                return prop.type();
-            }
-
-            if (!userMethods.isEmpty() || !genericMethods.isEmpty()) {
-                if (!context.isExpectingCallee()) {
-                    model.diagnostics().error(
-                            "E3067",
-                            expr.identifier().pos(),
-                            "Method '" + memberName + "' must be called with '()'."
-                    );
-                    return ErrorType.INSTANCE;
-                }
-                SemanticType placeholderSig = !userMethods.isEmpty()
-                        ? userMethods.getFirst().signature()
-                        : new FunctionSemanticType(ErrorType.INSTANCE, List.of());
-                ResolvedMember member = new ResolvedMember(
-                        MemberKind.USER_METHOD, memberName, placeholderSig, true, true, autoDeref
-                );
-                model.recordMember(expr, member);
-                return member.type();
-            }
-        }
-
-        // Caso 2.5: reflexão em dummy estático (.fieldCount, .fields, .hasField, .get, .typeOf).
-        if (baseType instanceof CompositeSemanticType staticDummy && staticDummy.isDummy()) {
-            ResolvedMember staticDummyMem = resolveStaticDummyReflectionMember(memberName, autoDeref);
-            if (staticDummyMem != null) {
-                if (staticDummyMem.isMethod() && !context.isExpectingCallee()) {
-                    model.diagnostics().error("E3067", expr.identifier().pos(), "Dummy method '" + memberName + "' must be called with '()'.");
-                    return ErrorType.INSTANCE;
-                }
-                if (expr.safe() && !staticDummyMem.isMethod() && !staticDummyMem.type().isNullable()) {
-                    model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + staticDummyMem.type().displayName() + "'.");
-                    return ErrorType.INSTANCE;
-                }
-                model.recordMember(expr, staticDummyMem);
-                return staticDummyMem.type();
-            }
-        }
-
-        // Caso 3: membros e métodos embutidos (string, slices, equals/hashCode/toString).
-        ResolvedMember member = resolveBuiltInMember(baseType, memberName, autoDeref);
-        if (member == null) {
-            if (autoDeref && (baseType instanceof PointerSemanticType || baseType instanceof ManagedRefSemanticType)) {
-                model.diagnostics().error(
-                        "E3066",
-                        expr.identifier().pos(),
-                        "Type '" + rawObjectType.displayName()
-                                + "' requires explicit dereference ('*') for multi-level pointers; auto-deref applies to at most 1 level."
-                );
-            } else {
-                model.diagnostics().error(
-                        "E3066",
-                        expr.identifier().pos(),
-                        "Type '" + baseType.displayName() + "' has no member named '" + memberName + "'."
-                );
-            }
-            return ErrorType.INSTANCE;
-        }
-
-        if (member.isMethod() && !context.isExpectingCallee()) {
-            model.diagnostics().error(
-                    "E3067",
-                    expr.identifier().pos(),
-                    "Built-in method '" + memberName + "' must be called with '()'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        if (expr.safe() && !member.isMethod() && !member.type().isNullable()) {
-            model.diagnostics().error(
-                    "E3068",
-                    expr.identifier().pos(),
-                    "Safe navigation '?.' cannot produce non-nullable type '" + member.type().displayName() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        model.recordMember(expr, member);
-        return member.type();
-    }
-
-    private ResolvedMember resolveStaticDummyReflectionMember(String memberName, boolean autoDeref) {
-        return switch (memberName) {
-            case "fieldCount" -> new ResolvedMember(
-                    MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref
-            );
-            case "fields" -> new ResolvedMember(
-                    MemberKind.DUMMY_FIELDS, "fields", TypeCompatibility.STRING_SLICE_TYPE, false, true, autoDeref
-            );
-            case "hasField" -> new ResolvedMember(
-                    MemberKind.DUMMY_HAS, "hasField",
-                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
-                    true, true, autoDeref
-            );
-            case "get" -> new ResolvedMember(
-                    MemberKind.DUMMY_GET, "get",
-                    new FunctionSemanticType(DynamicValueType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
-                    true, true, autoDeref
-            );
-            case "typeOf" -> new ResolvedMember(
-                    MemberKind.DUMMY_TYPE_OF, "typeOf",
-                    new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
-                    true, true, autoDeref
-            );
-            default -> null;
-        };
-    }
-
-    private SemanticType resolveDynamicDummyMemberAccess(
-            MemberAccessExpression expr,
-            String memberName,
-            boolean autoDeref,
-            AnalysisContext context
-    ) {
-        if (!context.isWriteOnlyTarget()) {
-            ResolvedMember refl = switch (memberName) {
-                case "fieldCount" -> new ResolvedMember(
-                        MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref
-                );
-                case "fields" -> new ResolvedMember(
-                        MemberKind.DUMMY_FIELDS, "fields", TypeCompatibility.STRING_SLICE_TYPE, false, true, autoDeref
-                );
-                case "hasField" -> new ResolvedMember(
-                        MemberKind.DUMMY_HAS, "hasField",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "get" -> new ResolvedMember(
-                        MemberKind.DUMMY_GET, "get",
-                        new FunctionSemanticType(DynamicValueType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "typeOf" -> new ResolvedMember(
-                        MemberKind.DUMMY_TYPE_OF, "typeOf",
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "set" -> new ResolvedMember(
-                        MemberKind.DUMMY_SET, "set",
-                        new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "setIfAbsent" -> new ResolvedMember(
-                        MemberKind.DUMMY_SET_IF_ABSENT, "setIfAbsent",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "remove" -> new ResolvedMember(
-                        MemberKind.DUMMY_REMOVE, "remove",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                case "toString" -> new ResolvedMember(
-                        MemberKind.BUILTIN_TO_STRING, "toString",
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                        true, true, autoDeref
-                );
-                case "hashCode" -> new ResolvedMember(
-                        MemberKind.BUILTIN_HASH_CODE, "hashCode",
-                        new FunctionSemanticType(PrimitiveType.LONG, List.of()),
-                        true, true, autoDeref
-                );
-                case "equals" -> new ResolvedMember(
-                        MemberKind.BUILTIN_EQUALS, "equals",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
-                        true, true, autoDeref
-                );
-                default -> null;
-            };
-            if (refl != null) {
-                if (refl.isMethod()) {
-                    if (context.isExpectingCallee()) {
-                        model.recordMember(expr, refl);
-                        return refl.type();
-                    }
-                    // If NOT called with '()', allow dynamic field of the same name (e.g. d.get = 5)
-                } else {
-                    if (expr.safe() && !refl.type().isNullable()) {
-                        model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + refl.type().displayName() + "'.");
-                        return ErrorType.INSTANCE;
-                    }
-                    model.recordMember(expr, refl);
-                    return refl.type();
-                }
-            }
-        }
-
-        ResolvedMember dynField = new ResolvedMember(
-                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, false, autoDeref
-        );
-        model.recordMember(expr, dynField);
-        return DynamicValueType.INSTANCE;
-    }
-
-    private SemanticType resolvePrimitiveStaticMemberAccess(
-            MemberAccessExpression expr,
-            IdentifierExpression typeId,
-            AnalysisContext context
-    ) {
-        Optional<PrimitiveType> primOpt = PrimitiveType.fromTokenType(typeId.token().type());
-        if (primOpt.isEmpty() || primOpt.get().isVoid()) {
-            model.diagnostics().error(
-                    "E3066",
-                    expr.identifier().pos(),
-                    "Type '" + typeId.token().lexeme() + "' has no static members."
-            );
-            return ErrorType.INSTANCE;
-        }
-        PrimitiveType prim = primOpt.get();
-        model.recordExpressionType(typeId, prim);
-
-        if (expr.safe()) {
-            model.diagnostics().error(
-                    "E3065",
-                    expr.identifier().pos(),
-                    "Safe member access '?.' cannot be used on primitive type '" + prim.displayName() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        String memberName = expr.identifier().lexeme();
-        PrimitiveStaticMember psm = resolvePrimitiveStaticMember(prim, memberName);
-        if (psm == null) {
-            model.diagnostics().error(
-                    "E3066",
-                    expr.identifier().pos(),
-                    "Primitive type '" + prim.displayName() + "' has no static member named '" + memberName + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        if (psm.isMethod() && !context.isExpectingCallee()) {
-            model.diagnostics().error(
-                    "E3067",
-                    expr.identifier().pos(),
-                    "Static method '" + prim.displayName() + "." + memberName + "' must be called with '()'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        model.recordPrimitiveStaticMember(expr, psm);
-        return psm.type();
-    }
-
-    private PrimitiveStaticMember resolvePrimitiveStaticMember(PrimitiveType prim, String name) {
-        if ("BITS".equals(name)) {
-            return new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.BITS, name, PrimitiveType.INT);
-        }
-        if ("BYTES".equals(name)) {
-            return new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.BYTES, name, PrimitiveType.ULONG);
-        }
-        if (prim.isInteger()) {
-            return switch (name) {
-                case "MIN_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_VALUE, name, prim);
-                case "MAX_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MAX_VALUE, name, prim);
-                case "parse" -> new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.PARSE, name,
-                        new FunctionSemanticType(prim, List.of(StringSemanticType.INSTANCE))
-                );
-                default -> null;
-            };
-        }
-        if (prim.isFloating()) {
-            return switch (name) {
-                case "MIN_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_VALUE, name, prim);
-                case "MAX_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MAX_VALUE, name, prim);
-                case "MIN_NORMAL" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_NORMAL, name, prim);
-                case "NaN" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NAN, name, prim);
-                case "INFINITY", "POSITIVE_INFINITY" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.POSITIVE_INFINITY, name, prim);
-                case "NEGATIVE_INFINITY" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NEGATIVE_INFINITY, name, prim);
-                case "isNaN" -> new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.IS_NAN, name,
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(prim))
-                );
-                case "isInfinite" -> new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.IS_INFINITE, name,
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(prim))
-                );
-                case "isFinite" -> new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.IS_FINITE, name,
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(prim))
-                );
-                case "parse" -> new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.PARSE, name,
-                        new FunctionSemanticType(prim, List.of(StringSemanticType.INSTANCE))
-                );
-                default -> null;
-            };
-        }
-        if (prim.isChar()) {
-            return switch (name) {
-                case "MIN_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_VALUE, name, prim);
-                case "MAX_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MAX_VALUE, name, prim);
-                default -> null;
-            };
-        }
-        if (prim.isBoolean()) {
-            if ("parse".equals(name)) {
-                return new PrimitiveStaticMember(
-                        prim, PrimitiveStaticMember.Kind.PARSE, name,
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE))
-                );
-            }
-        }
-        return null;
-    }
-
-    private SemanticType resolvePrimitiveStaticMethodCall(
-            CallExpression call,
-            MemberAccessExpression mem,
-            PrimitiveStaticMember psm,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        FunctionSemanticType sig = (FunctionSemanticType) psm.type();
-        List<SemanticType> expectedParams = sig.parameterTypes();
-        if (rawArgs.size() != expectedParams.size()) {
-            model.diagnostics().error(
-                    "E3075",
-                    call.pos(),
-                    "Static method '" + psm.owner().displayName() + "." + psm.name() + "' expects "
-                            + expectedParams.size() + " argument(s), got " + rawArgs.size() + "."
-            );
-            visitArguments(rawArgs, context);
-            return sig.returnType();
-        }
-        for (int i = 0; i < rawArgs.size(); i++) {
-            Expression argExpr = rawArgs.get(i);
-            SemanticType expected = expectedParams.get(i);
-            SemanticType argType = visitExpression(argExpr, context.withoutCalleeAndExpectedType().withExpectedType(expected));
-            if (!argType.isError()) {
-                BigInteger intLit = extractIntLiteralValue(argExpr);
-                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(argExpr);
-                if (!TypeCompatibility.isAssignable(expected, argType, intLit, floatLit, false)) {
-                    model.diagnostics().error(
-                            "E3076",
-                            argExpr.pos(),
-                            "Cannot pass '" + argType.displayName() + "' to parameter of type '" + expected.displayName() + "'."
-                    );
-                } else {
-                    adaptFloatLiteralIfUntyped(argExpr, expected);
-                }
-            }
-        }
-        return sig.returnType();
-    }
-
-    private SemanticType resolveStaticTypeMemberAccess(
-            MemberAccessExpression expr,
-            IdentifierExpression typeId,
-            TypeSymbol typeSym,
-            AnalysisContext context
-    ) {
-        CompositeSemanticType owner = typeSym.type();
-        if (typeId != null) {
-            model.recordSymbol(typeId, typeSym);
-            model.recordExpressionType(typeId, owner);
-        }
-
-        if (owner.isAnnotation()) {
-            model.diagnostics().error(
-                    "E1009",
-                    expr.identifier().pos(),
-                    "Annotation type '" + owner.name() + "' cannot be accessed as a value."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        if (expr.safe()) {
-            model.diagnostics().error(
-                    "E3065",
-                    expr.identifier().pos(),
-                    "Safe member access '?.' cannot be used on type '" + owner.name() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        String memberName = expr.identifier().lexeme();
-        if (owner.isEnum()) {
-            Optional<CompositeSemanticType.EnumVariantInfo> variantOpt = owner.resolveEnumVariant(memberName);
-            if (variantOpt.isPresent()) {
-                ResolvedMember member = new ResolvedMember(
-                        MemberKind.ENUM_VARIANT, memberName, owner, false, true, false
-                );
-                model.recordMember(expr, member);
-                model.recordResolvedEnumVariant(expr, variantOpt.get());
-                return owner;
-            }
-        }
-        Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(memberName);
-        if (fieldOpt.isPresent()) {
-            FieldSymbol field = fieldOpt.get();
-            if (!field.isStatic()) {
-                model.diagnostics().error(
-                        "E3083",
-                        expr.identifier().pos(),
-                        "Cannot access instance field '" + memberName + "' on type '" + owner.name() + "'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            if (!isMemberAccessible(field.modifiers(), field.owner(), owner, false, context)) {
-                reportInaccessibleMember(expr.identifier().pos(), "Field", memberName, field.owner());
-                return ErrorType.INSTANCE;
-            }
-            ResolvedMember member = new ResolvedMember(
-                    MemberKind.STATIC_FIELD, memberName, field.type(), false, field.isConst(), false
-            );
-            model.recordMember(expr, member);
-            model.recordResolvedField(expr, field);
-            return field.type();
-        }
-
-        Optional<CompositeSemanticType.PropertyInfo> staticPropOpt = owner.resolvePropertyInHierarchy(memberName);
-        if (staticPropOpt.isPresent()) {
-            CompositeSemanticType.PropertyInfo prop = staticPropOpt.get();
-            if (!prop.isStatic()) {
-                model.diagnostics().error(
-                        "E3083",
-                        expr.identifier().pos(),
-                        "Cannot access instance property '" + memberName + "' on type '" + owner.name() + "'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            if (!validatePropertyAccess(prop, owner, false, expr.identifier().pos(), context, expr, false)) {
-                return ErrorType.INSTANCE;
-            }
-            ResolvedMember member = new ResolvedMember(
-                    MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), false
-            );
-            model.recordMember(expr, member);
-            model.recordResolvedProperty(expr, prop);
-            return prop.type();
-        }
-
-        List<FunctionSymbol> staticMethods = owner.resolveStaticMethodsInHierarchy(memberName);
-        List<GenericFunctionTemplate> genericStaticMethods = owner.resolveGenericStaticMethodsInHierarchy(memberName);
-        if (!staticMethods.isEmpty() || !genericStaticMethods.isEmpty()) {
-            if (!context.isExpectingCallee()) {
-                model.diagnostics().error(
-                        "E3067",
-                        expr.identifier().pos(),
-                        "Static method '" + memberName + "' must be called with '()'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            SemanticType placeholderSig = !staticMethods.isEmpty()
-                    ? staticMethods.getFirst().signature()
-                    : new FunctionSemanticType(ErrorType.INSTANCE, List.of());
-            ResolvedMember member = new ResolvedMember(
-                    MemberKind.STATIC_METHOD, memberName, placeholderSig, true, true, false
-            );
-            model.recordMember(expr, member);
-            return member.type();
-        }
-
-        if (!owner.resolveInstanceMethodsInHierarchy(memberName).isEmpty()
-                || !owner.resolveGenericInstanceMethodsInHierarchy(memberName).isEmpty()) {
-            model.diagnostics().error(
-                    "E3083",
-                    expr.identifier().pos(),
-                    "Cannot call instance method '" + memberName + "' on type '" + owner.name() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        model.diagnostics().error(
-                "E3066",
-                expr.identifier().pos(),
-                "Type '" + owner.name() + "' has no static member named '" + memberName + "'."
-        );
-        return ErrorType.INSTANCE;
+        return memRes.analyzeMemberAccess(expr, context);
     }
 
     @Override
-    public SemanticType visitCallExpression(CallExpression call, AnalysisContext context) {
-        Expression callee = call.callee();
-        List<Expression> rawArgs = call.arguments();
-
-        if (callee instanceof SuperExpression superExpr) {
-            model.diagnostics().error(
-                    "E3082",
-                    superExpr.pos(),
-                    "'super(...)' constructor call must be the first statement of a class constructor."
-            );
-            visitArguments(rawArgs, context);
-            return ErrorType.INSTANCE;
-        }
-
-        if (callee instanceof IdentifierExpression idExpr) {
-            String name = idExpr.token().lexeme();
-
-            // 0. Chamada com argumentos de tipo explícitos ou diamond: foo<int>(x), Pair<int, string>(1, "a"), Pair<>(1, "a").
-            if (call.hasExplicitTypeArguments()) {
-                return resolveExplicitGenericIdentifierCall(call, idExpr, rawArgs, context);
-            }
-
-            // 1. Variável local ou parâmetro (ponteiro de função).
-            Optional<VariableSymbol> localVar = resolveNonModuleVariable(context.scope(), name);
-            if (localVar.isPresent()) {
-                VariableSymbol sym = localVar.get();
-                model.recordSymbol(idExpr, sym);
-                model.recordExpressionType(idExpr, sym.type());
-                return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
-            }
-
-            // 2. Membro do tipo atual ou herdado (campo funcional ou método sem 'this.').
-            if (context.currentType() != null) {
-                CompositeSemanticType owner = context.currentType();
-                List<FunctionSymbol> memberMethods = new ArrayList<>();
-                if (context.isThisAllowed()) {
-                    memberMethods.addAll(owner.resolveInstanceMethodsInHierarchy(name));
-                }
-                memberMethods.addAll(owner.resolveStaticMethodsInHierarchy(name));
-
-                Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(name);
-                if (fieldOpt.isPresent()
-                        && (fieldOpt.get().type() instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(fieldOpt.get().type()) || memberMethods.isEmpty())) {
-                    FieldSymbol field = fieldOpt.get();
-                    if (!field.isStatic() && !context.isThisAllowed()) {
-                        model.diagnostics().error("E3083", idExpr.pos(), "Cannot access instance field '" + name + "' from a static context.");
-                        visitArguments(rawArgs, context);
-                        return ErrorType.INSTANCE;
-                    }
-                    if (!isMemberAccessible(field.modifiers(), field.owner(), owner, !field.isStatic(), context)) {
-                        reportInaccessibleMember(idExpr.pos(), "Field", name, field.owner());
-                        visitArguments(rawArgs, context);
-                        return ErrorType.INSTANCE;
-                    }
-                    model.recordSymbol(idExpr, field);
-                    model.recordExpressionType(idExpr, field.type());
-                    return checkCallableValueCall(field.type(), rawArgs, callee.pos(), context);
-                }
-
-                Optional<CompositeSemanticType.PropertyInfo> propOpt = owner.resolvePropertyInHierarchy(name);
-                if (propOpt.isPresent()
-                        && (propOpt.get().type() instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(propOpt.get().type()) || memberMethods.isEmpty())) {
-                    CompositeSemanticType.PropertyInfo prop = propOpt.get();
-                    if (!prop.isStatic() && !context.isThisAllowed()) {
-                        model.diagnostics().error("E3083", idExpr.pos(), "Cannot access instance property '" + name + "' from a static context.");
-                        visitArguments(rawArgs, context);
-                        return ErrorType.INSTANCE;
-                    }
-                    if (!validatePropertyAccess(prop, owner, !prop.isStatic(), idExpr.pos(), context, idExpr, true)) {
-                        visitArguments(rawArgs, context);
-                        return ErrorType.INSTANCE;
-                    }
-                    model.recordResolvedProperty(idExpr, prop);
-                    model.recordExpressionType(idExpr, prop.type());
-                    return checkCallableValueCall(prop.type(), rawArgs, callee.pos(), context);
-                }
-                List<GenericFunctionTemplate> genMemberMethods = new ArrayList<>();
-                if (context.isThisAllowed()) {
-                    genMemberMethods.addAll(owner.resolveGenericInstanceMethodsInHierarchy(name));
-                }
-                genMemberMethods.addAll(owner.resolveGenericStaticMethodsInHierarchy(name));
-
-                if (!memberMethods.isEmpty() || !genMemberMethods.isEmpty()) {
-                    List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, memberMethods, context);
-                    if (!memberMethods.isEmpty()) {
-                        List<FunctionSymbol> accessible = filterAccessibleMethods(memberMethods, owner, context);
-                        List<FunctionSymbol> pool = accessible.isEmpty() ? memberMethods : accessible;
-                        OverloadResolver.ResolutionResult res = OverloadResolver.resolve(pool, callArgs);
-                        if (!(res instanceof OverloadResolver.NoMatch) || genMemberMethods.isEmpty()) {
-                            SemanticType ret = finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
-                            if (model.getSymbol(call).orElse(null) instanceof FunctionSymbol resolvedFn) {
-                                CompositeSemanticType declOwner = model.getMemberOwner(resolvedFn).orElse(owner);
-                                boolean isInst = !model.isStaticMethod(resolvedFn);
-                                if (!isMemberAccessible(resolvedFn.modifiers(), declOwner, owner, isInst, context)) {
-                                    reportInaccessibleMember(idExpr.pos(), "Method", resolvedFn.name(), declOwner);
-                                    return ErrorType.INSTANCE;
-                                }
-                            }
-                            return ret;
-                        }
-                    }
-                    return resolveGenericFunctionCallWithArgs(call, idExpr, null, genMemberMethods, List.of(), callArgs, context);
-                }
-            }
-
-            // 3. Variável global (ponteiro de função).
-            Optional<VariableSymbol> globalVar = model.moduleScope().resolveLocalVariable(name);
-            if (globalVar.isPresent()) {
-                VariableSymbol sym = globalVar.get();
-                model.recordSymbol(idExpr, sym);
-                model.recordExpressionType(idExpr, sym.type());
-                return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
-            }
-
-            // 4. Funções livres no módulo (concretas e genéricas/wildcard).
-            List<FunctionSymbol> candidates = context.scope().resolveFunctions(name);
-            List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
-            if (!candidates.isEmpty() || !localGenFuncs.isEmpty()) {
-                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
-                if (!candidates.isEmpty()) {
-                    OverloadResolver.ResolutionResult res = OverloadResolver.resolve(candidates, callArgs);
-                    if (!(res instanceof OverloadResolver.NoMatch) || localGenFuncs.isEmpty()) {
-                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
-                    }
-                }
-                return resolveGenericFunctionCallWithArgs(call, idExpr, null, localGenFuncs, List.of(), callArgs, context);
-            }
-
-            // 5. Construtor na stack (ex.: Point(1, 2) ou Point() — apenas struct/union).
-            Optional<TypeSymbol> typeOpt = context.scope().resolveType(name);
-            if (typeOpt.isPresent()) {
-                TypeSymbol typeSym = typeOpt.get();
-                CompositeSemanticType composite = typeSym.type();
-                model.recordSymbol(idExpr, typeSym);
-                model.recordExpressionType(idExpr, composite);
-                return resolveStackConstructorCall(call, composite, rawArgs, idExpr.pos(), context);
-            }
-
-            // 6. Variável global importada (ponteiro de função).
-            List<VariableSymbol> importedVars = model.resolveImportedVariables(name);
-            if (!importedVars.isEmpty()) {
-                if (importedVars.size() > 1) {
-                    reportAmbiguousImport(idExpr.pos(), name, importedVars);
-                    visitArguments(rawArgs, context);
-                    return ErrorType.INSTANCE;
-                }
-                VariableSymbol sym = importedVars.getFirst();
-                model.recordSymbol(idExpr, sym);
-                model.recordExpressionType(idExpr, sym.type());
-                return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
-            }
-
-            // 7. Funções importadas (explícito > módulo inteiro, concretas e genéricas/wildcard).
-            List<FunctionSymbol> importedFuncs = model.resolveImportedFunctions(name);
-            List<GenericFunctionTemplate> importedGenFuncs = model.resolveImportedGenericFunctions(name);
-            if (!importedFuncs.isEmpty() || !importedGenFuncs.isEmpty()) {
-                if (spansMultipleModules(importedFuncs)) {
-                    reportAmbiguousImport(idExpr.pos(), name, importedFuncs);
-                    visitArguments(rawArgs, context);
-                    return ErrorType.INSTANCE;
-                }
-                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, importedFuncs, context);
-                if (!importedFuncs.isEmpty()) {
-                    OverloadResolver.ResolutionResult res = OverloadResolver.resolve(importedFuncs, callArgs);
-                    if (!(res instanceof OverloadResolver.NoMatch) || importedGenFuncs.isEmpty()) {
-                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
-                    }
-                }
-                return resolveGenericFunctionCallWithArgs(call, idExpr, null, importedGenFuncs, List.of(), callArgs, context);
-            }
-
-            // 8. Construtor de tipo importado na stack.
-            List<TypeSymbol> importedTypes = model.resolveImportedTypes(name);
-            if (!importedTypes.isEmpty()) {
-                if (importedTypes.size() > 1) {
-                    reportAmbiguousImport(idExpr.pos(), name, importedTypes);
-                    visitArguments(rawArgs, context);
-                    return ErrorType.INSTANCE;
-                }
-                TypeSymbol typeSym = importedTypes.getFirst();
-                CompositeSemanticType composite = typeSym.type();
-                model.recordSymbol(idExpr, typeSym);
-                model.recordExpressionType(idExpr, composite);
-                return resolveStackConstructorCall(call, composite, rawArgs, idExpr.pos(), context);
-            }
-
-            model.diagnostics().error("E3073", idExpr.pos(), "Undefined function, variable, or type '" + name + "'.");
-            visitArguments(rawArgs, context);
-            return ErrorType.INSTANCE;
-        }
-
-        SemanticType calleeType = visitExpression(callee, context.withExpectingCallee(true));
-        if (callee instanceof MemberAccessExpression mem) {
-            Optional<PrimitiveStaticMember> maybePrim = model.getPrimitiveStaticMember(mem);
-            if (maybePrim.isPresent() && maybePrim.get().isMethod()) {
-                return resolvePrimitiveStaticMethodCall(call, mem, maybePrim.get(), rawArgs, context);
-            }
-            Optional<ResolvedMember> maybeMember = model.getResolvedMember(mem);
-            if (maybeMember.isPresent()) {
-                ResolvedMember member = maybeMember.get();
-                if (member.kind() == MemberKind.MODULE_FUNCTION) {
-                    return resolveModuleFunctionCall(call, mem, rawArgs, context);
-                }
-                if (member.kind() == MemberKind.MODULE_TYPE) {
-                    Optional<Symbol> symOpt = model.getSymbol(mem);
-                    if (symOpt.isPresent() && symOpt.get() instanceof TypeSymbol typeSym) {
-                        if (call.hasExplicitTypeArguments()) {
-                            model.diagnostics().error("E1010", mem.identifier().pos(), "Type '" + typeSym.name() + "' is not generic.");
-                            visitArguments(rawArgs, context);
-                            return ErrorType.INSTANCE;
-                        }
-                        return resolveStackConstructorCall(call, typeSym.type(), rawArgs, mem.identifier().pos(), context);
-                    }
-                    IdentifierExpression modId = (IdentifierExpression) mem.object();
-                    SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
-                    Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(mem.identifier().lexeme());
-                    if (tplOpt.isPresent()) {
-                        return resolveGenericStackConstructorCall(call, mem, tplOpt.get(), rawArgs, mem.identifier().pos(), context);
-                    }
-                    visitArguments(rawArgs, context);
-                    return ErrorType.INSTANCE;
-                }
-                if (member.isMethod()) {
-                    if (member.kind() == MemberKind.USER_METHOD || member.kind() == MemberKind.STATIC_METHOD) {
-                        return resolveUserMethodCall(call, mem, member, rawArgs, context);
-                    }
-                    return resolveBuiltInMethodCall(call, mem, member, rawArgs, context);
-                }
-            }
-        }
-
-        if (calleeType == DynamicValueType.INSTANCE) {
-            List<SemanticType> argTypes = new ArrayList<>(rawArgs.size());
-            for (Expression arg : rawArgs) {
-                argTypes.add(visitExpression(arg, context.withoutCalleeAndExpectedType()));
-            }
-            SemanticType retType = (context.expectedType() != null
-                    && !context.expectedType().isError()
-                    && context.expectedType() != DynamicValueType.INSTANCE)
-                    ? context.expectedType()
-                    : PrimitiveType.VOID;
-            model.recordDynamicDummyCall(call, new FunctionSemanticType(retType, argTypes));
-            return retType;
-        }
-
-        return checkCallableValueCall(calleeType, rawArgs, callee.pos(), context);
-    }
-
-    private SemanticType resolveStackConstructorCall(
-            CallExpression call,
-            CompositeSemanticType composite,
-            List<Expression> rawArgs,
-            Position pos,
-            AnalysisContext context
-    ) {
-        if (composite.isAnnotation()) {
-            visitArguments(rawArgs, context);
-            model.diagnostics().error("E1009", pos, "Annotation type '" + composite.name() + "' cannot be instantiated.");
-            return ErrorType.INSTANCE;
-        }
-        if (composite.isEnum()) {
-            visitArguments(rawArgs, context);
-            model.diagnostics().error("E3058", pos, "Enum type '" + composite.name() + "' cannot be instantiated directly.");
-            return ErrorType.INSTANCE;
-        }
-        if (composite.isReferenceType()) {
-            visitArguments(rawArgs, context);
-            model.diagnostics().error(
-                    "E3058",
-                    pos,
-                    "Reference type '" + composite.name() + "' cannot be allocated on the stack; use 'new "
-                            + composite.name() + "(...)'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        return resolveConstructorCall(call, composite, rawArgs, pos, context, false);
-    }
-
-    private SemanticType resolveUserMethodCall(
-            CallExpression call,
-            MemberAccessExpression mem,
-            ResolvedMember member,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        boolean isSuperCall = mem.object() instanceof SuperExpression;
-        SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
-        CompositeSemanticType owner = extractCompositeOwner(rawObjType);
-        if (owner == null) {
-            visitArguments(rawArgs, context);
-            return ErrorType.INSTANCE;
-        }
-
-        List<FunctionSymbol> allCandidates = member.kind() == MemberKind.STATIC_METHOD
-                ? owner.resolveStaticMethodsInHierarchy(member.name())
-                : owner.resolveInstanceMethodsInHierarchy(member.name());
-        List<GenericFunctionTemplate> genericCandidates = member.kind() == MemberKind.STATIC_METHOD
-                ? owner.resolveGenericStaticMethodsInHierarchy(member.name())
-                : owner.resolveGenericInstanceMethodsInHierarchy(member.name());
-        CompositeSemanticType effectiveReceiver = isSuperCall ? context.currentType() : owner;
-        List<FunctionSymbol> accessibleCandidates = filterAccessibleMethods(allCandidates, effectiveReceiver, context);
-        List<FunctionSymbol> candidates = accessibleCandidates.isEmpty() ? allCandidates : accessibleCandidates;
-
-        List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
-
-        if (call.hasExplicitTypeArguments()) {
-            if (call.diamond()) {
-                model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on method call '" + member.name() + "'.");
-                return ErrorType.INSTANCE;
-            }
-            if (genericCandidates.isEmpty()) {
-                model.diagnostics().error("E1010", mem.identifier().pos(), "Method '" + owner.name() + "." + member.name() + "' is not generic.");
-                return ErrorType.INSTANCE;
-            }
-            List<SemanticType> explicitTypeArgs = resolveExplicitTypeArguments(call, context);
-            return resolveGenericMethodCall(call, mem, member, owner, effectiveReceiver, isSuperCall, genericCandidates, explicitTypeArgs, callArgs, context);
-        }
-
-        if (candidates.isEmpty() && !genericCandidates.isEmpty()) {
-            return resolveGenericMethodCall(call, mem, member, owner, effectiveReceiver, isSuperCall, genericCandidates, List.of(), callArgs, context);
-        }
-
-        OverloadResolver.ResolutionResult result = OverloadResolver.resolve(candidates, callArgs);
-        if (result instanceof OverloadResolver.NoMatch && !genericCandidates.isEmpty()) {
-            return resolveGenericMethodCall(call, mem, member, owner, effectiveReceiver, isSuperCall, genericCandidates, List.of(), callArgs, context);
-        }
-        if (result instanceof OverloadResolver.NoMatch && member.kind() == MemberKind.USER_METHOD) {
-            ResolvedMember fallback = resolveBuiltInMember(owner, member.name(), member.autoDereferenced());
-            if (fallback != null && fallback.isMethod()) {
-                FunctionSemanticType sig = (FunctionSemanticType) fallback.type();
-                if (callArgs.size() == sig.parameterTypes().size()) {
-                    boolean matches = true;
-                    for (int i = 0; i < callArgs.size(); i++) {
-                        if (!TypeCompatibility.isAssignable(
-                                sig.parameterTypes().get(i), callArgs.get(i).type(), callArgs.get(i).intLiteralValue(), callArgs.get(i).floatLiteral(), false)) {
-                            matches = false;
-                            break;
-                        }
-                    }
-                    if (matches) {
-                        model.recordMember(mem, fallback);
-                        if (mem.safe() && !sig.returnType().isNullable()) {
-                            model.diagnostics().error(
-                                    "E3068",
-                                    mem.identifier().pos(),
-                                    "Safe navigation '?.' cannot call method '" + fallback.name()
-                                            + "' with non-nullable return type '" + sig.returnType().displayName() + "'."
-                            );
-                            return ErrorType.INSTANCE;
-                        }
-                        return sig.returnType();
-                    }
-                }
-            }
-        }
-
-        return switch (result) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol target = resolved.function();
-                CompositeSemanticType declaringOwner = model.getMemberOwner(target).orElse(owner);
-                boolean isInst = member.kind() != MemberKind.STATIC_METHOD;
-                if (!isMemberAccessible(target.modifiers(), declaringOwner, effectiveReceiver, isInst, context)) {
-                    reportInaccessibleMember(mem.identifier().pos(), "Method", target.name(), declaringOwner);
-                    yield ErrorType.INSTANCE;
-                }
-                if (isSuperCall && target.modifiers().contains(TokenType.KW_ABSTRACT)) {
-                    model.diagnostics().error(
-                            "E3088",
-                            mem.identifier().pos(),
-                            "Cannot directly invoke abstract method '" + target.name() + "' via 'super'."
-                    );
-                    yield ErrorType.INSTANCE;
-                }
-                if (mem.safe() && !target.signature().returnType().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            mem.identifier().pos(),
-                            "Safe navigation '?.' cannot call method '" + target.name()
-                                    + "' with non-nullable return type '" + target.signature().returnType().displayName() + "'."
-                    );
-                    yield ErrorType.INSTANCE;
-                }
-                model.recordSymbol(call, target);
-                model.recordSymbol(mem, target);
-                adaptCallFloatArguments(rawArgs, target.signature());
-                if (isSuperCall) {
-                    model.markSuperCall(call);
-                }
-                adaptCallFloatArguments(call.arguments(), target.signature());
-                if (target.isVariadic()) {
-                    recordVariadicMetadata(call, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        mem.identifier().pos(),
-                        "Ambiguous call to method '" + owner.name() + "." + member.name() + "' matching: "
-                                + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        mem.identifier().pos(),
-                        "No matching overload for '" + owner.name() + "." + member.name() + "("
-                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
-                                + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private SemanticType resolveBuiltInMethodCall(
-            CallExpression call,
-            MemberAccessExpression mem,
-            ResolvedMember member,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        FunctionSemanticType sig = (FunctionSemanticType) member.type();
-
-        if (mem.safe() && !sig.returnType().isNullable()) {
-            model.diagnostics().error(
-                    "E3068",
-                    mem.identifier().pos(),
-                    "Safe navigation '?.' cannot call method '" + member.name()
-                            + "' with non-nullable return type '" + sig.returnType().displayName() + "'."
-            );
-            visitArguments(rawArgs, context);
-            return ErrorType.INSTANCE;
-        }
-
-        List<SemanticType> expectedParams = sig.parameterTypes();
-        if (rawArgs.size() != expectedParams.size()) {
-            model.diagnostics().error(
-                    "E3075",
-                    call.pos(),
-                    "Method '" + member.name() + "' expects " + expectedParams.size()
-                            + " argument(s), got " + rawArgs.size() + "."
-            );
-            visitArguments(rawArgs, context);
-            return sig.returnType();
-        }
-
-        for (int i = 0; i < rawArgs.size(); i++) {
-            Expression argExpr = rawArgs.get(i);
-            SemanticType expected = expectedParams.get(i);
-            SemanticType argType = visitExpression(
-                    argExpr,
-                    context.withoutCalleeAndExpectedType().withExpectedType(expected)
-            );
-            if (!argType.isError()) {
-                BigInteger lit = extractIntLiteralValue(argExpr);
-                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(argExpr);
-                if (!TypeCompatibility.isAssignable(expected, argType, lit, flit, false)) {
-                    model.diagnostics().error(
-                            "E3076",
-                            argExpr.pos(),
-                            "Cannot pass '" + argType.displayName() + "' to parameter of type '"
-                                    + expected.displayName() + "'."
-                    );
-                } else {
-                    adaptFloatLiteralIfUntyped(argExpr, expected);
-                }
-            }
-        }
-        return sig.returnType();
-    }
-
-    private SemanticType resolveConstructorCall(
-            ASTNode callNode,
-            CompositeSemanticType composite,
-            List<Expression> rawArgs,
-            Position pos,
-            AnalysisContext context,
-            boolean isSuperConstructorCall
-    ) {
-        return resolveConstructorCallWithArgs(callNode, composite, evalCallArguments(rawArgs, context), pos, context, isSuperConstructorCall);
-    }
-
-    private SemanticType resolveConstructorCallWithArgs(
-            ASTNode callNode,
-            CompositeSemanticType composite,
-            List<OverloadResolver.CallArgument> callArgs,
-            Position pos,
-            AnalysisContext context,
-            boolean isSuperConstructorCall
-    ) {
-
-        List<FunctionSymbol> ctors = composite.constructors();
-        if (ctors.isEmpty()) {
-            if (callArgs.isEmpty()) {
-                model.recordImplicitDefaultConstructor(callNode, composite);
-                return composite;
-            }
-            model.diagnostics().error(
-                    "E3072",
-                    pos,
-                    "Type '" + composite.name() + "' has no constructor matching (" + formatArgumentTypes(callArgs) + ")."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        OverloadResolver.ResolutionResult result = OverloadResolver.resolve(ctors, callArgs);
-        return switch (result) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol ctor = resolved.function();
-                CompositeSemanticType receiverForAccess = isSuperConstructorCall ? context.currentType() : composite;
-                if (!isMemberAccessible(ctor.modifiers(), composite, receiverForAccess, !isSuperConstructorCall, context)) {
-                    reportInaccessibleMember(pos, "Constructor", composite.name(), composite);
-                    yield ErrorType.INSTANCE;
-                }
-                model.recordResolvedConstructor(callNode, ctor);
-                if (callNode instanceof CallExpression callExpr) {
-                    adaptCallFloatArguments(callExpr.arguments(), ctor.signature());
-                    if (ctor.isVariadic()) {
-                        recordVariadicMetadata(callExpr, ctor, callArgs);
-                    }
-                } else if (callNode instanceof NewObjectExpression newObj) {
-                    adaptCallFloatArguments(newObj.arguments(), ctor.signature());
-                }
-                yield composite;
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        pos,
-                        "Ambiguous constructor call for '" + composite.name() + "': "
-                                + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        pos,
-                        "No matching constructor for '" + composite.name() + "("
-                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
-                                + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
+    public SemanticType visitCallExpression(CallExpression expr, AnalysisContext context) {
+        return callPass.analyzeCall(expr, context);
     }
 
     @Override
     public SemanticType visitPipelineExpression(PipelineExpression expr, AnalysisContext context) {
-        SemanticType leftType = visitExpression(expr.left(), context.withoutCalleeAndExpectedType());
-        OverloadResolver.CallArgument pipedArg = buildCallArgument(expr.left(), leftType);
-
-        Expression right = expr.right();
-        if (right instanceof IdentifierExpression idExpr) {
-            return resolvePipelineIdentifierTarget(expr, idExpr, List.of(pipedArg), List.of(expr.left()), null, context);
-        }
-
-        if (right instanceof MemberAccessExpression memExpr) {
-            return resolvePipelineMemberTarget(expr, memExpr, List.of(pipedArg), List.of(expr.left()), null, context);
-        }
-
-        if (right instanceof CallExpression rightCall) {
-            List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(1 + rightCall.arguments().size());
-            List<Expression> exprArgs = new ArrayList<>(1 + rightCall.arguments().size());
-            callArgs.add(pipedArg);
-            exprArgs.add(expr.left());
-            for (Expression arg : rightCall.arguments()) {
-                SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-                callArgs.add(buildCallArgument(arg, argType));
-                exprArgs.add(arg);
-            }
-
-            if (rightCall.callee() instanceof IdentifierExpression idExpr) {
-                SemanticType ret = resolvePipelineIdentifierTarget(expr, idExpr, callArgs, exprArgs, rightCall, context);
-                model.recordExpressionType(rightCall, ret);
-                return ret;
-            }
-
-            if (rightCall.callee() instanceof MemberAccessExpression memExpr) {
-                SemanticType ret = resolvePipelineMemberTarget(expr, memExpr, callArgs, exprArgs, rightCall, context);
-                model.recordExpressionType(rightCall, ret);
-                return ret;
-            }
-
-            SemanticType calleeType = visitExpression(rightCall.callee(), context.withExpectingCallee(true));
-            SemanticType ret = checkCallableValueWithArgs(calleeType, callArgs, rightCall.callee().pos());
-            model.recordExpressionType(rightCall, ret);
-            return ret;
-        }
-
-        model.diagnostics().error("E3080", right.pos(), "Right-hand side of '|>' must be a function name or function call.");
-        visitExpression(right, context.withoutCalleeAndExpectedType());
-        return ErrorType.INSTANCE;
-    }
-
-    private SemanticType resolvePipelineIdentifierTarget(
-            PipelineExpression pipeExpr,
-            IdentifierExpression idExpr,
-            List<OverloadResolver.CallArgument> callArgs,
-            List<Expression> exprArgs,
-            CallExpression rightCall,
-            AnalysisContext context
-    ) {
-        String name = idExpr.token().lexeme();
-
-        // 1. Local variable / parameter
-        Optional<VariableSymbol> localVar = resolveNonModuleVariable(context.scope(), name);
-        if (localVar.isPresent()) {
-            VariableSymbol sym = localVar.get();
-            model.recordSymbol(idExpr, sym);
-            model.recordExpressionType(idExpr, sym.type());
-            return checkCallableValueWithArgs(sym.type(), callArgs, idExpr.pos());
-        }
-
-        // 2. Module global variable
-        Optional<VariableSymbol> globalVar = model.moduleScope().resolveLocalVariable(name);
-        if (globalVar.isPresent()) {
-            VariableSymbol sym = globalVar.get();
-            model.recordSymbol(idExpr, sym);
-            model.recordExpressionType(idExpr, sym.type());
-            return checkCallableValueWithArgs(sym.type(), callArgs, idExpr.pos());
-        }
-
-        // 3. Local functions (concrete + generic)
-        List<FunctionSymbol> localFuncs = context.scope().resolveFunctions(name);
-        List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
-        if (!localFuncs.isEmpty() || !localGenFuncs.isEmpty()) {
-            return resolvePipelineFunctionPool(pipeExpr, idExpr, null, localFuncs, localGenFuncs, callArgs, exprArgs, rightCall, context);
-        }
-
-        // 4. Imported variables
-        List<VariableSymbol> importedVars = model.resolveImportedVariables(name);
-        if (!importedVars.isEmpty()) {
-            if (importedVars.size() > 1) {
-                reportAmbiguousImport(idExpr.pos(), name, importedVars);
-                return ErrorType.INSTANCE;
-            }
-            VariableSymbol sym = importedVars.getFirst();
-            model.recordSymbol(idExpr, sym);
-            model.recordExpressionType(idExpr, sym.type());
-            return checkCallableValueWithArgs(sym.type(), callArgs, idExpr.pos());
-        }
-
-        // 5. Imported functions (concrete + generic)
-        List<FunctionSymbol> importedFuncs = model.resolveImportedFunctions(name);
-        List<GenericFunctionTemplate> importedGenFuncs = model.resolveImportedGenericFunctions(name);
-        if (!importedFuncs.isEmpty() || !importedGenFuncs.isEmpty()) {
-            if (spansMultipleModules(importedFuncs)) {
-                reportAmbiguousImport(idExpr.pos(), name, importedFuncs);
-                return ErrorType.INSTANCE;
-            }
-            return resolvePipelineFunctionPool(pipeExpr, idExpr, null, importedFuncs, importedGenFuncs, callArgs, exprArgs, rightCall, context);
-        }
-
-        model.diagnostics().error("E3073", idExpr.pos(), "Undefined function '" + name + "' in pipeline.");
-        return ErrorType.INSTANCE;
-    }
-
-    private SemanticType resolvePipelineMemberTarget(
-            PipelineExpression pipeExpr,
-            MemberAccessExpression memExpr,
-            List<OverloadResolver.CallArgument> callArgs,
-            List<Expression> exprArgs,
-            CallExpression rightCall,
-            AnalysisContext context
-    ) {
-        SemanticType memType = visitExpression(memExpr, context.withExpectingCallee(true));
-        Optional<ResolvedMember> maybeMember = model.getResolvedMember(memExpr);
-        if (maybeMember.isPresent() && maybeMember.get().kind() == MemberKind.MODULE_FUNCTION) {
-            IdentifierExpression modId = (IdentifierExpression) memExpr.object();
-            SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
-            String fnName = memExpr.identifier().lexeme();
-            List<FunctionSymbol> visible = targetModel.moduleScope().resolveLocalFunctions(fnName).stream()
-                    .filter(f -> !"main".equals(f.name()) && ImportBinder.isVisibleTo(f, targetModel.moduleId(), model.moduleId()))
-                    .toList();
-            List<GenericFunctionTemplate> visibleGen = targetModel.resolveLocalGenericFunctions(fnName).stream()
-                    .filter(g -> g.isVisibleTo(model.moduleId()))
-                    .toList();
-            SemanticType ret = resolvePipelineFunctionPool(pipeExpr, null, memExpr, visible, visibleGen, callArgs, exprArgs, rightCall, context);
-            if (model.getSymbol(pipeExpr).orElse(null) instanceof FunctionSymbol target) {
-                model.registerExternalSymbol(target, targetModel.moduleId());
-            }
-            return ret;
-        }
-        return checkCallableValueWithArgs(memType, callArgs, memExpr.pos());
-    }
-
-    private SemanticType resolvePipelineFunctionPool(
-            PipelineExpression pipeExpr,
-            IdentifierExpression idExpr,
-            MemberAccessExpression memExpr,
-            List<FunctionSymbol> candidates,
-            List<GenericFunctionTemplate> genericCandidates,
-            List<OverloadResolver.CallArgument> callArgs,
-            List<Expression> exprArgs,
-            CallExpression rightCall,
-            AnalysisContext context
-    ) {
-        Position errPos = idExpr != null ? idExpr.pos() : memExpr.identifier().pos();
-        String fnName = idExpr != null ? idExpr.token().lexeme() : memExpr.identifier().lexeme();
-        List<SemanticType> explicitTypeArgs = (rightCall != null && rightCall.hasExplicitTypeArguments() && !rightCall.diamond())
-                ? resolveExplicitTypeArguments(rightCall, context) : List.of();
-
-        if (!explicitTypeArgs.isEmpty() || (candidates.isEmpty() && !genericCandidates.isEmpty())) {
-            return resolvePipelineGenericPool(pipeExpr, idExpr, memExpr, genericCandidates, explicitTypeArgs, callArgs, exprArgs, rightCall, context);
-        }
-
-        OverloadResolver.ResolutionResult res = OverloadResolver.resolve(candidates, callArgs);
-        if (res instanceof OverloadResolver.NoMatch && !genericCandidates.isEmpty()) {
-            return resolvePipelineGenericPool(pipeExpr, idExpr, memExpr, genericCandidates, List.of(), callArgs, exprArgs, rightCall, context);
-        }
-        return switch (res) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.recordSymbol(pipeExpr, target);
-                if (idExpr != null) {
-                    model.recordSymbol(idExpr, target);
-                    model.recordExpressionType(idExpr, target.signature());
-                }
-                if (memExpr != null) {
-                    model.recordSymbol(memExpr, target);
-                }
-                adaptCallFloatArguments(exprArgs, target.signature());
-                if (target.isVariadic() && rightCall != null) {
-                    recordVariadicMetadata(rightCall, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        errPos,
-                        "Ambiguous call to '" + fnName + "' matching: " + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        errPos,
-                        "No matching overload for '" + fnName + "(" + formatArgumentTypes(callArgs)
-                                + ")'. Candidates: " + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private SemanticType resolvePipelineGenericPool(
-            PipelineExpression pipeExpr,
-            IdentifierExpression idExpr,
-            MemberAccessExpression memExpr,
-            List<GenericFunctionTemplate> templates,
-            List<SemanticType> explicitTypeArgs,
-            List<OverloadResolver.CallArgument> callArgs,
-            List<Expression> exprArgs,
-            CallExpression rightCall,
-            AnalysisContext context
-    ) {
-        Position callPos = idExpr != null ? idExpr.pos() : memExpr.identifier().pos();
-        String fnName = idExpr != null ? idExpr.token().lexeme() : memExpr.identifier().lexeme();
-        GenericInstantiator.GenericCallResult res = model.genericInstantiator().resolveAndInstantiateCall(
-                templates, explicitTypeArgs, callArgs, context.expectedType(), callPos, resolver(context)
-        );
-        return switch (res) {
-            case GenericInstantiator.ResolvedGeneric resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.recordSymbol(pipeExpr, target);
-                if (idExpr != null) {
-                    model.recordSymbol(idExpr, target);
-                    model.recordExpressionType(idExpr, target.signature());
-                }
-                if (memExpr != null) {
-                    model.recordSymbol(memExpr, target);
-                }
-                adaptCallFloatArguments(exprArgs, target.signature());
-                if (target.isVariadic() && rightCall != null) {
-                    recordVariadicMetadata(rightCall, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case GenericInstantiator.AmbiguousGeneric _ -> {
-                model.diagnostics().error("E3071", callPos, "Ambiguous call to generic function '" + fnName + "'.");
-                yield ErrorType.INSTANCE;
-            }
-            case GenericInstantiator.NoMatchGeneric noMatch -> {
-                if (!noMatch.errorAlreadyReported()) {
-                    model.diagnostics().error(
-                            "E3072",
-                            callPos,
-                            "No matching generic overload for '" + fnName + "(" + formatArgumentTypes(callArgs) + ")'."
-                    );
-                }
-                yield ErrorType.INSTANCE;
-            }
-        };
+        return callPass.analyzePipeline(expr, context);
     }
 
     @Override
@@ -3950,7 +1863,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.recordStackArrayAllocation(expr, boundType);
                 return new SliceSemanticType(boundType);
             }
-            Optional<TypeSymbol> typeOpt = resolveTypeSymbol(idExpr.token().lexeme(), idExpr.pos(), context);
+            Optional<TypeSymbol> typeOpt = memRes.resolveTypeSymbol(idExpr.token().lexeme(), idExpr.pos(), context);
             if (typeOpt.isPresent()) {
                 CompositeSemanticType elemType = typeOpt.get().type();
                 model.recordSymbol(idExpr, typeOpt.get());
@@ -4128,7 +2041,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         SemanticType targetType;
 
         if (expr.targetType() instanceof ParameterizedType pt && pt.isDiamond()) {
-            preEvalArgs = evalCallArguments(expr.arguments(), context);
+            preEvalArgs = callPass.evalCallArguments(expr.arguments(), context);
             if (!(pt.baseType() instanceof SimpleType baseSimple)) {
                 model.diagnostics().error("E1010", pt.pos(), "Invalid generic base type in 'new' expression.");
                 return ErrorType.INSTANCE;
@@ -4151,39 +2064,39 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         if (targetType.isError()) {
-            if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+            if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
             return ErrorType.INSTANCE;
         }
         if (targetType.isVoid()) {
-            if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+            if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
             model.diagnostics().error("E3057", expr.targetType().pos(), "Cannot allocate 'void' with 'new'.");
             return ErrorType.INSTANCE;
         }
 
         if (targetType instanceof CompositeSemanticType composite) {
             if (composite.isInterface()) {
-                if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+                if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3058", expr.pos(), "Cannot instantiate interface '" + composite.name() + "' with 'new'.");
                 return ErrorType.INSTANCE;
             }
             if (composite.isAbstract()) {
-                if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+                if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3058", expr.pos(), "Cannot instantiate abstract class '" + composite.name() + "' with 'new'.");
                 return ErrorType.INSTANCE;
             }
             if (composite.isEnum()) {
-                if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+                if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3058", expr.pos(), "Enum type '" + composite.name() + "' cannot be instantiated with 'new'.");
                 return ErrorType.INSTANCE;
             }
             if (!model.layout().isSized(composite)) {
-                if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+                if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3055", expr.targetType().pos(), "Cannot allocate unsized type '" + composite.displayName() + "'.");
                 return ErrorType.INSTANCE;
             }
             SemanticType constructed = preEvalArgs != null
-                    ? resolveConstructorCallWithArgs(expr, composite, preEvalArgs, expr.pos(), context, false)
-                    : resolveConstructorCall(expr, composite, expr.arguments(), expr.pos(), context, false);
+                    ? callPass.resolveConstructorCallWithArgs(expr, composite, preEvalArgs, expr.pos(), context, false)
+                    : callPass.resolveConstructorCall(expr, composite, expr.arguments(), expr.pos(), context, false);
             if (constructed.isError()) {
                 return ErrorType.INSTANCE;
             }
@@ -4191,7 +2104,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return composite.isClass() ? composite : new ManagedRefSemanticType(composite);
         }
 
-        if (preEvalArgs == null) visitArguments(expr.arguments(), context);
+        if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
         model.diagnostics().error(
                 "E3058",
                 expr.pos(),
@@ -4371,274 +2284,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitInitializerExpression(InitializerExpression expr, AnalysisContext context) {
-        SemanticType expected = context.expectedType();
-        if (!(expected instanceof CompositeSemanticType target)
-                || (!target.isStruct() && !target.isUnion() && !target.isDummy())) {
-            for (InitializerExpression.FieldInit fi : expr.fields()) {
-                visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
-            }
-            model.diagnostics().error(
-                    "E3048",
-                    expr.pos(),
-                    "Inline initializer '{ ... }' requires a target struct, union, or static dummy type."
-            );
-            return ErrorType.INSTANCE;
-        }
-        if (target.isRecord()) {
-            for (InitializerExpression.FieldInit fi : expr.fields()) {
-                visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
-            }
-            model.diagnostics().error(
-                    "E3048",
-                    expr.pos(),
-                    "Record type '" + target.name() + "' cannot use inline brace initializer; use its constructor."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        Map<FieldSymbol, Expression> fieldMap = new LinkedHashMap<>();
-        List<FieldSymbol> instanceFields = target.instanceFields();
-
-        if (expr.designated()) {
-            if (target.isUnion() && expr.fields().size() > 1) {
-                model.diagnostics().error("E3048", expr.pos(), "Union initializer for '" + target.name() + "' can initialize at most one field.");
-            }
-            for (InitializerExpression.FieldInit fi : expr.fields()) {
-                String fname = fi.fieldName().lexeme();
-                Optional<FieldSymbol> fieldOpt = target.resolveField(fname);
-                if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
-                    visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
-                    model.diagnostics().error("E3066", fi.fieldName().pos(), "Type '" + target.name() + "' has no instance field named '" + fname + "'.");
-                    continue;
-                }
-                FieldSymbol field = fieldOpt.get();
-                if (!isMemberAccessible(field.modifiers(), field.owner(), target, true, context)) {
-                    reportInaccessibleMember(fi.fieldName().pos(), "Field", fname, field.owner());
-                }
-                if (fieldMap.containsKey(field)) {
-                    model.diagnostics().error("E3048", fi.fieldName().pos(), "Duplicate field '" + fname + "' in initializer for '" + target.name() + "'.");
-                }
-                SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                BigInteger intLit = extractIntLiteralValue(fi.value());
-                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
-                if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                    model.markZeroInitialized(fi.value());
-                } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                    model.diagnostics().error(
-                            "E3048",
-                            fi.value().pos(),
-                            "Cannot initialize field '" + fname + "' of type '" + field.type().displayName()
-                                    + "' with value of type '" + valType.displayName() + "'."
-                    );
-                } else {
-                    adaptFloatLiteralIfUntyped(fi.value(), field.type());
-                }
-                fieldMap.put(field, fi.value());
-            }
-        } else {
-            int maxAllowed = target.isUnion() ? Math.min(1, instanceFields.size()) : instanceFields.size();
-            if (expr.fields().size() > maxAllowed) {
-                model.diagnostics().error(
-                        "E3048",
-                        expr.pos(),
-                        "Too many initializer values for '" + target.name() + "' (expected at most "
-                                + maxAllowed + ", got " + expr.fields().size() + ")."
-                );
-            }
-            for (int i = 0; i < expr.fields().size(); i++) {
-                Expression valExpr = expr.fields().get(i).value();
-                if (i >= maxAllowed) {
-                    visitExpression(valExpr, context.withoutCalleeAndExpectedType());
-                    continue;
-                }
-                FieldSymbol field = instanceFields.get(i);
-                if (!isMemberAccessible(field.modifiers(), field.owner(), target, true, context)) {
-                    reportInaccessibleMember(valExpr.pos(), "Field", field.name(), field.owner());
-                }
-                SemanticType valType = visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                BigInteger intLit = extractIntLiteralValue(valExpr);
-                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(valExpr);
-                if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                    model.markZeroInitialized(valExpr);
-                } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                    model.diagnostics().error(
-                            "E3048",
-                            valExpr.pos(),
-                            "Cannot initialize field '" + field.name() + "' of type '" + field.type().displayName()
-                                    + "' with value of type '" + valType.displayName() + "'."
-                    );
-                } else {
-                    adaptFloatLiteralIfUntyped(valExpr, field.type());
-                }
-                fieldMap.put(field, valExpr);
-            }
-        }
-
-        model.recordInitializerPlan(expr, new SemanticModel.InitializerPlan(target, fieldMap));
-        return target;
+        return dummyPass.analyzeInitializer(expr, context);
     }
 
     @Override
     public SemanticType visitDummyLiteralExpression(DummyLiteralExpression expr, AnalysisContext context) {
-        SemanticType expected = context.expectedType();
-
-        // Case 1: Static dummy literal (e.g. User u = { username: "Fulano", registered: true };)
-        if (expected instanceof CompositeSemanticType comp && comp.isDummy()) {
-            Set<String> seen = new HashSet<>();
-            List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
-            for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
-                String fname = fi.name().lexeme();
-                if (!seen.add(fname)) {
-                    model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dummy literal for '" + comp.name() + "'.");
-                }
-                Optional<FieldSymbol> fieldOpt = comp.resolveField(fname);
-                if (fieldOpt.isEmpty()) {
-                    if (fi.hasValue()) {
-                        visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
-                    }
-                    model.diagnostics().error("E3066", fi.name().pos(), "Static dummy '" + comp.name() + "' has no field named '" + fname + "'.");
-                    continue;
-                }
-                FieldSymbol field = fieldOpt.get();
-                if (fi.hasExplicitType()) {
-                    SemanticType expType = resolver(context).resolve(fi.explicitType());
-                    if (!expType.isError() && !expType.equals(field.type())) {
-                        model.diagnostics().error(
-                                "E3048",
-                                fi.explicitType().pos(),
-                                "Explicit type '" + expType.displayName() + "' does not match field '" + fname
-                                        + "' of type '" + field.type().displayName() + "' in '" + comp.name() + "'."
-                        );
-                    }
-                }
-                if (fi.hasValue()) {
-                    SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                    BigInteger intLit = extractIntLiteralValue(fi.value());
-                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
-                    if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                        model.markZeroInitialized(fi.value());
-                    } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
-                        model.diagnostics().error(
-                                "E3048",
-                                fi.value().pos(),
-                                "Cannot initialize field '" + fname + "' of type '" + field.type().displayName()
-                                        + "' with value of type '" + valType.displayName() + "'."
-                        );
-                    } else {
-                        adaptFloatLiteralIfUntyped(fi.value(), field.type());
-                    }
-                }
-                plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, field.type(), field, fi.value()));
-            }
-            model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(comp, plans));
-            return comp;
-        }
-
-        // Case 2: Structural dummy target (e.g. move({ x: 1.0f, y: 2.0f }))
-        if (expected instanceof StructuralDummyType sd) {
-            Map<String, StructuralDummyType.FieldSpec> reqByName = new LinkedHashMap<>();
-            for (StructuralDummyType.FieldSpec fs : sd.fields()) {
-                reqByName.put(fs.name(), fs);
-            }
-            Set<String> seen = new HashSet<>();
-            List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
-            for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
-                String fname = fi.name().lexeme();
-                if (!seen.add(fname)) {
-                    model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dummy literal.");
-                }
-                StructuralDummyType.FieldSpec req = reqByName.get(fname);
-                SemanticType fieldType = req != null ? req.type() : null;
-                if (fi.hasExplicitType()) {
-                    SemanticType explicit = resolver(context).resolve(fi.explicitType());
-                    if (fieldType == null) fieldType = explicit;
-                }
-                if (fi.hasValue()) {
-                    AnalysisContext valCtx = context.withoutCalleeAndExpectedType();
-                    if (fieldType != null) valCtx = valCtx.withExpectedType(fieldType);
-                    SemanticType valType = visitExpression(fi.value(), valCtx);
-                    if (fieldType != null) {
-                        BigInteger intLit = extractIntLiteralValue(fi.value());
-                        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
-                        if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
-                            model.markZeroInitialized(fi.value());
-                        } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
-                            model.diagnostics().error(
-                                    "E3048",
-                                    fi.value().pos(),
-                                    "Cannot initialize field '" + fname + "' of type '" + fieldType.displayName()
-                                            + "' with value of type '" + valType.displayName() + "'."
-                            );
-                        } else {
-                            adaptFloatLiteralIfUntyped(fi.value(), fieldType);
-                        }
-                    } else {
-                        fieldType = valType;
-                    }
-                }
-                if (req != null) {
-                    plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, req.type(), null, fi.value()));
-                }
-            }
-            for (StructuralDummyType.FieldSpec req : sd.fields()) {
-                if (!seen.contains(req.name())) {
-                    model.diagnostics().error(
-                            "E3048",
-                            expr.pos(),
-                            "Missing required field '" + req.name() + "' of type '" + req.type().displayName()
-                                    + "' for structural parameter '" + sd.displayName() + "'."
-                    );
-                }
-            }
-            model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(sd, plans));
-            return sd;
-        }
-
-        // Case 3: Dynamic dummy literal ({ a: 1, float x: 2, int(int, int) sum: null })
-        Set<String> seen = new HashSet<>();
-        List<SemanticModel.DummyLiteralPlan.DummyFieldPlan> plans = new ArrayList<>();
-        for (DummyLiteralExpression.DummyFieldInit fi : expr.fields()) {
-            String fname = fi.name().lexeme();
-            if (!seen.add(fname)) {
-                model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dynamic dummy literal.");
-            }
-            SemanticType fieldType;
-            if (fi.hasExplicitType()) {
-                fieldType = resolver(context).resolve(fi.explicitType());
-                if (fieldType.isVoid()) {
-                    model.diagnostics().error("E2015", fi.explicitType().pos(), "Dummy field '" + fname + "' cannot have type 'void'.");
-                    fieldType = ErrorType.INSTANCE;
-                }
-                if (fi.hasValue()) {
-                    SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(fieldType));
-                    BigInteger intLit = extractIntLiteralValue(fi.value());
-                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(fi.value());
-                    if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
-                        model.markZeroInitialized(fi.value());
-                    } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
-                        model.diagnostics().error(
-                                "E3048",
-                                fi.value().pos(),
-                                "Cannot initialize dynamic dummy field '" + fname + "' of type '" + fieldType.displayName()
-                                        + "' with value of type '" + valType.displayName() + "'."
-                        );
-                    } else {
-                        adaptFloatLiteralIfUntyped(fi.value(), fieldType);
-                    }
-                }
-            } else {
-                SemanticType valType = visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
-                if (valType.isVoid()) {
-                    model.diagnostics().error("E3042", fi.value().pos(), "Cannot initialize dynamic dummy field '" + fname + "' with 'void'.");
-                    fieldType = ErrorType.INSTANCE;
-                } else {
-                    fieldType = valType;
-                }
-            }
-            plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, fieldType, null, fi.value()));
-        }
-        model.recordDummyLiteralPlan(expr, new SemanticModel.DummyLiteralPlan(DummySemanticType.INSTANCE, plans));
-        return DummySemanticType.INSTANCE;
+        return dummyPass.analyzeDummyLiteral(expr, context);
     }
 
     @Override
@@ -4656,314 +2307,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return PrimitiveType.VOID;
     }
 
-    // ==================== Annotation Validation ====================
-
-    private void validateAnnotations(List<AnnotationUse> annotations, AnnotationTarget target, AnalysisContext context) {
-        if (annotations.isEmpty()) {
-            return;
-        }
-        for (AnnotationUse use : annotations) {
-            validateSingleAnnotation(use, target, context);
-        }
-    }
-
-    private void validateSingleAnnotation(AnnotationUse use, AnnotationTarget target, AnalysisContext context) {
-        CompositeSemanticType resolvedAnno = resolveAnnotationType(use);
-        if (resolvedAnno != null) {
-            model.recordResolvedAnnotation(use, resolvedAnno);
-            validateUserAnnotationArguments(use, resolvedAnno, context);
-            return;
-        }
-
-        // Intrínsecas embutidas do compilador (quando não sombreadas por uma 'annotation' declarada).
-        if (use.nameSegments().size() == 1) {
-            String name = use.simpleName();
-            switch (name) {
-                case "Override" -> {
-                    if (target != AnnotationTarget.METHOD
-                            && target != AnnotationTarget.PROPERTY
-                            && target != AnnotationTarget.PROPERTY_ACCESSOR) {
-                        model.diagnostics().error(
-                                "E2052",
-                                use.pos(),
-                                "'@Override' can only be applied to instance methods or properties inside types."
-                        );
-                    }
-                    if (!use.arguments().isEmpty()) {
-                        model.diagnostics().error("E2056", use.pos(), "'@Override' does not accept any arguments.");
-                    }
-                    return;
-                }
-                case "Expose" -> {
-                    if (target != AnnotationTarget.FIELD
-                            && target != AnnotationTarget.PROPERTY
-                            && target != AnnotationTarget.METHOD) {
-                        model.diagnostics().error(
-                                "E2066",
-                                use.pos(),
-                                "'@Expose' can only be applied to instance fields, properties, or methods inside types."
-                        );
-                    }
-                    if (!use.arguments().isEmpty()) {
-                        model.diagnostics().error("E2056", use.pos(), "'@Expose' does not accept any arguments.");
-                    }
-                    return;
-                }
-                case "Deprecated" -> {
-                    validateIntrinsicStringAnnotation(use, Set.of("message", "since"), true, context);
-                    return;
-                }
-                case "SuppressWarnings" -> {
-                    validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
-                    return;
-                }
-                default -> {
-                }
-            }
-        }
-
-        // Se resolveAnnotationType já não reportou erro específico (ex.: ambiguidade/visibilidade/não-annotation), reporta desconhecida.
-        if (!didReportAnnotationResolutionError(use)) {
-            model.diagnostics().error(
-                    "E2053",
-                    use.pos(),
-                    "Unknown annotation '@" + use.qualifiedName() + "'."
-            );
-        }
-    }
-
-    private boolean didReportAnnotationResolutionError(AnnotationUse use) {
-        for (var diag : model.diagnostics().errors()) {
-            if (diag.pos().equals(use.pos())
-                    && (diag.code().equals("E2053") || diag.code().equals("E2103") || diag.code().equals("E1008"))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private CompositeSemanticType resolveAnnotationType(AnnotationUse use) {
-        List<Token> segs = use.nameSegments();
-        if (segs.size() == 1) {
-            String name = segs.getFirst().lexeme();
-            Optional<TypeSymbol> local = model.moduleScope().resolveType(name);
-            if (local.isPresent()) {
-                return requireAnnotationKind(local.get().type(), use);
-            }
-            List<TypeSymbol> imported = model.resolveImportedTypes(name);
-            if (imported.size() == 1) {
-                return requireAnnotationKind(imported.getFirst().type(), use);
-            }
-            if (imported.size() > 1) {
-                model.diagnostics().error(
-                        "E1008",
-                        use.pos(),
-                        "Ambiguous annotation '" + name + "' imported from multiple modules."
-                );
-                return null;
-            }
-            return null;
-        }
-
-        if (segs.size() == 2) {
-            String alias = segs.get(0).lexeme();
-            String typeName = segs.get(1).lexeme();
-            Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(alias);
-            if (targetOpt.isEmpty()) {
-                return null;
-            }
-            SemanticModel targetModel = targetOpt.get();
-            Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(typeName);
-            if (typeOpt.isEmpty()) {
-                return null;
-            }
-            TypeSymbol typeSym = typeOpt.get();
-            if (!ImportBinder.isVisibleTo(typeSym, targetModel.moduleId(), model.moduleId())) {
-                model.diagnostics().error(
-                        "E2103",
-                        use.pos(),
-                        "Annotation '" + typeName + "' in module '" + targetModel.moduleId().qualifiedName()
-                                + "' is not accessible from '" + model.moduleId().qualifiedName() + "'."
-                );
-                return null;
-            }
-            model.registerExternalSymbol(typeSym, targetModel.moduleId());
-            model.importTypeMetadata(typeSym.type(), targetModel);
-            return requireAnnotationKind(typeSym.type(), use);
-        }
-
-        model.diagnostics().error("E2053", use.pos(), "Invalid qualified annotation name '@" + use.qualifiedName() + "'.");
-        return null;
-    }
-
-    private CompositeSemanticType requireAnnotationKind(CompositeSemanticType type, AnnotationUse use) {
-        if (!type.isAnnotation()) {
-            model.diagnostics().error(
-                    "E2053",
-                    use.pos(),
-                    "Type '" + type.name() + "' is not an annotation."
-            );
-            return null;
-        }
-        return type;
-    }
-
-    private void validateIntrinsicStringAnnotation(
-            AnnotationUse use,
-            Set<String> allowedNames,
-            boolean allowEmpty,
-            AnalysisContext context
-    ) {
-        List<AnnotationUse.AnnotationArgument> args = use.arguments();
-        if (args.isEmpty()) {
-            if (!allowEmpty) {
-                model.diagnostics().error("E2056", use.pos(), "'@" + use.simpleName() + "' requires an argument.");
-            }
-            return;
-        }
-        Set<String> seen = new HashSet<>();
-        for (AnnotationUse.AnnotationArgument arg : args) {
-            SemanticType valType = visitExpression(arg.value(), context.withExpectedType(StringSemanticType.INSTANCE));
-            if (arg.isNamed()) {
-                String argName = arg.name().lexeme();
-                if (!allowedNames.contains(argName)) {
-                    model.diagnostics().error("E2056", arg.name().pos(), "Unknown argument '" + argName + "' on '@" + use.simpleName() + "'.");
-                } else if (!seen.add(argName)) {
-                    model.diagnostics().error("E2056", arg.name().pos(), "Duplicate argument '" + argName + "' on '@" + use.simpleName() + "'.");
-                }
-            }
-            if (!isCompileTimeConstant(arg.value())) {
-                model.diagnostics().error("E2057", arg.value().pos(), "Annotation argument must be a compile-time constant.");
-            } else if (!valType.isError() && valType != StringSemanticType.INSTANCE) {
-                model.diagnostics().error("E2056", arg.value().pos(), "Argument to '@" + use.simpleName() + "' must be a 'string'.");
-            }
-        }
-    }
-
-    private void validateUserAnnotationArguments(
-            AnnotationUse use,
-            CompositeSemanticType annoType,
-            AnalysisContext context
-    ) {
-        List<AnnotationUse.AnnotationArgument> args = use.arguments();
-        List<FieldSymbol> fields = annoType.instanceFields();
-        Set<String> suppliedFields = new HashSet<>();
-
-        if (args.size() == 1 && !args.getFirst().isNamed()) {
-            AnnotationUse.AnnotationArgument arg = args.getFirst();
-            FieldSymbol targetField = annoType.resolveField("value").orElse(null);
-            if (targetField == null && fields.size() == 1) {
-                targetField = fields.getFirst();
-            }
-            if (targetField == null) {
-                visitExpression(arg.value(), context.withoutCalleeAndExpectedType());
-                model.diagnostics().error(
-                        "E2056",
-                        arg.value().pos(),
-                        "Annotation '@" + annoType.name()
-                                + "' does not support positional argument; declare a single field or a 'value' field, or use named arguments."
-                );
-                return;
-            }
-            suppliedFields.add(targetField.name());
-            validateAnnotationArgumentValue(annoType, targetField, arg.value(), context);
-        } else {
-            for (AnnotationUse.AnnotationArgument arg : args) {
-                if (!arg.isNamed()) {
-                    visitExpression(arg.value(), context.withoutCalleeAndExpectedType());
-                    model.diagnostics().error("E2056", arg.value().pos(), "Expected named annotation argument 'name = value'.");
-                    continue;
-                }
-                String argName = arg.name().lexeme();
-                if (!suppliedFields.add(argName)) {
-                    model.diagnostics().error(
-                            "E2056",
-                            arg.name().pos(),
-                            "Duplicate argument '" + argName + "' in annotation '@" + annoType.name() + "'."
-                    );
-                }
-                Optional<FieldSymbol> fieldOpt = annoType.resolveField(argName);
-                if (fieldOpt.isEmpty()) {
-                    visitExpression(arg.value(), context.withoutCalleeAndExpectedType());
-                    model.diagnostics().error(
-                            "E2056",
-                            arg.name().pos(),
-                            "Annotation '@" + annoType.name() + "' has no field named '" + argName + "'."
-                    );
-                    continue;
-                }
-                validateAnnotationArgumentValue(annoType, fieldOpt.get(), arg.value(), context);
-            }
-        }
-
-        for (FieldSymbol field : fields) {
-            if (!suppliedFields.contains(field.name()) && !model.hasFieldDefault(field)) {
-                model.diagnostics().error(
-                        "E2056",
-                        use.pos(),
-                        "Missing required argument '" + field.name() + "' in annotation '@" + annoType.name() + "'."
-                );
-            }
-        }
-    }
-
-    private void validateAnnotationArgumentValue(
-            CompositeSemanticType annoType,
-            FieldSymbol field,
-            Expression valueExpr,
-            AnalysisContext context
-    ) {
-        SemanticType valType = visitExpression(valueExpr, context.withExpectedType(field.type()));
-        if (!isCompileTimeConstant(valueExpr)) {
-            model.diagnostics().error(
-                    "E2057",
-                    valueExpr.pos(),
-                    "Argument for annotation field '" + annoType.name() + "." + field.name()
-                            + "' must be a compile-time constant."
-            );
-            return;
-        }
-        if (!TypeCompatibility.isAssignable(field.type(), valType, extractIntLiteralValue(valueExpr), extractFloatLiteral(valueExpr), false)) {
-            model.diagnostics().error(
-                    "E2056",
-                    valueExpr.pos(),
-                    "Incompatible value of type '" + valType.displayName() + "' for annotation field '"
-                            + annoType.name() + "." + field.name() + "' of type '" + field.type().displayName() + "'."
-            );
-        }
-    }
-
-    private boolean isCompileTimeConstant(Expression expr) {
-        return switch (expr) {
-            case LiteralExpression lit -> !(model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.NullLiteral);
-            case UnaryExpression u -> {
-                TokenType op = u.operator().type();
-                yield (op == TokenType.PLUS || op == TokenType.DASH || op == TokenType.BANG || op == TokenType.BIT_NOT)
-                        && isCompileTimeConstant(u.operand());
-            }
-            case BinaryExpression bin -> model.getFoldedString(bin).isPresent()
-                    || (isCompileTimeConstant(bin.left()) && isCompileTimeConstant(bin.right()));
-            case IdentifierExpression id -> model.getSymbol(id)
-                    .map(sym -> switch (sym) {
-                        case VariableSymbol v -> v.isConst();
-                        case FieldSymbol f -> f.isConst() && f.isStatic();
-                        default -> false;
-                    })
-                    .orElse(false);
-            case MemberAccessExpression mem -> model.getPrimitiveStaticMember(mem)
-                    .map(psm -> !psm.isMethod())
-                    .orElseGet(() -> model.getResolvedMember(mem)
-                            .map(m -> m.readOnly() && (m.kind() == MemberKind.STATIC_FIELD
-                                    || m.kind() == MemberKind.MODULE_VARIABLE
-                                    || m.kind() == MemberKind.ENUM_VARIANT))
-                            .orElse(false));
-            default -> false;
-        };
-    }
-
-    // ==================== Visibility & Member Helpers ====================
-
-    private boolean isMemberAccessible(
+    boolean isMemberAccessible(
             Set<TokenType> memberModifiers,
             CompositeSemanticType declaringOwner,
             CompositeSemanticType receiverType,
@@ -4993,7 +2337,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return true;
     }
 
-    private List<FunctionSymbol> filterAccessibleMethods(
+    List<FunctionSymbol> filterAccessibleMethods(
             List<FunctionSymbol> methods,
             CompositeSemanticType receiverType,
             AnalysisContext context
@@ -5021,7 +2365,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 && context.currentType() == prop.owner();
     }
 
-    private boolean validatePropertyAccess(
+    boolean validatePropertyAccess(
             CompositeSemanticType.PropertyInfo prop,
             CompositeSemanticType receiverType,
             boolean isInstanceMember,
@@ -5105,7 +2449,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return validatePropertyWrite(prop, receiverType, !prop.isStatic(), opPos, context, targetExpr, isOnOwnThis);
     }
 
-    private void reportInaccessibleMember(Position pos, String kindLabel, String name, CompositeSemanticType owner) {
+    void reportInaccessibleMember(Position pos, String kindLabel, String name, CompositeSemanticType owner) {
         model.diagnostics().error(
                 "E3084",
                 pos,
@@ -5121,14 +2465,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
     }
 
-
-    // ==================== Flow-Scoping Helpers ====================
-
-    private FlowBindings flowOf(Expression expr) {
+    FlowBindings flowOf(Expression expr) {
         return expressionFlows.getOrDefault(expr, FlowBindings.EMPTY);
     }
 
-    private void recordFlow(Expression expr, FlowBindings flow) {
+    void recordFlow(Expression expr, FlowBindings flow) {
         if (!flow.isEmpty()) {
             expressionFlows.put(expr, flow);
         }
@@ -5165,25 +2506,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private Optional<HasSetBinding> resolveHasSetBinding(Scope scope, Object receiver, String name) {
-        HasSetKey key = new HasSetKey(receiver, name);
-        for (Scope cur = scope; cur != null; cur = cur.parent()) {
-            Map<HasSetKey, HasSetBinding> map = scopeHasSetBindings.get(cur);
-            if (map != null && map.containsKey(key)) {
-                return Optional.of(map.get(key));
-            }
-        }
-        return Optional.empty();
-    }
-
-    private Optional<VariableSymbol> resolveVariableForHasSet(String name, AnalysisContext context) {
-        Optional<VariableSymbol> local = resolveNonModuleVariable(context.scope(), name);
-        if (local.isPresent()) {
-            return local;
-        }
-        return model.moduleScope().resolveLocalVariable(name);
-    }
-
     private boolean canStatementCompleteNormally(Statement stmt) {
         return switch (stmt) {
             case ReturnStatement _, BreakStatement _, ContinueStatement _, YieldStatement _ -> false;
@@ -5218,7 +2540,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         };
     }
 
-    private Optional<VariableSymbol> resolveNonModuleVariable(Scope scope, String name) {
+    Optional<VariableSymbol> resolveNonModuleVariable(Scope scope, String name) {
         for (Scope current = scope; current != null && current.kind() != ScopeKind.MODULE; current = current.parent()) {
             Optional<VariableSymbol> found = current.resolveLocalVariable(name);
             if (found.isPresent()) {
@@ -5228,7 +2550,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return Optional.empty();
     }
 
-    private boolean isValueIdentifierInScope(String name, AnalysisContext context) {
+    boolean isValueIdentifierInScope(String name, AnalysisContext context) {
         if (resolveNonModuleVariable(context.scope(), name).isPresent()) {
             return true;
         }
@@ -5252,7 +2574,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 || !model.resolveImportedVariables(name).isEmpty();
     }
 
-    private CompositeSemanticType extractCompositeOwner(SemanticType rawType) {
+    CompositeSemanticType extractCompositeOwner(SemanticType rawType) {
         return switch (rawType) {
             case CompositeSemanticType c -> c;
             case PointerSemanticType(SemanticType pointee) when pointee instanceof CompositeSemanticType c -> c;
@@ -5599,310 +2921,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return Optional.of(ObjectSemanticType.INSTANCE);
     }
 
-    private ResolvedMember resolveBuiltInMember(SemanticType baseType, String memberName, boolean autoDeref) {
-        ResolvedMember specific = null;
-
-        if (baseType instanceof SliceSemanticType(SemanticType elementType)) {
-            specific = switch (memberName) {
-                case "buffer" -> new ResolvedMember(
-                        MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref
-                );
-                case "length" -> new ResolvedMember(
-                        MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
-                );
-                case "intLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_INT,
-                        "intLength",
-                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "uintLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_UINT,
-                        "uintLength",
-                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                default -> null;
-            };
-        } else if (baseType == StringSemanticType.INSTANCE) {
-            specific = switch (memberName) {
-                case "length" -> new ResolvedMember(
-                        MemberKind.STRING_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
-                );
-                case "intLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_INT,
-                        "intLength",
-                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "uintLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_UINT,
-                        "uintLength",
-                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "cString" -> new ResolvedMember(
-                        MemberKind.STRING_C_STRING,
-                        "cString",
-                        new FunctionSemanticType(TypeCompatibility.C_STRING_TYPE, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "isNullTerminated" -> new ResolvedMember(
-                        MemberKind.STRING_IS_NULL_TERMINATED,
-                        "isNullTerminated",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "toCReady" -> new ResolvedMember(
-                        MemberKind.STRING_TO_C_READY,
-                        "toCReady",
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                default -> null;
-            };
-        }
-
-        if (specific != null) {
-            return specific;
-        }
-
-        if (!baseType.isVoid() && baseType != NullType.INSTANCE && !baseType.isError()) {
-            return switch (memberName) {
-                case "equals" -> new ResolvedMember(
-                        MemberKind.BUILTIN_EQUALS,
-                        "equals",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(baseType)),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "hashCode" -> new ResolvedMember(
-                        MemberKind.BUILTIN_HASH_CODE,
-                        "hashCode",
-                        new FunctionSemanticType(PrimitiveType.LONG, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "toString" -> new ResolvedMember(
-                        MemberKind.BUILTIN_TO_STRING,
-                        "toString",
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                default -> null;
-            };
-        }
-        return null;
-    }
-
-    private SemanticType resolveAndRecordFunctionCall(
-            CallExpression call,
-            IdentifierExpression calleeId,
-            List<FunctionSymbol> candidates,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-        return resolveFunctionWithCallArgs(call, calleeId, candidates, callArgs, rawArgs, call);
-    }
-
-    private SemanticType resolveFunctionWithCallArgs(
-            Expression recordOwner,
-            IdentifierExpression calleeId,
-            List<FunctionSymbol> candidates,
-            List<OverloadResolver.CallArgument> callArgs,
-            List<Expression> argExprs,
-            CallExpression callNodeForVarargs
-    ) {
-        OverloadResolver.ResolutionResult result = OverloadResolver.resolve(candidates, callArgs);
-        return switch (result) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.recordSymbol(calleeId, target);
-                model.recordSymbol(recordOwner, target);
-                model.recordExpressionType(calleeId, target.signature());
-                adaptCallFloatArguments(argExprs, target.signature());
-
-                if (target.isVariadic() && callNodeForVarargs != null) {
-                    recordVariadicMetadata(callNodeForVarargs, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        calleeId.pos(),
-                        "Ambiguous call to '" + calleeId.token().lexeme() + "' matching: "
-                                + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        calleeId.pos(),
-                        "No matching overload for '" + calleeId.token().lexeme() + "("
-                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
-                                + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private void recordVariadicMetadata(
-            CallExpression call,
-            FunctionSymbol target,
-            List<OverloadResolver.CallArgument> callArgs
-    ) {
-        FunctionSemanticType sig = target.signature();
-        int fixedCount = sig.minArity();
-
-        if (target.isExtern()) {
-            List<SemanticType> promoted = new ArrayList<>(callArgs.size());
-            for (int i = 0; i < callArgs.size(); i++) {
-                if (i < fixedCount) {
-                    promoted.add(sig.parameterTypes().get(i));
-                } else {
-                    promoted.add(TypeCompatibility.promoteCVariadicArgument(callArgs.get(i).type()));
-                }
-            }
-            model.recordCVariadicCall(call, new CVariadicCallInfo(target, promoted));
-            return;
-        }
-
-        SemanticType elemType = sig.variadicElementType();
-        boolean passSliceDirectly = callArgs.size() == sig.parameterTypes().size()
-                && callArgs.getLast().type().equals(new SliceSemanticType(elemType));
-        model.recordMarVariadicCall(call, new MarVariadicCallInfo(target, fixedCount, elemType, passSliceDirectly));
-    }
-
-    private SemanticType checkCallableValueCall(
-            SemanticType calleeType,
-            List<Expression> rawArgs,
-            Position calleePos,
-            AnalysisContext context
-    ) {
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-        SemanticType ret = checkCallableValueWithArgs(calleeType, callArgs, calleePos);
-        FunctionSemanticType fnSig = null;
-        if (calleeType instanceof FunctionSemanticType f) fnSig = f;
-        else if (calleeType instanceof ManagedRefSemanticType(SemanticType rt) && rt instanceof FunctionSemanticType f) fnSig = f;
-        if (fnSig != null) {
-            adaptCallFloatArguments(rawArgs, fnSig);
-        }
-        return ret;
-    }
-
-    private SemanticType checkCallableValueWithArgs(
-            SemanticType calleeType,
-            List<OverloadResolver.CallArgument> callArgs,
-            Position calleePos
-    ) {
-        if (calleeType.isError()) {
-            return ErrorType.INSTANCE;
-        }
-        FunctionSemanticType fnType;
-        if (calleeType instanceof FunctionSemanticType directFn) {
-            fnType = directFn;
-        } else if (calleeType instanceof ManagedRefSemanticType(SemanticType refTarget)
-                && refTarget instanceof FunctionSemanticType delegateFn) {
-            fnType = delegateFn;
-        } else {
-            model.diagnostics().error("E3074", calleePos, "Type '" + calleeType.displayName() + "' is not callable.");
-            return ErrorType.INSTANCE;
-        }
-
-        List<SemanticType> params = fnType.parameterTypes();
-        if (callArgs.size() != params.size()) {
-            model.diagnostics().error(
-                    "E3075",
-                    calleePos,
-                    "Expected " + params.size() + " argument(s) for '" + fnType.displayName() + "', got " + callArgs.size() + "."
-            );
-            return fnType.returnType();
-        }
-
-        for (int i = 0; i < params.size(); i++) {
-            OverloadResolver.CallArgument arg = callArgs.get(i);
-            if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
-                model.diagnostics().error(
-                        "E3076",
-                        calleePos,
-                        "Argument " + (i + 1) + " of type '" + arg.type().displayName()
-                                + "' is not assignable to parameter type '" + params.get(i).displayName() + "'."
-                );
-            }
-        }
-        return fnType.returnType();
-    }
-
-    private FunctionSymbol selectFunctionValue(
-            List<FunctionSymbol> candidates,
-            SemanticType expectedType,
-            Position pos,
-            String name
-    ) {
-        FunctionSemanticType unwrappedExpectedFn = null;
-        if (expectedType instanceof FunctionSemanticType f) {
-            unwrappedExpectedFn = f;
-        } else if (expectedType instanceof ManagedRefSemanticType(SemanticType t) && t instanceof FunctionSemanticType f) {
-            unwrappedExpectedFn = f;
-        }
-        if (unwrappedExpectedFn != null) {
-            FunctionSemanticType expectedFn = unwrappedExpectedFn;
-            List<FunctionSymbol> exact = candidates.stream()
-                    .filter(c -> c.signature().equals(expectedFn))
-                    .toList();
-            if (exact.size() == 1) {
-                return exact.getFirst();
-            }
-            if (exact.isEmpty()) {
-                model.diagnostics().error(
-                        "E3072",
-                        pos,
-                        "No overload of '" + name + "' matches expected function type '" + expectedFn.displayName() + "'."
-                );
-                return null;
-            }
-        }
-
-        if (candidates.size() == 1) {
-            return candidates.getFirst();
-        }
-
-        model.diagnostics().error(
-                "E3071",
-                pos,
-                "Overloaded function reference '" + name + "' is ambiguous; specify an explicit function type."
-        );
-        return null;
-    }
-
-    private void visitArguments(List<Expression> args, AnalysisContext context) {
-        for (Expression arg : args) {
-            visitExpression(arg, context.withoutCalleeAndExpectedType());
-        }
-    }
-
     private boolean isWritableOwnConstFieldInConstructor(FieldSymbol field, AnalysisContext context) {
         return !field.isStatic()
                 && context.currentFunction() != null
@@ -5993,7 +3011,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         };
     }
 
-    private BigInteger extractIntLiteralValue(Expression expr) {
+    BigInteger extractIntLiteralValue(Expression expr) {
         if (expr instanceof LiteralExpression lit
                 && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
                 && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value1)) {
@@ -6028,7 +3046,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return null;
     }
 
-    private DecodedLiteral.FloatLiteral extractFloatLiteral(Expression expr) {
+    DecodedLiteral.FloatLiteral extractFloatLiteral(Expression expr) {
         LiteralExpression lit = unwrapUntypedFloatLiteralNode(expr);
         if (lit == null) {
             return null;
@@ -6036,7 +3054,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl ? fl : null;
     }
 
-    private void adaptFloatLiteralIfUntyped(Expression expr, SemanticType targetType) {
+    void adaptFloatLiteralIfUntyped(Expression expr, SemanticType targetType) {
         if (!(targetType instanceof PrimitiveType tp) || !tp.isFloating()) {
             return;
         }
@@ -6049,7 +3067,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private void adaptCallFloatArguments(List<Expression> argExprs, FunctionSemanticType sig) {
+    void adaptCallFloatArguments(List<Expression> argExprs, FunctionSemanticType sig) {
         List<SemanticType> params = sig.parameterTypes();
         int fixedCount = sig.variadic() ? params.size() - 1 : params.size();
         for (int i = 0; i < Math.min(argExprs.size(), fixedCount); i++) {
@@ -6092,646 +3110,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         };
     }
 
-    private String formatSignatures(List<FunctionSymbol> candidates) {
+    String formatSignatures(List<FunctionSymbol> candidates) {
         return String.join(", ", candidates.stream().map(c -> c.signature().displayName()).toList());
     }
 
-    private String formatArgumentTypes(List<OverloadResolver.CallArgument> args) {
+    String formatArgumentTypes(List<OverloadResolver.CallArgument> args) {
         return String.join(", ", args.stream().map(a -> a.type().displayName()).toList());
-    }
-
-    private SemanticType resolveModuleMemberAccess(
-            MemberAccessExpression expr,
-            IdentifierExpression modId,
-            SemanticModel targetModel,
-            AnalysisContext context
-    ) {
-        model.recordExpressionType(modId, ErrorType.INSTANCE);
-
-        if (expr.safe()) {
-            model.diagnostics().error(
-                    "E3065",
-                    expr.identifier().pos(),
-                    "Safe member access '?.' cannot be used on module '" + modId.token().lexeme() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
-        String memberName = expr.identifier().lexeme();
-        ModuleId ownerMod = targetModel.moduleId();
-        ModuleId consumerMod = model.moduleId();
-        boolean sawInaccessible = false;
-
-        Optional<VariableSymbol> varOpt = targetModel.moduleScope().resolveLocalVariable(memberName);
-        if (varOpt.isPresent()) {
-            VariableSymbol varSym = varOpt.get();
-            if (ImportBinder.isVisibleTo(varSym, ownerMod, consumerMod)) {
-                model.registerExternalSymbol(varSym, ownerMod);
-                model.recordSymbol(expr, varSym);
-                model.recordMember(expr, new ResolvedMember(
-                        MemberKind.MODULE_VARIABLE, memberName, varSym.type(), false, varSym.isConst(), false
-                ));
-                return varSym.type();
-            }
-            sawInaccessible = true;
-        }
-
-        List<FunctionSymbol> allFuncs = targetModel.moduleScope().resolveLocalFunctions(memberName).stream()
-                .filter(f -> !"main".equals(f.name()))
-                .toList();
-        if (!allFuncs.isEmpty()) {
-            List<FunctionSymbol> visible = allFuncs.stream()
-                    .filter(f -> ImportBinder.isVisibleTo(f, ownerMod, consumerMod))
-                    .toList();
-            if (!visible.isEmpty()) {
-                for (FunctionSymbol fn : visible) {
-                    model.registerExternalSymbol(fn, ownerMod);
-                }
-                if (context.isExpectingCallee()) {
-                    model.recordMember(expr, new ResolvedMember(
-                            MemberKind.MODULE_FUNCTION, memberName, visible.getFirst().signature(), true, true, false
-                    ));
-                    return visible.getFirst().signature();
-                }
-                FunctionSymbol selected = selectFunctionValue(visible, context.expectedType(), expr.identifier().pos(), memberName);
-                if (selected != null) {
-                    model.recordSymbol(expr, selected);
-                    model.recordMember(expr, new ResolvedMember(
-                            MemberKind.MODULE_FUNCTION, memberName, selected.signature(), true, true, false
-                    ));
-                    return selected.signature();
-                }
-                return ErrorType.INSTANCE;
-            }
-            sawInaccessible = true;
-        }
-
-        Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(memberName);
-        if (typeOpt.isPresent()) {
-            TypeSymbol typeSym = typeOpt.get();
-            if (ImportBinder.isVisibleTo(typeSym, ownerMod, consumerMod)) {
-                model.registerExternalSymbol(typeSym, ownerMod);
-                model.importTypeMetadata(typeSym.type(), targetModel);
-                model.recordSymbol(expr, typeSym);
-                model.recordMember(expr, new ResolvedMember(
-                        MemberKind.MODULE_TYPE, memberName, typeSym.type(), false, true, false
-                ));
-                return typeSym.type();
-            }
-            sawInaccessible = true;
-        }
-
-        List<GenericFunctionTemplate> genFuncs = targetModel.resolveLocalGenericFunctions(memberName);
-        if (!genFuncs.isEmpty()) {
-            List<GenericFunctionTemplate> visibleGen = genFuncs.stream()
-                    .filter(g -> g.isVisibleTo(consumerMod))
-                    .toList();
-            if (!visibleGen.isEmpty()) {
-                if (context.isExpectingCallee()) {
-                    model.recordMember(expr, new ResolvedMember(
-                            MemberKind.MODULE_FUNCTION, memberName, new FunctionSemanticType(ErrorType.INSTANCE, List.of()), true, true, false
-                    ));
-                    return ErrorType.INSTANCE;
-                }
-                model.diagnostics().error(
-                        "E3067",
-                        expr.identifier().pos(),
-                        "Generic function '" + memberName + "' cannot be used as a raw function pointer without calling it."
-                );
-                return ErrorType.INSTANCE;
-            }
-            sawInaccessible = true;
-        }
-
-        Optional<GenericTypeTemplate> genTypeOpt = targetModel.resolveLocalGenericType(memberName);
-        if (genTypeOpt.isPresent()) {
-            if (genTypeOpt.get().isVisibleTo(consumerMod)) {
-                model.recordMember(expr, new ResolvedMember(
-                        MemberKind.MODULE_TYPE, memberName, ErrorType.INSTANCE, false, true, false
-                ));
-                return ErrorType.INSTANCE;
-            }
-            sawInaccessible = true;
-        }
-
-        if (sawInaccessible) {
-            model.diagnostics().error(
-                    "E2103",
-                    expr.identifier().pos(),
-                    "Symbol '" + memberName + "' in module '" + ownerMod.qualifiedName()
-                            + "' is not accessible from '" + consumerMod.qualifiedName() + "'."
-            );
-        } else {
-            model.diagnostics().error(
-                    "E3066",
-                    expr.identifier().pos(),
-                    "Module '" + ownerMod.qualifiedName() + "' has no member named '" + memberName + "'."
-            );
-        }
-        return ErrorType.INSTANCE;
-    }
-
-    private SemanticType resolveModuleFunctionCall(
-            CallExpression call,
-            MemberAccessExpression mem,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        IdentifierExpression modId = (IdentifierExpression) mem.object();
-        SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
-        String fnName = mem.identifier().lexeme();
-        List<FunctionSymbol> visible = targetModel.moduleScope().resolveLocalFunctions(fnName).stream()
-                .filter(f -> !"main".equals(f.name()) && ImportBinder.isVisibleTo(f, targetModel.moduleId(), model.moduleId()))
-                .toList();
-        List<GenericFunctionTemplate> visibleGen = targetModel.resolveLocalGenericFunctions(fnName).stream()
-                .filter(g -> g.isVisibleTo(model.moduleId()))
-                .toList();
-
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-
-        if (call.hasExplicitTypeArguments()) {
-            if (call.diamond()) {
-                model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on function call '" + fnName + "'.");
-                return ErrorType.INSTANCE;
-            }
-            if (visibleGen.isEmpty()) {
-                model.diagnostics().error("E1010", mem.identifier().pos(), "Function '" + modId.token().lexeme() + "." + fnName + "' is not generic.");
-                return ErrorType.INSTANCE;
-            }
-            List<SemanticType> explicitTypeArgs = resolveExplicitTypeArguments(call, context);
-            return resolveGenericFunctionCallWithArgs(call, null, mem, visibleGen, explicitTypeArgs, callArgs, context);
-        }
-
-        if (visible.isEmpty() && !visibleGen.isEmpty()) {
-            return resolveGenericFunctionCallWithArgs(call, null, mem, visibleGen, List.of(), callArgs, context);
-        }
-
-        OverloadResolver.ResolutionResult result = OverloadResolver.resolve(visible, callArgs);
-        if (result instanceof OverloadResolver.NoMatch && !visibleGen.isEmpty()) {
-            return resolveGenericFunctionCallWithArgs(call, null, mem, visibleGen, List.of(), callArgs, context);
-        }
-        return switch (result) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.registerExternalSymbol(target, targetModel.moduleId());
-                model.recordSymbol(call, target);
-                model.recordSymbol(mem, target);
-                adaptCallFloatArguments(rawArgs, target.signature());
-                adaptCallFloatArguments(call.arguments(), target.signature());
-                if (target.isVariadic()) {
-                    recordVariadicMetadata(call, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        mem.identifier().pos(),
-                        "Ambiguous call to '" + modId.token().lexeme() + "." + fnName + "' matching: "
-                                + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        mem.identifier().pos(),
-                        "No matching overload for '" + modId.token().lexeme() + "." + fnName + "("
-                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
-                                + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private Optional<TypeSymbol> resolveTypeSymbol(String name, Position pos, AnalysisContext context) {
-        Optional<TypeSymbol> local = context.scope().resolveType(name);
-        if (local.isPresent()) {
-            return local;
-        }
-        List<TypeSymbol> imported = model.resolveImportedTypes(name);
-        if (imported.size() == 1) {
-            return Optional.of(imported.getFirst());
-        }
-        if (imported.size() > 1) {
-            reportAmbiguousImport(pos, name, imported);
-        }
-        return Optional.empty();
-    }
-
-    private boolean spansMultipleModules(List<? extends Symbol> symbols) {
-        if (symbols.size() <= 1) {
-            return false;
-        }
-        ModuleId first = model.getOwnerModule(symbols.getFirst());
-        for (int i = 1; i < symbols.size(); i++) {
-            if (!model.getOwnerModule(symbols.get(i)).equals(first)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void reportAmbiguousImport(Position pos, String name, List<? extends Symbol> candidates) {
-        List<String> modules = candidates.stream()
-                .map(s -> model.getOwnerModule(s).qualifiedName())
-                .distinct()
-                .toList();
-        model.diagnostics().error(
-                "E3077",
-                pos,
-                "Ambiguous reference to '" + name + "' imported from modules "
-                        + String.join(", ", modules) + "; qualify with module name or alias."
-        );
-    }
-
-    // ==================== Generics Call & Template Helpers ====================
-
-    private List<OverloadResolver.CallArgument> evalCallArguments(List<Expression> rawArgs, AnalysisContext context) {
-        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
-        for (Expression arg : rawArgs) {
-            SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-            callArgs.add(buildCallArgument(arg, argType));
-        }
-        return callArgs;
-    }
-
-    private List<OverloadResolver.CallArgument> evalCallArgumentsWithCandidates(
-            List<Expression> rawArgs,
-            List<FunctionSymbol> candidates,
-            AnalysisContext context
-    ) {
-        List<FunctionSymbol> arityMatching = candidates.stream()
-                .filter(c -> c.isVariadic()
-                        ? rawArgs.size() >= c.signature().minArity()
-                        : rawArgs.size() == c.signature().parameterTypes().size())
-                .toList();
-        List<SemanticType> paramHints = (arityMatching.size() == 1)
-                ? arityMatching.getFirst().signature().parameterTypes()
-                : null;
-        boolean hintVariadic = arityMatching.size() == 1 && arityMatching.getFirst().isVariadic();
-
-        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
-        for (int i = 0; i < rawArgs.size(); i++) {
-            Expression arg = rawArgs.get(i);
-            AnalysisContext argCtx = context.withoutCalleeAndExpectedType();
-            if (paramHints != null && (arg instanceof InitializerExpression || arg instanceof DummyLiteralExpression
-                    || (arg instanceof BlockExpression b && b.statements().isEmpty()))) {
-                SemanticType hint = i < paramHints.size()
-                        ? paramHints.get(i)
-                        : (hintVariadic && !paramHints.isEmpty() ? paramHints.getLast() : null);
-                if (hint != null) {
-                    argCtx = argCtx.withExpectedType(hint);
-                }
-            }
-            SemanticType argType = visitExpression(arg, argCtx);
-            callArgs.add(buildCallArgument(arg, argType));
-        }
-        return callArgs;
-    }
-
-    private OverloadResolver.CallArgument buildCallArgument(Expression arg, SemanticType argType) {
-        return new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg), extractFloatLiteral(arg));
-    }
-
-    private List<SemanticType> resolveExplicitTypeArguments(CallExpression call, AnalysisContext context) {
-        TypeResolver r = resolver(context);
-        List<SemanticType> out = new ArrayList<>(call.typeArguments().size());
-        for (MarType argAst : call.typeArguments()) {
-            out.add(r.resolve(argAst));
-        }
-        return out;
-    }
-
-    private Optional<GenericTypeTemplate> resolveGenericTypeTemplateFromExpr(Expression objExpr, AnalysisContext context) {
-        if (objExpr instanceof IdentifierExpression idExpr) {
-            Optional<GenericTypeTemplate> tplOpt = resolver(context).resolveGenericTypeTemplate(
-                    new SimpleType(idExpr.token(), false)
-            );
-            if (tplOpt.isEmpty()) {
-                boolean alreadyReported = model.diagnostics().errors().stream()
-                        .anyMatch(d -> d.pos().equals(idExpr.pos()));
-                if (!alreadyReported) {
-                    model.diagnostics().error("E1010", idExpr.pos(), "Type '" + idExpr.token().lexeme() + "' is not a generic type.");
-                }
-            }
-            return tplOpt;
-        }
-        if (objExpr instanceof MemberAccessExpression modMem && modMem.object() instanceof IdentifierExpression modId) {
-            Optional<GenericTypeTemplate> tplOpt = resolver(context).resolveGenericTypeTemplate(
-                    new SimpleType(modId.token(), modMem.identifier(), false)
-            );
-            if (tplOpt.isEmpty()) {
-                boolean alreadyReported = model.diagnostics().errors().stream()
-                        .anyMatch(d -> d.pos().equals(modMem.identifier().pos()) || d.pos().equals(modId.pos()));
-                if (!alreadyReported) {
-                    model.diagnostics().error("E1010", modMem.identifier().pos(), "Type '" + modMem.identifier().lexeme() + "' is not a generic type.");
-                }
-            }
-            return tplOpt;
-        }
-        model.diagnostics().error("E1010", objExpr.pos(), "Type arguments can only be applied to a generic type or function name.");
-        return Optional.empty();
-    }
-
-    private SemanticType resolveExplicitGenericIdentifierCall(
-            CallExpression call,
-            IdentifierExpression idExpr,
-            List<Expression> rawArgs,
-            AnalysisContext context
-    ) {
-        String name = idExpr.token().lexeme();
-
-        if (call.diamond()) {
-            Optional<GenericTypeTemplate> tplOpt = resolver(context).resolveGenericTypeTemplate(
-                    new SimpleType(idExpr.token(), false)
-            );
-            if (tplOpt.isPresent()) {
-                return resolveGenericStackConstructorCall(call, idExpr, tplOpt.get(), rawArgs, idExpr.pos(), context);
-            }
-            visitArguments(rawArgs, context);
-            boolean alreadyReported = model.diagnostics().errors().stream()
-                    .anyMatch(d -> d.pos().equals(idExpr.pos()));
-            if (!alreadyReported) {
-                model.diagnostics().error("E1011", idExpr.pos(), "Diamond '<>' is only valid on generic type constructors.");
-            }
-            return ErrorType.INSTANCE;
-        }
-
-        List<SemanticType> explicitTypeArgs = resolveExplicitTypeArguments(call, context);
-
-        // 1. Generic method in current type
-        if (context.currentType() != null) {
-            CompositeSemanticType owner = context.currentType();
-            List<GenericFunctionTemplate> genMemberMethods = new ArrayList<>();
-            if (context.isThisAllowed()) {
-                genMemberMethods.addAll(owner.resolveGenericInstanceMethodsInHierarchy(name));
-            }
-            genMemberMethods.addAll(owner.resolveGenericStaticMethodsInHierarchy(name));
-            if (!genMemberMethods.isEmpty()) {
-                List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-                SemanticType ret = resolveGenericFunctionCallWithArgs(
-                        call, idExpr, null, genMemberMethods, explicitTypeArgs, callArgs, context
-                );
-                if (model.getSymbol(call).orElse(null) instanceof FunctionSymbol resolvedFn) {
-                    CompositeSemanticType declOwner = model.getMemberOwner(resolvedFn).orElse(owner);
-                    boolean isInst = !model.isStaticMethod(resolvedFn);
-                    if (!isMemberAccessible(resolvedFn.modifiers(), declOwner, owner, isInst, context)) {
-                        reportInaccessibleMember(idExpr.pos(), "Method", resolvedFn.name(), declOwner);
-                        return ErrorType.INSTANCE;
-                    }
-                }
-                return ret;
-            }
-        }
-
-        // 2. Local generic free function
-        List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
-        if (!localGenFuncs.isEmpty()) {
-            List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-            return resolveGenericFunctionCallWithArgs(call, idExpr, null, localGenFuncs, explicitTypeArgs, callArgs, context);
-        }
-
-        // 3. Local generic type stack constructor (e.g. Pair<int, string>(1, "a"))
-        Optional<GenericTypeTemplate> localGenType = model.resolveLocalGenericType(name);
-        if (localGenType.isPresent()) {
-            return resolveGenericStackConstructorCall(call, idExpr, localGenType.get(), rawArgs, idExpr.pos(), context);
-        }
-
-        // 4. Imported generic free function
-        List<GenericFunctionTemplate> importedGenFuncs = model.resolveImportedGenericFunctions(name);
-        if (!importedGenFuncs.isEmpty()) {
-            List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-            return resolveGenericFunctionCallWithArgs(call, idExpr, null, importedGenFuncs, explicitTypeArgs, callArgs, context);
-        }
-
-        // 5. Imported generic type stack constructor
-        List<GenericTypeTemplate> importedGenTypes = model.resolveImportedGenericTypes(name);
-        if (importedGenTypes.size() == 1) {
-            return resolveGenericStackConstructorCall(call, idExpr, importedGenTypes.getFirst(), rawArgs, idExpr.pos(), context);
-        }
-        if (importedGenTypes.size() > 1) {
-            visitArguments(rawArgs, context);
-            model.diagnostics().error("E1008", idExpr.pos(), "Ambiguous generic type '" + name + "' imported from multiple modules.");
-            return ErrorType.INSTANCE;
-        }
-
-        visitArguments(rawArgs, context);
-        boolean knownNonGeneric = !context.scope().resolveFunctions(name).isEmpty()
-                || context.scope().resolveType(name).isPresent()
-                || !model.resolveImportedFunctions(name).isEmpty()
-                || !model.resolveImportedTypes(name).isEmpty();
-        if (knownNonGeneric) {
-            model.diagnostics().error("E1010", idExpr.pos(), "'" + name + "' is not generic and cannot take type arguments.");
-        } else {
-            model.diagnostics().error("E3073", idExpr.pos(), "Undefined generic function or type '" + name + "'.");
-        }
-        return ErrorType.INSTANCE;
-    }
-
-    private SemanticType resolveGenericStackConstructorCall(
-            CallExpression call,
-            ASTNode calleeNode,
-            GenericTypeTemplate template,
-            List<Expression> rawArgs,
-            Position pos,
-            AnalysisContext context
-    ) {
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-        SemanticType specialized;
-        if (call.diamond()) {
-            specialized = model.genericInstantiator().inferDiamondType(
-                    template, context.expectedType(), callArgs, pos, resolver(context)
-            );
-        } else {
-            List<SemanticType> explicitArgs = resolveExplicitTypeArguments(call, context);
-            specialized = model.genericInstantiator().instantiateType(template, explicitArgs, pos);
-        }
-        if (!(specialized instanceof CompositeSemanticType composite)) {
-            return ErrorType.INSTANCE;
-        }
-        TypeSymbol typeSym = new TypeSymbol(composite);
-        model.recordSymbol(calleeNode, typeSym);
-        if (calleeNode instanceof Expression e) {
-            model.recordExpressionType(e, composite);
-        }
-        if (composite.isAnnotation()) {
-            model.diagnostics().error("E1009", pos, "Annotation type '" + composite.name() + "' cannot be instantiated.");
-            return ErrorType.INSTANCE;
-        }
-        if (composite.isEnum()) {
-            model.diagnostics().error("E3058", pos, "Enum type '" + composite.name() + "' cannot be instantiated directly.");
-            return ErrorType.INSTANCE;
-        }
-        if (composite.isReferenceType()) {
-            model.diagnostics().error(
-                    "E3058",
-                    pos,
-                    "Reference type '" + composite.name() + "' cannot be allocated on the stack; use 'new "
-                            + composite.name() + "(...)'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        return resolveConstructorCallWithArgs(call, composite, callArgs, pos, context, false);
-    }
-
-    private SemanticType resolveGenericFunctionCallWithArgs(
-            CallExpression call,
-            IdentifierExpression idExpr,
-            MemberAccessExpression memExpr,
-            List<GenericFunctionTemplate> templates,
-            List<SemanticType> explicitTypeArgs,
-            List<OverloadResolver.CallArgument> callArgs,
-            AnalysisContext context
-    ) {
-        Position callPos = idExpr != null ? idExpr.pos() : memExpr.identifier().pos();
-        GenericInstantiator.GenericCallResult res = model.genericInstantiator().resolveAndInstantiateCall(
-                templates, explicitTypeArgs, callArgs, context.expectedType(), callPos, resolver(context)
-        );
-        return switch (res) {
-            case GenericInstantiator.ResolvedGeneric resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.recordSymbol(call, target);
-                if (idExpr != null) {
-                    model.recordSymbol(idExpr, target);
-                    model.recordExpressionType(idExpr, target.signature());
-                }
-                if (memExpr != null) {
-                    model.recordSymbol(memExpr, target);
-                }
-                adaptCallFloatArguments(call.arguments(), target.signature());
-                if (target.isVariadic()) {
-                    recordVariadicMetadata(call, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case GenericInstantiator.AmbiguousGeneric ambiguous -> {
-                String fnName = idExpr != null ? idExpr.token().lexeme() : memExpr.identifier().lexeme();
-                model.diagnostics().error("E3071", callPos, "Ambiguous call to generic function '" + fnName + "'.");
-                yield ErrorType.INSTANCE;
-            }
-            case GenericInstantiator.NoMatchGeneric noMatch -> {
-                if (!noMatch.errorAlreadyReported()) {
-                    String fnName = idExpr != null ? idExpr.token().lexeme() : memExpr.identifier().lexeme();
-                    model.diagnostics().error(
-                            "E3072",
-                            callPos,
-                            "No matching generic overload for '" + fnName + "(" + formatArgumentTypes(callArgs) + ")'."
-                    );
-                }
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private SemanticType resolveGenericMethodCall(
-            CallExpression call,
-            MemberAccessExpression mem,
-            ResolvedMember member,
-            CompositeSemanticType owner,
-            CompositeSemanticType effectiveReceiver,
-            boolean isSuperCall,
-            List<GenericFunctionTemplate> templates,
-            List<SemanticType> explicitTypeArgs,
-            List<OverloadResolver.CallArgument> callArgs,
-            AnalysisContext context
-    ) {
-        GenericInstantiator.GenericCallResult res = model.genericInstantiator().resolveAndInstantiateCall(
-                templates, explicitTypeArgs, callArgs, context.expectedType(), mem.identifier().pos(), resolver(context)
-        );
-        return switch (res) {
-            case GenericInstantiator.ResolvedGeneric resolved -> {
-                FunctionSymbol target = resolved.function();
-                CompositeSemanticType declaringOwner = model.getMemberOwner(target).orElse(owner);
-                boolean isInst = member.kind() != MemberKind.STATIC_METHOD;
-                if (!isMemberAccessible(target.modifiers(), declaringOwner, effectiveReceiver, isInst, context)) {
-                    reportInaccessibleMember(mem.identifier().pos(), "Method", target.name(), declaringOwner);
-                    yield ErrorType.INSTANCE;
-                }
-                if (mem.safe() && !target.signature().returnType().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            mem.identifier().pos(),
-                            "Safe navigation '?.' cannot call method '" + target.name()
-                                    + "' with non-nullable return type '" + target.signature().returnType().displayName() + "'."
-                    );
-                    yield ErrorType.INSTANCE;
-                }
-                model.recordSymbol(call, target);
-                model.recordSymbol(mem, target);
-                if (isSuperCall) {
-                    model.markSuperCall(call);
-                }
-                adaptCallFloatArguments(call.arguments(), target.signature());
-                if (target.isVariadic()) {
-                    recordVariadicMetadata(call, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case GenericInstantiator.AmbiguousGeneric _ -> {
-                model.diagnostics().error(
-                        "E3071",
-                        mem.identifier().pos(),
-                        "Ambiguous call to generic method '" + owner.name() + "." + member.name() + "'."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case GenericInstantiator.NoMatchGeneric noMatch -> {
-                if (!noMatch.errorAlreadyReported()) {
-                    model.diagnostics().error(
-                            "E3072",
-                            mem.identifier().pos(),
-                            "No matching generic overload for '" + owner.name() + "." + member.name()
-                                    + "(" + formatArgumentTypes(callArgs) + ")'."
-                    );
-                }
-                yield ErrorType.INSTANCE;
-            }
-        };
-    }
-
-    private SemanticType finishFunctionCallWithResult(
-            Expression recordOwner,
-            IdentifierExpression calleeId,
-            OverloadResolver.ResolutionResult result,
-            List<OverloadResolver.CallArgument> callArgs,
-            CallExpression callNodeForVarargs
-    ) {
-        return switch (result) {
-            case OverloadResolver.Resolved resolved -> {
-                FunctionSymbol target = resolved.function();
-                model.recordSymbol(calleeId, target);
-                model.recordSymbol(recordOwner, target);
-                model.recordExpressionType(calleeId, target.signature());
-                if (callNodeForVarargs != null) {
-                    adaptCallFloatArguments(callNodeForVarargs.arguments(), target.signature());
-                }
-
-                if (target.isVariadic() && callNodeForVarargs != null) {
-                    recordVariadicMetadata(callNodeForVarargs, target, callArgs);
-                }
-                yield target.signature().returnType();
-            }
-            case OverloadResolver.Ambiguous ambiguous -> {
-                model.diagnostics().error(
-                        "E3071",
-                        calleeId.pos(),
-                        "Ambiguous call to '" + calleeId.token().lexeme() + "' matching: "
-                                + formatSignatures(ambiguous.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-            case OverloadResolver.NoMatch noMatch -> {
-                model.diagnostics().error(
-                        "E3072",
-                        calleeId.pos(),
-                        "No matching overload for '" + calleeId.token().lexeme() + "("
-                                + formatArgumentTypes(callArgs) + ")'. Candidates: "
-                                + formatSignatures(noMatch.candidates()) + "."
-                );
-                yield ErrorType.INSTANCE;
-            }
-        };
     }
 }

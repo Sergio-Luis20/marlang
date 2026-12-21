@@ -1,0 +1,897 @@
+package com.mar.compiler.codegen.llvm;
+
+import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.concrete.expression.*;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
+import com.mar.compiler.semantic.model.*;
+import com.mar.compiler.semantic.symbol.*;
+import com.mar.compiler.semantic.type.*;
+import java.util.*;
+import com.mar.compiler.codegen.llvm.LlvmCodeGenerator.CodegenContext;
+
+/**
+ * Emits LLVM IR for logical/arithmetic/comparison operators, polymorphic/reference casts, and numeric/type conversions.
+ */
+final class LlvmOperatorCodegen {
+
+    private final LlvmCodeGenerator cg;
+    private final SemanticModel model;
+    private final IrModuleBuilder module;
+    private final LlvmRuntimeEmitter runtime;
+
+    LlvmOperatorCodegen(LlvmCodeGenerator cg) {
+        this.cg = cg;
+        this.model = cg.model;
+        this.module = cg.module;
+        this.runtime = cg.runtime;
+    }
+
+    LlvmValue emitShortCircuitLogical(BinaryExpression expr, boolean isAnd, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        LlvmValue lhs = cg.eval(expr.left(), ctx);
+        String startBlock = fn.currentBlock();
+        String rhsLbl = fn.nextLabel(isAnd ? "and.rhs" : "or.rhs");
+        String mergeLbl = fn.nextLabel(isAnd ? "and.end" : "or.end");
+
+        if (isAnd) {
+            fn.emitTerminator("br i1 " + lhs.operand() + ", label %" + rhsLbl + ", label %" + mergeLbl);
+        } else {
+            fn.emitTerminator("br i1 " + lhs.operand() + ", label %" + mergeLbl + ", label %" + rhsLbl);
+        }
+
+        fn.startBlock(rhsLbl);
+        LlvmValue rhs = cg.eval(expr.right(), ctx);
+        String rhsEnd = fn.currentBlock();
+        fn.emitTerminator("br label %" + mergeLbl);
+
+        fn.startBlock(mergeLbl);
+        String phi = fn.nextTemp(isAnd ? "and" : "or");
+        String shortVal = isAnd ? "false" : "true";
+        fn.emit(phi + " = phi i1 [ " + shortVal + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + rhsEnd + " ]");
+        return new LlvmValue("i1", phi, PrimitiveType.BOOLEAN);
+    }
+
+    LlvmValue emitNullCoalescing(BinaryExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        SemanticType resultType = cg.exprType(expr);
+        String resLlvm = LlvmTypeMapper.map(resultType);
+        LlvmValue lhs = convertValue(cg.eval(expr.left(), ctx), resultType, fn);
+        String startBlock = fn.currentBlock();
+        String isNull = cg.emitIsNull(lhs, fn);
+        String rhsLbl = fn.nextLabel("coalesce.rhs");
+        String mergeLbl = fn.nextLabel("coalesce.end");
+
+        fn.emitTerminator("br i1 " + isNull + ", label %" + rhsLbl + ", label %" + mergeLbl);
+
+        fn.startBlock(rhsLbl);
+        LlvmValue rhs = convertValue(cg.eval(expr.right(), ctx), resultType, fn);
+        String rhsEnd = fn.currentBlock();
+        fn.emitTerminator("br label %" + mergeLbl);
+
+        fn.startBlock(mergeLbl);
+        String phi = fn.nextTemp("coalesce");
+        fn.emit(phi + " = phi " + resLlvm + " [ " + lhs.operand() + ", %" + startBlock + " ], [ " + rhs.operand() + ", %" + rhsEnd + " ]");
+        return new LlvmValue(resLlvm, phi, resultType);
+    }
+
+    LlvmValue emitBinaryOp(
+            TokenType op,
+            LlvmValue left,
+            LlvmValue right,
+            SemanticType resultType,
+            FunctionBuilder fn
+    ) {
+        if (op == TokenType.PLUS && resultType == StringSemanticType.INSTANCE) {
+            LlvmValue leftStr = left.semanticType() == StringSemanticType.INSTANCE ? left : cg.builtInGen.emitToString(left, fn);
+            LlvmValue rightStr = right.semanticType() == StringSemanticType.INSTANCE ? right : cg.builtInGen.emitToString(right, fn);
+            return cg.concatStringValues(leftStr, rightStr, fn);
+        }
+
+        if (op == TokenType.PLUS && left.semanticType() instanceof PointerSemanticType ptr) {
+            LlvmValue idx = convertValue(right, PrimitiveType.LONG, fn);
+            String res = fn.nextTemp("padd");
+            fn.emit(res + " = getelementptr " + LlvmTypeMapper.map(ptr.pointee()) + ", ptr " + left.operand() + ", i64 " + idx.operand());
+            return new LlvmValue("ptr", res, ptr);
+        }
+        if (op == TokenType.PLUS && right.semanticType() instanceof PointerSemanticType ptr) {
+            LlvmValue idx = convertValue(left, PrimitiveType.LONG, fn);
+            String res = fn.nextTemp("padd");
+            fn.emit(res + " = getelementptr " + LlvmTypeMapper.map(ptr.pointee()) + ", ptr " + right.operand() + ", i64 " + idx.operand());
+            return new LlvmValue("ptr", res, ptr);
+        }
+        if (op == TokenType.DASH && left.semanticType() instanceof PointerSemanticType ptr && right.semanticType().isInteger()) {
+            LlvmValue idx = convertValue(right, PrimitiveType.LONG, fn);
+            String neg = fn.nextTemp("negidx");
+            String res = fn.nextTemp("psub");
+            fn.emit(neg + " = sub i64 0, " + idx.operand());
+            fn.emit(res + " = getelementptr " + LlvmTypeMapper.map(ptr.pointee()) + ", ptr " + left.operand() + ", i64 " + neg);
+            return new LlvmValue("ptr", res, ptr);
+        }
+        if (op == TokenType.DASH && left.semanticType() instanceof PointerSemanticType(SemanticType pointee) && right.semanticType() instanceof PointerSemanticType) {
+            long elemSize = model.layout().sizeOf(pointee).orElseThrow();
+            String li = fn.nextTemp("p1");
+            String ri = fn.nextTemp("p2");
+            String diff = fn.nextTemp("pdiff");
+            String scaled = fn.nextTemp("pscaled");
+            fn.emit(li + " = ptrtoint ptr " + left.operand() + " to i64");
+            fn.emit(ri + " = ptrtoint ptr " + right.operand() + " to i64");
+            fn.emit(diff + " = sub i64 " + li + ", " + ri);
+            fn.emit(scaled + " = sdiv exact i64 " + diff + ", " + elemSize);
+            return new LlvmValue("i64", scaled, PrimitiveType.LONG);
+        }
+
+        if (op == TokenType.STRICT_EQ || op == TokenType.STRICT_DIFF) {
+            String pred = (op == TokenType.STRICT_DIFF) ? "ne" : "eq";
+            String lp = cg.extractNullablePtr(left, fn);
+            String rp = cg.extractNullablePtr(right, fn);
+            String res = fn.nextTemp("ideq");
+            fn.emit(res + " = icmp " + pred + " ptr " + lp + ", " + rp);
+            return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+        if (op == TokenType.EQ || op == TokenType.DIFF) {
+            return emitEqualityComparison(left, right, op == TokenType.DIFF, fn);
+        }
+        if (op == TokenType.LT || op == TokenType.LE || op == TokenType.GT || op == TokenType.GE) {
+            return emitRelationalComparison(op, left, right, fn);
+        }
+        if (op == TokenType.BIT_LSHIFT || op == TokenType.BIT_RSHIFT) {
+            LlvmValue rConv = convertValue(right, left.semanticType(), fn);
+            String inst = op == TokenType.BIT_LSHIFT ? "shl"
+                    : (left.semanticType().isSignedInteger() ? "ashr" : "lshr");
+            String res = fn.nextTemp("sh");
+            fn.emit(res + " = " + inst + " " + left.llvmType() + " " + left.operand() + ", " + rConv.operand());
+            return new LlvmValue(left.llvmType(), res, left.semanticType());
+        }
+
+        LlvmValue lConv = convertValue(left, resultType, fn);
+        LlvmValue rConv = convertValue(right, resultType, fn);
+        boolean isFloat = resultType.isFloating();
+        boolean isSigned = resultType.isSignedInteger();
+
+        String inst = switch (op) {
+            case PLUS -> isFloat ? "fadd" : "add";
+            case DASH -> isFloat ? "fsub" : "sub";
+            case STAR -> isFloat ? "fmul" : "mul";
+            case SLASH -> isFloat ? "fdiv" : (isSigned ? "sdiv" : "udiv");
+            case PERCENT -> isFloat ? "frem" : (isSigned ? "srem" : "urem");
+            case AMPERSAND -> "and";
+            case BAR -> "or";
+            case XOR -> "xor";
+            default -> throw new UnsupportedOperationException("Unsupported binary operator: " + op);
+        };
+
+        String res = fn.nextTemp("bin");
+        fn.emit(res + " = " + inst + " " + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+        return new LlvmValue(lConv.llvmType(), res, resultType);
+    }
+
+    LlvmValue emitEqualityComparison(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
+        // OO reference types (class, interface, object)
+        if (left.semanticType() instanceof CompositeSemanticType lc && lc.isClass()
+                && right.semanticType() instanceof CompositeSemanticType rc && rc.isClass()) {
+            Optional<FunctionSymbol> customEq = findCustomClassEquals(lc, rc);
+            if (customEq.isPresent()) {
+                return emitNullSafeClassEquals(lc, customEq.get(), left, right, negate, fn);
+            }
+            String pred = negate ? "ne" : "eq";
+            String res = fn.nextTemp("clseq");
+            fn.emit(res + " = icmp " + pred + " ptr " + left.operand() + ", " + right.operand());
+            return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+
+        // Value composites (struct / union / enum)
+        if (left.semanticType() instanceof CompositeSemanticType comp && comp.isValueType()
+                && right.semanticType().equals(comp)) {
+            if (comp.isEnum()) {
+                String res = fn.nextTemp("eeq");
+                fn.emit(res + " = icmp " + (negate ? "ne " : "eq ")
+                        + left.llvmType() + " " + left.operand() + ", " + right.operand());
+                return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            Optional<FunctionSymbol> customEq = comp.findExactInstanceMethod("equals", List.of(comp))
+                    .filter(m -> m.signature().returnType() == PrimitiveType.BOOLEAN);
+            if (customEq.isPresent()) {
+                String slot = cg.spillToTempSlot(left, fn);
+                FunctionSymbol target = customEq.get();
+                cg.ensureFunctionDeclared(target);
+                String eq = fn.nextTemp("ceq");
+                fn.emit(eq + " = call i1 @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ", " + right.typed() + ")");
+                return cg.negateBooleanIfNeeded(eq, negate, "cne", fn);
+            }
+            if (comp.isUnion()) {
+                runtime.declareMemcmp();
+                String lSlot = cg.spillToTempSlot(left, fn);
+                String rSlot = cg.spillToTempSlot(right, fn);
+                String cmp = fn.nextTemp("ucmp");
+                String res = fn.nextTemp("ueq");
+                fn.emit(cmp + " = call i32 @memcmp(ptr " + lSlot + ", ptr " + rSlot + ", i64 " + comp.sizeBytes() + ")");
+                fn.emit(res + " = icmp " + (negate ? "ne" : "eq") + " i32 " + cmp + ", 0");
+                return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            List<FieldSymbol> fields = comp.instanceFields();
+            if (fields.isEmpty()) {
+                return new LlvmValue("i1", negate ? "false" : "true", PrimitiveType.BOOLEAN);
+            }
+            String acc = null;
+            for (FieldSymbol field : fields) {
+                String fLlvm = LlvmTypeMapper.map(field.type());
+                String lf = fn.nextTemp("lf");
+                String rf = fn.nextTemp("rf");
+                fn.emit(lf + " = extractvalue " + comp.llvmTypeName() + " " + left.operand() + ", " + field.fieldIndex());
+                fn.emit(rf + " = extractvalue " + comp.llvmTypeName() + " " + right.operand() + ", " + field.fieldIndex());
+                LlvmValue feq = emitEqualityComparison(
+                        new LlvmValue(fLlvm, lf, field.type()),
+                        new LlvmValue(fLlvm, rf, field.type()),
+                        false,
+                        fn
+                );
+                if (acc == null) {
+                    acc = feq.operand();
+                } else {
+                    String combined = fn.nextTemp("seq");
+                    fn.emit(combined + " = and i1 " + acc + ", " + feq.operand());
+                    acc = combined;
+                }
+            }
+            return cg.negateBooleanIfNeeded(acc, negate, "sne", fn);
+        }
+
+        if (left.semanticType() == StringSemanticType.INSTANCE && right.semanticType() == StringSemanticType.INSTANCE) {
+            runtime.requireStrEq();
+            String eq = fn.nextTemp("streq");
+            fn.emit(eq + " = call i1 @" + LlvmRuntimeEmitter.STR_EQ_FN + "(" + left.typed() + ", " + right.typed() + ")");
+            return cg.negateBooleanIfNeeded(eq, negate, "strne", fn);
+        }
+
+        if (left.semanticType() instanceof SliceSemanticType && right.semanticType() instanceof SliceSemanticType) {
+            String lp = fn.nextTemp("lp"), ll = fn.nextTemp("ll");
+            String rp = fn.nextTemp("rp"), rl = fn.nextTemp("rl");
+            String peq = fn.nextTemp("peq"), leq = fn.nextTemp("leq"), both = fn.nextTemp("seq");
+            fn.emit(lp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + left.operand() + ", 0");
+            fn.emit(ll + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + left.operand() + ", 1");
+            fn.emit(rp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + right.operand() + ", 0");
+            fn.emit(rl + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + right.operand() + ", 1");
+            fn.emit(peq + " = icmp eq ptr " + lp + ", " + rp);
+            fn.emit(leq + " = icmp eq i64 " + ll + ", " + rl);
+            fn.emit(both + " = and i1 " + peq + ", " + leq);
+            return cg.negateBooleanIfNeeded(both, negate, "sne", fn);
+        }
+
+        if (TypeCompatibility.isDelegateType(left.semanticType())
+                && TypeCompatibility.isDelegateType(right.semanticType())) {
+            String lf = fn.nextTemp("dlf"), le = fn.nextTemp("dle");
+            String rf = fn.nextTemp("drf"), re = fn.nextTemp("dre");
+            String feq = fn.nextTemp("dfeq"), eeq = fn.nextTemp("deeq"), both = fn.nextTemp("deq");
+            fn.emit(lf + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + left.operand() + ", 0");
+            fn.emit(le + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + left.operand() + ", 1");
+            fn.emit(rf + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + right.operand() + ", 0");
+            fn.emit(re + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + right.operand() + ", 1");
+            fn.emit(feq + " = icmp eq ptr " + lf + ", " + rf);
+            fn.emit(eeq + " = icmp eq ptr " + le + ", " + re);
+            fn.emit(both + " = and i1 " + feq + ", " + eeq);
+            return cg.negateBooleanIfNeeded(both, negate, "dne", fn);
+        }
+        if (left.semanticType() instanceof ManagedRefSemanticType(SemanticType target)
+                && right.semanticType() instanceof ManagedRefSemanticType(SemanticType target1)) {
+            String aNullLbl = fn.nextLabel("refeq.anull");
+            String aNonNullLbl = fn.nextLabel("refeq.anonnull");
+            String derefLbl = fn.nextLabel("refeq.deref");
+            String doneLbl = fn.nextLabel("refeq.done");
+
+            String aIsNull = fn.nextTemp("a.isnull");
+            fn.emit(aIsNull + " = icmp eq ptr " + left.operand() + ", null");
+            fn.emitTerminator("br i1 " + aIsNull + ", label %" + aNullLbl + ", label %" + aNonNullLbl);
+
+            fn.startBlock(aNullLbl);
+            String bIsNull1 = fn.nextTemp("b.isnull1");
+            fn.emit(bIsNull1 + " = icmp eq ptr " + right.operand() + ", null");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(aNonNullLbl);
+            String bIsNull2 = fn.nextTemp("b.isnull2");
+            fn.emit(bIsNull2 + " = icmp eq ptr " + right.operand() + ", null");
+            fn.emitTerminator("br i1 " + bIsNull2 + ", label %" + doneLbl + ", label %" + derefLbl);
+
+            fn.startBlock(derefLbl);
+            LlvmValue av = cg.loadSlot(left.operand(), target, "a.val", fn);
+            LlvmValue bv = cg.loadSlot(right.operand(), target1, "b.val", fn);
+            LlvmValue eqVal = emitEqualityComparison(av, bv, false, fn);
+            String derefEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("refeq");
+            fn.emit(phi + " = phi i1 [ " + bIsNull1 + ", %" + aNullLbl + " ], [ false, %"
+                    + aNonNullLbl + " ], [ " + eqVal.operand() + ", %" + derefEnd + " ]");
+            return cg.negateBooleanIfNeeded(phi, negate, "refne", fn);
+        }
+
+        if (left.semanticType() == DynamicValueType.INSTANCE && right.semanticType() == NullType.INSTANCE) {
+            return cg.negateBooleanIfNeeded(cg.emitIsNull(left, fn), negate, "dne", fn);
+        }
+        if (right.semanticType() == DynamicValueType.INSTANCE && left.semanticType() == NullType.INSTANCE) {
+            return cg.negateBooleanIfNeeded(cg.emitIsNull(right, fn), negate, "dne", fn);
+        }
+        if (left.semanticType().isNullable() || right.semanticType().isNullable()) {
+            String pred = negate ? "ne" : "eq";
+            String lp = cg.extractNullablePtr(left, fn);
+            String rp = cg.extractNullablePtr(right, fn);
+            String res = fn.nextTemp("peq");
+            fn.emit(res + " = icmp " + pred + " ptr " + lp + ", " + rp);
+            return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+
+        if (isMixedSignedUnsigned(left.semanticType(), right.semanticType())) {
+            return emitMixedSignedUnsignedComparison(negate ? TokenType.DIFF : TokenType.EQ, left, right, fn);
+        }
+
+        SemanticType common = cg.resolveCommonComparisonType(left.semanticType(), right.semanticType());
+        LlvmValue lConv = convertValue(left, common, fn);
+        LlvmValue rConv = convertValue(right, common, fn);
+        String res = fn.nextTemp("cmp");
+        if (common == PrimitiveType.DECIMAL) {
+            runtime.requireF128Cmp();
+            String ord = fn.nextTemp("qcmp");
+            fn.emit(ord + " = call i32 @" + LlvmRuntimeEmitter.F128_CMP_FN + "(fp128 " + lConv.operand() + ", fp128 " + rConv.operand() + ")");
+            fn.emit(res + " = icmp " + (negate ? "ne " : "eq ") + "i32 " + ord + ", 0");
+        } else if (common.isFloating()) {
+            fn.emit(res + " = fcmp " + (negate ? "one " : "oeq ") + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+        } else {
+            fn.emit(res + " = icmp " + (negate ? "ne " : "eq ") + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+        }
+        return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+    }
+
+    private Optional<FunctionSymbol> findCustomClassEquals(CompositeSemanticType left, CompositeSemanticType right) {
+        if (left.equals(right)) {
+            Optional<FunctionSymbol> exact = left.findExactInstanceMethod("equals", List.of(left))
+                    .filter(m -> m.signature().returnType() == PrimitiveType.BOOLEAN);
+            if (exact.isPresent()) {
+                return exact;
+            }
+        }
+        return left.findExactInstanceMethod("equals", List.of(ObjectSemanticType.INSTANCE))
+                .filter(m -> m.signature().returnType() == PrimitiveType.BOOLEAN);
+    }
+
+    private LlvmValue emitNullSafeClassEquals(
+            CompositeSemanticType leftClass,
+            FunctionSymbol eqMethod,
+            LlvmValue left,
+            LlvmValue right,
+            boolean negate,
+            FunctionBuilder fn
+    ) {
+        String aNullLbl = fn.nextLabel("clseq.anull");
+        String aNonNullLbl = fn.nextLabel("clseq.anonnull");
+        String callLbl = fn.nextLabel("clseq.call");
+        String doneLbl = fn.nextLabel("clseq.done");
+
+        String aIsNull = fn.nextTemp("a.isnull");
+        fn.emit(aIsNull + " = icmp eq ptr " + left.operand() + ", null");
+        fn.emitTerminator("br i1 " + aIsNull + ", label %" + aNullLbl + ", label %" + aNonNullLbl);
+
+        fn.startBlock(aNullLbl);
+        String bIsNull1 = fn.nextTemp("b.isnull1");
+        fn.emit(bIsNull1 + " = icmp eq ptr " + right.operand() + ", null");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(aNonNullLbl);
+        String bIsNull2 = fn.nextTemp("b.isnull2");
+        fn.emit(bIsNull2 + " = icmp eq ptr " + right.operand() + ", null");
+        fn.emitTerminator("br i1 " + bIsNull2 + ", label %" + doneLbl + ", label %" + callLbl);
+
+        fn.startBlock(callLbl);
+        LlvmValue eqRes = cg.emitClassMethodCall(leftClass, eqMethod, left.operand(), List.of(right), null, fn);
+        String callEnd = fn.currentBlock();
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        String phi = fn.nextTemp("clseq");
+        fn.emit(phi + " = phi i1 [ " + bIsNull1 + ", %" + aNullLbl + " ], [ false, %"
+                + aNonNullLbl + " ], [ " + eqRes.operand() + ", %" + callEnd + " ]");
+        return cg.negateBooleanIfNeeded(phi, negate, "clsne", fn);
+    }
+
+    private LlvmValue emitRelationalComparison(TokenType op, LlvmValue left, LlvmValue right, FunctionBuilder fn) {
+        if (left.semanticType() instanceof PointerSemanticType) {
+            String pred = switch (op) {
+                case LT -> "ult";
+                case LE -> "ule";
+                case GT -> "ugt";
+                case GE -> "uge";
+                default -> throw new IllegalStateException();
+            };
+            String res = fn.nextTemp("pcmp");
+            fn.emit(res + " = icmp " + pred + " ptr " + left.operand() + ", " + right.operand());
+            return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+        }
+
+        if (isMixedSignedUnsigned(left.semanticType(), right.semanticType())) {
+            return emitMixedSignedUnsignedComparison(op, left, right, fn);
+        }
+
+        SemanticType common = cg.resolveCommonComparisonType(left.semanticType(), right.semanticType());
+        LlvmValue lConv = convertValue(left, common, fn);
+        LlvmValue rConv = convertValue(right, common, fn);
+        String res = fn.nextTemp("cmp");
+
+        if (common == PrimitiveType.DECIMAL) {
+            runtime.requireF128Cmp();
+            String ord = fn.nextTemp("qcmp");
+            fn.emit(ord + " = call i32 @" + LlvmRuntimeEmitter.F128_CMP_FN + "(fp128 " + lConv.operand() + ", fp128 " + rConv.operand() + ")");
+            switch (op) {
+                case LT -> fn.emit(res + " = icmp eq i32 " + ord + ", -1");
+                case LE -> {
+                    String le = fn.nextTemp("qle");
+                    fn.emit(le + " = icmp sle i32 " + ord + ", 0");
+                    fn.emit(res + " = and i1 " + le + ", true");
+                }
+                case GT -> fn.emit(res + " = icmp eq i32 " + ord + ", 1");
+                case GE -> {
+                    String ge = fn.nextTemp("qge");
+                    String notU = fn.nextTemp("qnu");
+                    fn.emit(ge + " = icmp sge i32 " + ord + ", 0");
+                    fn.emit(notU + " = icmp ne i32 " + ord + ", 2");
+                    fn.emit(res + " = and i1 " + ge + ", " + notU);
+                }
+                default -> throw new IllegalStateException();
+            }
+        } else if (common.isFloating()) {
+            String pred = switch (op) {
+                case LT -> "olt";
+                case LE -> "ole";
+                case GT -> "ogt";
+                case GE -> "oge";
+                default -> throw new IllegalStateException();
+            };
+            fn.emit(res + " = fcmp " + pred + " " + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+        } else {
+            boolean signed = common.isSignedInteger();
+            String pred = switch (op) {
+                case LT -> signed ? "slt" : "ult";
+                case LE -> signed ? "sle" : "ule";
+                case GT -> signed ? "sgt" : "ugt";
+                case GE -> signed ? "sge" : "uge";
+                default -> throw new IllegalStateException();
+            };
+            fn.emit(res + " = icmp " + pred + " " + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+        }
+        return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+    }
+
+    private boolean isMixedSignedUnsigned(SemanticType left, SemanticType right) {
+        return left instanceof PrimitiveType lp && right instanceof PrimitiveType rp
+                && lp.isInteger() && rp.isInteger()
+                && lp.isSignedInteger() != rp.isSignedInteger();
+    }
+
+    private LlvmValue emitMixedSignedUnsignedComparison(
+            TokenType op,
+            LlvmValue left,
+            LlvmValue right,
+            FunctionBuilder fn
+    ) {
+        boolean leftSigned = left.semanticType().isSignedInteger();
+        LlvmValue signedVal = leftSigned ? left : right;
+        LlvmValue unsignedVal = leftSigned ? right : left;
+        TokenType normalizedOp = leftSigned ? op : switch (op) {
+            case LT -> TokenType.GT;
+            case LE -> TokenType.GE;
+            case GT -> TokenType.LT;
+            case GE -> TokenType.LE;
+            case EQ, DIFF -> op;
+            default -> throw new IllegalStateException("Unexpected comparison op: " + op);
+        };
+
+        int sBits = LlvmTypeMapper.intBitWidth((PrimitiveType) signedVal.semanticType());
+        int uBits = LlvmTypeMapper.intBitWidth((PrimitiveType) unsignedVal.semanticType());
+        int wideBits = Math.max(sBits, uBits);
+        String wideType = "i" + wideBits;
+
+        String isNeg = fn.nextTemp("sneg");
+        fn.emit(isNeg + " = icmp slt " + signedVal.typed() + ", 0");
+
+        String sWide = widenInteger(signedVal.operand(), sBits, wideBits, true, fn);
+        String uWide = widenInteger(unsignedVal.operand(), uBits, wideBits, false, fn);
+
+        String pred = switch (normalizedOp) {
+            case EQ -> "eq";
+            case DIFF -> "ne";
+            case LT -> "ult";
+            case LE -> "ule";
+            case GT -> "ugt";
+            case GE -> "uge";
+            default -> throw new IllegalStateException("Unexpected comparison op: " + normalizedOp);
+        };
+        boolean resultWhenNeg = (normalizedOp == TokenType.DIFF || normalizedOp == TokenType.LT || normalizedOp == TokenType.LE);
+
+        String magCmp = fn.nextTemp("sucmp");
+        String res = fn.nextTemp("sures");
+        fn.emit(magCmp + " = icmp " + pred + " " + wideType + " " + sWide + ", " + uWide);
+        fn.emit(res + " = select i1 " + isNeg + ", i1 " + resultWhenNeg + ", i1 " + magCmp);
+        return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+    }
+
+    LlvmValue emitPolymorphicOrRefCast(LlvmValue src, SemanticType targetType, FunctionBuilder fn) {
+        SemanticType srcType = src.semanticType();
+        if (srcType == NullType.INSTANCE) {
+            return new LlvmValue(LlvmTypeMapper.map(targetType), LlvmTypeMapper.zeroValue(targetType), targetType);
+        }
+        if (srcType instanceof ManagedRefSemanticType && targetType instanceof ManagedRefSemanticType) {
+            return new LlvmValue(LlvmTypeMapper.map(targetType), src.operand(), targetType);
+        }
+        if (TypeCompatibility.isAssignable(targetType, srcType, null, false)) {
+            return convertValue(src, targetType, fn);
+        }
+
+        // Downcast / cross-cast to Class
+        if (targetType instanceof CompositeSemanticType tc && tc.isClass()) {
+            cg.ooMeta.ensureTypeInfoDeclared(tc);
+            String targetTi = "@" + NameMangler.mangleTypeInfo(tc);
+            if (srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
+                runtime.requireOoCheckTypeInfo();
+                String obj = fn.nextTemp("ic.obj");
+                String it = fn.nextTemp("ic.it");
+                String isNull = fn.nextTemp("ic.isnull");
+                String checkLbl = fn.nextLabel("ic.check");
+                String doneLbl = fn.nextLabel("ic.done");
+                fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 0");
+                fn.emit(it + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 1");
+                fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+                fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + checkLbl);
+
+                fn.startBlock(checkLbl);
+                String actualTi = fn.nextTemp("ic.ti");
+                fn.emit(actualTi + " = load ptr, ptr " + it);
+                fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_TYPEINFO_FN + "(ptr " + actualTi + ", ptr " + targetTi + ")");
+                fn.emitTerminator("br label %" + doneLbl);
+
+                fn.startBlock(doneLbl);
+                return new LlvmValue("ptr", obj, tc);
+            }
+            runtime.requireOoCheckClassCast();
+            String checked = fn.nextTemp("cc");
+            fn.emit(checked + " = call ptr @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                    + "(ptr " + src.operand() + ", ptr " + targetTi + ")");
+            return new LlvmValue("ptr", checked, tc);
+        }
+
+        // Dynamic cast to Interface
+        if (targetType instanceof CompositeSemanticType tc && tc.isInterface()) {
+            cg.ooMeta.ensureIfaceIdDeclared(tc);
+            String ifaceId = "@" + NameMangler.mangleIfaceId(tc);
+            if (srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
+                runtime.requireOoIfaceCast();
+                String res = fn.nextTemp("ifcast");
+                fn.emit(res + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_IFACE_CAST_FN
+                        + "(" + src.typed() + ", ptr " + ifaceId + ")");
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, res, tc);
+            }
+            runtime.requireOoDynToIface();
+            String res = fn.nextTemp("d2i");
+            fn.emit(res + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_DYN_TO_IFACE_FN
+                    + "(ptr " + src.operand() + ", ptr " + ifaceId + ")");
+            return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, res, tc);
+        }
+
+        // Unbox Interface -> Struct / Union value type
+        if (targetType instanceof CompositeSemanticType tc && tc.isValueType()
+                && srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
+            runtime.requireOoCheckTypeInfo();
+            runtime.declareAbort();
+            cg.ooMeta.ensureTypeInfoDeclared(tc);
+            String obj = fn.nextTemp("ub.obj");
+            String it = fn.nextTemp("ub.it");
+            String isNull = fn.nextTemp("ub.isnull");
+            String trapLbl = fn.nextLabel("ub.trap");
+            String okLbl = fn.nextLabel("ub.ok");
+            fn.emit(obj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 0");
+            fn.emit(it + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + src.operand() + ", 1");
+            fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
+
+            fn.startBlock(trapLbl);
+            fn.emit("call void @abort()");
+            fn.emitTerminator("unreachable");
+
+            fn.startBlock(okLbl);
+            String actualTi = fn.nextTemp("ub.ti");
+            fn.emit(actualTi + " = load ptr, ptr " + it);
+            fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_TYPEINFO_FN
+                    + "(ptr " + actualTi + ", ptr @" + NameMangler.mangleTypeInfo(tc) + ")");
+            return cg.loadSlot(obj, tc, "unbox", fn);
+        }
+
+        return convertValue(src, targetType, fn);
+    }
+
+    LlvmValue convertValue(LlvmValue val, SemanticType targetType, FunctionBuilder fn) {
+        SemanticType srcType = val.semanticType();
+        if (srcType.equals(targetType)) {
+            return val;
+        }
+        String dstLlvm = LlvmTypeMapper.map(targetType);
+        if (targetType == DynamicValueType.INSTANCE) {
+            return cg.dummyGen.emitBoxDynamicValue(val, srcType, fn);
+        }
+        if (srcType == DynamicValueType.INSTANCE) {
+            return cg.dummyGen.emitUnboxDynamicValue(val, targetType, false, fn);
+        }
+        if (targetType == DummySemanticType.INSTANCE && srcType instanceof CompositeSemanticType sc && sc.isDummy()) {
+            return cg.dummyGen.emitPromoteStaticDummyToDynamic(val, sc, fn);
+        }
+        if (targetType instanceof StructuralDummyType sd) {
+            return cg.dummyGen.emitConvertToStructuralDummy(val, sd, fn);
+        }
+        if (srcType == NullType.INSTANCE) {
+            return new LlvmValue(dstLlvm, LlvmTypeMapper.zeroValue(targetType), targetType);
+        }
+
+        // OO conversions involving Interface / Class / Object / Implementing Struct
+        if (targetType instanceof CompositeSemanticType tc && tc.isInterface()) {
+            // Class -> Interface (consulta dinâmica via TypeInfo para preservar overrides e tipo real de subclasses)
+            if (srcType instanceof CompositeSemanticType sc && sc.isClass() && sc.isSubtypeOf(tc)) {
+                runtime.requireOoDynToIface();
+                cg.ooMeta.ensureIfaceIdDeclared(tc);
+                String res = fn.nextTemp("cls2if");
+                fn.emit(res + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_DYN_TO_IFACE_FN
+                        + "(ptr " + val.operand() + ", ptr @" + NameMangler.mangleIfaceId(tc) + ")");
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, res, tc);
+            }
+            // Enum -> Interface (zero-malloc: points directly into static @__mar_enum_data_<E>[ord])
+            if (srcType instanceof CompositeSemanticType sc && sc.isEnum() && sc.isSubtypeOf(tc)) {
+                cg.ooMeta.ensureItableDeclared(sc, tc);
+                String dataPtr = cg.enumGen.emitEnumDataEntryPtr(sc, val.operand(), fn);
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, dataPtr, "@" + NameMangler.mangleItable(sc, tc), "iface"), tc);
+            }
+            // Value Struct/Union -> Interface (box on heap)
+            if (srcType instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc)) {
+                runtime.declareMalloc();
+                cg.ooMeta.ensureItableDeclared(sc, tc);
+                String box = fn.nextTemp("box");
+                fn.emit(box + " = call ptr @malloc(i64 " + sc.sizeBytes() + ")");
+                fn.emit("store " + val.typed() + ", ptr " + box);
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, box, "@" + NameMangler.mangleItable(sc, tc), "iface"), tc);
+            }
+            // ManagedRef(Enum) -> Interface (null-safe lookup into static @__mar_enum_data_<E>[ord])
+            if (srcType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                    && refTarget instanceof CompositeSemanticType sc && sc.isEnum() && sc.isSubtypeOf(tc)) {
+                cg.ooMeta.ensureItableDeclared(sc, tc);
+                String isNull = fn.nextTemp("up.isnull");
+                String nonNullLbl = fn.nextLabel("up.enum.nn");
+                String doneLbl = fn.nextLabel("up.enum.done");
+                String startBlock = fn.currentBlock();
+                fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+                fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
+
+                fn.startBlock(nonNullLbl);
+                LlvmValue enumVal = cg.loadSlot(val.operand(), sc, "up.enum", fn);
+                String dataPtr = cg.enumGen.emitEnumDataEntryPtr(sc, enumVal.operand(), fn);
+                String packed = LlvmRuntimeEmitter.packInterface(fn, dataPtr, "@" + NameMangler.mangleItable(sc, tc), "iface");
+                String nnEnd = fn.currentBlock();
+                fn.emitTerminator("br label %" + doneLbl);
+
+                fn.startBlock(doneLbl);
+                String phi = fn.nextTemp("up.if");
+                fn.emit(phi + " = phi " + LlvmTypeMapper.IFACE_LLVM_TYPE
+                        + " [ zeroinitializer, %" + startBlock + " ], [ " + packed + ", %" + nnEnd + " ]");
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, phi, tc);
+            }
+            // ManagedRef(Struct/Union) -> Interface (zero-copy heap pointer)
+            if (srcType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                    && refTarget instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc)) {
+                cg.ooMeta.ensureItableDeclared(sc, tc);
+                String isNull = fn.nextTemp("up.isnull");
+                String itPtr = fn.nextTemp("up.it");
+                fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+                fn.emit(itPtr + " = select i1 " + isNull + ", ptr null, ptr @" + NameMangler.mangleItable(sc, tc));
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, val.operand(), itPtr, "iface"), tc);
+            }
+            // SubInterface -> SuperInterface
+            if (srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
+                runtime.requireOoIfaceCast();
+                cg.ooMeta.ensureIfaceIdDeclared(tc);
+                String res = fn.nextTemp("ifup");
+                fn.emit(res + " = call " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.OO_IFACE_CAST_FN
+                        + "(" + val.typed() + ", ptr @" + NameMangler.mangleIfaceId(tc) + ")");
+                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, res, tc);
+            }
+        }
+
+        // Raw function pointer Ret(P...) -> Managed Delegate Ret(P...)^
+        if (TypeCompatibility.isDelegateType(targetType) && srcType instanceof FunctionSemanticType fnSig) {
+            String tramp = cg.hasGen.emitRawFnDelegateTrampoline(fnSig);
+            String isNull = fn.nextTemp("fn.isnull");
+            String fnSlot = fn.nextTemp("del.fn");
+            fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+            fn.emit(fnSlot + " = select i1 " + isNull + ", ptr null, ptr @" + tramp);
+            return new LlvmValue(
+                    LlvmTypeMapper.DELEGATE_LLVM_TYPE,
+                    LlvmRuntimeEmitter.packDelegate(fn, fnSlot, val.operand(), "del"),
+                    targetType
+            );
+        }
+
+        // Interface -> Object (extract object ptr)
+        if (targetType == ObjectSemanticType.INSTANCE
+                && srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
+            String objPtr = fn.nextTemp("if.to.obj");
+            fn.emit(objPtr + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + val.operand() + ", 0");
+            return new LlvmValue("ptr", objPtr, ObjectSemanticType.INSTANCE);
+        }
+
+        if ("ptr".equals(val.llvmType()) && "ptr".equals(dstLlvm)) {
+            return new LlvmValue("ptr", val.operand(), targetType);
+        }
+
+        if (srcType instanceof PrimitiveType sp && targetType instanceof PrimitiveType tp) {
+            boolean srcIntLike = sp.isInteger() || sp.isChar() || sp.isBoolean();
+            boolean dstIntLike = tp.isInteger() || tp.isChar() || tp.isBoolean();
+
+            if (srcIntLike && dstIntLike) {
+                int srcBits = LlvmTypeMapper.intBitWidth(sp);
+                int dstBits = LlvmTypeMapper.intBitWidth(tp);
+                if (srcBits == dstBits) {
+                    return new LlvmValue(dstLlvm, val.operand(), tp);
+                }
+                String temp = fn.nextTemp("conv");
+                if (srcBits < dstBits) {
+                    String op = sp.isSignedInteger() ? "sext" : "zext";
+                    fn.emit(temp + " = " + op + " " + val.typed() + " to " + dstLlvm);
+                } else {
+                    fn.emit(temp + " = trunc " + val.typed() + " to " + dstLlvm);
+                }
+                return new LlvmValue(dstLlvm, temp, tp);
+            }
+
+            if (srcIntLike && tp.isFloating()) {
+                int srcBits = LlvmTypeMapper.intBitWidth(sp);
+                if (tp == PrimitiveType.DECIMAL) {
+                    runtime.requireI128ToF128();
+                    LlvmValue w128 = srcBits == 128 ? val : convertValue(val, sp.isSignedInteger() ? PrimitiveType.CENT : PrimitiveType.UCENT, fn);
+                    String res = fn.nextTemp("i2q");
+                    fn.emit(res + " = call fp128 @" + LlvmRuntimeEmitter.I128_TO_F128_FN
+                            + "(i128 " + w128.operand() + ", i1 " + sp.isSignedInteger() + ")");
+                    return new LlvmValue("fp128", res, tp);
+                }
+                if (srcBits == 128) {
+                    runtime.requireI128ToIeeeBits();
+                    int expB = ieeeExpBits(tp), fracB = ieeeFracBits(tp);
+                    String raw64 = fn.nextTemp("i128f");
+                    fn.emit(raw64 + " = call i64 @" + LlvmRuntimeEmitter.I128_TO_IEEE_BITS_FN
+                            + "(i128 " + val.operand() + ", i1 " + sp.isSignedInteger() + ", i32 " + expB + ", i32 " + fracB + ")");
+                    return unpackIeee64ToFloat(raw64, tp, fn);
+                }
+                String temp = fn.nextTemp("i2f");
+                String op = sp.isSignedInteger() ? "sitofp" : "uitofp";
+                fn.emit(temp + " = " + op + " " + val.typed() + " to " + dstLlvm);
+                return new LlvmValue(dstLlvm, temp, tp);
+            }
+
+            if (sp.isFloating() && dstIntLike) {
+                int dstBits = LlvmTypeMapper.intBitWidth(tp);
+                if (sp == PrimitiveType.DECIMAL) {
+                    runtime.requireF128ToI128();
+                    String v128 = fn.nextTemp("q2i");
+                    fn.emit(v128 + " = call i128 @" + LlvmRuntimeEmitter.F128_TO_I128_FN
+                            + "(fp128 " + val.operand() + ", i1 " + tp.isSignedInteger() + ")");
+                    if (dstBits == 128) {
+                        return new LlvmValue("i128", v128, tp);
+                    }
+                    String tr = fn.nextTemp("q2it");
+                    fn.emit(tr + " = trunc i128 " + v128 + " to " + dstLlvm);
+                    return new LlvmValue(dstLlvm, tr, tp);
+                }
+                if (dstBits == 128) {
+                    runtime.requireF64ToF128();
+                    runtime.requireF128ToI128();
+                    LlvmValue d = sp == PrimitiveType.DOUBLE ? val : convertValue(val, PrimitiveType.DOUBLE, fn);
+                    String q = fn.nextTemp("d2q");
+                    String v128 = fn.nextTemp("q2i");
+                    fn.emit(q + " = call fp128 @" + LlvmRuntimeEmitter.F64_TO_F128_FN + "(double " + d.operand() + ")");
+                    fn.emit(v128 + " = call i128 @" + LlvmRuntimeEmitter.F128_TO_I128_FN
+                            + "(fp128 " + q + ", i1 " + tp.isSignedInteger() + ")");
+                    return new LlvmValue("i128", v128, tp);
+                }
+                String temp = fn.nextTemp("f2i");
+                String op = tp.isSignedInteger() ? "fptosi" : "fptoui";
+                fn.emit(temp + " = " + op + " " + val.typed() + " to " + dstLlvm);
+                return new LlvmValue(dstLlvm, temp, tp);
+            }
+
+            if (sp.isFloating() && tp.isFloating()) {
+                if (sp == PrimitiveType.DECIMAL) {
+                    runtime.requireF128ToIeeeBits();
+                    int expB = ieeeExpBits(tp), fracB = ieeeFracBits(tp);
+                    String raw64 = fn.nextTemp("q2f");
+                    fn.emit(raw64 + " = call i64 @" + LlvmRuntimeEmitter.F128_TO_IEEE_BITS_FN
+                            + "(fp128 " + val.operand() + ", i32 " + expB + ", i32 " + fracB + ")");
+                    return unpackIeee64ToFloat(raw64, tp, fn);
+                }
+                if (tp == PrimitiveType.DECIMAL) {
+                    runtime.requireF64ToF128();
+                    LlvmValue d = sp == PrimitiveType.DOUBLE ? val : convertValue(val, PrimitiveType.DOUBLE, fn);
+                    String res = fn.nextTemp("d2q");
+                    fn.emit(res + " = call fp128 @" + LlvmRuntimeEmitter.F64_TO_F128_FN + "(double " + d.operand() + ")");
+                    return new LlvmValue("fp128", res, tp);
+                }
+                int srcRank = LlvmTypeMapper.floatRank(sp);
+                int dstRank = LlvmTypeMapper.floatRank(tp);
+                if (srcRank == dstRank) {
+                    String mid = fn.nextTemp("fmid");
+                    String out = fn.nextTemp("fconv");
+                    fn.emit(mid + " = fpext " + val.typed() + " to float");
+                    fn.emit(out + " = fptrunc float " + mid + " to " + dstLlvm);
+                    return new LlvmValue(dstLlvm, out, tp);
+                }
+                String temp = fn.nextTemp("fconv");
+                String op = srcRank < dstRank ? "fpext" : "fptrunc";
+                fn.emit(temp + " = " + op + " " + val.typed() + " to " + dstLlvm);
+                return new LlvmValue(dstLlvm, temp, tp);
+            }
+        }
+
+        return new LlvmValue(dstLlvm, val.operand(), targetType);
+    }
+
+    private static int ieeeExpBits(PrimitiveType p) {
+        return switch (p) {
+            case HALF -> 5;
+            case BHALF, FLOAT -> 8;
+            case DOUBLE -> 11;
+            case DECIMAL -> 15;
+            default -> throw new IllegalStateException("Not a floating type: " + p);
+        };
+    }
+
+    private static int ieeeFracBits(PrimitiveType p) {
+        return switch (p) {
+            case HALF -> 10;
+            case BHALF -> 7;
+            case FLOAT -> 23;
+            case DOUBLE -> 52;
+            case DECIMAL -> 112;
+            default -> throw new IllegalStateException("Not a floating type: " + p);
+        };
+    }
+
+    private static LlvmValue unpackIeee64ToFloat(String raw64, PrimitiveType tp, FunctionBuilder fn) {
+        String flTy = LlvmTypeMapper.map(tp);
+        return switch (tp) {
+            case HALF, BHALF -> {
+                String b16 = fn.nextTemp("fb16"), fv = fn.nextTemp("fv");
+                fn.emit(b16 + " = trunc i64 " + raw64 + " to i16");
+                fn.emit(fv + " = bitcast i16 " + b16 + " to " + flTy);
+                yield new LlvmValue(flTy, fv, tp);
+            }
+            case FLOAT -> {
+                String b32 = fn.nextTemp("fb32"), fv = fn.nextTemp("fv");
+                fn.emit(b32 + " = trunc i64 " + raw64 + " to i32");
+                fn.emit(fv + " = bitcast i32 " + b32 + " to float");
+                yield new LlvmValue("float", fv, tp);
+            }
+            case DOUBLE -> {
+                String fv = fn.nextTemp("fv");
+                fn.emit(fv + " = bitcast i64 " + raw64 + " to double");
+                yield new LlvmValue("double", fv, tp);
+            }
+            default -> throw new IllegalStateException("Unexpected target float type: " + tp);
+        };
+    }
+
+    private String widenInteger(String operand, int srcBits, int dstBits, boolean signed, FunctionBuilder fn) {
+        if (srcBits == dstBits) {
+            return operand;
+        }
+        String ext = signed ? "sext" : "zext";
+        String tmp = fn.nextTemp("wint");
+        fn.emit(tmp + " = " + ext + " i" + srcBits + " " + operand + " to i" + dstBits);
+        return tmp;
+    }
+}

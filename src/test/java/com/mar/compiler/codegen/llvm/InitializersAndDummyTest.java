@@ -206,10 +206,12 @@ class InitializersAndDummyTest {
         ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "init_dummy_e7");
         assertEquals(0, run.exitCode());
         assertEquals(
-                "init=7|7|99|7|42\n"
-                        + "sd=3|username|1|0|int|10|105|2\n"
-                        + "dd=0|1|1|1|0|42|77|ok|float|5\n"
-                        + "des=4|7|6|28.5|33|5\n",
+                """
+                        init=7|7|99|7|42
+                        sd=3|username|1|0|int|10|105|2
+                        dd=0|1|1|1|0|42|77|ok|float|5
+                        des=4|7|6|28.5|33|5
+                        """,
                 normalizeNewlines(run.output())
         );
     }
