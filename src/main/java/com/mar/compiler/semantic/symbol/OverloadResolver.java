@@ -1,5 +1,6 @@
 package com.mar.compiler.semantic.symbol;
 
+import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.type.*;
 
 import java.math.BigInteger;
@@ -8,7 +9,14 @@ import java.util.List;
 
 public final class OverloadResolver {
 
-    public record CallArgument(SemanticType type, BigInteger intLiteralValue) {
+    public record CallArgument(
+            SemanticType type,
+            BigInteger intLiteralValue,
+            DecodedLiteral.FloatLiteral floatLiteral
+    ) {
+        public CallArgument(SemanticType type, BigInteger intLiteralValue) {
+            this(type, intLiteralValue, null);
+        }
     }
 
     public sealed interface ResolutionResult permits Resolved, Ambiguous, NoMatch {
@@ -151,7 +159,12 @@ public final class OverloadResolver {
                 && source instanceof PrimitiveType sp && sp.isInteger()) {
             return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
         }
-        if (TypeCompatibility.isAssignable(target, source, null, false)) {
+        if (arg.floatLiteral() != null
+                && target instanceof PrimitiveType tp && tp.isFloating()
+                && source instanceof PrimitiveType sp && sp.isFloating()) {
+            return tp.fitsFloat(arg.floatLiteral()) ? 1 : -1;
+        }
+        if (TypeCompatibility.isAssignable(target, source, null, null, false)) {
             return 2;
         }
         return -1;

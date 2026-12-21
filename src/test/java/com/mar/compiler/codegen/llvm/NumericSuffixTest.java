@@ -140,18 +140,13 @@ class NumericSuffixTest {
                     }
                     """));
 
-            // Out-of-range positive byte (128b) -> E3003
             assertHasError(analyze("void f() { var x = 128b; }"), "E3003");
-            // Out-of-range negative byte (-129b) -> E3003
             assertHasError(analyze("void f() { var x = -129b; }"), "E3003");
-            // Negating unsigned literal (-5u) -> E3011
             assertHasError(analyze("void f() { var x = -5u; }"), "E3011");
-            // Explicitly suffixed long cannot implicitly narrow to byte -> E3048
             assertHasError(analyze("void f() { byte b = 10L; }"), "E3048");
-            // Explicitly suffixed uint cannot assign to int -> E3048
             assertHasError(analyze("void f() { int x = 10u; }"), "E3048");
-            // Unsuffixed double does not narrow to float -> E3048
-            assertHasError(analyze("void f() { float x = 1.5; }"), "E3048");
+            assertHasError(analyze("void f() { float f = 1.5d; }"), "E3048");
+            assertHasError(analyze("void f() { half h = 1.5f; }"), "E3048");
         }
     }
 

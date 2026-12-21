@@ -1,6 +1,7 @@
 package com.mar.compiler.semantic.type;
 
 import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.model.DecodedLiteral;
 
 import java.math.BigInteger;
 import java.util.EnumMap;
@@ -109,6 +110,10 @@ public enum PrimitiveType implements SemanticType {
             return false;
         }
         return value.compareTo(minValue) >= 0 && value.compareTo(maxValue) <= 0;
+    }
+
+    public boolean fitsFloat(DecodedLiteral.FloatLiteral literal) {
+        return isFloating() && literal != null && literal.fitsIn(this);
     }
 
     @Override

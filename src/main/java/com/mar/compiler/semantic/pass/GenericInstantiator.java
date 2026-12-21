@@ -891,7 +891,12 @@ public final class GenericInstantiator {
                 && source instanceof PrimitiveType sp && sp.isInteger()) {
             return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
         }
-        if (TypeCompatibility.isAssignable(expected, source, null, false)) return 2;
+        if (arg.floatLiteral() != null
+                && expected instanceof PrimitiveType tp && tp.isFloating()
+                && source instanceof PrimitiveType sp && sp.isFloating()) {
+            return tp.fitsFloat(arg.floatLiteral()) ? 1 : -1;
+        }
+        if (TypeCompatibility.isAssignable(expected, source, null, null, false)) return 2;
         return -1;
     }
 

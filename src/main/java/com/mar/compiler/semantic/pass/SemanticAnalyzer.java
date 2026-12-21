@@ -292,7 +292,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(variant.arguments().size());
             for (Expression arg : variant.arguments()) {
                 SemanticType argType = visitExpression(arg, typeCtx.withoutCalleeAndExpectedType());
-                callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+                callArgs.add(buildCallArgument(arg, argType));
             }
 
             List<FunctionSymbol> ctors = owner.constructors();
@@ -307,7 +307,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             } else {
                 OverloadResolver.ResolutionResult res = OverloadResolver.resolve(ctors, callArgs);
                 switch (res) {
-                    case OverloadResolver.Resolved resolved -> model.recordVariantConstructor(variant, resolved.function());
+                    case OverloadResolver.Resolved resolved -> {
+                        model.recordVariantConstructor(variant, resolved.function());
+                        adaptCallFloatArguments(variant.arguments(), resolved.function().signature());
+                    }
                     case OverloadResolver.Ambiguous ambiguous -> model.diagnostics().error(
                             "E3071",
                             variant.pos(),
@@ -344,15 +347,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         SemanticType fieldType = field.type();
                         SemanticType initType = visitExpression(init, variantCtx.withExpectedType(fieldType));
                         BigInteger litVal = extractIntLiteralValue(init);
-                        if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                        if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                             model.markZeroInitialized(init);
-                        } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                        } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                             model.diagnostics().error(
                                     "E3048",
                                     init.pos(),
                                     "Cannot initialize field '" + field.name() + "' of type '" + fieldType.displayName()
                                             + "' with value of type '" + initType.displayName() + "'."
                             );
+                        } else {
+                            adaptFloatLiteralIfUntyped(init, fieldType);
                         }
                     }
                 }
@@ -396,7 +402,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             init.pos(),
                             "Default value for annotation field '" + field.name() + "' must be a compile-time constant."
                     );
-                } else if (!TypeCompatibility.isAssignable(fieldType, initType, extractIntLiteralValue(init), false)) {
+                } else if (!TypeCompatibility.isAssignable(fieldType, initType, extractIntLiteralValue(init), extractFloatLiteral(init), false)) {
                     model.diagnostics().error(
                             "E3048",
                             init.pos(),
@@ -433,15 +439,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(propType);
                     SemanticType initType = visitExpression(init, initCtx);
                     BigInteger litVal = extractIntLiteralValue(init);
-                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(propType, initType, litVal, true)) {
+                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(propType, initType, litVal, floatLit, true)) {
                         model.markZeroInitialized(init);
-                    } else if (!TypeCompatibility.isAssignable(propType, initType, litVal, true)) {
+                    } else if (!TypeCompatibility.isAssignable(propType, initType, litVal, floatLit, true)) {
                         model.diagnostics().error(
                                 "E3048",
                                 init.pos(),
                                 "Cannot initialize property '" + prop.name() + "' of type '" + propType.displayName()
                                         + "' with value of type '" + initType.displayName() + "'."
                         );
+                    } else {
+                        adaptFloatLiteralIfUntyped(init, propType);
                     }
                 }
             } else if (member instanceof VariableDeclarationStatement fieldDecl) {
@@ -473,15 +482,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(fieldType);
                     SemanticType initType = visitExpression(init, initCtx);
                     BigInteger litVal = extractIntLiteralValue(init);
-                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                         model.markZeroInitialized(init);
-                    } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, true)) {
+                    } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                         model.diagnostics().error(
                                 "E3048",
                                 init.pos(),
                                 "Cannot initialize field '" + field.name() + "' of type '" + fieldType.displayName()
                                         + "' with value of type '" + initType.displayName() + "'."
                         );
+                    } else {
+                        adaptFloatLiteralIfUntyped(init, fieldType);
                     }
                 }
             }
@@ -563,13 +575,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (acc.expressionBody() != null) {
                     SemanticType exprType = visitExpression(acc.expressionBody(), getCtx.withExpectedType(info.type()));
                     if (!info.type().isError()
-                            && !TypeCompatibility.isAssignable(info.type(), exprType, extractIntLiteralValue(acc.expressionBody()), false)) {
+                            && !TypeCompatibility.isAssignable(info.type(), exprType, extractIntLiteralValue(acc.expressionBody()), extractFloatLiteral(acc.expressionBody()), false)) {
                         model.diagnostics().error(
                                 "E3094",
                                 acc.expressionBody().pos(),
                                 "Getter for property '" + info.name() + "' cannot return value of type '"
                                         + exprType.displayName() + "' (expected '" + info.type().displayName() + "')."
                         );
+                    } else {
+                        adaptFloatLiteralIfUntyped(acc.expressionBody(), info.type());
                     }
                 } else if (acc.blockBody() != null) {
                     for (Statement s : acc.blockBody().statements()) {
@@ -832,16 +846,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 AnalysisContext initCtx = context.withExpectedType(declaredType);
                 SemanticType initType = visitExpression(init, initCtx);
                 BigInteger initLitVal = extractIntLiteralValue(init);
+                DecodedLiteral.FloatLiteral initFloatLit = extractFloatLiteral(init);
 
-                if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, true)) {
+                if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
                     model.markZeroInitialized(init);
-                } else if (!TypeCompatibility.isAssignable(declaredType, initType, initLitVal, true)) {
+                } else if (!TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
                     model.diagnostics().error(
                             "E3048",
                             init.pos(),
                             "Cannot initialize '" + name.lexeme() + "' of type '" + declaredType.displayName()
                                     + "' with value of type '" + initType.displayName() + "'."
                     );
+                } else {
+                    adaptFloatLiteralIfUntyped(init, declaredType);
                 }
             }
         }
@@ -1084,13 +1101,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
 
-        if (!TypeCompatibility.isAssignable(expectedReturn, actualReturn, extractIntLiteralValue(value), false)) {
+        if (!TypeCompatibility.isAssignable(expectedReturn, actualReturn, extractIntLiteralValue(value), extractFloatLiteral(value), false)) {
             model.diagnostics().error(
                     "E3094",
                     value.pos(),
                     "Cannot return value of type '" + actualReturn.displayName()
                             + "' from function expecting '" + expectedReturn.displayName() + "'."
             );
+        } else {
+            adaptFloatLiteralIfUntyped(value, expectedReturn);
         }
         return PrimitiveType.VOID;
     }
@@ -2112,31 +2131,35 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         BigInteger valueLit = extractIntLiteralValue(expr.value());
+        DecodedLiteral.FloatLiteral valueFloatLit = extractFloatLiteral(expr.value());
 
         if (op == TokenType.ASSIGN) {
-            if (valueType == NullType.INSTANCE && TypeCompatibility.isAssignable(targetType, valueType, valueLit, true)) {
+            if (valueType == NullType.INSTANCE && TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, true)) {
                 model.markZeroInitialized(expr);
                 return targetType;
             }
-            if (!TypeCompatibility.isAssignable(targetType, valueType, valueLit, true)) {
+            if (!TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, true)) {
                 model.diagnostics().error(
                         "E3032",
                         expr.operator().pos(),
                         "Cannot assign value of type '" + valueType.displayName() + "' to '" + targetType.displayName() + "'."
                 );
-            } else if (hasSetOpt.isPresent()) {
-                HasResolution res = model.getHasResolution(hasSetOpt.get().originExpr()).orElse(null);
-                if (res != null && res.actualAttributeType() != null && valueType != NullType.INSTANCE) {
-                    SemanticType actual = res.actualAttributeType();
-                    boolean compatible = TypeCompatibility.isAssignable(actual, valueType, valueLit, true)
-                            || TypeCompatibility.classifyCast(actual, valueType).isPresent();
-                    if (!compatible) {
-                        model.diagnostics().error(
-                                "E3032",
-                                expr.operator().pos(),
-                                "Cannot assign value of type '" + valueType.displayName()
-                                        + "' to underlying attribute of type '" + actual.displayName() + "'."
-                        );
+            } else {
+                adaptFloatLiteralIfUntyped(expr.value(), targetType);
+                if (hasSetOpt.isPresent()) {
+                    HasResolution res = model.getHasResolution(hasSetOpt.get().originExpr()).orElse(null);
+                    if (res != null && res.actualAttributeType() != null && valueType != NullType.INSTANCE) {
+                        SemanticType actual = res.actualAttributeType();
+                        boolean compatible = TypeCompatibility.isAssignable(actual, valueType, valueLit, valueFloatLit, true)
+                                || TypeCompatibility.classifyCast(actual, valueType).isPresent();
+                        if (!compatible) {
+                            model.diagnostics().error(
+                                    "E3032",
+                                    expr.operator().pos(),
+                                    "Cannot assign value of type '" + valueType.displayName()
+                                            + "' to underlying attribute of type '" + actual.displayName() + "'."
+                            );
+                        }
                     }
                 }
             }
@@ -2152,7 +2175,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 return ErrorType.INSTANCE;
             }
-            if (!TypeCompatibility.isAssignable(targetType, valueType, valueLit, false)) {
+            if (!TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, false)) {
                 model.diagnostics().error(
                         "E3032",
                         expr.operator().pos(),
@@ -2162,11 +2185,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return targetType;
         }
 
+        SemanticType effectiveValType = valueType;
+        if (valueFloatLit != null && targetType instanceof PrimitiveType tp && tp.isFloating() && tp.fitsFloat(valueFloatLit)) {
+            adaptFloatLiteralIfUntyped(expr.value(), tp);
+            effectiveValType = tp;
+        }
         SemanticType computed = switch (op) {
-            case PLUS_EQ -> checkAddTypes(expr.operator().pos(), targetType, null, valueType, valueLit);
-            case DASH_EQ -> checkSubTypes(expr.operator().pos(), targetType, null, valueType, valueLit);
-            case STAR_EQ, SLASH_EQ, PERCENT_EQ -> checkNumericTypes(expr.operator(), targetType, null, valueType, valueLit);
-            case AMPERSAND_EQ, BAR_EQ, XOR_EQ, NOT_EQ -> checkBitwiseTypes(expr.operator(), targetType, null, valueType, valueLit);
+            case PLUS_EQ -> checkAddTypes(expr.operator().pos(), targetType, null, effectiveValType, valueLit);
+            case DASH_EQ -> checkSubTypes(expr.operator().pos(), targetType, null, effectiveValType, valueLit);
+            case STAR_EQ, SLASH_EQ, PERCENT_EQ -> checkNumericTypes(expr.operator(), targetType, null, effectiveValType, valueLit);
+            case AMPERSAND_EQ, BAR_EQ, XOR_EQ, NOT_EQ -> checkBitwiseTypes(expr.operator(), targetType, null, effectiveValType, valueLit);
             case BIT_LSHIFT_EQ, BIT_RSHIFT_EQ -> checkShiftTypes(expr.operator(), targetType, valueType);
             case AND_EQ, OR_EQ -> {
                 if (!targetType.isBoolean() || !valueType.isBoolean()) {
@@ -3014,7 +3042,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     boolean matches = true;
                     for (int i = 0; i < callArgs.size(); i++) {
                         if (!TypeCompatibility.isAssignable(
-                                sig.parameterTypes().get(i), callArgs.get(i).type(), callArgs.get(i).intLiteralValue(), false)) {
+                                sig.parameterTypes().get(i), callArgs.get(i).type(), callArgs.get(i).intLiteralValue(), callArgs.get(i).floatLiteral(), false)) {
                             matches = false;
                             break;
                         }
@@ -3064,9 +3092,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                adaptCallFloatArguments(rawArgs, target.signature());
                 if (isSuperCall) {
                     model.markSuperCall(call);
                 }
+                adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
@@ -3135,13 +3165,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             );
             if (!argType.isError()) {
                 BigInteger lit = extractIntLiteralValue(argExpr);
-                if (!TypeCompatibility.isAssignable(expected, argType, lit, false)) {
+                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(argExpr);
+                if (!TypeCompatibility.isAssignable(expected, argType, lit, flit, false)) {
                     model.diagnostics().error(
                             "E3076",
                             argExpr.pos(),
                             "Cannot pass '" + argType.displayName() + "' to parameter of type '"
                                     + expected.displayName() + "'."
                     );
+                } else {
+                    adaptFloatLiteralIfUntyped(argExpr, expected);
                 }
             }
         }
@@ -3192,8 +3225,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     yield ErrorType.INSTANCE;
                 }
                 model.recordResolvedConstructor(callNode, ctor);
-                if (ctor.isVariadic() && callNode instanceof CallExpression callExpr) {
-                    recordVariadicMetadata(callExpr, ctor, callArgs);
+                if (callNode instanceof CallExpression callExpr) {
+                    adaptCallFloatArguments(callExpr.arguments(), ctor.signature());
+                    if (ctor.isVariadic()) {
+                        recordVariadicMetadata(callExpr, ctor, callArgs);
+                    }
+                } else if (callNode instanceof NewObjectExpression newObj) {
+                    adaptCallFloatArguments(newObj.arguments(), ctor.signature());
                 }
                 yield composite;
             }
@@ -3222,8 +3260,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitPipelineExpression(PipelineExpression expr, AnalysisContext context) {
         SemanticType leftType = visitExpression(expr.left(), context.withoutCalleeAndExpectedType());
-        BigInteger leftLit = extractIntLiteralValue(expr.left());
-        OverloadResolver.CallArgument pipedArg = new OverloadResolver.CallArgument(leftType, leftLit);
+        OverloadResolver.CallArgument pipedArg = buildCallArgument(expr.left(), leftType);
 
         Expression right = expr.right();
         if (right instanceof IdentifierExpression idExpr) {
@@ -3251,7 +3288,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             exprArgs.add(expr.left());
             for (Expression arg : rightCall.arguments()) {
                 SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-                callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+                callArgs.add(buildCallArgument(arg, argType));
                 exprArgs.add(arg);
             }
 
@@ -3653,6 +3690,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
+        if (targetType instanceof PrimitiveType tp && tp.isFloating()) {
+            adaptFloatLiteralIfUntyped(expr.expression(), tp);
+        }
         model.recordCastKind(expr, kind);
         return targetType;
     }
@@ -3975,7 +4015,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             );
             return;
         }
-        if (!TypeCompatibility.isAssignable(field.type(), valType, extractIntLiteralValue(valueExpr), false)) {
+        if (!TypeCompatibility.isAssignable(field.type(), valType, extractIntLiteralValue(valueExpr), extractFloatLiteral(valueExpr), false)) {
             model.diagnostics().error(
                     "E2056",
                     valueExpr.pos(),
@@ -4345,6 +4385,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private SemanticType checkAdd(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
         SemanticType result = checkAddTypes(expr.operator().pos(), left, leftLit, right, rightLit);
+        adaptBinaryFloatLiterals(expr, result);
         if (result == StringSemanticType.INSTANCE) {
             Optional<String> foldedLeft = getConstantString(expr.left());
             Optional<String> foldedRight = getConstantString(expr.right());
@@ -4387,7 +4428,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private SemanticType checkSub(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
-        return checkSubTypes(expr.operator().pos(), left, leftLit, right, rightLit);
+        SemanticType result = checkSubTypes(expr.operator().pos(), left, leftLit, right, rightLit);
+        adaptBinaryFloatLiterals(expr, result);
+        return result;
     }
 
     private SemanticType checkSubTypes(Position opPos, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
@@ -4418,7 +4461,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private SemanticType checkNumericBinary(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
-        return checkNumericTypes(expr.operator(), left, leftLit, right, rightLit);
+        SemanticType result = checkNumericTypes(expr.operator(), left, leftLit, right, rightLit);
+        adaptBinaryFloatLiterals(expr, result);
+        return result;
     }
 
     private SemanticType checkNumericTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
@@ -4764,11 +4809,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             List<Expression> rawArgs,
             AnalysisContext context
     ) {
-        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
-        for (Expression arg : rawArgs) {
-            SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-            callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
-        }
+        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
         return resolveFunctionWithCallArgs(call, calleeId, candidates, callArgs, rawArgs, call);
     }
 
@@ -4787,6 +4828,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());
+                adaptCallFloatArguments(argExprs, target.signature());
 
                 if (target.isVariadic() && callNodeForVarargs != null) {
                     recordVariadicMetadata(callNodeForVarargs, target, callArgs);
@@ -4848,12 +4890,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             Position calleePos,
             AnalysisContext context
     ) {
-        List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
-        for (Expression arg : rawArgs) {
-            SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-            callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+        SemanticType ret = checkCallableValueWithArgs(calleeType, callArgs, calleePos);
+        FunctionSemanticType fnSig = null;
+        if (calleeType instanceof FunctionSemanticType f) fnSig = f;
+        else if (calleeType instanceof ManagedRefSemanticType(SemanticType rt) && rt instanceof FunctionSemanticType f) fnSig = f;
+        if (fnSig != null) {
+            adaptCallFloatArguments(rawArgs, fnSig);
         }
-        return checkCallableValueWithArgs(calleeType, callArgs, calleePos);
+        return ret;
     }
 
     private SemanticType checkCallableValueWithArgs(
@@ -4887,7 +4932,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         for (int i = 0; i < params.size(); i++) {
             OverloadResolver.CallArgument arg = callArgs.get(i);
-            if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), false)) {
+            if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
                 model.diagnostics().error(
                         "E3076",
                         calleePos,
@@ -5053,6 +5098,64 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
         return null;
+    }
+
+    private LiteralExpression unwrapUntypedFloatLiteralNode(Expression expr) {
+        if (expr instanceof LiteralExpression lit
+                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
+                && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral) {
+            return lit;
+        }
+        if (expr instanceof UnaryExpression(Token operator, Expression operand)
+                && (operator.type() == TokenType.DASH || operator.type() == TokenType.PLUS)
+                && operand instanceof LiteralExpression lit
+                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
+                && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral) {
+            return lit;
+        }
+        return null;
+    }
+
+    private DecodedLiteral.FloatLiteral extractFloatLiteral(Expression expr) {
+        LiteralExpression lit = unwrapUntypedFloatLiteralNode(expr);
+        if (lit == null) {
+            return null;
+        }
+        return model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl ? fl : null;
+    }
+
+    private void adaptFloatLiteralIfUntyped(Expression expr, SemanticType targetType) {
+        if (!(targetType instanceof PrimitiveType tp) || !tp.isFloating()) {
+            return;
+        }
+        LiteralExpression lit = unwrapUntypedFloatLiteralNode(expr);
+        if (lit == null) {
+            return;
+        }
+        if (model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl && tp.fitsFloat(fl)) {
+            model.recordAdaptedFloatLiteral(lit, tp);
+        }
+    }
+
+    private void adaptCallFloatArguments(List<Expression> argExprs, FunctionSemanticType sig) {
+        List<SemanticType> params = sig.parameterTypes();
+        int fixedCount = sig.variadic() ? params.size() - 1 : params.size();
+        for (int i = 0; i < Math.min(argExprs.size(), fixedCount); i++) {
+            adaptFloatLiteralIfUntyped(argExprs.get(i), params.get(i));
+        }
+        if (sig.variadic() && !params.isEmpty()) {
+            SemanticType elemType = sig.variadicElementType();
+            for (int i = fixedCount; i < argExprs.size(); i++) {
+                adaptFloatLiteralIfUntyped(argExprs.get(i), elemType);
+            }
+        }
+    }
+
+    private void adaptBinaryFloatLiterals(BinaryExpression expr, SemanticType resultType) {
+        if (resultType instanceof PrimitiveType tp && tp.isFloating()) {
+            adaptFloatLiteralIfUntyped(expr.left(), tp);
+            adaptFloatLiteralIfUntyped(expr.right(), tp);
+        }
     }
 
     private Optional<String> getConstantString(Expression expr) {
@@ -5261,6 +5364,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.registerExternalSymbol(target, targetModel.moduleId());
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                adaptCallFloatArguments(rawArgs, target.signature());
+                adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
@@ -5335,9 +5440,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(rawArgs.size());
         for (Expression arg : rawArgs) {
             SemanticType argType = visitExpression(arg, context.withoutCalleeAndExpectedType());
-            callArgs.add(new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg)));
+            callArgs.add(buildCallArgument(arg, argType));
         }
         return callArgs;
+    }
+
+    private OverloadResolver.CallArgument buildCallArgument(Expression arg, SemanticType argType) {
+        return new OverloadResolver.CallArgument(argType, extractIntLiteralValue(arg), extractFloatLiteral(arg));
     }
 
     private List<SemanticType> resolveExplicitTypeArguments(CallExpression call, AnalysisContext context) {
@@ -5545,6 +5654,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (memExpr != null) {
                     model.recordSymbol(memExpr, target);
                 }
+                adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
@@ -5607,6 +5717,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (isSuperCall) {
                     model.markSuperCall(call);
                 }
+                adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
@@ -5647,6 +5758,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());
+                if (callNodeForVarargs != null) {
+                    adaptCallFloatArguments(callNodeForVarargs.arguments(), target.signature());
+                }
 
                 if (target.isVariadic() && callNodeForVarargs != null) {
                     recordVariadicMetadata(callNodeForVarargs, target, callArgs);

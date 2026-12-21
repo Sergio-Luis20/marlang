@@ -1,5 +1,7 @@
 package com.mar.compiler.semantic.type;
 
+import com.mar.compiler.semantic.model.DecodedLiteral;
+
 import java.math.BigInteger;
 import java.util.Optional;
 
@@ -16,6 +18,16 @@ public final class TypeCompatibility {
             SemanticType target,
             SemanticType source,
             BigInteger intLiteralValue,
+            boolean allowNullZeroInit
+    ) {
+        return isAssignable(target, source, intLiteralValue, null, allowNullZeroInit);
+    }
+
+    public static boolean isAssignable(
+            SemanticType target,
+            SemanticType source,
+            BigInteger intLiteralValue,
+            DecodedLiteral.FloatLiteral floatLiteral,
             boolean allowNullZeroInit
     ) {
         if (target.isError() || source.isError()) {
@@ -36,6 +48,9 @@ public final class TypeCompatibility {
         switch (target) {
             case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && sp.isInteger() -> {
                 return tp.fitsIn(intLiteralValue);
+            }
+            case PrimitiveType tp when floatLiteral != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isFloating() -> {
+                return tp.fitsFloat(floatLiteral);
             }
             case PrimitiveType tp when source instanceof PrimitiveType sp -> {
                 return isImplicitPrimitiveWidening(tp, sp);

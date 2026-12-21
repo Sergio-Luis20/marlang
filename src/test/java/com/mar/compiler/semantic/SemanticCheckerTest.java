@@ -329,11 +329,13 @@ class SemanticCheckerTest {
             assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.IDENTIFIER, "x", POS), bag).type());
             assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.INT_LIT, "not_a_number", POS), bag).type());
             assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.FLOAT_LIT, "bad.float", POS), bag).type());
-            assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.FLOAT_HEX_LIT, "0x1.a", POS), bag).type());
+            assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.FLOAT_HEX_LIT, "0x1.g", POS), bag).type());
+            assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.FLOAT_HEX_LIT, "0x1.0p", POS), bag).type());
+            assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.FLOAT_HEX_LIT, "0x1p100000", POS), bag).type());
             assertEquals(ErrorType.INSTANCE, LiteralDecoder.decode(new Token(TokenType.CHAR_LIT, "''", POS), bag).type());
 
             List<String> codes = bag.errors().stream().map(SemanticDiagnostic::code).toList();
-            assertEquals(List.of("E3001", "E3002", "E3004", "E3005", "E3006"), codes);
+            assertEquals(List.of("E3001", "E3002", "E3004", "E3005", "E3005", "E3005", "E3006"), codes);
         }
 
         @Test
@@ -732,7 +734,9 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { ubyte bad = 256; }"), "E3048");
             assertHasError(analyze("void f() { byte bad = -129; }"), "E3048");
             assertHasError(analyze("void f() { ulong bad = -1; }"), "E3048");
-            assertHasError(analyze("void f() { float bad = 1.5; }"), "E3048");
+            assertHasError(analyze("void f() { double d = 1.5; float f = d; }"), "E3048");
+            assertHasError(analyze("void f() { float f = 1.5d; }"), "E3048");
+            assertHasError(analyze("void f() { float f = 1e40; }"), "E3048");
             assertNoErrors(analyze("void f() { float ok = (float) 1.5; }"));
             assertHasError(analyze("void f() { void* vp = null; int* ip = vp; }"), "E3048");
         }

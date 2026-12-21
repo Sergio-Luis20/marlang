@@ -22,6 +22,7 @@ final class LlvmRuntimeEmitter {
     static final String U128_TO_STR_FN = "__mar_u128_to_string";
     static final String CHAR_TO_STR_FN = "__mar_char_to_string";
     static final String F64_TO_STR_FN = "__mar_f64_to_string";
+    static final String F128_TO_STR_FN = "__mar_f128_to_string";
     static final String PTR_TO_STR_FN = "__mar_ptr_to_string";
     static final String SLICE_TO_STR_FN = "__mar_slice_to_string";
     static final String BYTES_HASH_FN = "__mar_bytes_hash";
@@ -59,6 +60,7 @@ final class LlvmRuntimeEmitter {
     private boolean needU128ToStr = false;
     private boolean needCharToStr = false;
     private boolean needF64ToStr = false;
+    private boolean needF128ToStr = false;
     private boolean needPtrToStr = false;
     private boolean needSliceToStr = false;
     private boolean needBytesHash = false;
@@ -140,6 +142,7 @@ final class LlvmRuntimeEmitter {
     void requireU128ToStr() { needU128ToStr = true; }
     void requireCharToStr() { needCharToStr = true; }
     void requireF64ToStr() { needF64ToStr = true; }
+    void requireF128ToStr() { needF128ToStr = true; }
     void requirePtrToStr() { needPtrToStr = true; }
     void requireSliceToStr() { needSliceToStr = true; }
     void requireBytesHash() { needBytesHash = true; }
@@ -260,6 +263,7 @@ final class LlvmRuntimeEmitter {
         if (needLenToUint) emitLenToNarrowIntHelper(LEN_TO_UINT_FN, 0xFFFF_FFFFL);
         if (needCharToStr) emitCharToStringHelper();
         if (needF64ToStr) emitF64ToStringHelper();
+        if (needF128ToStr) emitF128ToStringHelper();
         if (needPtrToStr) emitPtrToStringHelper();
         if (needBytesHash) emitBytesHashHelper();
 
@@ -1698,6 +1702,1059 @@ final class LlvmRuntimeEmitter {
         String packed = packSlice(fn, buf, len, "s");
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
         module.addFunction(fn);
+    }
+
+    /**
+     * Portable, pure-LLVM-IR IEEE 754 binary128 ({@code fp128}) formatter preserving up to 34
+     * significant decimal digits across the entire quad-precision exponent range
+     * ({@code 1e-4951 .. 1.1897e+4932}) without relying on platform {@code long double} ABI or libquadmath.
+     */
+    private void emitF128ToStringHelper() {
+        declareMalloc();
+        StringGlobal nanStr = module.internString("NaN");
+        StringGlobal infStr = module.internString("Infinity");
+        StringGlobal negInfStr = module.internString("-Infinity");
+        StringGlobal zeroStr = module.internString("0");
+        StringGlobal negZeroStr = module.internString("-0");
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + F128_TO_STR_FN + "(fp128 %val)"
+        );
+
+        // Stack slots (all in entry block)
+        String bArr = fn.emitEntryAlloca("[4 x i64]", "b");
+        String chunksArr = fn.emitEntryAlloca("[4 x i64]", "chunks");
+        String limbsArr = fn.emitEntryAlloca("[9 x i64]", "limbs");
+        String digsArr = fn.emitEntryAlloca("[64 x i8]", "digs");
+        String t0Arr = fn.emitEntryAlloca("[12 x i8]", "t0");
+        String ebufArr = fn.emitEntryAlloca("[8 x i8]", "ebuf");
+        String mAddr = fn.emitEntryAlloca("i128", "m");
+        String e2Addr = fn.emitEntryAlloca("i32", "e2");
+        String scaleAddr = fn.emitEntryAlloca("i32", "scale");
+        String lAddr = fn.emitEntryAlloca("i64", "lcnt");
+        String ciAddr = fn.emitEntryAlloca("i64", "ci");
+        String jAddr = fn.emitEntryAlloca("i64", "j");
+        String kAddr = fn.emitEntryAlloca("i64", "k");
+        String carryAddr = fn.emitEntryAlloca("i64", "carry");
+        String curAddr = fn.emitEntryAlloca("i64", "cur");
+        String d0LenAddr = fn.emitEntryAlloca("i64", "d0len");
+        String digPosAddr = fn.emitEntryAlloca("i64", "dpos");
+        String exp10Addr = fn.emitEntryAlloca("i32", "exp10");
+        String sigLenAddr = fn.emitEntryAlloca("i64", "siglen");
+        String outPosAddr = fn.emitEntryAlloca("i64", "opos");
+        String eLenAddr = fn.emitEntryAlloca("i64", "elen");
+
+        // Unpack fp128 bits
+        String bits = fn.nextTemp("bits");
+        String hi128 = fn.nextTemp("hi128");
+        String hi = fn.nextTemp("hi");
+        String lo = fn.nextTemp("lo");
+        String sign = fn.nextTemp("sign");
+        String expSh = fn.nextTemp("expsh");
+        String exp64 = fn.nextTemp("exp64");
+        String exp = fn.nextTemp("exp");
+        String fracHi = fn.nextTemp("frachi");
+        String fhZero = fn.nextTemp("fhz");
+        String loZero = fn.nextTemp("loz");
+        String fracZero = fn.nextTemp("fracz");
+
+        fn.emit(bits + " = bitcast fp128 %val to i128");
+        fn.emit(hi128 + " = lshr i128 " + bits + ", 64");
+        fn.emit(hi + " = trunc i128 " + hi128 + " to i64");
+        fn.emit(lo + " = trunc i128 " + bits + " to i64");
+        fn.emit(sign + " = icmp slt i64 " + hi + ", 0");
+        fn.emit(expSh + " = lshr i64 " + hi + ", 48");
+        fn.emit(exp64 + " = and i64 " + expSh + ", 32767");
+        fn.emit(exp + " = trunc i64 " + exp64 + " to i32");
+        fn.emit(fracHi + " = and i64 " + hi + ", 281474976710655");
+        fn.emit(fhZero + " = icmp eq i64 " + fracHi + ", 0");
+        fn.emit(loZero + " = icmp eq i64 " + lo + ", 0");
+        fn.emit(fracZero + " = and i1 " + fhZero + ", " + loZero);
+
+        String specLbl = fn.nextLabel("q.spec");
+        String finiteLbl = fn.nextLabel("q.finite");
+        String nanLbl = fn.nextLabel("q.nan");
+        String infLbl = fn.nextLabel("q.inf");
+        String zeroLbl = fn.nextLabel("q.zero");
+        String nzLbl = fn.nextLabel("q.nz");
+        String subLbl = fn.nextLabel("q.sub");
+        String normLbl = fn.nextLabel("q.norm");
+        String unpackLbl = fn.nextLabel("q.unpack");
+
+        String isMaxExp = fn.nextTemp("ismaxe");
+        fn.emit(isMaxExp + " = icmp eq i32 " + exp + ", 32767");
+        fn.emitTerminator("br i1 " + isMaxExp + ", label %" + specLbl + ", label %" + finiteLbl);
+
+        fn.startBlock(specLbl);
+        fn.emitTerminator("br i1 " + fracZero + ", label %" + infLbl + ", label %" + nanLbl);
+
+        fn.startBlock(nanLbl);
+        LlvmValue nanVal = buildConstantStringValue(nanStr, fn);
+        fn.emitTerminator("ret " + nanVal.typed());
+
+        fn.startBlock(infLbl);
+        LlvmValue infVal = buildConstantStringValue(infStr, fn);
+        LlvmValue negInfVal = buildConstantStringValue(negInfStr, fn);
+        String infRes = fn.nextTemp("infres");
+        fn.emit(infRes + " = select i1 " + sign + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + negInfVal.operand()
+                + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + infVal.operand());
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + infRes);
+
+        fn.startBlock(finiteLbl);
+        String isExpZero = fn.nextTemp("ise0");
+        String isZeroVal = fn.nextTemp("isz");
+        fn.emit(isExpZero + " = icmp eq i32 " + exp + ", 0");
+        fn.emit(isZeroVal + " = and i1 " + isExpZero + ", " + fracZero);
+        fn.emitTerminator("br i1 " + isZeroVal + ", label %" + zeroLbl + ", label %" + nzLbl);
+
+        fn.startBlock(zeroLbl);
+        LlvmValue zVal = buildConstantStringValue(zeroStr, fn);
+        LlvmValue nzVal = buildConstantStringValue(negZeroStr, fn);
+        String zRes = fn.nextTemp("zres");
+        fn.emit(zRes + " = select i1 " + sign + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + nzVal.operand()
+                + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + zVal.operand());
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + zRes);
+
+        fn.startBlock(nzLbl);
+        fn.emitTerminator("br i1 " + isExpZero + ", label %" + subLbl + ", label %" + normLbl);
+
+        fn.startBlock(subLbl);
+        String sfh128 = fn.nextTemp("sfh128");
+        String sfhSh = fn.nextTemp("sfhsh");
+        String slo128 = fn.nextTemp("slo128");
+        String sm = fn.nextTemp("sm");
+        fn.emit(sfh128 + " = zext i64 " + fracHi + " to i128");
+        fn.emit(sfhSh + " = shl i128 " + sfh128 + ", 64");
+        fn.emit(slo128 + " = zext i64 " + lo + " to i128");
+        fn.emit(sm + " = or i128 " + sfhSh + ", " + slo128);
+        fn.emit("store i128 " + sm + ", ptr " + mAddr);
+        fn.emit("store i32 -16494, ptr " + e2Addr);
+        fn.emitTerminator("br label %" + unpackLbl);
+
+        fn.startBlock(normLbl);
+        String nfh = fn.nextTemp("nfh");
+        String nfh128 = fn.nextTemp("nfh128");
+        String nfhSh = fn.nextTemp("nfhsh");
+        String nlo128 = fn.nextTemp("nlo128");
+        String nm = fn.nextTemp("nm");
+        String ne2 = fn.nextTemp("ne2");
+        fn.emit(nfh + " = or i64 " + fracHi + ", 281474976710656");
+        fn.emit(nfh128 + " = zext i64 " + nfh + " to i128");
+        fn.emit(nfhSh + " = shl i128 " + nfh128 + ", 64");
+        fn.emit(nlo128 + " = zext i64 " + lo + " to i128");
+        fn.emit(nm + " = or i128 " + nfhSh + ", " + nlo128);
+        fn.emit(ne2 + " = sub i32 " + exp + ", 16495");
+        fn.emit("store i128 " + nm + ", ptr " + mAddr);
+        fn.emit("store i32 " + ne2 + ", ptr " + e2Addr);
+        fn.emitTerminator("br label %" + unpackLbl);
+
+        // Unpack 113-bit m into 4 chunks of 29 bits and convert to base-10^9 limbs
+        fn.startBlock(unpackLbl);
+        String mv = fn.nextTemp("mv");
+        fn.emit(mv + " = load i128, ptr " + mAddr);
+        String m87 = fn.nextTemp("m87");
+        String c3 = fn.nextTemp("c3");
+        String m58 = fn.nextTemp("m58");
+        String c2r = fn.nextTemp("c2r");
+        String c2 = fn.nextTemp("c2");
+        String m29 = fn.nextTemp("m29");
+        String c1r = fn.nextTemp("c1r");
+        String c1 = fn.nextTemp("c1");
+        String c0r = fn.nextTemp("c0r");
+        String c0 = fn.nextTemp("c0");
+        fn.emit(m87 + " = lshr i128 " + mv + ", 87");
+        fn.emit(c3 + " = trunc i128 " + m87 + " to i64");
+        fn.emit(m58 + " = lshr i128 " + mv + ", 58");
+        fn.emit(c2r + " = trunc i128 " + m58 + " to i64");
+        fn.emit(c2 + " = and i64 " + c2r + ", 536870911");
+        fn.emit(m29 + " = lshr i128 " + mv + ", 29");
+        fn.emit(c1r + " = trunc i128 " + m29 + " to i64");
+        fn.emit(c1 + " = and i64 " + c1r + ", 536870911");
+        fn.emit(c0r + " = trunc i128 " + mv + " to i64");
+        fn.emit(c0 + " = and i64 " + c0r + ", 536870911");
+
+        String[] chunkVals = {c3, c2, c1, c0};
+        for (int idx = 0; idx < 4; idx++) {
+            String cp = fn.nextTemp("chp");
+            String bp = fn.nextTemp("bp");
+            fn.emit(cp + " = getelementptr i64, ptr " + chunksArr + ", i64 " + idx);
+            fn.emit("store i64 " + chunkVals[idx] + ", ptr " + cp);
+            fn.emit(bp + " = getelementptr i64, ptr " + bArr + ", i64 " + idx);
+            fn.emit("store i64 0, ptr " + bp);
+        }
+        for (int idx = 0; idx < 9; idx++) {
+            String lp = fn.nextTemp("lp");
+            fn.emit(lp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + idx);
+            fn.emit("store i64 0, ptr " + lp);
+        }
+        fn.emit("store i64 0, ptr " + ciAddr);
+
+        String chCond = fn.nextLabel("q.ch.cond");
+        String chBody = fn.nextLabel("q.ch.body");
+        String bCond = fn.nextLabel("q.b.cond");
+        String bBody = fn.nextLabel("q.b.body");
+        String chStep = fn.nextLabel("q.ch.step");
+        String chDone = fn.nextLabel("q.ch.done");
+        fn.emitTerminator("br label %" + chCond);
+
+        fn.startBlock(chCond);
+        String civ = fn.nextTemp("ci");
+        String ciLt = fn.nextTemp("cilt");
+        fn.emit(civ + " = load i64, ptr " + ciAddr);
+        fn.emit(ciLt + " = icmp ult i64 " + civ + ", 4");
+        fn.emitTerminator("br i1 " + ciLt + ", label %" + chBody + ", label %" + chDone);
+
+        fn.startBlock(chBody);
+        String chPtr = fn.nextTemp("chp");
+        String chVal = fn.nextTemp("chv");
+        fn.emit(chPtr + " = getelementptr i64, ptr " + chunksArr + ", i64 " + civ);
+        fn.emit(chVal + " = load i64, ptr " + chPtr);
+        fn.emit("store i64 " + chVal + ", ptr " + carryAddr);
+        fn.emit("store i64 0, ptr " + jAddr);
+        fn.emitTerminator("br label %" + bCond);
+
+        fn.startBlock(bCond);
+        String bjv = fn.nextTemp("bj");
+        String bjLt = fn.nextTemp("bjlt");
+        fn.emit(bjv + " = load i64, ptr " + jAddr);
+        fn.emit(bjLt + " = icmp ult i64 " + bjv + ", 4");
+        fn.emitTerminator("br i1 " + bjLt + ", label %" + bBody + ", label %" + chStep);
+
+        fn.startBlock(bBody);
+        String bPtr = fn.nextTemp("bp");
+        String bCur = fn.nextTemp("bcur");
+        String bSh = fn.nextTemp("bsh");
+        String cCur = fn.nextTemp("ccur");
+        String bSum = fn.nextTemp("bsum");
+        String bRem = fn.nextTemp("brem");
+        String bDiv = fn.nextTemp("bdiv");
+        String bNextJ = fn.nextTemp("bnj");
+        fn.emit(bPtr + " = getelementptr i64, ptr " + bArr + ", i64 " + bjv);
+        fn.emit(bCur + " = load i64, ptr " + bPtr);
+        fn.emit(bSh + " = shl i64 " + bCur + ", 29");
+        fn.emit(cCur + " = load i64, ptr " + carryAddr);
+        fn.emit(bSum + " = add i64 " + bSh + ", " + cCur);
+        fn.emit(bRem + " = urem i64 " + bSum + ", 1000000000");
+        fn.emit(bDiv + " = udiv i64 " + bSum + ", 1000000000");
+        fn.emit("store i64 " + bRem + ", ptr " + bPtr);
+        fn.emit("store i64 " + bDiv + ", ptr " + carryAddr);
+        fn.emit(bNextJ + " = add i64 " + bjv + ", 1");
+        fn.emit("store i64 " + bNextJ + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + bCond);
+
+        fn.startBlock(chStep);
+        String nci = fn.nextTemp("nci");
+        fn.emit(nci + " = add i64 " + civ + ", 1");
+        fn.emit("store i64 " + nci + ", ptr " + ciAddr);
+        fn.emitTerminator("br label %" + chCond);
+
+        // Find highest non-zero limb L in b[0..3] and copy reversed into limbs[0..L-1]
+        fn.startBlock(chDone);
+        fn.emit("store i64 4, ptr " + lAddr);
+        String trimCond = fn.nextLabel("q.trim.cond");
+        String trimChk = fn.nextLabel("q.trim.chk");
+        String trimDec = fn.nextLabel("q.trim.dec");
+        String copyInit = fn.nextLabel("q.cp.init");
+        String copyCond = fn.nextLabel("q.cp.cond");
+        String copyBody = fn.nextLabel("q.cp.body");
+        String scaleBranch = fn.nextLabel("q.sc.br");
+        fn.emitTerminator("br label %" + trimCond);
+
+        fn.startBlock(trimCond);
+        String lv = fn.nextTemp("lv");
+        String lGt1 = fn.nextTemp("lgt1");
+        fn.emit(lv + " = load i64, ptr " + lAddr);
+        fn.emit(lGt1 + " = icmp ugt i64 " + lv + ", 1");
+        fn.emitTerminator("br i1 " + lGt1 + ", label %" + trimChk + ", label %" + copyInit);
+
+        fn.startBlock(trimChk);
+        String lm1 = fn.nextTemp("lm1");
+        String blp = fn.nextTemp("blp");
+        String blv = fn.nextTemp("blv");
+        String blz = fn.nextTemp("blz");
+        fn.emit(lm1 + " = sub i64 " + lv + ", 1");
+        fn.emit(blp + " = getelementptr i64, ptr " + bArr + ", i64 " + lm1);
+        fn.emit(blv + " = load i64, ptr " + blp);
+        fn.emit(blz + " = icmp eq i64 " + blv + ", 0");
+        fn.emitTerminator("br i1 " + blz + ", label %" + trimDec + ", label %" + copyInit);
+
+        fn.startBlock(trimDec);
+        fn.emit("store i64 " + lm1 + ", ptr " + lAddr);
+        fn.emitTerminator("br label %" + trimCond);
+
+        fn.startBlock(copyInit);
+        String lFinal = fn.nextTemp("lfin");
+        String l32 = fn.nextTemp("l32");
+        String initSc = fn.nextTemp("initsc");
+        fn.emit(lFinal + " = load i64, ptr " + lAddr);
+        fn.emit(l32 + " = trunc i64 " + lFinal + " to i32");
+        fn.emit(initSc + " = sub i32 " + l32 + ", 9");
+        fn.emit("store i32 " + initSc + ", ptr " + scaleAddr);
+        fn.emit("store i64 0, ptr " + jAddr);
+        fn.emitTerminator("br label %" + copyCond);
+
+        fn.startBlock(copyCond);
+        String cjv = fn.nextTemp("cj");
+        String cjLt = fn.nextTemp("cjlt");
+        fn.emit(cjv + " = load i64, ptr " + jAddr);
+        fn.emit(cjLt + " = icmp ult i64 " + cjv + ", " + lFinal);
+        fn.emitTerminator("br i1 " + cjLt + ", label %" + copyBody + ", label %" + scaleBranch);
+
+        fn.startBlock(copyBody);
+        String revIdx0 = fn.nextTemp("ri0");
+        String revIdx = fn.nextTemp("ri");
+        String srcBp = fn.nextTemp("sbp");
+        String srcBv = fn.nextTemp("sbv");
+        String dstLp = fn.nextTemp("dlp");
+        String ncj = fn.nextTemp("ncj");
+        fn.emit(revIdx0 + " = sub i64 " + lFinal + ", 1");
+        fn.emit(revIdx + " = sub i64 " + revIdx0 + ", " + cjv);
+        fn.emit(srcBp + " = getelementptr i64, ptr " + bArr + ", i64 " + revIdx);
+        fn.emit(srcBv + " = load i64, ptr " + srcBp);
+        fn.emit(dstLp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + cjv);
+        fn.emit("store i64 " + srcBv + ", ptr " + dstLp);
+        fn.emit(ncj + " = add i64 " + cjv + ", 1");
+        fn.emit("store i64 " + ncj + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + copyCond);
+
+        // Apply binary exponent e2 (> 0 multiply by 2^s; < 0 divide by 2^s)
+        fn.startBlock(scaleBranch);
+        String e2v = fn.nextTemp("e2v");
+        String e2Pos = fn.nextTemp("e2pos");
+        String posCond = fn.nextLabel("q.pos.cond");
+        String chkNeg = fn.nextLabel("q.chkneg");
+        String negInit = fn.nextLabel("q.neg.init");
+        String extractDigs = fn.nextLabel("q.digs");
+        fn.emit(e2v + " = load i32, ptr " + e2Addr);
+        fn.emit(e2Pos + " = icmp sgt i32 " + e2v + ", 0");
+        fn.emitTerminator("br i1 " + e2Pos + ", label %" + posCond + ", label %" + chkNeg);
+
+        // Positive e2 loop
+        String posBody = fn.nextLabel("q.pos.body");
+        String posInCond = fn.nextLabel("q.pos.icond");
+        String posInBody = fn.nextLabel("q.pos.ibody");
+        String posCarryChk = fn.nextLabel("q.pos.cchk");
+        String posShift = fn.nextLabel("q.pos.sh");
+        String posStep = fn.nextLabel("q.pos.step");
+
+        fn.startBlock(posCond);
+        String pe = fn.nextTemp("pe");
+        String peGt0 = fn.nextTemp("pegt0");
+        fn.emit(pe + " = load i32, ptr " + e2Addr);
+        fn.emit(peGt0 + " = icmp sgt i32 " + pe + ", 0");
+        fn.emitTerminator("br i1 " + peGt0 + ", label %" + posBody + ", label %" + extractDigs);
+
+        fn.startBlock(posBody);
+        String peGt29 = fn.nextTemp("pgt29");
+        String ps32 = fn.nextTemp("ps32");
+        String ps64 = fn.nextTemp("ps64");
+        fn.emit(peGt29 + " = icmp sgt i32 " + pe + ", 29");
+        fn.emit(ps32 + " = select i1 " + peGt29 + ", i32 29, i32 " + pe);
+        fn.emit(ps64 + " = zext i32 " + ps32 + " to i64");
+        fn.emit("store i64 0, ptr " + carryAddr);
+        fn.emit("store i64 8, ptr " + jAddr);
+        fn.emitTerminator("br label %" + posInCond);
+
+        fn.startBlock(posInCond);
+        String pjv = fn.nextTemp("pj");
+        String pjGe0 = fn.nextTemp("pjge0");
+        fn.emit(pjv + " = load i64, ptr " + jAddr);
+        fn.emit(pjGe0 + " = icmp sge i64 " + pjv + ", 0");
+        fn.emitTerminator("br i1 " + pjGe0 + ", label %" + posInBody + ", label %" + posCarryChk);
+
+        fn.startBlock(posInBody);
+        String plp = fn.nextTemp("plp");
+        String plv = fn.nextTemp("plv");
+        String psh = fn.nextTemp("psh");
+        String pcr = fn.nextTemp("pcr");
+        String psum = fn.nextTemp("psum");
+        String prem = fn.nextTemp("prem");
+        String pdiv = fn.nextTemp("pdiv");
+        String npj = fn.nextTemp("npj");
+        fn.emit(plp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + pjv);
+        fn.emit(plv + " = load i64, ptr " + plp);
+        fn.emit(psh + " = shl i64 " + plv + ", " + ps64);
+        fn.emit(pcr + " = load i64, ptr " + carryAddr);
+        fn.emit(psum + " = add i64 " + psh + ", " + pcr);
+        fn.emit(prem + " = urem i64 " + psum + ", 1000000000");
+        fn.emit(pdiv + " = udiv i64 " + psum + ", 1000000000");
+        fn.emit("store i64 " + prem + ", ptr " + plp);
+        fn.emit("store i64 " + pdiv + ", ptr " + carryAddr);
+        fn.emit(npj + " = sub i64 " + pjv + ", 1");
+        fn.emit("store i64 " + npj + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + posInCond);
+
+        fn.startBlock(posCarryChk);
+        String finCr = fn.nextTemp("fcr");
+        String hasCr = fn.nextTemp("hascr");
+        fn.emit(finCr + " = load i64, ptr " + carryAddr);
+        fn.emit(hasCr + " = icmp ne i64 " + finCr + ", 0");
+        fn.emitTerminator("br i1 " + hasCr + ", label %" + posShift + ", label %" + posStep);
+
+        fn.startBlock(posShift);
+        for (int idx = 8; idx >= 1; idx--) {
+            String sp = fn.nextTemp("sp");
+            String sv = fn.nextTemp("sv");
+            String dp = fn.nextTemp("dp");
+            fn.emit(sp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + (idx - 1));
+            fn.emit(sv + " = load i64, ptr " + sp);
+            fn.emit(dp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + idx);
+            fn.emit("store i64 " + sv + ", ptr " + dp);
+        }
+        fn.emit("store i64 " + finCr + ", ptr " + limbsArr);
+        String sc1 = fn.nextTemp("sc1");
+        String sc2 = fn.nextTemp("sc2");
+        fn.emit(sc1 + " = load i32, ptr " + scaleAddr);
+        fn.emit(sc2 + " = add i32 " + sc1 + ", 1");
+        fn.emit("store i32 " + sc2 + ", ptr " + scaleAddr);
+        fn.emitTerminator("br label %" + posStep);
+
+        fn.startBlock(posStep);
+        String npe = fn.nextTemp("npe");
+        fn.emit(npe + " = sub i32 " + pe + ", " + ps32);
+        fn.emit("store i32 " + npe + ", ptr " + e2Addr);
+        fn.emitTerminator("br label %" + posCond);
+
+        // Negative e2 loop
+        fn.startBlock(chkNeg);
+        String e2Neg = fn.nextTemp("e2neg");
+        fn.emit(e2Neg + " = icmp slt i32 " + e2v + ", 0");
+        fn.emitTerminator("br i1 " + e2Neg + ", label %" + negInit + ", label %" + extractDigs);
+
+        fn.startBlock(negInit);
+        String remE0 = fn.nextTemp("reme0");
+        fn.emit(remE0 + " = sub i32 0, " + e2v);
+        fn.emit("store i32 " + remE0 + ", ptr " + e2Addr);
+        String negCond = fn.nextLabel("q.neg.cond");
+        String negChkLead = fn.nextLabel("q.neg.lead");
+        String negLeadShift = fn.nextLabel("q.neg.lsh");
+        String negDivInit = fn.nextLabel("q.neg.dinit");
+        String negInCond = fn.nextLabel("q.neg.icond");
+        String negInBody = fn.nextLabel("q.neg.ibody");
+        String negPostChk = fn.nextLabel("q.neg.pchk");
+        String negPostShift = fn.nextLabel("q.neg.psh");
+        String negStep = fn.nextLabel("q.neg.step");
+        fn.emitTerminator("br label %" + negCond);
+
+        fn.startBlock(negCond);
+        String ne = fn.nextTemp("ne");
+        String neGt0 = fn.nextTemp("negt0");
+        fn.emit(ne + " = load i32, ptr " + e2Addr);
+        fn.emit(neGt0 + " = icmp sgt i32 " + ne + ", 0");
+        fn.emitTerminator("br i1 " + neGt0 + ", label %" + negChkLead + ", label %" + extractDigs);
+
+        fn.startBlock(negChkLead);
+        String l0v = fn.nextTemp("l0v");
+        String l0z = fn.nextTemp("l0z");
+        fn.emit(l0v + " = load i64, ptr " + limbsArr);
+        fn.emit(l0z + " = icmp eq i64 " + l0v + ", 0");
+        fn.emitTerminator("br i1 " + l0z + ", label %" + negLeadShift + ", label %" + negDivInit);
+
+        fn.startBlock(negLeadShift);
+        emitShiftLimbsLeft(fn, limbsArr, scaleAddr);
+        fn.emitTerminator("br label %" + negCond);
+
+        fn.startBlock(negDivInit);
+        String neGt29 = fn.nextTemp("ngt29");
+        String ns32 = fn.nextTemp("ns32");
+        String ns64 = fn.nextTemp("ns64");
+        String oneSh = fn.nextTemp("onesh");
+        String nmask = fn.nextTemp("nmask");
+        fn.emit(neGt29 + " = icmp sgt i32 " + ne + ", 29");
+        fn.emit(ns32 + " = select i1 " + neGt29 + ", i32 29, i32 " + ne);
+        fn.emit(ns64 + " = zext i32 " + ns32 + " to i64");
+        fn.emit(oneSh + " = shl i64 1, " + ns64);
+        fn.emit(nmask + " = sub i64 " + oneSh + ", 1");
+        fn.emit("store i64 0, ptr " + carryAddr);
+        fn.emit("store i64 0, ptr " + jAddr);
+        fn.emitTerminator("br label %" + negInCond);
+
+        fn.startBlock(negInCond);
+        String njv = fn.nextTemp("nj");
+        String njLt9 = fn.nextTemp("njlt9");
+        fn.emit(njv + " = load i64, ptr " + jAddr);
+        fn.emit(njLt9 + " = icmp ult i64 " + njv + ", 9");
+        fn.emitTerminator("br i1 " + njLt9 + ", label %" + negInBody + ", label %" + negPostChk);
+
+        fn.startBlock(negInBody);
+        String nlp = fn.nextTemp("nlp");
+        String nlv = fn.nextTemp("nlv");
+        String nrm = fn.nextTemp("nrm");
+        String nmul = fn.nextTemp("nmul");
+        String nsum = fn.nextTemp("nsum");
+        String nq = fn.nextTemp("nq");
+        String nrem = fn.nextTemp("nrem");
+        String nnj = fn.nextTemp("nnj");
+        fn.emit(nlp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + njv);
+        fn.emit(nlv + " = load i64, ptr " + nlp);
+        fn.emit(nrm + " = load i64, ptr " + carryAddr);
+        fn.emit(nmul + " = mul i64 " + nrm + ", 1000000000");
+        fn.emit(nsum + " = add i64 " + nmul + ", " + nlv);
+        fn.emit(nq + " = lshr i64 " + nsum + ", " + ns64);
+        fn.emit(nrem + " = and i64 " + nsum + ", " + nmask);
+        fn.emit("store i64 " + nq + ", ptr " + nlp);
+        fn.emit("store i64 " + nrem + ", ptr " + carryAddr);
+        fn.emit(nnj + " = add i64 " + njv + ", 1");
+        fn.emit("store i64 " + nnj + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + negInCond);
+
+        fn.startBlock(negPostChk);
+        String pl0v = fn.nextTemp("pl0v");
+        String pl0z = fn.nextTemp("pl0z");
+        fn.emit(pl0v + " = load i64, ptr " + limbsArr);
+        fn.emit(pl0z + " = icmp eq i64 " + pl0v + ", 0");
+        fn.emitTerminator("br i1 " + pl0z + ", label %" + negPostShift + ", label %" + negStep);
+
+        fn.startBlock(negPostShift);
+        emitShiftLimbsLeft(fn, limbsArr, scaleAddr);
+        fn.emitTerminator("br label %" + negStep);
+
+        fn.startBlock(negStep);
+        String nne = fn.nextTemp("nne");
+        fn.emit(nne + " = sub i32 " + ne + ", " + ns32);
+        fn.emit("store i32 " + nne + ", ptr " + e2Addr);
+        fn.emitTerminator("br label %" + negCond);
+
+        // Extract digits from limbs[0..5] into digs[0..54]
+        fn.startBlock(extractDigs);
+        String firstLimb = fn.nextTemp("flimb");
+        fn.emit(firstLimb + " = load i64, ptr " + limbsArr);
+        fn.emit("store i64 " + firstLimb + ", ptr " + curAddr);
+        fn.emit("store i64 0, ptr " + d0LenAddr);
+
+        String d0Loop = fn.nextLabel("q.d0.loop");
+        String d0RevInit = fn.nextLabel("q.d0.rinit");
+        String d0RevCond = fn.nextLabel("q.d0.rcond");
+        String d0RevBody = fn.nextLabel("q.d0.rbody");
+        String restInit = fn.nextLabel("q.rest.init");
+        String restCond = fn.nextLabel("q.rest.cond");
+        String restBody = fn.nextLabel("q.rest.body");
+        String restInCond = fn.nextLabel("q.rest.icond");
+        String restInBody = fn.nextLabel("q.rest.ibody");
+        String restStep = fn.nextLabel("q.rest.step");
+        String roundLbl = fn.nextLabel("q.round");
+        fn.emitTerminator("br label %" + d0Loop);
+
+        fn.startBlock(d0Loop);
+        String d0c = fn.nextTemp("d0c");
+        String d0q = fn.nextTemp("d0q");
+        String d0r = fn.nextTemp("d0r");
+        String d0r8 = fn.nextTemp("d0r8");
+        String d0l = fn.nextTemp("d0l");
+        String t0p = fn.nextTemp("t0p");
+        String d0nl = fn.nextTemp("d0nl");
+        String d0more = fn.nextTemp("d0more");
+        fn.emit(d0c + " = load i64, ptr " + curAddr);
+        fn.emit(d0q + " = udiv i64 " + d0c + ", 10");
+        fn.emit(d0r + " = urem i64 " + d0c + ", 10");
+        fn.emit(d0r8 + " = trunc i64 " + d0r + " to i8");
+        fn.emit(d0l + " = load i64, ptr " + d0LenAddr);
+        fn.emit(t0p + " = getelementptr i8, ptr " + t0Arr + ", i64 " + d0l);
+        fn.emit("store i8 " + d0r8 + ", ptr " + t0p);
+        fn.emit(d0nl + " = add i64 " + d0l + ", 1");
+        fn.emit("store i64 " + d0nl + ", ptr " + d0LenAddr);
+        fn.emit("store i64 " + d0q + ", ptr " + curAddr);
+        fn.emit(d0more + " = icmp ne i64 " + d0q + ", 0");
+        fn.emitTerminator("br i1 " + d0more + ", label %" + d0Loop + ", label %" + d0RevInit);
+
+        fn.startBlock(d0RevInit);
+        String d0Final = fn.nextTemp("d0fin");
+        String scFin = fn.nextTemp("scfin");
+        String scP8 = fn.nextTemp("scp8");
+        String scM9 = fn.nextTemp("scm9");
+        String d0f32 = fn.nextTemp("d0f32");
+        String e10a = fn.nextTemp("e10a");
+        String e10 = fn.nextTemp("e10");
+        fn.emit(d0Final + " = load i64, ptr " + d0LenAddr);
+        fn.emit(scFin + " = load i32, ptr " + scaleAddr);
+        fn.emit(scP8 + " = add i32 " + scFin + ", 8");
+        fn.emit(scM9 + " = mul i32 " + scP8 + ", 9");
+        fn.emit(d0f32 + " = trunc i64 " + d0Final + " to i32");
+        fn.emit(e10a + " = add i32 " + scM9 + ", " + d0f32);
+        fn.emit(e10 + " = sub i32 " + e10a + ", 1");
+        fn.emit("store i32 " + e10 + ", ptr " + exp10Addr);
+        fn.emit("store i64 0, ptr " + jAddr);
+        fn.emitTerminator("br label %" + d0RevCond);
+
+        fn.startBlock(d0RevCond);
+        String dj = fn.nextTemp("dj");
+        String djLt = fn.nextTemp("djlt");
+        fn.emit(dj + " = load i64, ptr " + jAddr);
+        fn.emit(djLt + " = icmp ult i64 " + dj + ", " + d0Final);
+        fn.emitTerminator("br i1 " + djLt + ", label %" + d0RevBody + ", label %" + restInit);
+
+        fn.startBlock(d0RevBody);
+        String d0m1 = fn.nextTemp("d0m1");
+        String srcI = fn.nextTemp("srci");
+        String st0p = fn.nextTemp("st0p");
+        String st0v = fn.nextTemp("st0v");
+        String dgp = fn.nextTemp("dgp");
+        String ndj = fn.nextTemp("ndj");
+        fn.emit(d0m1 + " = sub i64 " + d0Final + ", 1");
+        fn.emit(srcI + " = sub i64 " + d0m1 + ", " + dj);
+        fn.emit(st0p + " = getelementptr i8, ptr " + t0Arr + ", i64 " + srcI);
+        fn.emit(st0v + " = load i8, ptr " + st0p);
+        fn.emit(dgp + " = getelementptr i8, ptr " + digsArr + ", i64 " + dj);
+        fn.emit("store i8 " + st0v + ", ptr " + dgp);
+        fn.emit(ndj + " = add i64 " + dj + ", 1");
+        fn.emit("store i64 " + ndj + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + d0RevCond);
+
+        // Limbs 1..5 -> 9 digits each
+        fn.startBlock(restInit);
+        fn.emit("store i64 " + d0Final + ", ptr " + digPosAddr);
+        fn.emit("store i64 1, ptr " + jAddr);
+        fn.emitTerminator("br label %" + restCond);
+
+        fn.startBlock(restCond);
+        String rj = fn.nextTemp("rj");
+        String rjLt = fn.nextTemp("rjlt");
+        fn.emit(rj + " = load i64, ptr " + jAddr);
+        fn.emit(rjLt + " = icmp ult i64 " + rj + ", 6");
+        fn.emitTerminator("br i1 " + rjLt + ", label %" + restBody + ", label %" + roundLbl);
+
+        fn.startBlock(restBody);
+        String rlp = fn.nextTemp("rlp");
+        String rlv = fn.nextTemp("rlv");
+        fn.emit(rlp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + rj);
+        fn.emit(rlv + " = load i64, ptr " + rlp);
+        fn.emit("store i64 " + rlv + ", ptr " + curAddr);
+        fn.emit("store i64 8, ptr " + kAddr);
+        fn.emitTerminator("br label %" + restInCond);
+
+        fn.startBlock(restInCond);
+        String rk = fn.nextTemp("rk");
+        String rkGe0 = fn.nextTemp("rkge0");
+        fn.emit(rk + " = load i64, ptr " + kAddr);
+        fn.emit(rkGe0 + " = icmp sge i64 " + rk + ", 0");
+        fn.emitTerminator("br i1 " + rkGe0 + ", label %" + restInBody + ", label %" + restStep);
+
+        fn.startBlock(restInBody);
+        String rc = fn.nextTemp("rc");
+        String rq = fn.nextTemp("rq");
+        String rr = fn.nextTemp("rr");
+        String rr8 = fn.nextTemp("rr8");
+        String rdp = fn.nextTemp("rdp");
+        String rIdx = fn.nextTemp("ridx");
+        String rDst = fn.nextTemp("rdst");
+        String nrk = fn.nextTemp("nrk");
+        fn.emit(rc + " = load i64, ptr " + curAddr);
+        fn.emit(rq + " = udiv i64 " + rc + ", 10");
+        fn.emit(rr + " = urem i64 " + rc + ", 10");
+        fn.emit(rr8 + " = trunc i64 " + rr + " to i8");
+        fn.emit(rdp + " = load i64, ptr " + digPosAddr);
+        fn.emit(rIdx + " = add i64 " + rdp + ", " + rk);
+        fn.emit(rDst + " = getelementptr i8, ptr " + digsArr + ", i64 " + rIdx);
+        fn.emit("store i8 " + rr8 + ", ptr " + rDst);
+        fn.emit("store i64 " + rq + ", ptr " + curAddr);
+        fn.emit(nrk + " = sub i64 " + rk + ", 1");
+        fn.emit("store i64 " + nrk + ", ptr " + kAddr);
+        fn.emitTerminator("br label %" + restInCond);
+
+        fn.startBlock(restStep);
+        String cdp = fn.nextTemp("cdp");
+        String ndp = fn.nextTemp("ndp");
+        String nrj = fn.nextTemp("nrj");
+        fn.emit(cdp + " = load i64, ptr " + digPosAddr);
+        fn.emit(ndp + " = add i64 " + cdp + ", 9");
+        fn.emit("store i64 " + ndp + ", ptr " + digPosAddr);
+        fn.emit(nrj + " = add i64 " + rj + ", 1");
+        fn.emit("store i64 " + nrj + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + restCond);
+
+        // Round digs[0..33] using digs[34] >= 5
+        fn.startBlock(roundLbl);
+        String d34p = fn.nextTemp("d34p");
+        String d34 = fn.nextTemp("d34");
+        String needRnd = fn.nextTemp("nrnd");
+        String rndInit = fn.nextLabel("q.rnd.init");
+        String rndCond = fn.nextLabel("q.rnd.cond");
+        String rndBody = fn.nextLabel("q.rnd.body");
+        String rndWrap = fn.nextLabel("q.rnd.wrap");
+        String rndStop = fn.nextLabel("q.rnd.stop");
+        String rndCarryOut = fn.nextLabel("q.rnd.cout");
+        String rndOverflow = fn.nextLabel("q.rnd.ovf");
+        String stripInit = fn.nextLabel("q.strip.init");
+
+        fn.emit(d34p + " = getelementptr i8, ptr " + digsArr + ", i64 34");
+        fn.emit(d34 + " = load i8, ptr " + d34p);
+        fn.emit(needRnd + " = icmp uge i8 " + d34 + ", 5");
+        fn.emitTerminator("br i1 " + needRnd + ", label %" + rndInit + ", label %" + stripInit);
+
+        fn.startBlock(rndInit);
+        fn.emit("store i64 33, ptr " + kAddr);
+        fn.emit("store i64 1, ptr " + carryAddr);
+        fn.emitTerminator("br label %" + rndCond);
+
+        fn.startBlock(rndCond);
+        String rdk = fn.nextTemp("rdk");
+        String rdkGe0 = fn.nextTemp("rdkge0");
+        fn.emit(rdk + " = load i64, ptr " + kAddr);
+        fn.emit(rdkGe0 + " = icmp sge i64 " + rdk + ", 0");
+        fn.emitTerminator("br i1 " + rdkGe0 + ", label %" + rndBody + ", label %" + rndCarryOut);
+
+        fn.startBlock(rndBody);
+        String rkp = fn.nextTemp("rkp");
+        String rkv = fn.nextTemp("rkv");
+        String rkInc = fn.nextTemp("rkinc");
+        String isTen = fn.nextTemp("isten");
+        fn.emit(rkp + " = getelementptr i8, ptr " + digsArr + ", i64 " + rdk);
+        fn.emit(rkv + " = load i8, ptr " + rkp);
+        fn.emit(rkInc + " = add i8 " + rkv + ", 1");
+        fn.emit(isTen + " = icmp eq i8 " + rkInc + ", 10");
+        fn.emitTerminator("br i1 " + isTen + ", label %" + rndWrap + ", label %" + rndStop);
+
+        fn.startBlock(rndWrap);
+        String nrdk = fn.nextTemp("nrdk");
+        fn.emit("store i8 0, ptr " + rkp);
+        fn.emit(nrdk + " = sub i64 " + rdk + ", 1");
+        fn.emit("store i64 " + nrdk + ", ptr " + kAddr);
+        fn.emitTerminator("br label %" + rndCond);
+
+        fn.startBlock(rndStop);
+        fn.emit("store i8 " + rkInc + ", ptr " + rkp);
+        fn.emit("store i64 0, ptr " + carryAddr);
+        fn.emitTerminator("br label %" + stripInit);
+
+        fn.startBlock(rndCarryOut);
+        String rcOut = fn.nextTemp("rcout");
+        String hasCO = fn.nextTemp("hasco");
+        fn.emit(rcOut + " = load i64, ptr " + carryAddr);
+        fn.emit(hasCO + " = icmp ne i64 " + rcOut + ", 0");
+        fn.emitTerminator("br i1 " + hasCO + ", label %" + rndOverflow + ", label %" + stripInit);
+
+        fn.startBlock(rndOverflow);
+        // All 34 digits wrapped to 0 -> set digs[0] = 1 and exp10 += 1
+        fn.emit("store i8 1, ptr " + digsArr);
+        String oe10 = fn.nextTemp("oe10");
+        String ne10 = fn.nextTemp("ne10");
+        fn.emit(oe10 + " = load i32, ptr " + exp10Addr);
+        fn.emit(ne10 + " = add i32 " + oe10 + ", 1");
+        fn.emit("store i32 " + ne10 + ", ptr " + exp10Addr);
+        fn.emitTerminator("br label %" + stripInit);
+
+        // Strip trailing zeros from digs[0..33]
+        fn.startBlock(stripInit);
+        fn.emit("store i64 34, ptr " + sigLenAddr);
+        String stripCond = fn.nextLabel("q.strip.cond");
+        String stripChk = fn.nextLabel("q.strip.chk");
+        String stripDec = fn.nextLabel("q.strip.dec");
+        String fmtInit = fn.nextLabel("q.fmt.init");
+        fn.emitTerminator("br label %" + stripCond);
+
+        fn.startBlock(stripCond);
+        String slv = fn.nextTemp("slv");
+        String slGt1 = fn.nextTemp("slgt1");
+        fn.emit(slv + " = load i64, ptr " + sigLenAddr);
+        fn.emit(slGt1 + " = icmp ugt i64 " + slv + ", 1");
+        fn.emitTerminator("br i1 " + slGt1 + ", label %" + stripChk + ", label %" + fmtInit);
+
+        fn.startBlock(stripChk);
+        String slm1 = fn.nextTemp("slm1");
+        String slp = fn.nextTemp("slp");
+        String sld = fn.nextTemp("sld");
+        String sldz = fn.nextTemp("sldz");
+        fn.emit(slm1 + " = sub i64 " + slv + ", 1");
+        fn.emit(slp + " = getelementptr i8, ptr " + digsArr + ", i64 " + slm1);
+        fn.emit(sld + " = load i8, ptr " + slp);
+        fn.emit(sldz + " = icmp eq i8 " + sld + ", 0");
+        fn.emitTerminator("br i1 " + sldz + ", label %" + stripDec + ", label %" + fmtInit);
+
+        fn.startBlock(stripDec);
+        fn.emit("store i64 " + slm1 + ", ptr " + sigLenAddr);
+        fn.emitTerminator("br label %" + stripCond);
+
+        // Format into heap buffer (96 bytes)
+        fn.startBlock(fmtInit);
+        String buf = fn.nextTemp("buf");
+        String sigLen = fn.nextTemp("siglen");
+        String e10Fin = fn.nextTemp("e10f");
+        fn.emit(buf + " = call ptr @malloc(i64 96)");
+        fn.emit("store i64 0, ptr " + outPosAddr);
+        fn.emit(sigLen + " = load i64, ptr " + sigLenAddr);
+        fn.emit(e10Fin + " = load i32, ptr " + exp10Addr);
+
+        String signWriteLbl = fn.nextLabel("q.fmt.sign");
+        String modeDecideLbl = fn.nextLabel("q.fmt.mode");
+        fn.emitTerminator("br i1 " + sign + ", label %" + signWriteLbl + ", label %" + modeDecideLbl);
+
+        fn.startBlock(signWriteLbl);
+        emitAppendByte(fn, buf, outPosAddr, "45");
+        fn.emitTerminator("br label %" + modeDecideLbl);
+
+        fn.startBlock(modeDecideLbl);
+        String geM4 = fn.nextTemp("gem4");
+        String lt34 = fn.nextTemp("lt34");
+        String useFixed = fn.nextTemp("usefix");
+        String fixedLbl = fn.nextLabel("q.fmt.fix");
+        String sciLbl = fn.nextLabel("q.fmt.sci");
+        String doneLbl = fn.nextLabel("q.fmt.done");
+        fn.emit(geM4 + " = icmp sge i32 " + e10Fin + ", -4");
+        fn.emit(lt34 + " = icmp slt i32 " + e10Fin + ", 34");
+        fn.emit(useFixed + " = and i1 " + geM4 + ", " + lt34);
+        fn.emitTerminator("br i1 " + useFixed + ", label %" + fixedLbl + ", label %" + sciLbl);
+
+        // Fixed notation
+        fn.startBlock(fixedLbl);
+        String e10Lt0 = fn.nextTemp("e10lt0");
+        String fixSmallLbl = fn.nextLabel("q.fix.small");
+        String fixGe0Lbl = fn.nextLabel("q.fix.ge0");
+        String fixIntLbl = fn.nextLabel("q.fix.int");
+        String fixFracLbl = fn.nextLabel("q.fix.frac");
+        fn.emit(e10Lt0 + " = icmp slt i32 " + e10Fin + ", 0");
+        fn.emitTerminator("br i1 " + e10Lt0 + ", label %" + fixSmallLbl + ", label %" + fixGe0Lbl);
+
+        // 0.000...<digs>
+        fn.startBlock(fixSmallLbl);
+        emitAppendByte(fn, buf, outPosAddr, "48"); // '0'
+        emitAppendByte(fn, buf, outPosAddr, "46"); // '.'
+        String negE10 = fn.nextTemp("ne10");
+        String leadZ32 = fn.nextTemp("lz32");
+        String leadZ64 = fn.nextTemp("lz64");
+        fn.emit(negE10 + " = sub i32 0, " + e10Fin);
+        fn.emit(leadZ32 + " = sub i32 " + negE10 + ", 1");
+        fn.emit(leadZ64 + " = zext i32 " + leadZ32 + " to i64");
+        emitAppendRepeatedByte(fn, buf, outPosAddr, "48", leadZ64, jAddr);
+        emitAppendDigitsRange(fn, buf, outPosAddr, digsArr, "0", sigLen, jAddr);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(fixGe0Lbl);
+        String e10Ext = fn.nextTemp("e10ext");
+        String sigM1 = fn.nextTemp("sigm1");
+        String isIntFmt = fn.nextTemp("isint");
+        fn.emit(e10Ext + " = sext i32 " + e10Fin + " to i64");
+        fn.emit(sigM1 + " = sub i64 " + sigLen + ", 1");
+        fn.emit(isIntFmt + " = icmp sge i64 " + e10Ext + ", " + sigM1);
+        fn.emitTerminator("br i1 " + isIntFmt + ", label %" + fixIntLbl + ", label %" + fixFracLbl);
+
+        // <digs>000...
+        fn.startBlock(fixIntLbl);
+        emitAppendDigitsRange(fn, buf, outPosAddr, digsArr, "0", sigLen, jAddr);
+        String trailZ = fn.nextTemp("tz");
+        fn.emit(trailZ + " = sub i64 " + e10Ext + ", " + sigM1);
+        emitAppendRepeatedByte(fn, buf, outPosAddr, "48", trailZ, jAddr);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        // <digs[0..dotPos)>.<digs[dotPos..sigLen)>
+        fn.startBlock(fixFracLbl);
+        String dotPos = fn.nextTemp("dotpos");
+        fn.emit(dotPos + " = add i64 " + e10Ext + ", 1");
+        emitAppendDigitsRange(fn, buf, outPosAddr, digsArr, "0", dotPos, jAddr);
+        emitAppendByte(fn, buf, outPosAddr, "46"); // '.'
+        emitAppendDigitsRange(fn, buf, outPosAddr, digsArr, dotPos, sigLen, jAddr);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        // Scientific notation: d[.ddd...]e[+/-]ee...
+        fn.startBlock(sciLbl);
+        String d0b = fn.nextTemp("d0b");
+        String d0ch = fn.nextTemp("d0ch");
+        String hasMoreDigs = fn.nextTemp("hmd");
+        String sciFracLbl = fn.nextLabel("q.sci.frac");
+        String sciExpLbl = fn.nextLabel("q.sci.exp");
+        fn.emit(d0b + " = load i8, ptr " + digsArr);
+        fn.emit(d0ch + " = add i8 " + d0b + ", 48");
+        emitAppendByte(fn, buf, outPosAddr, d0ch);
+        fn.emit(hasMoreDigs + " = icmp ugt i64 " + sigLen + ", 1");
+        fn.emitTerminator("br i1 " + hasMoreDigs + ", label %" + sciFracLbl + ", label %" + sciExpLbl);
+
+        fn.startBlock(sciFracLbl);
+        emitAppendByte(fn, buf, outPosAddr, "46"); // '.'
+        emitAppendDigitsRange(fn, buf, outPosAddr, digsArr, "1", sigLen, jAddr);
+        fn.emitTerminator("br label %" + sciExpLbl);
+
+        fn.startBlock(sciExpLbl);
+        emitAppendByte(fn, buf, outPosAddr, "101"); // 'e'
+        String eNeg = fn.nextTemp("eneg");
+        String eSignCh = fn.nextTemp("esch");
+        String eNegVal = fn.nextTemp("env");
+        String eAbs32 = fn.nextTemp("ea32");
+        String eAbs64 = fn.nextTemp("ea64");
+        fn.emit(eNeg + " = icmp slt i32 " + e10Fin + ", 0");
+        fn.emit(eSignCh + " = select i1 " + eNeg + ", i8 45, i8 43"); // '-' : '+'
+        emitAppendByte(fn, buf, outPosAddr, eSignCh);
+        fn.emit(eNegVal + " = sub i32 0, " + e10Fin);
+        fn.emit(eAbs32 + " = select i1 " + eNeg + ", i32 " + eNegVal + ", i32 " + e10Fin);
+        fn.emit(eAbs64 + " = zext i32 " + eAbs32 + " to i64");
+        fn.emit("store i64 " + eAbs64 + ", ptr " + curAddr);
+        fn.emit("store i64 0, ptr " + eLenAddr);
+
+        String eLoop = fn.nextLabel("q.exp.loop");
+        String ePadChk = fn.nextLabel("q.exp.pchk");
+        String ePadZero = fn.nextLabel("q.exp.p0");
+        String eEmitInit = fn.nextLabel("q.exp.einit");
+        String eEmitCond = fn.nextLabel("q.exp.econd");
+        String eEmitBody = fn.nextLabel("q.exp.ebody");
+        fn.emitTerminator("br label %" + eLoop);
+
+        fn.startBlock(eLoop);
+        String ec = fn.nextTemp("ec");
+        String eq = fn.nextTemp("eq");
+        String er = fn.nextTemp("er");
+        String er8 = fn.nextTemp("er8");
+        String erch = fn.nextTemp("erch");
+        String el = fn.nextTemp("el");
+        String ep = fn.nextTemp("ep");
+        String enl = fn.nextTemp("enl");
+        String emore = fn.nextTemp("emore");
+        fn.emit(ec + " = load i64, ptr " + curAddr);
+        fn.emit(eq + " = udiv i64 " + ec + ", 10");
+        fn.emit(er + " = urem i64 " + ec + ", 10");
+        fn.emit(er8 + " = trunc i64 " + er + " to i8");
+        fn.emit(erch + " = add i8 " + er8 + ", 48");
+        fn.emit(el + " = load i64, ptr " + eLenAddr);
+        fn.emit(ep + " = getelementptr i8, ptr " + ebufArr + ", i64 " + el);
+        fn.emit("store i8 " + erch + ", ptr " + ep);
+        fn.emit(enl + " = add i64 " + el + ", 1");
+        fn.emit("store i64 " + enl + ", ptr " + eLenAddr);
+        fn.emit("store i64 " + eq + ", ptr " + curAddr);
+        fn.emit(emore + " = icmp ne i64 " + eq + ", 0");
+        fn.emitTerminator("br i1 " + emore + ", label %" + eLoop + ", label %" + ePadChk);
+
+        fn.startBlock(ePadChk);
+        String elFin = fn.nextTemp("elfin");
+        String needPad = fn.nextTemp("npad");
+        fn.emit(elFin + " = load i64, ptr " + eLenAddr);
+        fn.emit(needPad + " = icmp ult i64 " + elFin + ", 2");
+        fn.emitTerminator("br i1 " + needPad + ", label %" + ePadZero + ", label %" + eEmitInit);
+
+        fn.startBlock(ePadZero);
+        emitAppendByte(fn, buf, outPosAddr, "48");
+        fn.emitTerminator("br label %" + eEmitInit);
+
+        fn.startBlock(eEmitInit);
+        String elM1 = fn.nextTemp("elm1");
+        fn.emit(elM1 + " = sub i64 " + elFin + ", 1");
+        fn.emit("store i64 " + elM1 + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + eEmitCond);
+
+        fn.startBlock(eEmitCond);
+        String ej = fn.nextTemp("ej");
+        String ejGe0 = fn.nextTemp("ejge0");
+        fn.emit(ej + " = load i64, ptr " + jAddr);
+        fn.emit(ejGe0 + " = icmp sge i64 " + ej + ", 0");
+        fn.emitTerminator("br i1 " + ejGe0 + ", label %" + eEmitBody + ", label %" + doneLbl);
+
+        fn.startBlock(eEmitBody);
+        String ebp = fn.nextTemp("ebp");
+        String ebch = fn.nextTemp("ebch");
+        String nej = fn.nextTemp("nej");
+        fn.emit(ebp + " = getelementptr i8, ptr " + ebufArr + ", i64 " + ej);
+        fn.emit(ebch + " = load i8, ptr " + ebp);
+        emitAppendByte(fn, buf, outPosAddr, ebch);
+        fn.emit(nej + " = sub i64 " + ej + ", 1");
+        fn.emit("store i64 " + nej + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + eEmitCond);
+
+        // Null-terminate and return { ptr, i64 }
+        fn.startBlock(doneLbl);
+        String finalLen = fn.nextTemp("flen");
+        String nulPtr = fn.nextTemp("nul");
+        fn.emit(finalLen + " = load i64, ptr " + outPosAddr);
+        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + finalLen);
+        fn.emit("store i8 0, ptr " + nulPtr);
+        String packed = packSlice(fn, buf, finalLen, "qs");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
+    }
+
+    private void emitShiftLimbsLeft(FunctionBuilder fn, String limbsArr, String scaleAddr) {
+        for (int idx = 0; idx < 8; idx++) {
+            String sp = fn.nextTemp("sp");
+            String sv = fn.nextTemp("sv");
+            String dp = fn.nextTemp("dp");
+            fn.emit(sp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + (idx + 1));
+            fn.emit(sv + " = load i64, ptr " + sp);
+            fn.emit(dp + " = getelementptr i64, ptr " + limbsArr + ", i64 " + idx);
+            fn.emit("store i64 " + sv + ", ptr " + dp);
+        }
+        String lastP = fn.nextTemp("lp8");
+        fn.emit(lastP + " = getelementptr i64, ptr " + limbsArr + ", i64 8");
+        fn.emit("store i64 0, ptr " + lastP);
+        String sc1 = fn.nextTemp("sc1");
+        String sc2 = fn.nextTemp("sc2");
+        fn.emit(sc1 + " = load i32, ptr " + scaleAddr);
+        fn.emit(sc2 + " = sub i32 " + sc1 + ", 1");
+        fn.emit("store i32 " + sc2 + ", ptr " + scaleAddr);
+    }
+
+    private void emitAppendByte(FunctionBuilder fn, String buf, String outPosAddr, String byteOperand) {
+        String p = fn.nextTemp("op");
+        String dst = fn.nextTemp("od");
+        String np = fn.nextTemp("nop");
+        fn.emit(p + " = load i64, ptr " + outPosAddr);
+        fn.emit(dst + " = getelementptr i8, ptr " + buf + ", i64 " + p);
+        fn.emit("store i8 " + byteOperand + ", ptr " + dst);
+        fn.emit(np + " = add i64 " + p + ", 1");
+        fn.emit("store i64 " + np + ", ptr " + outPosAddr);
+    }
+
+    private void emitAppendRepeatedByte(
+            FunctionBuilder fn,
+            String buf,
+            String outPosAddr,
+            String byteOperand,
+            String countOperand,
+            String idxAddr
+    ) {
+        String condLbl = fn.nextLabel("q.rep.cond");
+        String bodyLbl = fn.nextLabel("q.rep.body");
+        String endLbl = fn.nextLabel("q.rep.end");
+        fn.emit("store i64 0, ptr " + idxAddr);
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(condLbl);
+        String i = fn.nextTemp("ri");
+        String cmp = fn.nextTemp("rcmp");
+        fn.emit(i + " = load i64, ptr " + idxAddr);
+        fn.emit(cmp + " = icmp ult i64 " + i + ", " + countOperand);
+        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + endLbl);
+
+        fn.startBlock(bodyLbl);
+        emitAppendByte(fn, buf, outPosAddr, byteOperand);
+        String ni = fn.nextTemp("rni");
+        fn.emit(ni + " = add i64 " + i + ", 1");
+        fn.emit("store i64 " + ni + ", ptr " + idxAddr);
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(endLbl);
+    }
+
+    private void emitAppendDigitsRange(
+            FunctionBuilder fn,
+            String buf,
+            String outPosAddr,
+            String digsArr,
+            String startOperand,
+            String endOperand,
+            String idxAddr
+    ) {
+        String condLbl = fn.nextLabel("q.dr.cond");
+        String bodyLbl = fn.nextLabel("q.dr.body");
+        String endLbl = fn.nextLabel("q.dr.end");
+        fn.emit("store i64 " + startOperand + ", ptr " + idxAddr);
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(condLbl);
+        String i = fn.nextTemp("di");
+        String cmp = fn.nextTemp("dcmp");
+        fn.emit(i + " = load i64, ptr " + idxAddr);
+        fn.emit(cmp + " = icmp ult i64 " + i + ", " + endOperand);
+        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + endLbl);
+
+        fn.startBlock(bodyLbl);
+        String dp = fn.nextTemp("ddp");
+        String dv = fn.nextTemp("ddv");
+        String ch = fn.nextTemp("dch");
+        String ni = fn.nextTemp("dni");
+        fn.emit(dp + " = getelementptr i8, ptr " + digsArr + ", i64 " + i);
+        fn.emit(dv + " = load i8, ptr " + dp);
+        fn.emit(ch + " = add i8 " + dv + ", 48");
+        emitAppendByte(fn, buf, outPosAddr, ch);
+        fn.emit(ni + " = add i64 " + i + ", 1");
+        fn.emit("store i64 " + ni + ", ptr " + idxAddr);
+        fn.emitTerminator("br label %" + condLbl);
+
+        fn.startBlock(endLbl);
     }
 
     private void emitSliceToStringHelper() {

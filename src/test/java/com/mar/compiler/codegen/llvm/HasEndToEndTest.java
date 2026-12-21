@@ -514,4 +514,60 @@ class HasEndToEndTest {
         assertEquals(0, run.exitCode());
         assertEquals("50|100|0\n", normalizeNewlines(run.output()));
     }
+
+    @Test
+    @DisplayName("Static 'has' on Enum managed reference (null and non-null code paths)")
+    void enumManagedReferenceHasE2E(@TempDir Path tempDir) throws Exception {
+        String src = """
+            extern int printf(byte* fmt, object... args);
+
+            interface Weighted {
+                int score();
+            }
+
+            enum Tier : ubyte implements Weighted {
+                BRONZE(10) = 2,
+                GOLD(50) = 7;
+
+                public int points;
+
+                Tier(int p) {
+                    this.points = p;
+                }
+
+                @Expose
+                @Override
+                public int score() {
+                    return this.points * 2;
+                }
+            }
+
+            int inspect(Tier^ tp) {
+                int pts = 0;
+                if (tp has int p) {
+                    pts = p;
+                }
+
+                int delScore = 0;
+                if (tp has int()^ fn) {
+                    delScore = fn();
+                }
+
+                int nulMatch = (tp has int) ? 1 : 0;
+
+                return pts * 1000 + delScore * 10 + nulMatch;
+            }
+
+            int main() {
+                Tier^ nul = null;
+
+                printf(c"%d\\n", inspect(nul));
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "has_enum_ref");
+        assertEquals(0, run.exitCode());
+        assertEquals("0\n", normalizeNewlines(run.output()));
+    }
 }

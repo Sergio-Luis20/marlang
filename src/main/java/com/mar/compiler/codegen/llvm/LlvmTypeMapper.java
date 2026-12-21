@@ -1,5 +1,6 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.type.*;
 
@@ -94,6 +95,14 @@ public final class LlvmTypeMapper {
             case DECIMAL -> 4;
             default -> throw new IllegalArgumentException("Not a floating type: " + type);
         };
+    }
+
+    public static String formatFloatConstant(
+            DecodedLiteral.FloatLiteral literal,
+            PrimitiveType targetType,
+            boolean negated
+    ) {
+        return IeeeFloatCodec.encode(literal.rawText(), literal.isHexFloat(), targetType, negated).toLlvmHex();
     }
 
     public static String formatFloatConstant(double value, PrimitiveType targetType) {

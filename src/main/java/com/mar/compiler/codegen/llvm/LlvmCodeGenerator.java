@@ -1146,8 +1146,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             case DecodedLiteral.IntLiteral intLit ->
                     new LlvmValue(LlvmTypeMapper.map(type), intLit.value().toString(), type);
             case DecodedLiteral.FloatLiteral floatLit -> {
-                PrimitiveType p = (PrimitiveType) type;
-                yield new LlvmValue(LlvmTypeMapper.map(p), LlvmTypeMapper.formatFloatConstant(floatLit.approxDouble(), p), p);
+                PrimitiveType p = model.getAdaptedFloatLiteral(expr).orElse((PrimitiveType) type);
+                yield new LlvmValue(LlvmTypeMapper.map(p), LlvmTypeMapper.formatFloatConstant(floatLit, p, false), p);
             }
             case DecodedLiteral.CharLiteral charLit ->
                     new LlvmValue("i32", Integer.toString(charLit.codePoint()), PrimitiveType.CHAR);
@@ -1255,9 +1255,15 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         SemanticType resultType = exprType(expr);
         FunctionBuilder fn = ctx.fn();
 
-        if (op == TokenType.DASH && expr.operand() instanceof LiteralExpression lit
-                && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value)) {
-            return new LlvmValue(LlvmTypeMapper.map(resultType), value.negate().toString(), resultType);
+        if (op == TokenType.DASH && expr.operand() instanceof LiteralExpression lit) {
+            DecodedLiteral dec = model.getDecodedLiteral(lit).orElse(null);
+            if (dec instanceof DecodedLiteral.IntLiteral(BigInteger value)) {
+                return new LlvmValue(LlvmTypeMapper.map(resultType), value.negate().toString(), resultType);
+            }
+            if (dec instanceof DecodedLiteral.FloatLiteral floatLit) {
+                PrimitiveType p = model.getAdaptedFloatLiteral(lit).orElse((PrimitiveType) resultType);
+                return new LlvmValue(LlvmTypeMapper.map(p), LlvmTypeMapper.formatFloatConstant(floatLit, p, true), p);
+            }
         }
 
         return switch (op) {
@@ -2668,6 +2674,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 }
             }
             if (p.isFloating()) {
+                if (p == PrimitiveType.DECIMAL) {
+                    runtime.requireF128ToStr();
+                    String res = fn.nextTemp("qstr");
+                    fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.F128_TO_STR_FN + "(fp128 " + val.operand() + ")");
+                    return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+                }
                 runtime.requireF64ToStr();
                 LlvmValue d = convertValue(val, PrimitiveType.DOUBLE, fn);
                 String res = fn.nextTemp("fstr");

@@ -6,6 +6,7 @@ import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.model.DecodedLiteral.StringPrefix;
 import com.mar.compiler.semantic.type.ErrorType;
+import com.mar.compiler.semantic.type.IeeeFloatCodec;
 import com.mar.compiler.semantic.type.NullType;
 import com.mar.compiler.semantic.type.PrimitiveType;
 import com.mar.compiler.semantic.type.SemanticType;
@@ -169,8 +170,9 @@ public final class LiteralDecoder {
     private static DecodeResult decodeDecimalFloat(Token token, DiagnosticBag diagnostics) {
         SplitLiteral split = splitDecimalFloat(token.lexeme());
         String clean = split.body().replace("_", "");
+        boolean hasSuffix = !split.suffix().isEmpty();
         PrimitiveType targetType = PrimitiveType.DOUBLE;
-        if (!split.suffix().isEmpty()) {
+        if (hasSuffix) {
             targetType = parseFloatSuffix(split.suffix());
             if (targetType == null) {
                 diagnostics.error("E3004", token.pos(), "Invalid floating-point suffix '" + split.suffix() + "' in '" + token.lexeme() + "'.");
@@ -179,9 +181,32 @@ public final class LiteralDecoder {
         }
         try {
             BigDecimal decimal = new BigDecimal(clean);
-            double approx = Double.parseDouble(clean);
-            return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, approx, false), targetType);
-        } catch (NumberFormatException e) {
+            IeeeFloatCodec.EncodedFloat encoded;
+            if (hasSuffix) {
+                encoded = IeeeFloatCodec.encode(clean, false, targetType, false);
+                if (!encoded.isFinite()) {
+                    diagnostics.error(
+                            "E3004",
+                            token.pos(),
+                            "Floating-point literal '" + token.lexeme()
+                                    + "' is out of range for type '" + targetType.displayName() + "'."
+                    );
+                    return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, encoded.toApproxDouble(), false, clean), ErrorType.INSTANCE);
+                }
+            } else {
+                encoded = IeeeFloatCodec.encode(clean, false, PrimitiveType.DOUBLE, false);
+                if (!encoded.isFinite()) {
+                    IeeeFloatCodec.EncodedFloat encDec = IeeeFloatCodec.encode(clean, false, PrimitiveType.DECIMAL, false);
+                    if (!encDec.isFinite()) {
+                        diagnostics.error("E3004", token.pos(), "Floating-point literal '" + token.lexeme() + "' is out of range.");
+                        return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, Double.POSITIVE_INFINITY, false, clean), ErrorType.INSTANCE);
+                    }
+                    targetType = PrimitiveType.DECIMAL;
+                    encoded = encDec;
+                }
+            }
+            return new DecodeResult(new DecodedLiteral.FloatLiteral(decimal, encoded.toApproxDouble(), false, clean), targetType);
+        } catch (IllegalArgumentException e) {
             diagnostics.error("E3004", token.pos(), "Invalid floating-point literal '" + token.lexeme() + "'.");
             return new DecodeResult(null, ErrorType.INSTANCE);
         }
@@ -190,8 +215,9 @@ public final class LiteralDecoder {
     private static DecodeResult decodeHexFloat(Token token, DiagnosticBag diagnostics) {
         SplitLiteral split = splitHexFloat(token.lexeme());
         String clean = split.body().replace("_", "");
+        boolean hasSuffix = !split.suffix().isEmpty();
         PrimitiveType targetType = PrimitiveType.DOUBLE;
-        if (!split.suffix().isEmpty()) {
+        if (hasSuffix) {
             targetType = parseFloatSuffix(split.suffix());
             if (targetType == null) {
                 diagnostics.error("E3005", token.pos(), "Invalid floating-point suffix '" + split.suffix() + "' in '" + token.lexeme() + "'.");
@@ -199,9 +225,32 @@ public final class LiteralDecoder {
             }
         }
         try {
-            double approx = Double.parseDouble(clean);
-            return new DecodeResult(new DecodedLiteral.FloatLiteral(null, approx, true), targetType);
-        } catch (NumberFormatException e) {
+            IeeeFloatCodec.EncodedFloat encoded;
+            if (hasSuffix) {
+                encoded = IeeeFloatCodec.encode(clean, true, targetType, false);
+                if (!encoded.isFinite()) {
+                    diagnostics.error(
+                            "E3005",
+                            token.pos(),
+                            "Hexadecimal float literal '" + token.lexeme()
+                                    + "' is out of range for type '" + targetType.displayName() + "'."
+                    );
+                    return new DecodeResult(new DecodedLiteral.FloatLiteral(null, encoded.toApproxDouble(), true, clean), ErrorType.INSTANCE);
+                }
+            } else {
+                encoded = IeeeFloatCodec.encode(clean, true, PrimitiveType.DOUBLE, false);
+                if (!encoded.isFinite()) {
+                    IeeeFloatCodec.EncodedFloat encDec = IeeeFloatCodec.encode(clean, true, PrimitiveType.DECIMAL, false);
+                    if (!encDec.isFinite()) {
+                        diagnostics.error("E3005", token.pos(), "Hexadecimal float literal '" + token.lexeme() + "' is out of range.");
+                        return new DecodeResult(new DecodedLiteral.FloatLiteral(null, Double.POSITIVE_INFINITY, true, clean), ErrorType.INSTANCE);
+                    }
+                    targetType = PrimitiveType.DECIMAL;
+                    encoded = encDec;
+                }
+            }
+            return new DecodeResult(new DecodedLiteral.FloatLiteral(null, encoded.toApproxDouble(), true, clean), targetType);
+        } catch (IllegalArgumentException e) {
             diagnostics.error("E3005", token.pos(), "Invalid hexadecimal float literal '" + token.lexeme() + "'.");
             return new DecodeResult(null, ErrorType.INSTANCE);
         }
