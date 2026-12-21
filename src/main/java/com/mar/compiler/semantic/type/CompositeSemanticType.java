@@ -272,6 +272,10 @@ public final class CompositeSemanticType implements SemanticType {
         return modifiers.contains(TokenType.KW_RECORD);
     }
 
+    public boolean isPacked() {
+        return modifiers.contains(TokenType.KW_PACK);
+    }
+
     public Set<TokenType> modifiers() {
         return modifiers;
     }

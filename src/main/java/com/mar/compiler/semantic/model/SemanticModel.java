@@ -34,6 +34,8 @@ public final class SemanticModel {
     private final Map<BinaryExpression, String> foldedStrings = new IdentityHashMap<>();
     private final Map<StringInterpolationExpression, List<String>> decodedInterpolationParts = new IdentityHashMap<>();
     private final Map<LiteralExpression, PrimitiveType> adaptedFloatLiterals = new IdentityHashMap<>();
+    private final Map<SizeofExpression, SemanticType> sizeofTypes = new IdentityHashMap<>();
+    private final Map<MemberAccessExpression, PrimitiveStaticMember> primitiveStaticMembers = new IdentityHashMap<>();
     private final Map<CallExpression, CVariadicCallInfo> cVariadicCalls = new IdentityHashMap<>();
     private final Map<CallExpression, MarVariadicCallInfo> marVariadicCalls = new IdentityHashMap<>();
     private final Set<ASTNode> zeroInitializedTargets = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -195,6 +197,22 @@ public final class SemanticModel {
 
     public Optional<PrimitiveType> getAdaptedFloatLiteral(LiteralExpression expr) {
         return Optional.ofNullable(adaptedFloatLiterals.get(expr));
+    }
+
+    public void recordSizeofType(SizeofExpression expr, SemanticType type) {
+        sizeofTypes.put(expr, type);
+    }
+
+    public Optional<SemanticType> getSizeofType(SizeofExpression expr) {
+        return Optional.ofNullable(sizeofTypes.get(expr));
+    }
+
+    public void recordPrimitiveStaticMember(MemberAccessExpression expr, PrimitiveStaticMember member) {
+        primitiveStaticMembers.put(expr, member);
+    }
+
+    public Optional<PrimitiveStaticMember> getPrimitiveStaticMember(MemberAccessExpression expr) {
+        return Optional.ofNullable(primitiveStaticMembers.get(expr));
     }
 
     public void recordCVariadicCall(CallExpression call, CVariadicCallInfo info) {

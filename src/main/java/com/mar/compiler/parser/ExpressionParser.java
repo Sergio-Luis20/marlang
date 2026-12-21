@@ -262,15 +262,22 @@ public class ExpressionParser {
                 Token operator = tokens.advance();
                 expr = new NullAssertionExpression(expr, operator);
             } else if (tokens.match(TokenType.OPEN_BRACKET)) {
-                Expression first = parseExpression();
                 if (tokens.check(TokenType.DOT_DOT)) {
                     Token dotDot = tokens.advance();
-                    Expression end = parseExpression();
+                    Expression end = tokens.check(TokenType.CLOSE_BRACKET) ? null : parseExpression();
                     Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after slice range.");
-                    expr = new SliceExpression(expr, first, dotDot, end, bracket);
+                    expr = new SliceExpression(expr, null, dotDot, end, bracket);
                 } else {
-                    Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expression.");
-                    expr = new IndexExpression(expr, first, bracket);
+                    Expression first = parseExpression();
+                    if (tokens.check(TokenType.DOT_DOT)) {
+                        Token dotDot = tokens.advance();
+                        Expression end = tokens.check(TokenType.CLOSE_BRACKET) ? null : parseExpression();
+                        Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after slice range.");
+                        expr = new SliceExpression(expr, first, dotDot, end, bracket);
+                    } else {
+                        Token bracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after index expression.");
+                        expr = new IndexExpression(expr, first, bracket);
+                    }
                 }
             } else if (tokens.check(TokenType.INC) || tokens.check(TokenType.DEC)) {
                 Token operator = tokens.advance();
@@ -302,6 +309,11 @@ public class ExpressionParser {
             return parseSizeofExpression();
         } else if (isStackArrayAllocationStart()) {
             return parseStackArrayAllocation();
+        } else if (token.type().isTypeKeyword()
+                && token.type() != TokenType.KW_VOID
+                && token.type() != TokenType.KW_VAR
+                && tokens.peek(1).type() == TokenType.DOT) {
+            return new IdentifierExpression(tokens.advance());
         } else if (token.type() == TokenType.STRING_INTERP_START) {
             return parseStringInterpolation();
         } else if (token.type().isLiteral() || token.type() == TokenType.KW_NULL) {
@@ -364,9 +376,15 @@ public class ExpressionParser {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'sizeof'
         tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'sizeof'.");
-        MarType targetType = parser.parseType();
-        Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after type in 'sizeof'.");
-        return new SizeofExpression(keyword, targetType, closeParen);
+        int typeLen = parser.getTypeParser().skipType(0);
+        if (typeLen > 0 && tokens.peek(typeLen).type() == TokenType.CLOSE_PAREN) {
+            MarType targetType = parser.parseType();
+            Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after type in 'sizeof'.");
+            return new SizeofExpression(keyword, targetType, closeParen);
+        }
+        Expression targetExpr = parseExpression();
+        Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after expression in 'sizeof'.");
+        return new SizeofExpression(keyword, targetExpr, closeParen);
     }
 
     private StackArrayAllocationExpression parseStackArrayAllocation() throws SyntaxException {

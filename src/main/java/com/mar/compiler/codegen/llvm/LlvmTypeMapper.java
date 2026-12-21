@@ -170,29 +170,32 @@ public final class LlvmTypeMapper {
     }
 
     public static String defineCompositeType(CompositeSemanticType composite) {
+        String open = composite.isPacked() ? " = type <{ " : " = type { ";
+        String close = composite.isPacked() ? " }>" : " }";
+
         if (composite.isClass()) {
             List<FieldSymbol> allFields = composite.allInstanceFields();
-            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(" = type { ptr");
+            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(open).append("ptr");
             for (FieldSymbol field : allFields) {
                 sb.append(", ").append(map(field.type()));
             }
-            sb.append(" }");
+            sb.append(close);
             return sb.toString();
         }
 
         if (composite.isStruct()) {
             var fields = composite.instanceFields();
             if (fields.isEmpty()) {
-                return composite.llvmTypeName() + " = type { i8 }";
+                return composite.llvmTypeName() + open + "i8" + close;
             }
-            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(" = type { ");
+            StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(open);
             for (int i = 0; i < fields.size(); i++) {
                 if (i > 0) {
                     sb.append(", ");
                 }
                 sb.append(map(fields.get(i).type()));
             }
-            sb.append(" }");
+            sb.append(close);
             return sb.toString();
         }
 

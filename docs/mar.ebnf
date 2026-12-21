@@ -121,7 +121,7 @@ Modifier
     | 'sealed'
     | 'nonsealed'
     | 'record'                     (* 'struct' and 'class' declarations only *)
-    | 'pack'                       (* [PLANNED] type declarations only *)
+    | 'pack'                       (* 'struct', 'union', and 'class' declarations only *)
     | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
     | 'synchronized'               (* [PLANNED] *)
     ;
@@ -155,7 +155,7 @@ ParameterList
 (* C variadic ABI when the function is declared 'extern').                    *)
 (* Destructuring parameters are used with static/dynamic 'dummy' values.      *)
 Parameter
-    = { Annotation } { Modifier } Type [ '...' ] IDENTIFIER    (* modifiers on params: [PLANNED] *)
+    = { Annotation } { Modifier } Type [ '...' ] IDENTIFIER    (* allows 'const', 'weak' *)
     | DummyDestructureParam                                    (* [PLANNED] *)
     ;
 
@@ -520,8 +520,11 @@ Expression
     | AssignmentExpr
     ;
 
+(* Synchronous context switch onto an 'Executor' (blocks caller thread with   *)
+(* full happens-before barriers until the body completes on the executor).    *)
+(* Supports block, single statement ('yield expr;'), and '-> expr' [PLANNED]. *)
 SwapExpr
-    = 'swap' '(' Expression ')' Statement
+    = 'swap' '(' Expression ')' ( '->' Expression | Statement )
     ;
 
 AsmExpr
@@ -650,7 +653,7 @@ PostfixOp
     | '(' [ ArgumentList ] ')'                       (* call *)
     | '!!'                                           (* non-null assertion *)
     | '[' Expression ']'                             (* indexing *)
-    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing; omitted bounds: [PLANNED] *)
+    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing; omitted start=0, omitted end=slice.length *)
     | '++'
     | '--'
     ;
@@ -674,6 +677,7 @@ PrimaryExpr
     | DummyLiteralExpr             (* [PLANNED] *)
     | StringInterpolationExpr
     | Literal
+    | PrimitiveType                (* when followed by '.' for static members, e.g. int.MAX_VALUE, int.parse("42") *)
     | 'this'
     | 'super'
     | IDENTIFIER
@@ -688,8 +692,9 @@ NewExpr
     | 'new' NonFunctionType '(' [ ArgumentList ] ')'
     ;
 
+(* Evaluates size in bytes at compile time without executing 'Expression'.    *)
 SizeofExpr
-    = 'sizeof' '(' Type ')'        (* sizeof(Expression): [PLANNED] *)
+    = 'sizeof' '(' ( Type | Expression ) ')'
     ;
 
 (* Syntactically emitted for primitive or unambiguous compound types          *)
@@ -786,6 +791,12 @@ INT_HEX_LIT      = ( '0x' | '0X' ) HEX_DIGITS [ INT_SUFFIX ] ;
 INT_BIN_LIT      = ( '0b' | '0B' ) BIN_DIGITS [ INT_SUFFIX ] ;
 INT_OCTAL_LIT    = '0' OCT_DIGITS [ INT_SUFFIX ] ;
 
+(* Floating-point literals use exact IEEE 754 round-to-nearest-even encoding: *)
+(*   - Hex floats allow omitting the binary exponent 'p' (e.g., 0x1.a = 1.625)*)
+(*   - Untyped float literals default to 'double' (or 'decimal' if exceeding  *)
+(*     double finite range) and adapt to 'half'/'bhalf'/'float'/'decimal'     *)
+(*     whenever they fit within the target type's finite range (exact 34-digit*)
+(*     quad-precision 'fp128' preserved in constants and '.toString()').      *)
 FLOAT_LIT
     = DEC_DIGITS '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
     | '.' DEC_DIGITS [ DEC_EXP ] [ FLOAT_SUFFIX ]
@@ -827,7 +838,6 @@ STRING_LIT
 STRING_INTERP_START = ( '"' | '"""' ) { STRING_CHAR } '\{' ;
 STRING_INTERP_MID   = '}' { STRING_CHAR } '\{' ;
 STRING_INTERP_END   = '}' { STRING_CHAR } ( '"' | '"""' ) ;
-(* [PLANNED]: untyped float literal range adaptation without suffix.          *)
 
 BOOLEAN_LIT      = 'true' | 'false' ;
 

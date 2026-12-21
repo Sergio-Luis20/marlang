@@ -3,21 +3,19 @@ ORDEM DE EXECUÇÃO PLANEJADA
 2. [CONCLUÍDO] Operadores 'is' / 'as' (pattern matching + flow-scoping), properties (get/set/=>), 'has' / 'has set' / '@Expose' (composição / ECS), delegates 'Ret(P...)^' e sufixos numéricos
 3. [CONCLUÍDO] Generics por monomorfização (bounds extends/super/F-bounded, wildcards PECS em parâmetros, diamond <>, is/has reificados e multi-módulo com linkonce_odr)
 4. [CONCLUÍDO] Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u{...} / \UXXXXXXXX fora do BMP, cr"...")
-5. [PRÓXIMO] Demais itens da lista (literais float sem sufixo + hex float sem expoente, pack, membros estáticos em primitivos, dummy, ARC, exceções, marstdlib/collections)
+5. [CONCLUÍDO] Literais numéricos e precisão IEEE 754 (hex float sem expoente 0x1.a, literais float sem sufixo por faixa finita, precisão exata de 34 dígitos em decimal/fp128 no IR e toString(), prioridade e ambiguidade no OverloadResolver)
+6. [CONCLUÍDO] Ergonomia do parser, tipos e layout (pack, limites opcionais em slices arr[..5]/arr[2..], sizeof(expr), membros estáticos em primitivos int.MAX_VALUE/int.parse, modificadores em parâmetros, pipeline com símbolos importados)
+7. [PRÓXIMO] Inicializadores inline de struct/union + sistema de dummy (estático e dinâmico) e desestruturação em parâmetros
+8. ARC (retain/release e weak) e Exceções (try/catch/finally/throw)
+9. marstdlib (prelude, Enum<T>, Comparable<T> e collections)
 
 
 1. Léxico (TokenType e Lexer)
 
-- Hex float sem expoente (0x1.a): o Lexer aceita esse formato, mas LiteralDecoder.decodeHexFloat passa direto para Double.parseDouble, que exige expoente p e gera E3005.
-
-- Precisão completa em literais float/decimal: guardar o texto bruto/valor exato em DecodedLiteral.FloatLiteral (em vez de apenas double) para validar encaixe em half/bhalf/float sem sufixo e preservar os 34 dígitos de decimal (fp128) via LLVMConstRealOfString.
+- [CONCLUÍDO] Sem pendências abertas no léxico e na decodificação de literais.
 
 
 2. Parser e AST
-
-- Modificadores em parâmetros de função: permitir { Modifier } em Parameter (ex.: const int x, weak User u; annotations em parâmetros já funcionam).
-
-- Acesso a membros estáticos em tipos primitivos: permitir int.parse("123"), int.MAX_VALUE, double.isNaN(x), etc., no ExpressionParser.parsePrimary() (hoje KW_INT só é aceito seguido de '[').
 
 - Inicializadores inline e dummy:
   - Diferenciar os 3 usos de '{ ... }': BlockExpression (';'), struct/union ({ .x = 10 } / { 1, 2 }) e dummy literal ({ username: "Fulano", registered: true } e com tipo opcional em dummy dinâmico { float x: 1, int(int, int) sum: null }).
@@ -26,10 +24,6 @@ ORDEM DE EXECUÇÃO PLANEJADA
 - Desambiguações pendentes no parser:
   - a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
   - (fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
-
-- Limites opcionais em slices: arr[..5] e arr[2..] ainda não são aceitos (SliceExpression exige start e end).
-
-- sizeof(expr): SizeofExpression só aceita MarType (sizeof(long)), não expressões.
 
 - Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
 
@@ -44,24 +38,20 @@ ORDEM DE EXECUÇÃO PLANEJADA
   - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).
   - Emitir warning de uso para símbolos marcados com @Deprecated.
 
-- Literais float sem sufixo e resolução de sobrecarga:
-  - Permitir float x = 0.5; / half h = 1.5; sem sufixo quando o literal couber na faixa finita do tipo alvo (sufixos explícitos já funcionam).
-  - Alinhar OverloadResolver para priorizar match exato do tipo padrão (int/double) sobre adaptação de literal, e reportar ambiguidade (E3071) em empate entre adaptações (ex.: sobrecargas apenas para byte e short).
-
-- Modificador pack: validar que 'pack' só seja permitido em declarações de tipo (struct/union/class), removendo padding interno no TargetLayout e emitindo acessos alinhados a 1 byte no backend.
-
 - Sistema de dummy (estático e dinâmico):
   - Semântica de dummy estático (layout + metadados em tempo de execução) e dummy dinâmico (campos mutáveis/criáveis em runtime, acesso ausente retornando null, CastException em tipo incompatível, cast explícito '(int) x.missingField' virando 0).
   - Validação estrutural em tempo de compilação para parâmetros desestruturados tipados ({ float x, float y }).
   - Métodos de reflexão/acesso (.get, .has, .typeOf, .fieldCount, .fields, Iterable, e .set/.setIfAbsent/.remove em dinâmicos) e suporte a campos do tipo função (x.sum(1, 2)).
 
-- Pipeline com símbolos importados: estender visitPipelineExpression para consultar model.resolveImportedFunctions / resolveImportedVariables (ex.: x |> fnImportada).
-
 - Tipos aninhados: o parser já aceita tipos aninhados no corpo, mas o DeclarationCollector ainda rejeita com E2036 até existirem escopos de tipo aninhados.
 
 - Tipo type: rejeitado com E1003 até expormos o TypeInfo já existente no runtime como valor de primeira classe.
 
-- swap e asm: swap apenas visita filhos e emite W3005; asm não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
+- swap (context switch síncrono em Executor):
+  - Sintaxe: suportar 'swap (exec) { ... }', 'swap (exec) { yield expr; }', 'swap (exec) yield expr;' e o atalho 'swap (exec) -> expr' no parser.
+  - Semântica & Runtime: validar tipo Executor, captura de frame local, bloqueio/despertar da thread chamadora com garantias completas de happens-before (release/acquire na ida e na volta) e propagação de exceções.
+
+- asm: não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
 
 - Inconsistência na chave de zeroInitializedTargets: em visitVariableDeclarationStatement, o SemanticModel marca o init (LiteralExpression), enquanto em visitAssignmentExpression marca o AssignmentExpression (expr). O codegen já contorna os dois casos, mas vale padronizar.
 

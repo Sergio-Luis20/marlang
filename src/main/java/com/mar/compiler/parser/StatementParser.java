@@ -462,6 +462,9 @@ public class StatementParser {
                         return false;
                     }
                     offset += annoLen;
+                    while (tokens.peek(offset).type().isModifierKeyword()) {
+                        offset++;
+                    }
                     int paramTypeLen = parser.getTypeParser().skipType(offset);
                     if (paramTypeLen == 0) {
                         return false;
@@ -499,10 +502,11 @@ public class StatementParser {
             } else {
                 do {
                     List<AnnotationUse> paramAnnos = parser.getModifierParser().parseAnnotations();
+                    Set<TokenType> paramMods = parser.parseModifiers();
                     MarType paramType = parser.parseType();
                     boolean variadic = tokens.match(TokenType.ELLIPSIS);
                     Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
-                    parameters.add(new Parameter(paramAnnos, paramType, paramName, variadic));
+                    parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
 
                     if (variadic) {
                         if (tokens.check(TokenType.COMMA)) {

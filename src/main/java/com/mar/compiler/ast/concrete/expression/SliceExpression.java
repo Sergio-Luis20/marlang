@@ -5,6 +5,10 @@ import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
 
+/**
+ * Slice expression {@code target[start..end]}, where {@code start} and/or {@code end}
+ * may be {@code null} when omitted (e.g. {@code arr[..5]}, {@code arr[2..]}, {@code arr[..]}).
+ */
 public record SliceExpression(
         Expression target,
         Expression start,
@@ -12,6 +16,15 @@ public record SliceExpression(
         Expression end,
         Token closeBracketToken
 ) implements Expression {
+
+    public boolean hasStart() {
+        return start != null;
+    }
+
+    public boolean hasEnd() {
+        return end != null;
+    }
+
     @Override
     public Position pos() {
         return target.pos();

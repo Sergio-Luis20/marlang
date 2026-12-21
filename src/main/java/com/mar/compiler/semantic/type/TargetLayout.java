@@ -106,6 +106,7 @@ public final class TargetLayout {
             return;
         }
 
+        boolean packed = composite.isPacked();
         if (composite.isStruct()) {
             long offset = 0L;
             long maxAlign = 1L;
@@ -117,13 +118,13 @@ public final class TargetLayout {
                     composite.markLayoutInvalid();
                     return;
                 }
-                long align = fAlign.getAsLong();
+                long align = packed ? 1L : fAlign.getAsLong();
                 offset = alignUp(offset, align);
                 field.setLayout(idx++, offset);
                 offset += fSize.getAsLong();
                 maxAlign = Math.max(maxAlign, align);
             }
-            composite.setLayout(alignUp(offset, maxAlign), maxAlign);
+            composite.setLayout(packed ? offset : alignUp(offset, maxAlign), packed ? 1L : maxAlign);
         } else {
             long maxSize = 1L;
             long maxAlign = 1L;
@@ -137,9 +138,9 @@ public final class TargetLayout {
                 }
                 field.setLayout(idx++, 0L);
                 maxSize = Math.max(maxSize, fSize.getAsLong());
-                maxAlign = Math.max(maxAlign, fAlign.getAsLong());
+                maxAlign = Math.max(maxAlign, packed ? 1L : fAlign.getAsLong());
             }
-            composite.setLayout(alignUp(maxSize, maxAlign), maxAlign);
+            composite.setLayout(packed ? maxSize : alignUp(maxSize, maxAlign), packed ? 1L : maxAlign);
         }
     }
 
@@ -150,8 +151,9 @@ public final class TargetLayout {
      *   index k+1..n: own instance fields
      */
     private void computeClassHeapLayout(CompositeSemanticType cls) {
+        boolean packed = cls.isPacked();
         long offset = pointerSizeBytes;
-        long maxAlign = pointerAlignBytes;
+        long maxAlign = packed ? 1L : pointerAlignBytes;
         int idx = 1;
 
         List<FieldSymbol> allFields = cls.allInstanceFields();
@@ -165,7 +167,7 @@ public final class TargetLayout {
                 cls.markLayoutInvalid();
                 return;
             }
-            long align = fAlign.getAsLong();
+            long align = packed ? 1L : fAlign.getAsLong();
             offset = alignUp(offset, align);
             if (i >= ownStart) {
                 field.setLayout(idx, offset);
@@ -174,7 +176,7 @@ public final class TargetLayout {
             offset += fSize.getAsLong();
             maxAlign = Math.max(maxAlign, align);
         }
-        cls.setLayout(alignUp(offset, maxAlign), maxAlign);
+        cls.setLayout(packed ? offset : alignUp(offset, maxAlign), packed ? 1L : maxAlign);
     }
 
 

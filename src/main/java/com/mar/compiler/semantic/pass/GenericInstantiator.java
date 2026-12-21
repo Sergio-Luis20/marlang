@@ -500,6 +500,31 @@ public final class GenericInstantiator {
                     model.diagnostics().error("E2007", p.type().pos(), "Parameter '" + p.name().lexeme() + "' cannot have type 'void'.");
                     pType = ErrorType.INSTANCE;
                 }
+                for (TokenType mod : p.modifiers()) {
+                    if (mod == TokenType.KW_CONST) {
+                        continue;
+                    }
+                    if (mod == TokenType.KW_WEAK) {
+                        SemanticType effType = p.variadic() ? new SliceSemanticType(pType) : pType;
+                        boolean weakOk = effType.isError()
+                                || effType instanceof ManagedRefSemanticType
+                                || effType == ObjectSemanticType.INSTANCE
+                                || (effType instanceof CompositeSemanticType comp && comp.isReferenceType());
+                        if (!weakOk) {
+                            model.diagnostics().error(
+                                    "E3045",
+                                    p.name().pos(),
+                                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+                            );
+                        }
+                        continue;
+                    }
+                    model.diagnostics().error(
+                            "E2030",
+                            p.name().pos(),
+                            "Modifier '" + mod.lexeme + "' is not allowed on function parameter '" + p.name().lexeme() + "'."
+                    );
+                }
                 paramTypes.add(pType);
                 paramNames.add(p.name().lexeme());
                 if (p.variadic()) {

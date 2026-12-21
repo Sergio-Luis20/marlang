@@ -1645,7 +1645,7 @@ public class ParserTest {
         }
 
         @Test
-        @DisplayName("Parse slice expressions and reject missing upper bound")
+        @DisplayName("Parse slice expressions with explicit and omitted bounds")
         void parseSliceExpressions() throws Exception {
             SliceExpression slice = assertInstanceOf(SliceExpression.class, parseExpr("raw[0..2]"));
             assertEquals("raw", assertInstanceOf(IdentifierExpression.class, slice.target()).token().lexeme());
@@ -1656,7 +1656,19 @@ public class ParserTest {
             SliceExpression chained = assertInstanceOf(SliceExpression.class, parseExpr("matrix[0][1..3]"));
             assertInstanceOf(IndexExpression.class, chained.target());
 
-            assertThrows(SyntaxException.class, () -> parseExpr("arr[0..]"));
+            SliceExpression openEnd = assertInstanceOf(SliceExpression.class, parseExpr("arr[0..]"));
+            assertEquals("0", assertInstanceOf(LiteralExpression.class, openEnd.start()).token().lexeme());
+            assertNull(openEnd.end());
+
+            SliceExpression openStart = assertInstanceOf(SliceExpression.class, parseExpr("arr[..5]"));
+            assertNull(openStart.start());
+            assertEquals("5", assertInstanceOf(LiteralExpression.class, openStart.end()).token().lexeme());
+
+            SliceExpression full = assertInstanceOf(SliceExpression.class, parseExpr("arr[..]"));
+            assertNull(full.start());
+            assertNull(full.end());
+
+            assertThrows(SyntaxException.class, () -> parseExpr("arr[0.."));
         }
 
         @Test

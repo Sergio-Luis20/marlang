@@ -28,6 +28,10 @@ final class LlvmRuntimeEmitter {
     static final String BYTES_HASH_FN = "__mar_bytes_hash";
     static final String LEN_TO_INT_FN = "__mar_len_to_i32";
     static final String LEN_TO_UINT_FN = "__mar_len_to_u32";
+    static final String PARSE_I128_FN = "__mar_parse_i128";
+    static final String PARSE_U128_FN = "__mar_parse_u128";
+    static final String PARSE_F64_FN = "__mar_parse_f64";
+    static final String PARSE_BOOL_FN = "__mar_parse_bool";
 
     static final String OO_IS_SUBTYPE_FN = "__mar_is_subtype";
     static final String OO_CHECK_TYPEINFO_FN = "__mar_check_typeinfo";
@@ -66,6 +70,10 @@ final class LlvmRuntimeEmitter {
     private boolean needBytesHash = false;
     private boolean needLenToInt = false;
     private boolean needLenToUint = false;
+    private boolean needParseI128 = false;
+    private boolean needParseU128 = false;
+    private boolean needParseF64 = false;
+    private boolean needParseBool = false;
 
     private boolean needOoIsSubtype = false;
     private boolean needOoCheckTypeInfo = false;
@@ -148,6 +156,10 @@ final class LlvmRuntimeEmitter {
     void requireBytesHash() { needBytesHash = true; }
     void requireLenToInt() { needLenToInt = true; }
     void requireLenToUint() { needLenToUint = true; }
+    void requireParseI128() { needParseI128 = true; }
+    void requireParseU128() { needParseU128 = true; }
+    void requireParseF64() { needStrToCReady = true; needParseF64 = true; }
+    void requireParseBool() { needStrEq = true; needParseBool = true; }
 
     void requireOoIsSubtype() {
         declareOoTypes();
@@ -266,6 +278,10 @@ final class LlvmRuntimeEmitter {
         if (needF128ToStr) emitF128ToStringHelper();
         if (needPtrToStr) emitPtrToStringHelper();
         if (needBytesHash) emitBytesHashHelper();
+        if (needParseI128) emitParseIntHelper(PARSE_I128_FN, true);
+        if (needParseU128) emitParseIntHelper(PARSE_U128_FN, false);
+        if (needParseF64) emitParseF64Helper();
+        if (needParseBool) emitParseBoolHelper();
 
         if (needOoIsSubtype) emitOoIsSubtypeHelper();
         if (needOoCheckTypeInfo) emitOoCheckTypeInfoHelper();
@@ -2755,6 +2771,232 @@ final class LlvmRuntimeEmitter {
         fn.emitTerminator("br label %" + condLbl);
 
         fn.startBlock(endLbl);
+    }
+
+
+    private void emitParseIntHelper(String fnName, boolean signed) {
+        declareAbort();
+        String sig = signed
+                ? "define internal i128 @" + fnName + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, i128 %minVal, i128 %maxVal)"
+                : "define internal i128 @" + fnName + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, i128 %maxVal)";
+        FunctionBuilder fn = new FunctionBuilder(sig);
+
+        String idxAddr = fn.emitEntryAlloca("i64", "idx");
+        String accAddr = fn.emitEntryAlloca("i128", "acc");
+        String negAddr = fn.emitEntryAlloca("i1", "isneg");
+        String limAddr = fn.emitEntryAlloca("i128", "lim");
+
+        String ptr = fn.nextTemp("p");
+        String len = fn.nextTemp("len");
+        String isEmpty = fn.nextTemp("empty");
+        String failLbl = fn.nextLabel("pi.fail");
+        String startLbl = fn.nextLabel("pi.start");
+        String chkSignLbl = fn.nextLabel("pi.chksign");
+        String setNegLbl = fn.nextLabel("pi.setneg");
+        String chkPlusLbl = fn.nextLabel("pi.chkplus");
+        String setPlusLbl = fn.nextLabel("pi.setplus");
+        String chkDigitsLbl = fn.nextLabel("pi.chkdig");
+        String loopLbl = fn.nextLabel("pi.loop");
+        String digOkLbl = fn.nextLabel("pi.digok");
+        String ovfOkLbl = fn.nextLabel("pi.ovfok");
+        String doneLbl = fn.nextLabel("pi.done");
+
+        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
+        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
+        fn.emit(isEmpty + " = icmp eq i64 " + len + ", 0");
+        fn.emitTerminator("br i1 " + isEmpty + ", label %" + failLbl + ", label %" + startLbl);
+
+        fn.startBlock(startLbl);
+        fn.emit("store i64 0, ptr " + idxAddr);
+        fn.emit("store i128 0, ptr " + accAddr);
+        fn.emit("store i1 false, ptr " + negAddr);
+        fn.emit("store i128 %maxVal, ptr " + limAddr);
+        fn.emitTerminator("br label %" + chkSignLbl);
+
+        fn.startBlock(chkSignLbl);
+        String c0 = fn.nextTemp("c0");
+        fn.emit(c0 + " = load i8, ptr " + ptr);
+        if (signed) {
+            String isMinus = fn.nextTemp("ismin");
+            fn.emit(isMinus + " = icmp eq i8 " + c0 + ", 45");
+            fn.emitTerminator("br i1 " + isMinus + ", label %" + setNegLbl + ", label %" + chkPlusLbl);
+
+            fn.startBlock(setNegLbl);
+            String negLim = fn.nextTemp("neglim");
+            fn.emit(negLim + " = sub i128 0, %minVal");
+            fn.emit("store i1 true, ptr " + negAddr);
+            fn.emit("store i128 " + negLim + ", ptr " + limAddr);
+            fn.emit("store i64 1, ptr " + idxAddr);
+            fn.emitTerminator("br label %" + chkDigitsLbl);
+        } else {
+            fn.emitTerminator("br label %" + chkPlusLbl);
+        }
+
+        fn.startBlock(chkPlusLbl);
+        String isPlus = fn.nextTemp("isplus");
+        fn.emit(isPlus + " = icmp eq i8 " + c0 + ", 43");
+        fn.emitTerminator("br i1 " + isPlus + ", label %" + setPlusLbl + ", label %" + chkDigitsLbl);
+
+        fn.startBlock(setPlusLbl);
+        fn.emit("store i64 1, ptr " + idxAddr);
+        fn.emitTerminator("br label %" + chkDigitsLbl);
+
+        fn.startBlock(chkDigitsLbl);
+        String startIdx = fn.nextTemp("sidx");
+        String hasDig = fn.nextTemp("hasdig");
+        fn.emit(startIdx + " = load i64, ptr " + idxAddr);
+        fn.emit(hasDig + " = icmp ult i64 " + startIdx + ", " + len);
+        fn.emitTerminator("br i1 " + hasDig + ", label %" + loopLbl + ", label %" + failLbl);
+
+        fn.startBlock(loopLbl);
+        String i = fn.nextTemp("i");
+        String more = fn.nextTemp("more");
+        String bodyLbl = fn.nextLabel("pi.body");
+        fn.emit(i + " = load i64, ptr " + idxAddr);
+        fn.emit(more + " = icmp ult i64 " + i + ", " + len);
+        fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
+
+        fn.startBlock(bodyLbl);
+        String cp = fn.nextTemp("cp");
+        String ch = fn.nextTemp("ch");
+        String ge0 = fn.nextTemp("ge0");
+        String le9 = fn.nextTemp("le9");
+        String isDig = fn.nextTemp("isdig");
+        fn.emit(cp + " = getelementptr i8, ptr " + ptr + ", i64 " + i);
+        fn.emit(ch + " = load i8, ptr " + cp);
+        fn.emit(ge0 + " = icmp uge i8 " + ch + ", 48");
+        fn.emit(le9 + " = icmp ule i8 " + ch + ", 57");
+        fn.emit(isDig + " = and i1 " + ge0 + ", " + le9);
+        fn.emitTerminator("br i1 " + isDig + ", label %" + digOkLbl + ", label %" + failLbl);
+
+        fn.startBlock(digOkLbl);
+        String d8 = fn.nextTemp("d8");
+        String d128 = fn.nextTemp("d128");
+        String lim = fn.nextTemp("lv");
+        String dGtLim = fn.nextTemp("dgtl");
+        String limMd = fn.nextTemp("lmd");
+        String limDiv10 = fn.nextTemp("ld10");
+        String acc = fn.nextTemp("acc");
+        String accGt = fn.nextTemp("agt");
+        String ovf = fn.nextTemp("ovf");
+        fn.emit(d8 + " = sub i8 " + ch + ", 48");
+        fn.emit(d128 + " = zext i8 " + d8 + " to i128");
+        fn.emit(lim + " = load i128, ptr " + limAddr);
+        fn.emit(dGtLim + " = icmp ugt i128 " + d128 + ", " + lim);
+        fn.emit(limMd + " = sub i128 " + lim + ", " + d128);
+        fn.emit(limDiv10 + " = udiv i128 " + limMd + ", 10");
+        fn.emit(acc + " = load i128, ptr " + accAddr);
+        fn.emit(accGt + " = icmp ugt i128 " + acc + ", " + limDiv10);
+        fn.emit(ovf + " = or i1 " + dGtLim + ", " + accGt);
+        fn.emitTerminator("br i1 " + ovf + ", label %" + failLbl + ", label %" + ovfOkLbl);
+
+        fn.startBlock(ovfOkLbl);
+        String acc10 = fn.nextTemp("a10");
+        String nacc = fn.nextTemp("nacc");
+        String ni = fn.nextTemp("ni");
+        fn.emit(acc10 + " = mul i128 " + acc + ", 10");
+        fn.emit(nacc + " = add i128 " + acc10 + ", " + d128);
+        fn.emit("store i128 " + nacc + ", ptr " + accAddr);
+        fn.emit(ni + " = add i64 " + i + ", 1");
+        fn.emit("store i64 " + ni + ", ptr " + idxAddr);
+        fn.emitTerminator("br label %" + loopLbl);
+
+        fn.startBlock(doneLbl);
+        String finAcc = fn.nextTemp("facc");
+        fn.emit(finAcc + " = load i128, ptr " + accAddr);
+        if (signed) {
+            String isN = fn.nextTemp("isn");
+            String negAcc = fn.nextTemp("negacc");
+            String res = fn.nextTemp("res");
+            fn.emit(isN + " = load i1, ptr " + negAddr);
+            fn.emit(negAcc + " = sub i128 0, " + finAcc);
+            fn.emit(res + " = select i1 " + isN + ", i128 " + negAcc + ", i128 " + finAcc);
+            fn.emitTerminator("ret i128 " + res);
+        } else {
+            fn.emitTerminator("ret i128 " + finAcc);
+        }
+
+        fn.startBlock(failLbl);
+        fn.emit("call void @abort()");
+        fn.emitTerminator("unreachable");
+        module.addFunction(fn);
+    }
+
+    private void emitParseF64Helper() {
+        declareAbort();
+        module.declareExtern("strtod", "declare double @strtod(ptr, ptr)");
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal double @" + PARSE_F64_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
+        );
+        String endAddr = fn.emitEntryAlloca("ptr", "end");
+        String cReady = fn.nextTemp("cr");
+        String ptr = fn.nextTemp("p");
+        String len = fn.nextTemp("len");
+        String isEmpty = fn.nextTemp("empty");
+        String failLbl = fn.nextLabel("pf.fail");
+        String parseLbl = fn.nextLabel("pf.parse");
+        String okLbl = fn.nextLabel("pf.ok");
+
+        fn.emit(cReady + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_TO_C_READY_FN
+                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)");
+        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cReady + ", 0");
+        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cReady + ", 1");
+        fn.emit(isEmpty + " = icmp eq i64 " + len + ", 0");
+        fn.emitTerminator("br i1 " + isEmpty + ", label %" + failLbl + ", label %" + parseLbl);
+
+        fn.startBlock(parseLbl);
+        String val = fn.nextTemp("val");
+        String endPtr = fn.nextTemp("endp");
+        String expectedEnd = fn.nextTemp("exp");
+        String fullMatch = fn.nextTemp("ok");
+        fn.emit(val + " = call double @strtod(ptr " + ptr + ", ptr " + endAddr + ")");
+        fn.emit(endPtr + " = load ptr, ptr " + endAddr);
+        fn.emit(expectedEnd + " = getelementptr i8, ptr " + ptr + ", i64 " + len);
+        fn.emit(fullMatch + " = icmp eq ptr " + endPtr + ", " + expectedEnd);
+        fn.emitTerminator("br i1 " + fullMatch + ", label %" + okLbl + ", label %" + failLbl);
+
+        fn.startBlock(okLbl);
+        fn.emitTerminator("ret double " + val);
+
+        fn.startBlock(failLbl);
+        fn.emit("call void @abort()");
+        fn.emitTerminator("unreachable");
+        module.addFunction(fn);
+    }
+
+    private void emitParseBoolHelper() {
+        declareAbort();
+        StringGlobal trueStr = module.internString("true");
+        StringGlobal falseStr = module.internString("false");
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal i1 @" + PARSE_BOOL_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
+        );
+        LlvmValue tv = buildConstantStringValue(trueStr, fn);
+        LlvmValue fv = buildConstantStringValue(falseStr, fn);
+        String isT = fn.nextTemp("ist");
+        String retTLbl = fn.nextLabel("pb.t");
+        String chkFLbl = fn.nextLabel("pb.chkf");
+        String retFLbl = fn.nextLabel("pb.f");
+        String failLbl = fn.nextLabel("pb.fail");
+
+        fn.emit(isT + " = call i1 @" + STR_EQ_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, " + tv.typed() + ")");
+        fn.emitTerminator("br i1 " + isT + ", label %" + retTLbl + ", label %" + chkFLbl);
+
+        fn.startBlock(retTLbl);
+        fn.emitTerminator("ret i1 true");
+
+        fn.startBlock(chkFLbl);
+        String isF = fn.nextTemp("isf");
+        fn.emit(isF + " = call i1 @" + STR_EQ_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, " + fv.typed() + ")");
+        fn.emitTerminator("br i1 " + isF + ", label %" + retFLbl + ", label %" + failLbl);
+
+        fn.startBlock(retFLbl);
+        fn.emitTerminator("ret i1 false");
+
+        fn.startBlock(failLbl);
+        fn.emit("call void @abort()");
+        fn.emitTerminator("unreachable");
+        module.addFunction(fn);
     }
 
     private void emitSliceToStringHelper() {

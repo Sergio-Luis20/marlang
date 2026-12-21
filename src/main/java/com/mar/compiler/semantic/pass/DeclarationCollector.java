@@ -205,6 +205,16 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
+        if (modifiers.contains(TokenType.KW_PACK)
+                && kind != CompositeSemanticType.Kind.STRUCT
+                && kind != CompositeSemanticType.Kind.UNION
+                && kind != CompositeSemanticType.Kind.CLASS) {
+            model.diagnostics().error(
+                    "E2030",
+                    nameToken.pos(),
+                    "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations."
+            );
+        }
         boolean allowsOoMods = (kind == CompositeSemanticType.Kind.CLASS || kind == CompositeSemanticType.Kind.INTERFACE);
         if (!allowsOoMods) {
             for (TokenType mod : OO_TYPE_MODIFIERS) {
@@ -251,6 +261,16 @@ public final class DeclarationCollector {
         validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
+        }
+        if (modifiers.contains(TokenType.KW_PACK)
+                && kind != CompositeSemanticType.Kind.STRUCT
+                && kind != CompositeSemanticType.Kind.UNION
+                && kind != CompositeSemanticType.Kind.CLASS) {
+            model.diagnostics().error(
+                    "E2030",
+                    nameToken.pos(),
+                    "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations."
+            );
         }
 
         boolean allowsOoMods = (kind == CompositeSemanticType.Kind.CLASS || kind == CompositeSemanticType.Kind.INTERFACE);
@@ -342,6 +362,13 @@ public final class DeclarationCollector {
                                         "E2040",
                                         c.superClass().pos(),
                                         "Cyclic inheritance detected involving class '" + owner.name() + "' and '" + superCls.name() + "'."
+                                );
+                            } else if (owner.isPacked() != superCls.isPacked()) {
+                                model.diagnostics().error(
+                                        "E2030",
+                                        c.superClass().pos(),
+                                        "Class '" + owner.name() + "' and its superclass '" + superCls.name()
+                                                + "' must both be 'pack' or both non-packed."
                                 );
                             } else {
                                 owner.setSuperClass(superCls);
@@ -935,34 +962,34 @@ public final class DeclarationCollector {
     }
 
     private Optional<BigInteger> evalCompileTimeInt(Expression expr) {
-        if (expr instanceof LiteralExpression(Token token)) {
-            LiteralDecoder.DecodeResult res = LiteralDecoder.decode(token, new com.mar.compiler.semantic.diagnostic.DiagnosticBag());
+        if (expr instanceof LiteralExpression lit) {
+            LiteralDecoder.DecodeResult res = LiteralDecoder.decode(lit.token(), new com.mar.compiler.semantic.diagnostic.DiagnosticBag());
             if (res.decoded() instanceof com.mar.compiler.semantic.model.DecodedLiteral.IntLiteral(BigInteger value)) {
                 return Optional.of(value);
             }
             return Optional.empty();
         }
-        if (expr instanceof UnaryExpression(Token operator, Expression operand)) {
-            Optional<BigInteger> inner = evalCompileTimeInt(operand);
+        if (expr instanceof UnaryExpression u) {
+            Optional<BigInteger> inner = evalCompileTimeInt(u.operand());
             if (inner.isEmpty()) {
                 return Optional.empty();
             }
-            return switch (operator.type()) {
+            return switch (u.operator().type()) {
                 case PLUS -> inner;
                 case DASH -> Optional.of(inner.get().negate());
                 case BIT_NOT -> Optional.of(inner.get().not());
                 default -> Optional.empty();
             };
         }
-        if (expr instanceof BinaryExpression(Expression left, Token operator, Expression right)) {
-            Optional<BigInteger> l = evalCompileTimeInt(left);
-            Optional<BigInteger> r = evalCompileTimeInt(right);
+        if (expr instanceof BinaryExpression b) {
+            Optional<BigInteger> l = evalCompileTimeInt(b.left());
+            Optional<BigInteger> r = evalCompileTimeInt(b.right());
             if (l.isEmpty() || r.isEmpty()) {
                 return Optional.empty();
             }
             BigInteger lv = l.get();
             BigInteger rv = r.get();
-            return switch (operator.type()) {
+            return switch (b.operator().type()) {
                 case PLUS -> Optional.of(lv.add(rv));
                 case DASH -> Optional.of(lv.subtract(rv));
                 case STAR -> Optional.of(lv.multiply(rv));
@@ -1599,6 +1626,9 @@ public final class DeclarationCollector {
             case NullAssertionExpression na -> exprUsesContextualField(na.expression());
             case PipelineExpression p -> exprUsesContextualField(p.left()) || exprUsesContextualField(p.right());
             case CastExpression c -> exprUsesContextualField(c.expression());
+            case SizeofExpression sz -> sz.targetExpression() != null
+                    ? exprUsesContextualField(sz.targetExpression())
+                    : (sz.targetType() instanceof SimpleType st && !st.isQualified() && "field".equals(st.type().lexeme()));
             case TypeCheckExpression tc -> exprUsesContextualField(tc.expression());
             case AsBindingExpression ab -> exprUsesContextualField(ab.expression());
             case NewObjectExpression no -> {
@@ -2358,6 +2388,9 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", namePos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
         }
+        if (modifiers.contains(TokenType.KW_PACK)) {
+            model.diagnostics().error("E2030", namePos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
+        }
 
         WildcardDesugarer.Result desugared = WildcardDesugarer.desugar(fn);
         if (!desugared.allTypeParameters().isEmpty()) {
@@ -2530,6 +2563,7 @@ public final class DeclarationCollector {
                 );
             }
 
+            validateParameterModifiers(param, paramType);
             paramTypes.add(paramType);
             paramNames.add(paramName);
         }
@@ -2547,6 +2581,9 @@ public final class DeclarationCollector {
         validateTopLevelModifiers(modifiers, decl.pos(), isExtern);
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_PACK)) {
+            model.diagnostics().error("E2030", decl.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
         }
 
         if (isInline) {
@@ -2619,6 +2656,34 @@ public final class DeclarationCollector {
     }
 
     // ==================== Utilities ====================
+
+    private void validateParameterModifiers(Parameter param, SemanticType paramType) {
+        Set<TokenType> mods = param.modifiers();
+        if (mods.isEmpty()) {
+            return;
+        }
+        SemanticType effectiveType = param.variadic() ? new SliceSemanticType(paramType) : paramType;
+        for (TokenType mod : mods) {
+            if (mod == TokenType.KW_CONST) {
+                continue;
+            }
+            if (mod == TokenType.KW_WEAK) {
+                if (!isWeakCompatible(effectiveType)) {
+                    model.diagnostics().error(
+                            "E3045",
+                            param.name().pos(),
+                            "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+                    );
+                }
+                continue;
+            }
+            model.diagnostics().error(
+                    "E2030",
+                    param.name().pos(),
+                    "Modifier '" + mod.lexeme + "' is not allowed on function parameter '" + param.name().lexeme() + "'."
+            );
+        }
+    }
 
     private Optional<CompositeSemanticType> getRegisteredComposite(Statement declNode) {
         Optional<Symbol> maybeSym = model.getSymbol(declNode);
@@ -2694,6 +2759,9 @@ public final class DeclarationCollector {
         }
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", pos, "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_PACK)) {
+            model.diagnostics().error("E2030", pos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
         }
     }
 
