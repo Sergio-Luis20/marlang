@@ -15,6 +15,8 @@ import com.mar.compiler.semantic.type.TypeCompatibility;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 public final class LiteralDecoder {
@@ -415,12 +417,119 @@ public final class LiteralDecoder {
     }
 
     /**
-     * Decodes a literal fragment token of a {@code StringInterpolationExpression}
-     * ({@code STRING_INTERP_START}, {@code STRING_INTERP_MID}, or {@code STRING_INTERP_END}).
+     * Decodes a single literal fragment token of a single-line {@code StringInterpolationExpression}.
      */
     public static String decodeInterpolationPart(Token token, DiagnosticBag diagnostics) {
+        String inner = extractRawInterpolationPart(token);
+        return unescapeString(inner, token, false, diagnostics, false, false);
+    }
+
+    /**
+     * Decodes all literal fragment tokens of a {@code StringInterpolationExpression},
+     * applying Swift-style barrier validation, closing-delimiter indentation stripping,
+     * and line-continuation escapes ({@code \} at end of line) when the literal is a
+     * multiline text block ({@code """..."""}).
+     * Returns {@code null} if any decoding/formatting error occurred.
+     */
+    public static List<String> decodeInterpolationParts(List<Token> partTokens, DiagnosticBag diagnostics) {
+        if (partTokens.isEmpty()) {
+            return List.of();
+        }
+        boolean multiline = partTokens.getFirst().lexeme().startsWith("\"\"\"");
+        if (!multiline) {
+            List<String> out = new ArrayList<>(partTokens.size());
+            boolean hadError = false;
+            for (Token partTok : partTokens) {
+                String decoded = decodeInterpolationPart(partTok, diagnostics);
+                if (decoded == null) {
+                    hadError = true;
+                    out.add("");
+                } else {
+                    out.add(decoded);
+                }
+            }
+            return hadError ? null : out;
+        }
+
+        int count = partTokens.size();
+        String[] rawFrags = new String[count];
+        for (int i = 0; i < count; i++) {
+            rawFrags[i] = normalizeLineEndings(extractRawInterpolationPart(partTokens.get(i)));
+        }
+
+        // Opening barrier: opening '"""' must be followed only by optional spaces/tabs and a newline.
+        Token firstTok = partTokens.getFirst();
+        int firstNl = rawFrags[0].indexOf('\n');
+        if (firstNl < 0 || !isHorizontalWhitespace(rawFrags[0].substring(0, firstNl))) {
+            diagnostics.error(
+                    "E3011",
+                    firstTok.pos(),
+                    "Multiline text block opening '\"\"\"' must be followed immediately by a line break."
+            );
+            return null;
+        }
+        rawFrags[0] = rawFrags[0].substring(firstNl + 1);
+
+        // Closing barrier: closing '"""' must be on its own line, preceded only by spaces/tabs.
+        Token lastTok = partTokens.getLast();
+        int lastNl = rawFrags[count - 1].lastIndexOf('\n');
+        if (lastNl < 0) {
+            diagnostics.error(
+                    "E3011",
+                    lastTok.pos(),
+                    "Multiline text block closing '\"\"\"' must begin on a new line."
+            );
+            return null;
+        }
+        String closingIndent = rawFrags[count - 1].substring(lastNl + 1);
+        if (!isHorizontalWhitespace(closingIndent)) {
+            diagnostics.error(
+                    "E3011",
+                    lastTok.pos(),
+                    "Multiline text block closing '\"\"\"' must begin on a new line (preceded only by spaces or tabs)."
+            );
+            return null;
+        }
+        rawFrags[count - 1] = rawFrags[count - 1].substring(0, lastNl);
+
+        List<String> decodedParts = new ArrayList<>(count);
+        boolean hadError = false;
+        for (int idx = 0; idx < count; idx++) {
+            Token tok = partTokens.get(idx);
+            String[] segs = rawFrags[idx].split("\n", -1);
+            StringBuilder stripped = new StringBuilder(rawFrags[idx].length());
+            for (int sIdx = 0; sIdx < segs.length; sIdx++) {
+                if (sIdx > 0) {
+                    stripped.append('\n');
+                }
+                String seg = segs[sIdx];
+                if (idx > 0 && sIdx == 0) {
+                    // Continuation of the line after the previous '\{...}' expression.
+                    stripped.append(seg);
+                    continue;
+                }
+                boolean followedByInterp = (idx < count - 1) && (sIdx == segs.length - 1);
+                String strippedSeg = stripLineIndent(seg, closingIndent, !followedByInterp, tok, diagnostics);
+                if (strippedSeg == null) {
+                    hadError = true;
+                    strippedSeg = "";
+                }
+                stripped.append(strippedSeg);
+            }
+            String dec = unescapeString(stripped.toString(), tok, false, diagnostics, true, idx == count - 1);
+            if (dec == null) {
+                hadError = true;
+                decodedParts.add("");
+            } else {
+                decodedParts.add(dec);
+            }
+        }
+        return hadError ? null : decodedParts;
+    }
+
+    private static String extractRawInterpolationPart(Token token) {
         String raw = token.lexeme();
-        String inner = switch (token.type()) {
+        return switch (token.type()) {
             case STRING_INTERP_START -> {
                 int openLen = raw.startsWith("\"\"\"") ? 3 : 1;
                 yield raw.substring(openLen, raw.length() - 2); // strip leading quotes and trailing '\{'
@@ -432,7 +541,6 @@ public final class LiteralDecoder {
             }
             default -> throw new IllegalArgumentException("Not an interpolation fragment token: " + token.type());
         };
-        return unescapeString(inner, token, false, diagnostics);
     }
 
     private static DecodeResult decodeString(Token token, DiagnosticBag diagnostics) {
@@ -455,16 +563,17 @@ public final class LiteralDecoder {
         }
 
         String quoted = raw.substring(start);
-        String inner;
-        if (quoted.length() >= 6 && quoted.startsWith("\"\"\"") && quoted.endsWith("\"\"\"")) {
-            inner = quoted.substring(3, quoted.length() - 3);
+        boolean isMultiline = quoted.length() >= 6 && quoted.startsWith("\"\"\"") && quoted.endsWith("\"\"\"");
+        String decodedValue;
+        if (isMultiline) {
+            String rawInner = quoted.substring(3, quoted.length() - 3);
+            decodedValue = decodeMultilineTextBlock(rawInner, isRaw, prefix == StringPrefix.C, token, diagnostics);
         } else {
-            inner = quoted.substring(1, quoted.length() - 1);
+            String inner = quoted.substring(1, quoted.length() - 1);
+            decodedValue = isRaw
+                    ? inner
+                    : unescapeString(inner, token, prefix == StringPrefix.C, diagnostics, false, false);
         }
-
-        String decodedValue = isRaw
-                ? inner
-                : unescapeString(inner, token, prefix == StringPrefix.C, diagnostics);
 
         if (decodedValue == null) {
             return new DecodeResult(null, ErrorType.INSTANCE);
@@ -477,7 +586,130 @@ public final class LiteralDecoder {
         return new DecodeResult(new DecodedLiteral.StringLiteral(prefix, decodedValue), type);
     }
 
-    private static String unescapeString(String inner, Token token, boolean isCString, DiagnosticBag diagnostics) {
+    private static String decodeMultilineTextBlock(
+            String rawInner,
+            boolean isRaw,
+            boolean isCString,
+            Token token,
+            DiagnosticBag diagnostics
+    ) {
+        String norm = normalizeLineEndings(rawInner);
+
+        // 1. Opening barrier: opening '"""' must be followed only by horizontal whitespace and a line break.
+        int firstNl = norm.indexOf('\n');
+        if (firstNl < 0 || !isHorizontalWhitespace(norm.substring(0, firstNl))) {
+            diagnostics.error(
+                    "E3011",
+                    token.pos(),
+                    "Multiline text block opening '\"\"\"' must be followed immediately by a line break (single-line '\"\"\"...\"\"\"' is not allowed)."
+            );
+            return null;
+        }
+
+        String body = norm.substring(firstNl + 1);
+
+        // 2. Closing barrier: closing '"""' must be on its own line, preceded only by horizontal whitespace.
+        int lastNl = body.lastIndexOf('\n');
+        if (lastNl < 0) {
+            if (isHorizontalWhitespace(body)) {
+                return "";
+            }
+            diagnostics.error(
+                    "E3011",
+                    token.pos(),
+                    "Multiline text block closing '\"\"\"' must begin on a new line."
+            );
+            return null;
+        }
+
+        String closingIndent = body.substring(lastNl + 1);
+        if (!isHorizontalWhitespace(closingIndent)) {
+            diagnostics.error(
+                    "E3011",
+                    token.pos(),
+                    "Multiline text block closing '\"\"\"' must begin on a new line (preceded only by spaces or tabs)."
+            );
+            return null;
+        }
+
+        // Discard the newline immediately preceding the closing '"""' line (no automatic trailing '\n').
+        String content = body.substring(0, lastNl);
+        String[] lines = content.split("\n", -1);
+        StringBuilder stripped = new StringBuilder(content.length());
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                stripped.append('\n');
+            }
+            String s = stripLineIndent(lines[i], closingIndent, true, token, diagnostics);
+            if (s == null) {
+                return null;
+            }
+            stripped.append(s);
+        }
+
+        String result = stripped.toString();
+        return isRaw ? result : unescapeString(result, token, isCString, diagnostics, true, true);
+    }
+
+    private static String stripLineIndent(
+            String line,
+            String closingIndent,
+            boolean allowBlankLine,
+            Token token,
+            DiagnosticBag diagnostics
+    ) {
+        if (line.startsWith(closingIndent)) {
+            return line.substring(closingIndent.length());
+        }
+        if (allowBlankLine && isHorizontalWhitespace(line)) {
+            return "";
+        }
+        diagnostics.error(
+                "E3011",
+                token.pos(),
+                "Insufficient indentation in multiline text block: every non-blank line must start with the same indentation as the closing '\"\"\"'."
+        );
+        return null;
+    }
+
+    private static String normalizeLineEndings(String text) {
+        if (text.indexOf('\r') < 0) {
+            return text;
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char ch = text.charAt(i);
+            if (ch == '\r') {
+                sb.append('\n');
+                if (i + 1 < len && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+            } else {
+                sb.append(ch);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isHorizontalWhitespace(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch != ' ' && ch != '\t') {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String unescapeString(
+            String inner,
+            Token token,
+            boolean isCString,
+            DiagnosticBag diagnostics,
+            boolean allowLineContinuation,
+            boolean allowTrailingLineContinuation
+    ) {
         StringBuilder sb = new StringBuilder(inner.length());
         int i = 0;
         int len = inner.length();
@@ -488,6 +720,21 @@ public final class LiteralDecoder {
                 sb.append(ch);
                 i++;
                 continue;
+            }
+
+            if (allowLineContinuation) {
+                int j = i + 1;
+                while (j < len && (inner.charAt(j) == ' ' || inner.charAt(j) == '\t')) {
+                    j++;
+                }
+                if (j < len && inner.charAt(j) == '\n') {
+                    i = j + 1;
+                    continue;
+                }
+                if (allowTrailingLineContinuation && j == len) {
+                    i = j;
+                    continue;
+                }
             }
 
             if (i + 1 >= len) {

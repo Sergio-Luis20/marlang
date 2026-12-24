@@ -828,6 +828,16 @@ CHAR_UNICODE_LIT
 (* Raw strings ('r"..."') and raw C strings ('cr"..."') disable escapes and   *)
 (* interpolation. C strings ('c"..."', 'cr"..."') produce null-terminated     *)
 (* 'byte*' in .rodata and disallow '\{...}' interpolation (E3010).            *)
+(* Multiline text blocks ('"""..."""') follow Swift-style barrier rules:      *)
+(*   - Opening '"""' must be followed only by optional spaces/tabs and a     *)
+(*     line break (single-line '"""..."""' is a compile-time error, E3011). *)
+(*   - Closing '"""' must begin on its own line; its leading spaces/tabs     *)
+(*     define the stripped left margin for every non-blank line (E3011 if a   *)
+(*     non-blank line has less indentation).                                  *)
+(*   - No automatic trailing newline is added (insert an extra blank line     *)
+(*     before the closing '"""' if a trailing '\n' is desired).              *)
+(*   - In non-raw text blocks, a trailing '\' (plus optional spaces/tabs)    *)
+(*     before a line break suppresses that newline (redundant on last line).  *)
 STRING_LIT
     = [ 'cr' | 'c' | 'r' ] '"'   { STRING_CHAR } '"'
     | [ 'cr' | 'c' | 'r' ] '"""' { ANY_CHAR }    '"""'

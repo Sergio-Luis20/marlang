@@ -432,4 +432,224 @@ class DummyRefinementsAndGenericHasTest {
         assertTrue(m3.diagnostics().errors().stream().anyMatch(d -> "E3030".equals(d.code())),
                 "Expected E3030, got: " + m3.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation through alias")
+    void dummySchemaInvalidationThroughAlias() throws Exception {
+        SemanticModel model = check("""
+            void test() {
+                dummy a = { int x: 23 }
+                dummy b = a;
+
+                b.forceSet("x", "hello");
+
+                string result = a.x;
+            }
+            """);
+
+        assertFalse(model.hasErrors(),
+                "A mutation through an alias must not leave a stale schema: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("E2E: dummy alias observes changed field type")
+    void dummyAliasObservesChangedFieldType(@TempDir Path tempDir)
+            throws Exception {
+        String source = """
+            extern int printf(byte* fmt, object... args);
+
+            int main() {
+                dummy a = { int x: 23 }
+                dummy b = a;
+
+                b.forceSet("x", "hello");
+
+                int caught = 0;
+                try {
+                    int result = a.x;
+                } catch (CastException e) {
+                    caught = 1;
+                }
+
+                printf(c"caught=%d\\n", caught);
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_alias_cast");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("caught=1\n", normalizeNewlines(res.output()));
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation after function call")
+    void dummySchemaInvalidationAfterFunctionCall() throws Exception {
+        SemanticModel model = check("""
+            void change(dummy d) {
+                d.forceSet("x", "hello");
+            }
+
+            void test() {
+                dummy a = { int x: 23 }
+                change(a);
+
+                string result = a.x;
+            }
+            """);
+
+        assertFalse(model.hasErrors(),
+                "Schema must not remain stale after a potentially mutating call: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: forceSet with unknown key invalidates schema")
+    void forceSetWithUnknownKeyInvalidatesSchema() throws Exception {
+        SemanticModel model = check("""
+            void test(string key) {
+                dummy d = { int x: 23 }
+
+                d.forceSet(key, "hello");
+
+                string result = d.x;
+            }
+            """);
+
+        assertFalse(model.hasErrors(),
+                "Unknown key may have changed the type of x: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("E2E: clearing a dummy through an alias")
+    void clearDummyThroughAlias(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern int printf(byte* fmt, object... args);
+
+            int main() {
+                dummy a = { int x: 23 }
+                dummy b = a;
+
+                b.clear();
+
+                int caught = 0;
+                try {
+                    int result = a.x;
+                } catch (NullPointerException e) {
+                    caught = 1;
+                }
+
+                printf(c"count=%llu caught=%d\\n", a.fieldCount, caught);
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_alias_clear");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("count=0 caught=1\n", normalizeNewlines(res.output()));
+    }
+
+    @Test
+    @DisplayName("Semantic: has set rejects incompatible writable field type")
+    void hasSetRejectsNarrowerFieldType() throws Exception {
+        SemanticModel model = check("""
+            class Animal {}
+            class Dog extends Animal {}
+            class Cat extends Animal {}
+
+            class Kennel {
+                public Dog pet;
+            }
+
+            <T has set Animal pet>
+            void replace(T obj) {
+                obj.pet = new Cat();
+            }
+
+            void test() {
+                replace(new Kennel());
+            }
+            """);
+
+        assertTrue(
+                model.diagnostics().errors().stream()
+                        .anyMatch(d -> "E1019".equals(d.code())),
+                "Expected E1019, got: " + model.diagnostics().errors()
+        );
+    }
+
+    @Test
+    @DisplayName("Semantic: read-only has accepts covariant field type")
+    void hasAcceptsCovariantFieldType() throws Exception {
+        SemanticModel model = check("""
+            class Animal {}
+            class Dog extends Animal {}
+
+            class Kennel {
+                public Dog pet;
+            }
+
+            <T has Animal pet>
+            Animal getPet(T obj) {
+                return obj.pet;
+            }
+
+            void test() {
+                Animal a = getPet(new Kennel());
+            }
+            """);
+
+        assertFalse(model.hasErrors(),
+                "Read-only access should allow covariance: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema differs across branches")
+    void dummySchemaDiffersAcrossBranches() throws Exception {
+        SemanticModel model = check("""
+            void test(boolean condition) {
+                dummy d = { int x: 23 }
+
+                if (condition) {
+                    d.forceSet("x", "hello");
+                }
+
+                string result = d.x;
+            }
+            """);
+
+        assertFalse(model.hasErrors(),
+                "Field type is not guaranteed after the conditional: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema preserved across branches")
+    void dummySchemaPreservedAcrossBranches() throws Exception {
+        SemanticModel model = check("""
+            void test(boolean condition) {
+                dummy d = { int x: 23 }
+
+                if (condition) {
+                    d.x = 10;
+                } else {
+                    d.x = 20;
+                }
+
+                string result = d.x;
+            }
+            """);
+
+        assertTrue(
+                model.diagnostics().errors().stream()
+                        .anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + model.diagnostics().errors()
+        );
+    }
 }

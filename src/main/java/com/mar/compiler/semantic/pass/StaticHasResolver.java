@@ -52,7 +52,7 @@ final class StaticHasResolver {
         if (!(base instanceof CompositeSemanticType comp) || comp.isAnnotation()) {
             return HasResolution.alwaysFalse();
         }
-        return resolveStaticHas(comp, attrType, needRead, needWrite, needsNullCheck, callerModule, callerType, model);
+        return resolveStaticHas(comp, attrType, needRead, needWrite, true, needsNullCheck, callerModule, callerType, model);
     }
 
     static HasResolution resolveStaticHas(
@@ -60,6 +60,20 @@ final class StaticHasResolver {
             SemanticType attrType,
             boolean needRead,
             boolean needWrite,
+            boolean needsNullCheck,
+            ModuleId callerModule,
+            CompositeSemanticType callerType,
+            SemanticModel model
+    ) {
+        return resolveStaticHas(owner, attrType, needRead, needWrite, false, needsNullCheck, callerModule, callerType, model);
+    }
+
+    private static HasResolution resolveStaticHas(
+            CompositeSemanticType owner,
+            SemanticType attrType,
+            boolean needRead,
+            boolean needWrite,
+            boolean invariantWrite,
             boolean needsNullCheck,
             ModuleId callerModule,
             CompositeSemanticType callerType,
@@ -76,7 +90,7 @@ final class StaticHasResolver {
                 if (needWrite) continue;
                 Set<TokenType> accMods = owner.recordComponentAccessorModifiers(field);
                 if (!isAccessible(accMods, owner, owner, true, callerModule, callerType)) continue;
-                int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
+                int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite, invariantWrite);
                 if (matchKind == 0) continue;
                 Optional<FunctionSymbol> accessorOpt = owner.findExactInstanceMethod(field.name(), List.of());
                 if (accessorOpt.isEmpty()) continue;
@@ -95,7 +109,7 @@ final class StaticHasResolver {
             if (needWrite && field.isConst()) {
                 continue;
             }
-            int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite);
+            int matchKind = classifyAttributeTypeMatch(field.type(), attrType, needWrite, invariantWrite);
             if (matchKind == 0) {
                 continue;
             }
@@ -139,7 +153,7 @@ final class StaticHasResolver {
                 CompositeSemanticType declOwner = model.getMemberOwner(setter).orElse(prop.owner());
                 if (!isAccessible(setter.modifiers(), declOwner, owner, true, callerModule, callerType)) continue;
             }
-            int matchKind = classifyAttributeTypeMatch(prop.type(), attrType, needWrite);
+            int matchKind = classifyAttributeTypeMatch(prop.type(), attrType, needWrite, invariantWrite);
             if (matchKind == 0) continue;
             boolean exposed = prop.owner().isExposedProperty(prop);
             candidates.add(new Candidate(
@@ -234,8 +248,21 @@ final class StaticHasResolver {
      * Returns 2 for exact match, 1 for subtype/delegate-promotion match, 0 for no match.
      */
     static int classifyAttributeTypeMatch(SemanticType memberType, SemanticType queryType, boolean needWrite) {
+        return classifyAttributeTypeMatch(memberType, queryType, needWrite, false);
+    }
+
+    static int classifyAttributeTypeMatch(
+            SemanticType memberType,
+            SemanticType queryType,
+            boolean needWrite,
+            boolean invariantWrite
+    ) {
         if (memberType.equals(queryType)) {
             return 2;
+        }
+        // Writable generic constraints ('has set T') require invariance so reads yield T and writes accept any T safely.
+        if (needWrite && invariantWrite) {
+            return 0;
         }
         if (queryType == ObjectSemanticType.INSTANCE) {
             if (memberType instanceof CompositeSemanticType mc && mc.isReferenceType()) {

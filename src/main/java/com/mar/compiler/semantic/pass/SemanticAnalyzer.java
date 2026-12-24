@@ -1348,16 +1348,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitStringInterpolationExpression(StringInterpolationExpression expr, AnalysisContext context) {
-        List<String> decodedParts = new ArrayList<>(expr.literalParts().size());
-        boolean hasDecodeError = false;
-        for (Token partTok : expr.literalParts()) {
-            String decoded = LiteralDecoder.decodeInterpolationPart(partTok, model.diagnostics());
-            if (decoded == null) {
-                hasDecodeError = true;
-                decodedParts.add("");
-            } else {
-                decodedParts.add(decoded);
-            }
+        List<String> decodedParts = LiteralDecoder.decodeInterpolationParts(expr.literalParts(), model.diagnostics());
+        boolean hasDecodeError = (decodedParts == null);
+        if (decodedParts == null) {
+            decodedParts = Collections.nCopies(expr.literalParts().size(), "");
         }
         model.recordInterpolatedParts(expr, decodedParts);
 

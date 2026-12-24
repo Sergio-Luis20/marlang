@@ -444,4 +444,72 @@ class ExceptionsAndDefaultMethodsTest {
                 normalizeNewlines(res.output())
         );
     }
+
+    @Test
+    @DisplayName("E2E: exception thrown in finally replaces pending exception")
+    void exceptionThrownInFinally(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern int printf(byte* fmt, object... args);
+
+            int main() {
+                string msg = "";
+                int count = 0;
+
+                try {
+                    try {
+                        throw new Exception("original");
+                    } finally {
+                        count += 1;
+                        throw new IllegalArgumentException("finally");
+                    }
+                } catch (IllegalArgumentException e) {
+                    msg = e.getMessage();
+                } catch (Exception e) {
+                    msg = "wrong";
+                }
+
+                printf(c"msg=%s count=%d\\n", msg.cString(), count);
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "throw_in_finally");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("msg=finally count=1\n",
+                normalizeNewlines(res.output()));
+    }
+
+    @Test
+    @DisplayName("E2E: finally executes on continue")
+    void finallyOnContinue(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern int printf(byte* fmt, object... args);
+
+            int main() {
+                int body = 0;
+                int cleanup = 0;
+
+                for (int i = 0; i < 5; i++) {
+                    try {
+                        if (i % 2 == 0) continue;
+                        body += i;
+                    } finally {
+                        cleanup += 1;
+                    }
+                }
+
+                printf(c"body=%d cleanup=%d\\n", body, cleanup);
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "finally_continue");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("body=4 cleanup=5\n",
+                normalizeNewlines(res.output()));
+    }
 }

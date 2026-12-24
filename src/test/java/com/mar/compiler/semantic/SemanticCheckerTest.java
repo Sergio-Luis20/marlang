@@ -649,12 +649,17 @@ class SemanticCheckerTest {
         @Test
         @DisplayName("Decode normal, C, raw, and multiline strings and validate escape/interpolation rules")
         void decodeStrings() throws Exception {
-            String src = "void f() {\n"
-                    + "    var s = \"hi\\n\\t\\u0041\";\n"
-                    + "    var cs = c\"abc\\0\";\n"
-                    + "    var raw = r\"C:\\Users\\test\\n\\{name}\";\n"
-                    + "    var multi = \"\"\"line1\nline2\"\"\";\n"
-                    + "}";
+            String src = """
+                    void f() {
+                        var s = "hi\\n\\t\\u0041";
+                        var cs = c"abc\\0";
+                        var raw = r"C:\\Users\\test\\n\\{name}";
+                        var multi = \"""
+                            line1
+                            line2
+                            \""";
+                    }
+                    """;
             List<Statement> stmts = parseProgram(src);
             SemanticModel model = analyzeStatements(stmts);
             assertNoErrors(model);
