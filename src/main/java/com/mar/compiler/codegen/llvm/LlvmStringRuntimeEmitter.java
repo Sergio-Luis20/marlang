@@ -1,8 +1,9 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.BuiltinTypes;
+
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
-
 import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
 
 /**
@@ -19,7 +20,6 @@ final class LlvmStringRuntimeEmitter {
     }
 
     void emitLenToNarrowIntHelper(String fnName, long maxAllowed) {
-        runtime.declareAbort();
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal i32 @" + fnName + "(i64 %len) inlinehint"
         );
@@ -30,8 +30,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("br i1 " + ok + ", label %" + okLbl + ", label %" + trapLbl);
 
         fn.startBlock(trapLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.ARITHMETIC_EXCEPTION, "Length exceeds target integer range", fn);
 
         fn.startBlock(okLbl);
         String res = fn.nextTemp("res");
@@ -39,6 +38,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret i32 " + res);
         module.addFunction(fn);
     }
+
 
     void emitStrCStringHelper() {
         StringGlobal empty = module.internString("");
@@ -54,6 +54,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret ptr " + res);
         module.addFunction(fn);
     }
+
 
     void emitStrIsNullTerminatedHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -83,6 +84,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret i1 " + isZero);
         module.addFunction(fn);
     }
+
 
     void emitStrToCReadyHelper() {
         runtime.declareMalloc();
@@ -135,6 +137,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + copied);
         module.addFunction(fn);
     }
+
 
     void emitStrConcatHelper() {
         runtime.declareMalloc();
@@ -193,6 +196,7 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitStrEqHelper() {
         runtime.declareMemcmp();
 
@@ -237,6 +241,7 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitStrHashHelper() {
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal i64 @" + STR_HASH_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
@@ -250,6 +255,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret i64 " + res);
         module.addFunction(fn);
     }
+
 
     void emitBytesHashHelper() {
         FunctionBuilder fn = new FunctionBuilder("define internal i64 @" + BYTES_HASH_FN + "(ptr %p, i64 %len)");
@@ -295,6 +301,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret i64 " + res);
         module.addFunction(fn);
     }
+
 
     void emitIntToStringHelper(String fnName, String intType, int bufSize, boolean signed) {
         runtime.declareMalloc();
@@ -373,6 +380,7 @@ final class LlvmStringRuntimeEmitter {
         emitReverseCopyAndReturnSlice(fn, tmp, finalLen, bufSize, idxAddr);
         module.addFunction(fn);
     }
+
 
     void emitPtrToStringHelper() {
         runtime.declareMalloc();
@@ -453,6 +461,7 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     private void emitReverseCopyAndReturnSlice(
             FunctionBuilder fn,
             String tmpBuf,
@@ -500,6 +509,7 @@ final class LlvmStringRuntimeEmitter {
         String packed = packSlice(fn, buf, finalLen, "s");
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
     }
+
 
     void emitCharToStringHelper() {
         runtime.declareMalloc();
@@ -571,6 +581,7 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     private void emitUtf8StoreByte(FunctionBuilder fn, String buf, int offset, String cp, int shift, int mask, int prefix) {
         String shifted = cp;
         if (shift > 0) {
@@ -587,6 +598,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emit(p + " = getelementptr i8, ptr " + buf + ", i64 " + offset);
         fn.emit("store i8 " + b + ", ptr " + p);
     }
+
 
     void emitF64ToStringHelper() {
         runtime.declareMalloc();
@@ -611,8 +623,8 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitParseIntHelper(String fnName, boolean signed) {
-        runtime.declareAbort();
         String sig = signed
                 ? "define internal i128 @" + fnName + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, i128 %minVal, i128 %maxVal)"
                 : "define internal i128 @" + fnName + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, i128 %maxVal)";
@@ -754,13 +766,12 @@ final class LlvmStringRuntimeEmitter {
         }
 
         fn.startBlock(failLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Invalid integer format or overflow", fn);
         module.addFunction(fn);
     }
 
+
     void emitParseBoolHelper() {
-        runtime.declareAbort();
         StringGlobal trueStr = module.internString("true");
         StringGlobal falseStr = module.internString("false");
         FunctionBuilder fn = new FunctionBuilder(
@@ -789,10 +800,10 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("ret i1 false");
 
         fn.startBlock(failLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Invalid boolean format", fn);
         module.addFunction(fn);
     }
+
 
     void emitSliceToStringHelper() {
         StringGlobal prefix = module.internString("slice[length: ");

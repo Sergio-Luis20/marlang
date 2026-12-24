@@ -18,6 +18,7 @@ import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.semantic.model.GenericFunctionTemplate;
 import com.mar.compiler.semantic.model.GenericTypeTemplate;
+import com.mar.compiler.semantic.model.BuiltinTypes;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -922,6 +923,9 @@ public final class DeclarationCollector {
                                 + "' cannot be 'static', 'abstract', or 'extern'."
                 );
             }
+            if (mods.contains(TokenType.KW_DEFAULT)) {
+                model.diagnostics().error("E2068", namePos, "'default' modifier is only allowed on instance methods of an interface.");
+            }
             if (method.body() == null) {
                 model.diagnostics().error(
                         "E2005",
@@ -943,7 +947,8 @@ public final class DeclarationCollector {
                 continue;
             }
 
-            FunctionSymbol symbol = new FunctionSymbol(name, signature, resolved.names(), mods, namePos, method.body() != null);
+            List<CompositeSemanticType> thrownTypes = resolveThrownTypes(method.thrownTypes());
+            FunctionSymbol symbol = new FunctionSymbol(name, signature, resolved.names(), mods, namePos, method.body() != null, thrownTypes);
             Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
 
             // Verifica correspondência com método do enum ou das superinterfaces.
@@ -1217,6 +1222,7 @@ public final class DeclarationCollector {
         Position namePos = propDecl.name().pos();
         String name = propDecl.name().lexeme();
         validateMemberAccessModifiers(rawMods, namePos);
+        if (rawMods.contains(TokenType.KW_DEFAULT)) { model.diagnostics().error("E2068", namePos, "'default' modifier is only allowed on instance methods of an interface."); }
 
         boolean isStatic = rawMods.contains(TokenType.KW_STATIC);
         boolean isWeak = rawMods.contains(TokenType.KW_WEAK);
@@ -1735,6 +1741,9 @@ public final class DeclarationCollector {
                 || modifiers.contains(TokenType.KW_ABSTRACT)) {
             model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern', 'inline', or 'abstract'.");
         }
+        if (modifiers.contains(TokenType.KW_DEFAULT)) {
+            model.diagnostics().error("E2068", decl.pos(), "'default' modifier is only allowed on instance methods of an interface.");
+        }
 
         if (owner.isInterface()) {
             if (!isStatic) {
@@ -1880,6 +1889,9 @@ public final class DeclarationCollector {
                 || modifiers.contains(TokenType.KW_ABSTRACT)) {
             model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', or 'abstract'.");
         }
+        if (modifiers.contains(TokenType.KW_DEFAULT)) {
+            model.diagnostics().error("E2068", ctor.pos(), "'default' modifier is only allowed on instance methods of an interface.");
+        }
 
         Set<TokenType> effectiveCtorMods = modifiers;
         if (owner.isEnum()) {
@@ -1901,13 +1913,15 @@ public final class DeclarationCollector {
 
         ResolvedParams resolved = resolveParameters(owner.name(), ctor.parameters(), false);
         FunctionSemanticType signature = new FunctionSemanticType(PrimitiveType.VOID, resolved.types(), resolved.variadic());
+        List<CompositeSemanticType> thrownTypes = resolveThrownTypes(ctor.thrownTypes());
         FunctionSymbol symbol = new FunctionSymbol(
                 owner.name(),
                 signature,
                 resolved.names(),
                 effectiveCtorMods,
                 ctor.name().pos(),
-                true
+                true,
+                thrownTypes
         );
 
         if (!owner.addConstructor(symbol)) {
@@ -1967,11 +1981,19 @@ public final class DeclarationCollector {
         }
 
         Set<TokenType> effectiveMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
+        boolean isDefault = effectiveMods.contains(TokenType.KW_DEFAULT);
+        if (isDefault) {
+            if (!owner.isInterface()) {
+                model.diagnostics().error("E2068", namePos, "'default' modifier is only allowed on instance methods of an interface.");
+            } else if (isStatic || effectiveMods.contains(TokenType.KW_ABSTRACT) || effectiveMods.contains(TokenType.KW_PRIVATE)) {
+                model.diagnostics().error("E2068", namePos, "'default' interface method '" + name + "' cannot be 'static', 'abstract', or 'private'.");
+            }
+        }
         if (owner.isInterface()) {
             if (!hasAnyAccessModifier(effectiveMods)) {
                 effectiveMods.add(TokenType.KW_PUBLIC);
             }
-            if (!hasBody && !isStatic) {
+            if (!hasBody && !isStatic && !isDefault) {
                 effectiveMods.add(TokenType.KW_ABSTRACT);
             }
             if (effectiveMods.contains(TokenType.KW_PROTECTED) || effectiveMods.contains(TokenType.KW_FAMILY)) {
@@ -1984,6 +2006,7 @@ public final class DeclarationCollector {
         }
 
         boolean isAbstract = effectiveMods.contains(TokenType.KW_ABSTRACT);
+        boolean isBodylessDefault = owner.isInterface() && isDefault && !hasBody && !isStatic && !isAbstract;
 
         if (effectiveMods.contains(TokenType.KW_EXTERN)) {
             model.diagnostics().error("E2002", namePos, "Methods inside '" + owner.name() + "' cannot be 'extern'.");
@@ -2011,11 +2034,19 @@ public final class DeclarationCollector {
                         "Abstract method '" + name + "' cannot be 'static' or 'private'."
                 );
             }
-        } else if (!hasBody) {
+        } else if (!hasBody && !isBodylessDefault) {
             model.diagnostics().error("E2005", namePos, "Method '" + name + "' in '" + owner.name() + "' must have a body.");
         }
 
         SemanticType returnType = typeResolver.resolve(method.returnType());
+        if (isBodylessDefault && !isAllowedBodylessDefaultReturnType(returnType)) {
+            model.diagnostics().error(
+                    "E2069",
+                    method.returnType().pos(),
+                    "Bodyless 'default' interface method '" + name + "' cannot have value return type '"
+                            + returnType.displayName() + "'; provide an explicit body."
+            );
+        }
         ResolvedParams resolved = resolveParameters(name, method.parameters(), false);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         if (owner.isEnum() && isFinalEnumBuiltIn(owner, name, signature, isStatic)) {
@@ -2035,13 +2066,15 @@ public final class DeclarationCollector {
                     "Overridden 'toString()' in enum '" + owner.name() + "' must return 'string'."
             );
         }
+        List<CompositeSemanticType> thrownTypes = resolveThrownTypes(method.thrownTypes());
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
                 resolved.names(),
                 effectiveMods,
                 namePos,
-                hasBody
+                hasBody || isBodylessDefault,
+                thrownTypes
         );
 
         Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
@@ -2520,13 +2553,15 @@ public final class DeclarationCollector {
 
         ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
+        List<CompositeSemanticType> thrownTypes = resolveThrownTypes(fn.thrownTypes());
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
                 resolved.names(),
                 modifiers,
                 namePos,
-                fn.body() != null
+                fn.body() != null,
+                thrownTypes
         );
 
         List<FunctionSymbol> existing = model.moduleScope().resolveLocalFunctions(name);
@@ -2926,6 +2961,47 @@ public final class DeclarationCollector {
         if (isExtern && modifiers.contains(TokenType.KW_PRIVATE)) {
             model.diagnostics().error("E2004", pos, "An 'extern' declaration cannot be 'private'.");
         }
+        if (modifiers.contains(TokenType.KW_DEFAULT)) {
+            model.diagnostics().error("E2068", pos, "'default' modifier is only allowed on instance methods of an interface.");
+        }
+    }
+
+    private List<CompositeSemanticType> resolveThrownTypes(List<MarType> thrownAsts) {
+        if (thrownAsts.isEmpty()) {
+            return List.of();
+        }
+        List<CompositeSemanticType> result = new ArrayList<>(thrownAsts.size());
+        for (MarType ast : thrownAsts) {
+            SemanticType resolved = typeResolver.resolve(ast);
+            if (resolved.isError()) {
+                continue;
+            }
+            if (!BuiltinTypes.isThrowable(resolved)) {
+                model.diagnostics().error(
+                        "E3100",
+                        ast.pos(),
+                        "Type '" + resolved.displayName() + "' in 'throws' clause must extend 'Throwable'."
+                );
+                continue;
+            }
+            result.add((CompositeSemanticType) resolved);
+        }
+        return result;
+    }
+
+    private static boolean isAllowedBodylessDefaultReturnType(SemanticType type) {
+        if (type.isError()) {
+            return true;
+        }
+        return switch (type) {
+            case PrimitiveType _ -> true;
+            case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
+                 ObjectSemanticType _, DummySemanticType _ -> true;
+            case StringSemanticType _ -> true;
+            case SliceSemanticType _ -> true;
+            case CompositeSemanticType comp -> comp.isClass() || comp.isInterface();
+            default -> false;
+        };
     }
 
     private void validateMemberAccessModifiers(Set<TokenType> modifiers, Position pos) {

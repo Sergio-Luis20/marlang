@@ -1,5 +1,7 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.BuiltinTypes;
+
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
@@ -965,6 +967,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     private void emitShiftLimbsLeft(FunctionBuilder fn, String limbsArr, String scaleAddr) {
         for (int idx = 0; idx < 8; idx++) {
             String sp = fn.nextTemp("sp");
@@ -985,6 +988,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
         fn.emit("store i32 " + sc2 + ", ptr " + scaleAddr);
     }
 
+
     private void emitAppendByte(FunctionBuilder fn, String buf, String outPosAddr, String byteOperand) {
         String p = fn.nextTemp("op");
         String dst = fn.nextTemp("od");
@@ -995,6 +999,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
         fn.emit(np + " = add i64 " + p + ", 1");
         fn.emit("store i64 " + np + ", ptr " + outPosAddr);
     }
+
 
     private void emitAppendRepeatedByte(
             FunctionBuilder fn,
@@ -1026,6 +1031,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
 
         fn.startBlock(endLbl);
     }
+
 
     private void emitAppendDigitsRange(
             FunctionBuilder fn,
@@ -1074,7 +1080,6 @@ final class LlvmIeeeDecimalRuntimeEmitter {
      * full binary128 exponent range 1e-4966..1.1897e+4932, plus NaN/Infinity/-Infinity/-0).
      */
     void emitParseIeeeBitsHelper() {
-        runtime.declareAbort();
         module.declareExtern("llvm.ctlz.i64", "declare i64 @llvm.ctlz.i64(i64, i1)");
         StringGlobal nanStr = module.internString("NaN");
         StringGlobal infStr = module.internString("Infinity");
@@ -2056,10 +2061,10 @@ final class LlvmIeeeDecimalRuntimeEmitter {
         fn.emitTerminator("ret i128 " + zres);
 
         fn.startBlock(failLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Invalid floating-point format", fn);
         module.addFunction(fn);
     }
+
 
     private void emitNormalizeLimbs7Left(FunctionBuilder fn, String limbsArr, String e2Addr) {
         String wordCond = fn.nextLabel("nl.wc");

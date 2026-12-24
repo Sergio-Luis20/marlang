@@ -64,6 +64,12 @@ public interface ASTVisitor<R, C> {
     R visitLabeledStatement(LabeledStatement labeledStatement, C context);
     R visitSwitchStatement(SwitchStatement switchStatement, C context);
     R visitReturnStatement(ReturnStatement returnStatement, C context);
+    default R visitThrowStatement(ThrowStatement throwStatement, C context) {
+        throw new UnsupportedOperationException("visitThrowStatement is not implemented in " + getClass().getSimpleName());
+    }
+    default R visitTryStatement(TryStatement tryStatement, C context) {
+        throw new UnsupportedOperationException("visitTryStatement is not implemented in " + getClass().getSimpleName());
+    }
     R visitFunctionDeclarationStatement(FunctionDeclarationStatement functionDeclarationStatement, C context);
     R visitStructDeclarationStatement(StructDeclarationStatement structDeclarationStatement, C context);
     R visitUnionDeclarationStatement(UnionDeclarationStatement unionDeclarationStatement, C context);

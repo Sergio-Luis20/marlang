@@ -238,9 +238,7 @@ final class LlvmEnumCodegen {
         FunctionBuilder fn = new FunctionBuilder("define " + linkage + "i32 @" + fnName + "(" + backingLlvm + " %val)");
 
         if (variants.isEmpty()) {
-            runtime.declareAbort();
-            fn.emit("call void @abort()");
-            fn.emitTerminator("unreachable");
+            runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Invalid enum value", fn);
             module.addFunction(fn);
             return;
         }
@@ -262,7 +260,6 @@ final class LlvmEnumCodegen {
             return;
         }
 
-        runtime.declareAbort();
         String trapLbl = fn.nextLabel("ord.trap");
         List<String> labels = new ArrayList<>(variants.size());
         StringBuilder sw = new StringBuilder("switch ").append(backingLlvm)
@@ -282,8 +279,7 @@ final class LlvmEnumCodegen {
         }
 
         fn.startBlock(trapLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Invalid enum value", fn);
         module.addFunction(fn);
     }
 
@@ -417,14 +413,12 @@ final class LlvmEnumCodegen {
 
         // static valueOf(string name)
         owner.synthesizedEnumValueOf().ifPresent(sym -> {
-            runtime.declareAbort();
             String mangled = NameMangler.mangleMemberFunction(owner, sym, false, true);
             FunctionBuilder fn = new FunctionBuilder(
                     "define " + linkage + backingLlvm + " @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %name)"
             );
             if (variants.isEmpty()) {
-                fn.emit("call void @abort()");
-                fn.emitTerminator("unreachable");
+                runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "No enum constant matching name", fn);
                 module.addFunction(fn);
                 return;
             }
@@ -472,8 +466,7 @@ final class LlvmEnumCodegen {
             fn.emitTerminator("br label %" + condLbl);
 
             fn.startBlock(failLbl);
-            fn.emit("call void @abort()");
-            fn.emitTerminator("unreachable");
+            runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "No enum constant matching name", fn);
             module.addFunction(fn);
         });
     }
@@ -553,9 +546,7 @@ final class LlvmEnumCodegen {
                 fn.emitTerminator("ret " + retLlvm + " " + res);
             }
         } else {
-            runtime.declareAbort();
-            fn.emit("call void @abort()");
-            fn.emitTerminator("unreachable");
+            runtime.emitThrowBuiltin(BuiltinTypes.UNSUPPORTED_OPERATION_EXCEPTION, "Unimplemented enum method", fn);
         }
         module.addFunction(fn);
     }

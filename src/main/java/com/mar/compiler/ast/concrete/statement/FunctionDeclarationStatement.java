@@ -20,6 +20,7 @@ public record FunctionDeclarationStatement(
         MarType returnType,
         Token name,
         List<Parameter> parameters,
+        List<MarType> thrownTypes,
         BlockStatement body
 ) implements Statement {
 
@@ -27,6 +28,19 @@ public record FunctionDeclarationStatement(
         annotations = List.copyOf(annotations);
         typeParameters = List.copyOf(typeParameters);
         parameters = List.copyOf(parameters);
+        thrownTypes = List.copyOf(thrownTypes);
+    }
+
+    public FunctionDeclarationStatement(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            List<TypeParameter> typeParameters,
+            MarType returnType,
+            Token name,
+            List<Parameter> parameters,
+            BlockStatement body
+    ) {
+        this(annotations, modifiers, typeParameters, returnType, name, parameters, List.of(), body);
     }
 
     public FunctionDeclarationStatement(
@@ -37,7 +51,7 @@ public record FunctionDeclarationStatement(
             List<Parameter> parameters,
             BlockStatement body
     ) {
-        this(annotations, modifiers, List.of(), returnType, name, parameters, body);
+        this(annotations, modifiers, List.of(), returnType, name, parameters, List.of(), body);
     }
 
     public FunctionDeclarationStatement(
@@ -47,11 +61,15 @@ public record FunctionDeclarationStatement(
             List<Parameter> parameters,
             BlockStatement body
     ) {
-        this(List.of(), modifiers, List.of(), returnType, name, parameters, body);
+        this(List.of(), modifiers, List.of(), returnType, name, parameters, List.of(), body);
     }
 
     public boolean isGeneric() {
         return !typeParameters.isEmpty();
+    }
+
+    public boolean hasThrowsClause() {
+        return !thrownTypes.isEmpty();
     }
 
     @Override

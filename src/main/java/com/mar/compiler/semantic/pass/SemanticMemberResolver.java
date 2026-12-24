@@ -1115,6 +1115,7 @@ final class SemanticMemberResolver {
                 model.registerExternalSymbol(target, targetModel.moduleId());
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());
                 sa.adaptCallFloatArguments(rawArgs, target.signature());
                 sa.adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {

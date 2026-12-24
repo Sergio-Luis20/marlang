@@ -34,16 +34,47 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         private final Map<String, JumpTarget> labeledBreakTargets = new HashMap<>();
         private final Map<String, JumpTarget> labeledContinueTargets = new HashMap<>();
         private final Deque<YieldTarget> yieldTargets = new ArrayDeque<>();
+        private final Deque<CleanupScope> cleanupScopes = new ArrayDeque<>();
         final SemanticType returnType;
         final String thisPtr;
         final CompositeSemanticType currentType;
         final boolean isEnumStorageThis;
         private String pendingLabel;
 
-        public record JumpTarget(String label) {
+        sealed interface CleanupScope permits ExFramePop, FinallyCleanup, ResourceCleanup {
         }
 
-        public record YieldTarget(String slotPtr, SemanticType targetType, String mergeLabel) {
+        record ExFramePop(String framePtr) implements CleanupScope {
+        }
+
+        record FinallyCleanup(BlockStatement finallyBlock) implements CleanupScope {
+        }
+
+        record ResourceCleanup(List<LlvmExceptionCodegen.ResourceSlot> resources) implements CleanupScope {
+        }
+
+        public record JumpTarget(String label, int cleanupDepth) {
+            public JumpTarget(String label) {
+                this(label, 0);
+            }
+        }
+
+        public record YieldTarget(String slotPtr, SemanticType targetType, String mergeLabel, int cleanupDepth) {
+            public YieldTarget(String slotPtr, SemanticType targetType, String mergeLabel) {
+                this(slotPtr, targetType, mergeLabel, 0);
+            }
+        }
+
+        int cleanupDepth() {
+            return cleanupScopes.size();
+        }
+
+        void pushCleanup(CleanupScope scope) {
+            cleanupScopes.push(scope);
+        }
+
+        CleanupScope popCleanup() {
+            return cleanupScopes.pop();
         }
 
         public CodegenContext(FunctionBuilder fn, Map<VariableSymbol, String> localAddresses, SemanticType returnType) {
@@ -95,7 +126,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     final IrModuleBuilder module = new IrModuleBuilder();
 
-    final LlvmRuntimeEmitter runtime = new LlvmRuntimeEmitter(module);
+    final LlvmRuntimeEmitter runtime = new LlvmRuntimeEmitter(module, this);
 
     final LlvmOoMetadataEmitter ooMeta;
     final LlvmHasCodegen hasGen;
@@ -103,6 +134,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmBuiltInCodegen builtInGen;
     final LlvmEnumCodegen enumGen;
     final LlvmOperatorCodegen opGen;
+    final LlvmExceptionCodegen excGen;
 
     private static final boolean USE_COMDAT = !System.getProperty("os.name", "")
             .toLowerCase(Locale.ROOT).contains("mac");
@@ -121,16 +153,51 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private final Set<FunctionSymbol> locallyEmittedSpecializedFunctions =
             Collections.newSetFromMap(new IdentityHashMap<>());
 
+    private final Set<CompositeSemanticType> neededBuiltins = new LinkedHashSet<>();
+    private final Set<CompositeSemanticType> emittedBuiltins =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+
     private boolean hasGlobalInitializer = false;
+
+    void requireBuiltinType(CompositeSemanticType type) {
+        if (type == null || !type.isBuiltin()) {
+            return;
+        }
+        if (emittedBuiltins.contains(type) || neededBuiltins.contains(type)) {
+            return;
+        }
+        if (type.superClass().isPresent()) {
+            requireBuiltinType(type.superClass().get());
+        }
+        for (CompositeSemanticType iface : type.interfaces()) {
+            requireBuiltinType(iface);
+        }
+        neededBuiltins.add(type);
+    }
+
+    List<CompositeSemanticType> drainPendingBuiltins() {
+        if (neededBuiltins.isEmpty()) {
+            return List.of();
+        }
+        List<CompositeSemanticType> batch = new ArrayList<>();
+        for (CompositeSemanticType t : neededBuiltins) {
+            if (emittedBuiltins.add(t)) {
+                batch.add(t);
+            }
+        }
+        neededBuiltins.clear();
+        return batch;
+    }
 
     boolean isDefinedInThisModule(CompositeSemanticType type) {
         return type.ownerModule().equals(model.moduleId())
-                || locallyEmittedSpecializedTypes.contains(type);
+                || locallyEmittedSpecializedTypes.contains(type)
+                || type.isBuiltin();
     }
 
     boolean isLinkonceType(CompositeSemanticType owner) {
         return owner != null
-                && owner.isGenericSpecialization()
+                && (owner.isGenericSpecialization() || owner.isBuiltin())
                 && !owner.modifiers().contains(TokenType.KW_PRIVATE);
     }
 
@@ -155,7 +222,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
     }
 
-    private String buildFunctionHeader(
+    String buildFunctionHeader(
             String retType,
             String mangled,
             String paramHeader,
@@ -163,10 +230,22 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean linkonceOdr,
             boolean inlineHint
     ) {
+        return buildFunctionHeader(retType, mangled, paramHeader, internalLinkage, linkonceOdr, inlineHint, false);
+    }
+
+    String buildFunctionHeader(
+            String retType,
+            String mangled,
+            String paramHeader,
+            boolean internalLinkage,
+            boolean linkonceOdr,
+            boolean inlineHint,
+            boolean optNone
+    ) {
         String linkage = linkonceOdr ? "linkonce_odr " : (internalLinkage ? "internal " : "");
-        String inlineAttr = inlineHint ? " inlinehint" : "";
+        String attrs = optNone ? " noinline optnone" : (inlineHint ? " inlinehint" : "");
         String comdat = linkonceOdr ? registerComdat(mangled) : "";
-        return "define " + linkage + retType + " @" + mangled + "(" + paramHeader + ")" + inlineAttr + comdat;
+        return "define " + linkage + retType + " @" + mangled + "(" + paramHeader + ")" + attrs + comdat;
     }
 
     public LlvmCodeGenerator(SemanticModel model) {
@@ -177,6 +256,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.builtInGen = new LlvmBuiltInCodegen(this);
         this.enumGen = new LlvmEnumCodegen(this);
         this.opGen = new LlvmOperatorCodegen(this);
+        this.excGen = new LlvmExceptionCodegen(this);
     }
 
     public String generate(List<Statement> topLevelDeclarations) {
@@ -264,7 +344,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (model.isEntryModule()) {
             model.getMainFunction().ifPresent(this::emitMainWrapperIfNeeded);
         }
-        runtime.emitRequestedHelpers();
+        boolean progressed = true;
+        while (progressed) {
+            progressed = false;
+            if (runtime.emitRequestedHelpers()) {
+                progressed = true;
+            }
+            if (excGen.emitNeededBuiltinTypes(emittedTypeNames)) {
+                progressed = true;
+            }
+        }
 
         return module.build();
     }
@@ -395,8 +484,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             paramArgNames.add(argName);
         }
 
+        boolean hasTry = LlvmExceptionCodegen.containsTryStatement(body);
         FunctionBuilder fn = new FunctionBuilder(
-                buildFunctionHeader(retType, mangled, paramHeader.toString(), internalLinkage, linkonceOdr, sym.isInline())
+                buildFunctionHeader(retType, mangled, paramHeader.toString(), internalLinkage, linkonceOdr, sym.isInline(), hasTry)
         );
 
         Map<VariableSymbol, String> locals = new IdentityHashMap<>();
@@ -555,7 +645,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         String afterLabel = ctx.fn().nextLabel("block.after");
-        ctx.labeledBreakTargets.put(label, new CodegenContext.JumpTarget(afterLabel));
+        ctx.labeledBreakTargets.put(label, new CodegenContext.JumpTarget(afterLabel, ctx.cleanupDepth()));
         try {
             emitStatementList(blockStatement.statements(), ctx);
             if (!ctx.fn().isTerminated()) {
@@ -771,7 +861,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         fn.emitTerminator("br label %" + defaultLabel);
 
-        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(afterLabel);
+        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(afterLabel, ctx.cleanupDepth());
         ctx.breakTargets.push(breakTarget);
         if (label != null) {
             ctx.labeledBreakTargets.put(label, breakTarget);
@@ -817,7 +907,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (target == null) {
             throw new IllegalStateException("No active break target.");
         }
-        ctx.fn().emitTerminator("br label %" + target.label());
+        excGen.unwindCleanupsTo(target.cleanupDepth(), ctx);
+        if (!ctx.fn().isTerminated()) {
+            ctx.fn().emitTerminator("br label %" + target.label());
+        }
         return LlvmValue.VOID;
     }
 
@@ -829,7 +922,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (target == null) {
             throw new IllegalStateException("No active continue target.");
         }
-        ctx.fn().emitTerminator("br label %" + target.label());
+        excGen.unwindCleanupsTo(target.cleanupDepth(), ctx);
+        if (!ctx.fn().isTerminated()) {
+            ctx.fn().emitTerminator("br label %" + target.label());
+        }
         return LlvmValue.VOID;
     }
 
@@ -840,22 +936,41 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             throw new IllegalStateException("No active yield target.");
         }
         LlvmValue val = opGen.convertValue(eval(stmt.expression(), ctx), target.targetType(), ctx.fn());
-        String llvmType = LlvmTypeMapper.map(target.targetType());
-        ctx.fn().emit("store " + llvmType + " " + val.operand() + ", ptr " + target.slotPtr());
-        ctx.fn().emitTerminator("br label %" + target.mergeLabel());
+        excGen.unwindCleanupsTo(target.cleanupDepth(), ctx);
+        if (!ctx.fn().isTerminated()) {
+            String llvmType = LlvmTypeMapper.map(target.targetType());
+            ctx.fn().emit("store " + llvmType + " " + val.operand() + ", ptr " + target.slotPtr());
+            ctx.fn().emitTerminator("br label %" + target.mergeLabel());
+        }
         return LlvmValue.VOID;
     }
 
     @Override
     public LlvmValue visitReturnStatement(ReturnStatement stmt, CodegenContext ctx) {
         if (stmt.value() == null) {
-            ctx.fn().emitTerminator("ret void");
+            excGen.unwindCleanupsTo(0, ctx);
+            if (!ctx.fn().isTerminated()) {
+                ctx.fn().emitTerminator("ret void");
+            }
             return LlvmValue.VOID;
         }
         LlvmValue val = eval(stmt.value(), ctx);
         LlvmValue converted = ctx.returnType != null ? opGen.convertValue(val, ctx.returnType, ctx.fn()) : val;
-        ctx.fn().emitTerminator("ret " + converted.typed());
+        excGen.unwindCleanupsTo(0, ctx);
+        if (!ctx.fn().isTerminated()) {
+            ctx.fn().emitTerminator("ret " + converted.typed());
+        }
         return LlvmValue.VOID;
+    }
+
+    @Override
+    public LlvmValue visitThrowStatement(ThrowStatement stmt, CodegenContext ctx) {
+        return excGen.emitThrowStatement(stmt, ctx);
+    }
+
+    @Override
+    public LlvmValue visitTryStatement(TryStatement stmt, CodegenContext ctx) {
+        return excGen.emitTryStatement(stmt, ctx);
     }
 
     @Override
@@ -1642,7 +1757,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override
     public LlvmValue visitNullAssertionExpression(NullAssertionExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
-        runtime.declareAbort();
 
         LlvmValue val = eval(expr.expression(), ctx);
         String isNull = emitIsNull(val, fn);
@@ -1652,8 +1766,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
 
         fn.startBlock(trapLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Null assertion '!!' failed on null value", fn);
 
         fn.startBlock(okLbl);
         return val;
@@ -1690,7 +1803,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String slot = fn.emitEntryAlloca(resLlvm, "yield");
         String mergeLbl = fn.nextLabel("blockexpr.end");
 
-        ctx.yieldTargets.push(new CodegenContext.YieldTarget(slot, resultType, mergeLbl));
+        ctx.yieldTargets.push(new CodegenContext.YieldTarget(slot, resultType, mergeLbl, ctx.cleanupDepth()));
         try {
             emitStatementList(expr.statements(), ctx);
             if (!fn.isTerminated()) {
@@ -2527,14 +2640,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 );
             } else if (member instanceof FunctionDeclarationStatement method
                     && !method.isGeneric()
-                    && method.body() != null
                     && model.getSymbol(method).isPresent()) {
                 FunctionSymbol sym = getFunctionSymbol(method);
                 boolean priv = sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE);
-                emitCallableDefinition(
-                        owner, sym, NameMangler.mangleFunction(sym, model),
-                        method.parameters(), method.body(), !model.isStaticMethod(sym), priv, false, null
-                );
+                if (method.body() != null) {
+                    emitCallableDefinition(
+                            owner, sym, NameMangler.mangleFunction(sym, model),
+                            method.parameters(), method.body(), !model.isStaticMethod(sym), priv, false, null
+                    );
+                } else if (owner.isInterface()
+                        && sym.modifiers().contains(TokenType.KW_DEFAULT)
+                        && !sym.modifiers().contains(TokenType.KW_ABSTRACT)) {
+                    excGen.emitBodylessDefaultMethod(owner, sym, priv);
+                }
             } else if (member instanceof PropertyDeclarationStatement propDecl) {
                 emitPropertyAccessors(owner, propDecl);
             }
@@ -2833,7 +2951,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     fn.emitTerminator("ret " + loaded.typed());
                     module.addFunction(fn);
                 } else if (acc.expressionBody() != null) {
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, false));
+                    boolean hasTry = LlvmExceptionCodegen.containsTryExpression(acc.expressionBody());
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, false, hasTry));
                     CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), info.type(), info.isStatic() ? null : "%this", owner);
                     LlvmValue val = opGen.convertValue(eval(acc.expressionBody(), ctx), info.type(), fn);
                     fn.emitTerminator("ret " + val.typed());
@@ -2868,7 +2987,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     fn.emitTerminator("ret void");
                     module.addFunction(fn);
                 } else {
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, false));
+                    boolean hasTry = LlvmExceptionCodegen.containsTryStatement(acc.blockBody())
+                            || LlvmExceptionCodegen.containsTryExpression(acc.expressionBody());
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, false, hasTry));
                     Map<VariableSymbol, String> locals = new IdentityHashMap<>();
                     VariableSymbol valueSym = model.getSetterValueParameter(acc).orElseThrow();
                     String valSlot = fn.emitEntryAlloca(valLlvm, "value");
@@ -3420,7 +3541,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
     }
 
-    private void emitStatementList(List<Statement> statements, CodegenContext ctx) {
+    void emitStatementList(List<Statement> statements, CodegenContext ctx) {
         for (Statement stmt : statements) {
             if (ctx.fn().isTerminated()) {
                 break;
@@ -3436,8 +3557,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String continueLabel,
             Runnable bodyEmitter
     ) {
-        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(breakLabel);
-        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(continueLabel);
+        int depth = ctx.cleanupDepth();
+        CodegenContext.JumpTarget breakTarget = new CodegenContext.JumpTarget(breakLabel, depth);
+        CodegenContext.JumpTarget contTarget = new CodegenContext.JumpTarget(continueLabel, depth);
         ctx.breakTargets.push(breakTarget);
         ctx.continueTargets.push(contTarget);
         if (label != null) {
@@ -3585,6 +3707,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(target);
         if (ownerOpt.isPresent()) {
+            if (ownerOpt.get().isBuiltin()) {
+                requireBuiltinType(ownerOpt.get());
+                return;
+            }
             if (isDefinedInThisModule(ownerOpt.get())) {
                 return;
             }
@@ -3604,6 +3730,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean isConstructor,
             boolean isStatic
     ) {
+        if (owner.isBuiltin()) {
+            requireBuiltinType(owner);
+            return;
+        }
         if (isDefinedInThisModule(owner) || locallyEmittedSpecializedFunctions.contains(target)) {
             return;
         }

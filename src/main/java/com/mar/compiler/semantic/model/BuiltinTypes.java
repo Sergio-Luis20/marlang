@@ -1,0 +1,284 @@
+package com.mar.compiler.semantic.model;
+
+import com.mar.compiler.Position;
+import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.symbol.FieldSymbol;
+import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.symbol.Scope;
+import com.mar.compiler.semantic.symbol.TypeSymbol;
+import com.mar.compiler.semantic.type.*;
+
+import java.lang.reflect.Constructor;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Shared singleton registry of built-in OO types available implicitly in every Mar module:
+ * {@code Closeable}, {@code Throwable}, {@code Error}, {@code Exception}, and standard
+ * runtime exception subclasses.
+ */
+public final class BuiltinTypes {
+
+    public static final Position SYNTHETIC_POS = createSyntheticPosition();
+
+    public static final CompositeSemanticType CLOSEABLE;
+    public static final FunctionSymbol CLOSEABLE_CLOSE;
+
+    public static final CompositeSemanticType THROWABLE;
+    public static final FieldSymbol THROWABLE_MESSAGE_FIELD;
+    public static final FieldSymbol THROWABLE_CAUSE_FIELD;
+    public static final FieldSymbol THROWABLE_SUPPRESSED_FIELD;
+    public static final FunctionSymbol THROWABLE_CTOR_0;
+    public static final FunctionSymbol THROWABLE_CTOR_MSG;
+    public static final FunctionSymbol THROWABLE_CTOR_MSG_CAUSE;
+    public static final FunctionSymbol THROWABLE_GET_MESSAGE;
+    public static final FunctionSymbol THROWABLE_GET_CAUSE;
+    public static final FunctionSymbol THROWABLE_ADD_SUPPRESSED;
+    public static final FunctionSymbol THROWABLE_GET_SUPPRESSED;
+    public static final FunctionSymbol THROWABLE_TO_STRING;
+
+    public static final CompositeSemanticType ERROR;
+    public static final CompositeSemanticType EXCEPTION;
+    public static final CompositeSemanticType NULL_POINTER_EXCEPTION;
+    public static final CompositeSemanticType CAST_EXCEPTION;
+    public static final CompositeSemanticType ILLEGAL_ARGUMENT_EXCEPTION;
+    public static final CompositeSemanticType UNSUPPORTED_OPERATION_EXCEPTION;
+    public static final CompositeSemanticType ARITHMETIC_EXCEPTION;
+
+    private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
+
+    static {
+        Set<TokenType> pubMod = EnumSet.of(TokenType.KW_PUBLIC);
+        Set<TokenType> privMod = EnumSet.of(TokenType.KW_PRIVATE);
+        Set<TokenType> pubAbsMod = EnumSet.of(TokenType.KW_PUBLIC, TokenType.KW_ABSTRACT);
+
+        // 1. interface Closeable { void close(); }
+        CLOSEABLE = new CompositeSemanticType("Closeable", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
+        CLOSEABLE.setOwnerModule(ModuleId.ANONYMOUS);
+        CLOSEABLE.markBuiltin();
+        CLOSEABLE_CLOSE = new FunctionSymbol(
+                "close",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                List.of(),
+                pubAbsMod,
+                SYNTHETIC_POS,
+                false
+        );
+        CLOSEABLE.addMethod(CLOSEABLE_CLOSE, false);
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(CLOSEABLE);
+
+        // 2. class Throwable
+        THROWABLE = new CompositeSemanticType("Throwable", CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
+        THROWABLE.setOwnerModule(ModuleId.ANONYMOUS);
+        THROWABLE.markBuiltin();
+
+        SliceSemanticType throwableSlice = new SliceSemanticType(THROWABLE);
+
+        THROWABLE_MESSAGE_FIELD = new FieldSymbol("message", StringSemanticType.INSTANCE, privMod, SYNTHETIC_POS, THROWABLE, false);
+        THROWABLE_CAUSE_FIELD = new FieldSymbol("cause", THROWABLE, privMod, SYNTHETIC_POS, THROWABLE, false);
+        THROWABLE_SUPPRESSED_FIELD = new FieldSymbol("suppressed", throwableSlice, privMod, SYNTHETIC_POS, THROWABLE, false);
+        THROWABLE.addField(THROWABLE_MESSAGE_FIELD);
+        THROWABLE.addField(THROWABLE_CAUSE_FIELD);
+        THROWABLE.addField(THROWABLE_SUPPRESSED_FIELD);
+
+        THROWABLE_CTOR_0 = new FunctionSymbol(
+                "Throwable",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_CTOR_MSG = new FunctionSymbol(
+                "Throwable",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE)),
+                List.of("message"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_CTOR_MSG_CAUSE = new FunctionSymbol(
+                "Throwable",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, THROWABLE)),
+                List.of("message", "cause"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE.addConstructor(THROWABLE_CTOR_0);
+        THROWABLE.addConstructor(THROWABLE_CTOR_MSG);
+        THROWABLE.addConstructor(THROWABLE_CTOR_MSG_CAUSE);
+
+        THROWABLE_GET_MESSAGE = new FunctionSymbol(
+                "getMessage",
+                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_GET_CAUSE = new FunctionSymbol(
+                "getCause",
+                new FunctionSemanticType(THROWABLE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_ADD_SUPPRESSED = new FunctionSymbol(
+                "addSuppressed",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
+                List.of("exception"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_GET_SUPPRESSED = new FunctionSymbol(
+                "getSuppressed",
+                new FunctionSemanticType(throwableSlice, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_TO_STRING = new FunctionSymbol(
+                "toString",
+                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE.addMethod(THROWABLE_GET_MESSAGE, false);
+        THROWABLE.addMethod(THROWABLE_GET_CAUSE, false);
+        THROWABLE.addMethod(THROWABLE_ADD_SUPPRESSED, false);
+        THROWABLE.addMethod(THROWABLE_GET_SUPPRESSED, false);
+        THROWABLE.addMethod(THROWABLE_TO_STRING, false);
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(THROWABLE);
+
+        // 3. Error & Exception hierarchy
+        ERROR = buildExceptionSubclass("Error", THROWABLE);
+        EXCEPTION = buildExceptionSubclass("Exception", THROWABLE);
+        NULL_POINTER_EXCEPTION = buildExceptionSubclass("NullPointerException", EXCEPTION);
+        CAST_EXCEPTION = buildExceptionSubclass("CastException", EXCEPTION);
+        ILLEGAL_ARGUMENT_EXCEPTION = buildExceptionSubclass("IllegalArgumentException", EXCEPTION);
+        UNSUPPORTED_OPERATION_EXCEPTION = buildExceptionSubclass("UnsupportedOperationException", EXCEPTION);
+        ARITHMETIC_EXCEPTION = buildExceptionSubclass("ArithmeticException", EXCEPTION);
+
+        ALL_BUILTIN_TYPES = List.of(
+                CLOSEABLE,
+                THROWABLE,
+                ERROR,
+                EXCEPTION,
+                NULL_POINTER_EXCEPTION,
+                CAST_EXCEPTION,
+                ILLEGAL_ARGUMENT_EXCEPTION,
+                UNSUPPORTED_OPERATION_EXCEPTION,
+                ARITHMETIC_EXCEPTION
+        );
+    }
+
+    private BuiltinTypes() {
+    }
+
+    private static CompositeSemanticType buildExceptionSubclass(String name, CompositeSemanticType superCls) {
+        Set<TokenType> pubMod = EnumSet.of(TokenType.KW_PUBLIC);
+        CompositeSemanticType cls = new CompositeSemanticType(name, CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
+        cls.setOwnerModule(ModuleId.ANONYMOUS);
+        cls.markBuiltin();
+        cls.setSuperClass(superCls);
+        cls.addConstructor(new FunctionSymbol(
+                name,
+                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        ));
+        cls.addConstructor(new FunctionSymbol(
+                name,
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE)),
+                List.of("message"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        ));
+        cls.addConstructor(new FunctionSymbol(
+                name,
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, THROWABLE)),
+                List.of("message", "cause"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        ));
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(cls);
+        return cls;
+    }
+
+    public static List<CompositeSemanticType> allBuiltinTypes() {
+        return ALL_BUILTIN_TYPES;
+    }
+
+    public static boolean isThrowable(SemanticType type) {
+        return type instanceof CompositeSemanticType comp
+                && comp.isClass()
+                && comp.isSubtypeOf(THROWABLE);
+    }
+
+    public static boolean isCloseable(SemanticType type) {
+        if (type instanceof CompositeSemanticType comp) {
+            return !comp.isAnnotation() && comp.isSubtypeOf(CLOSEABLE);
+        }
+        if (type instanceof ManagedRefSemanticType(SemanticType target)
+                && target instanceof CompositeSemanticType comp) {
+            return !comp.isAnnotation() && comp.isSubtypeOf(CLOSEABLE);
+        }
+        if (type instanceof PointerSemanticType(SemanticType pointee)
+                && pointee instanceof CompositeSemanticType comp) {
+            return !comp.isAnnotation() && comp.isSubtypeOf(CLOSEABLE);
+        }
+        return false;
+    }
+
+    public static void populateBuiltins(Scope builtinScope, SemanticModel model) {
+        for (CompositeSemanticType type : ALL_BUILTIN_TYPES) {
+            builtinScope.declareType(new TypeSymbol(type));
+            for (FunctionSymbol ctor : type.constructors()) {
+                model.recordConstructorOwner(ctor, type);
+            }
+            for (FunctionSymbol m : type.allDeclaredInstanceMethods()) {
+                model.recordMethodOwner(m, type, false);
+            }
+            for (FunctionSymbol m : type.allDeclaredStaticMethods()) {
+                model.recordMethodOwner(m, type, true);
+            }
+        }
+    }
+
+    private static Position createSyntheticPosition() {
+        try {
+            Constructor<?>[] ctors = Position.class.getDeclaredConstructors();
+            Constructor<?> chosen = ctors[0];
+            for (Constructor<?> c : ctors) {
+                if (c.getParameterCount() < chosen.getParameterCount()) {
+                    chosen = c;
+                }
+            }
+            chosen.setAccessible(true);
+            Class<?>[] pts = chosen.getParameterTypes();
+            Object[] args = new Object[pts.length];
+            for (int i = 0; i < pts.length; i++) {
+                Class<?> pt = pts[i];
+                if (pt == int.class) args[i] = 0;
+                else if (pt == long.class) args[i] = 0L;
+                else if (pt == boolean.class) args[i] = false;
+                else if (pt == String.class) args[i] = "<builtin>";
+                else args[i] = null;
+            }
+            return (Position) chosen.newInstance(args);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Unable to construct synthetic Position for built-in types", e);
+        }
+    }
+}

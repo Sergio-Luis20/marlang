@@ -581,7 +581,6 @@ final class LlvmOperatorCodegen {
         if (targetType instanceof CompositeSemanticType tc && tc.isValueType()
                 && srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
             runtime.requireOoCheckTypeInfo();
-            runtime.declareAbort();
             cg.ooMeta.ensureTypeInfoDeclared(tc);
             String obj = fn.nextTemp("ub.obj");
             String it = fn.nextTemp("ub.it");
@@ -594,8 +593,7 @@ final class LlvmOperatorCodegen {
             fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
 
             fn.startBlock(trapLbl);
-            fn.emit("call void @abort()");
-            fn.emitTerminator("unreachable");
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot unbox null interface to value type", fn);
 
             fn.startBlock(okLbl);
             String actualTi = fn.nextTemp("ub.ti");

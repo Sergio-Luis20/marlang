@@ -418,6 +418,7 @@ public class ExpressionParser {
         return switch (type) {
             case KW_IF, KW_WHILE, KW_DO, KW_FOR, KW_SWITCH,
                  KW_BREAK, KW_CONTINUE, KW_YIELD, KW_RETURN,
+                 KW_TRY, KW_THROW,
                  KW_IMPORT, KW_STRUCT, KW_UNION, KW_CLASS,
                  KW_INTERFACE, KW_ANNOTATION, KW_ENUM, AT -> true;
             default -> false;

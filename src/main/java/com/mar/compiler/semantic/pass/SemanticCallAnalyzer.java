@@ -413,6 +413,7 @@ final class SemanticCallAnalyzer {
                 }
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());
                 sa.adaptCallFloatArguments(rawArgs, target.signature());
                 if (isSuperCall) {
                     model.markSuperCall(call);
@@ -546,6 +547,7 @@ final class SemanticCallAnalyzer {
                     yield ErrorType.INSTANCE;
                 }
                 model.recordResolvedConstructor(callNode, ctor);
+                sa.excPass.checkUnhandledThrownExceptions(ctor, pos);
                 if (callNode instanceof CallExpression callExpr) {
                     sa.adaptCallFloatArguments(callExpr.arguments(), ctor.signature());
                     if (ctor.isVariadic()) {
@@ -752,6 +754,7 @@ final class SemanticCallAnalyzer {
                 if (memExpr != null) {
                     model.recordSymbol(memExpr, target);
                 }
+                sa.excPass.checkUnhandledThrownExceptions(target, errPos);
                 sa.adaptCallFloatArguments(exprArgs, target.signature());
                 if (target.isVariadic() && rightCall != null) {
                     recordVariadicMetadata(rightCall, target, callArgs);
@@ -805,6 +808,7 @@ final class SemanticCallAnalyzer {
                 if (memExpr != null) {
                     model.recordSymbol(memExpr, target);
                 }
+                sa.excPass.checkUnhandledThrownExceptions(target, callPos);
                 sa.adaptCallFloatArguments(exprArgs, target.signature());
                 if (target.isVariadic() && rightCall != null) {
                     recordVariadicMetadata(rightCall, target, callArgs);
@@ -854,6 +858,7 @@ final class SemanticCallAnalyzer {
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());
+                sa.excPass.checkUnhandledThrownExceptions(target, calleeId.pos());
                 sa.adaptCallFloatArguments(argExprs, target.signature());
 
                 if (target.isVariadic() && callNodeForVarargs != null) {
@@ -1270,6 +1275,7 @@ final class SemanticCallAnalyzer {
                 if (memExpr != null) {
                     model.recordSymbol(memExpr, target);
                 }
+                sa.excPass.checkUnhandledThrownExceptions(target, callPos);
                 sa.adaptCallFloatArguments(call.arguments(), target.signature());
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
@@ -1330,6 +1336,7 @@ final class SemanticCallAnalyzer {
                 }
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());
                 if (isSuperCall) {
                     model.markSuperCall(call);
                 }
@@ -1374,6 +1381,7 @@ final class SemanticCallAnalyzer {
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());
+                sa.excPass.checkUnhandledThrownExceptions(target, calleeId.pos());
                 if (callNodeForVarargs != null) {
                     sa.adaptCallFloatArguments(callNodeForVarargs.arguments(), target.signature());
                 }

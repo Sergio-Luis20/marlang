@@ -206,6 +206,7 @@ public final class CompositeSemanticType implements SemanticType {
     private boolean layoutComputed = false;
     private boolean layoutInvalid = false;
     private boolean hasInstanceFieldInitializers = false;
+    private boolean builtin = false;
     private ModuleId ownerModule = ModuleId.ANONYMOUS;
 
     public CompositeSemanticType(String name, Kind kind, Set<TokenType> modifiers, Position declarationPos) {
@@ -303,6 +304,14 @@ public final class CompositeSemanticType implements SemanticType {
 
     public void markHasInstanceFieldInitializers() {
         this.hasInstanceFieldInitializers = true;
+    }
+
+    public boolean isBuiltin() {
+        return builtin;
+    }
+
+    public void markBuiltin() {
+        this.builtin = true;
     }
 
     // ==================== Hierarchy (extends / implements / permits) ====================

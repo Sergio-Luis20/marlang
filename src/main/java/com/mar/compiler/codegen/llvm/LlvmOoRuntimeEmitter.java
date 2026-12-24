@@ -1,5 +1,7 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.model.BuiltinTypes;
+
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
 
@@ -59,8 +61,8 @@ final class LlvmOoRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitOoCheckTypeInfoHelper() {
-        runtime.declareAbort();
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal void @" + OO_CHECK_TYPEINFO_FN + "(ptr %actual, ptr %target)"
         );
@@ -71,13 +73,13 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("br i1 " + ok + ", label %" + okLbl + ", label %" + failLbl);
 
         fn.startBlock(failLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Invalid cast", fn);
 
         fn.startBlock(okLbl);
         fn.emitTerminator("ret void");
         module.addFunction(fn);
     }
+
 
     void emitOoCheckClassCastHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -101,6 +103,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret ptr %obj");
         module.addFunction(fn);
     }
+
 
     void emitOoFindItableHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -162,8 +165,8 @@ final class LlvmOoRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitOoLookupItableHelper() {
-        runtime.declareAbort();
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal ptr @" + OO_LOOKUP_ITABLE_FN + "(ptr %ti, ptr %ifaceId)"
         );
@@ -176,13 +179,13 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("br i1 " + isNull + ", label %" + failLbl + ", label %" + okLbl);
 
         fn.startBlock(failLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Object does not implement target interface", fn);
 
         fn.startBlock(okLbl);
         fn.emitTerminator("ret ptr " + found);
         module.addFunction(fn);
     }
+
 
     void emitOoIsClassHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -207,6 +210,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret i1 " + res);
         module.addFunction(fn);
     }
+
 
     void emitOoIsIfaceInstanceHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -234,6 +238,7 @@ final class LlvmOoRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitOoTryObjToIfaceHelper() {
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal ptr @" + OO_TRY_OBJ_TO_IFACE_FN + "(ptr %obj, ptr %ifaceId)"
@@ -257,6 +262,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret ptr " + it);
         module.addFunction(fn);
     }
+
 
     void emitOoTryIfaceToIfaceHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -284,6 +290,7 @@ final class LlvmOoRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     void emitOoDynToIfaceHelper() {
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal " + LlvmTypeMapper.IFACE_LLVM_TYPE + " @" + OO_DYN_TO_IFACE_FN
@@ -309,6 +316,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed);
         module.addFunction(fn);
     }
+
 
     void emitOoIfaceCastHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -338,6 +346,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packed);
         module.addFunction(fn);
     }
+
 
     void emitCstrEqHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -402,6 +411,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret i1 false");
         module.addFunction(fn);
     }
+
 
     void emitDirVisibleHelper() {
         FunctionBuilder fn = new FunctionBuilder(
@@ -469,6 +479,7 @@ final class LlvmOoRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
     /**
      * Checks whether a single access level (0=public, 1=private, 2=internal, 3=protected, 4=family)
      * declared on %ownerTi in %ownerDir is accessible on an instance of %actualTi from (%callerTi, %callerDir).
@@ -533,6 +544,7 @@ final class LlvmOoRuntimeEmitter {
         fn.emitTerminator("ret i1 false");
         module.addFunction(fn);
     }
+
 
     /**
      * Looks up a unique matching %__mar_attr_entry on %actualTi for 'has' / 'has set'.

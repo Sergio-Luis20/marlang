@@ -31,7 +31,10 @@ final class LlvmOoMetadataEmitter {
     }
 
     void emitOoMetadataIfNeeded(Statement typeDecl) {
-        CompositeSemanticType owner = cg.getCompositeOwner(typeDecl);
+        emitOoMetadataForType(cg.getCompositeOwner(typeDecl));
+    }
+
+    void emitOoMetadataForType(CompositeSemanticType owner) {
         if (owner.isAnnotation()) {
             return;
         }
@@ -291,6 +294,10 @@ final class LlvmOoMetadataEmitter {
     }
 
     void ensureVtableDeclared(CompositeSemanticType cls) {
+        if (cls.isBuiltin()) {
+            cg.requireBuiltinType(cls);
+            return;
+        }
         if (cg.isDefinedInThisModule(cls)) {
             return;
         }
@@ -301,6 +308,10 @@ final class LlvmOoMetadataEmitter {
 
     void ensureTypeInfoDeclared(CompositeSemanticType type) {
         runtime.declareOoTypes();
+        if (type.isBuiltin()) {
+            cg.requireBuiltinType(type);
+            return;
+        }
         if (cg.isDefinedInThisModule(type)) {
             return;
         }
@@ -309,6 +320,10 @@ final class LlvmOoMetadataEmitter {
     }
 
     void ensureIfaceIdDeclared(CompositeSemanticType iface) {
+        if (iface.isBuiltin()) {
+            cg.requireBuiltinType(iface);
+            return;
+        }
         if (cg.isDefinedInThisModule(iface)) {
             return;
         }
@@ -317,6 +332,13 @@ final class LlvmOoMetadataEmitter {
     }
 
     void ensureItableDeclared(CompositeSemanticType concrete, CompositeSemanticType iface) {
+        if (iface.isBuiltin()) {
+            cg.requireBuiltinType(iface);
+        }
+        if (concrete.isBuiltin()) {
+            cg.requireBuiltinType(concrete);
+            return;
+        }
         if (cg.isDefinedInThisModule(concrete)) {
             return;
         }

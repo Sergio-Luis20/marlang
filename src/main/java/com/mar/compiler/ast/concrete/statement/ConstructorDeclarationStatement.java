@@ -4,6 +4,7 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.ASTVisitor;
+import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
@@ -16,10 +17,37 @@ public record ConstructorDeclarationStatement(
         Set<TokenType> modifiers,
         Token name,
         List<Parameter> parameters,
+        List<MarType> thrownTypes,
         BlockStatement body
 ) implements Statement {
-    public ConstructorDeclarationStatement(Set<TokenType> modifiers, Token name, List<Parameter> parameters, BlockStatement body) {
-        this(List.of(), modifiers, name, parameters, body);
+
+    public ConstructorDeclarationStatement {
+        annotations = List.copyOf(annotations);
+        parameters = List.copyOf(parameters);
+        thrownTypes = List.copyOf(thrownTypes);
+    }
+
+    public ConstructorDeclarationStatement(
+            List<AnnotationUse> annotations,
+            Set<TokenType> modifiers,
+            Token name,
+            List<Parameter> parameters,
+            BlockStatement body
+    ) {
+        this(annotations, modifiers, name, parameters, List.of(), body);
+    }
+
+    public ConstructorDeclarationStatement(
+            Set<TokenType> modifiers,
+            Token name,
+            List<Parameter> parameters,
+            BlockStatement body
+    ) {
+        this(List.of(), modifiers, name, parameters, List.of(), body);
+    }
+
+    public boolean hasThrowsClause() {
+        return !thrownTypes.isEmpty();
     }
 
     @Override

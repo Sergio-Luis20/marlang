@@ -105,6 +105,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     final SemanticMemberResolver memRes;
     final SemanticCallAnalyzer callPass;
     final SemanticDummyAnalyzer dummyPass;
+    final SemanticExceptionAnalyzer excPass;
 
     private final Map<Expression, FlowBindings> expressionFlows = new IdentityHashMap<>();
 
@@ -118,6 +119,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         this.memRes = new SemanticMemberResolver(this);
         this.callPass = new SemanticCallAnalyzer(this);
         this.dummyPass = new SemanticDummyAnalyzer(this);
+        this.excPass = new SemanticExceptionAnalyzer(this);
     }
 
     public void analyze(List<Statement> topLevelDeclarations) {
@@ -229,7 +231,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitStructDeclarationStatement(StructDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
-        analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        excPass.pushSuppressed(stmt.annotations());
+        try {
+            analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        } finally {
+            excPass.popSuppressed();
+        }
         return PrimitiveType.VOID;
     }
 
@@ -237,7 +244,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitUnionDeclarationStatement(UnionDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
-        analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        excPass.pushSuppressed(stmt.annotations());
+        try {
+            analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        } finally {
+            excPass.popSuppressed();
+        }
         return PrimitiveType.VOID;
     }
 
@@ -245,13 +257,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitClassDeclarationStatement(ClassDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
-        Optional<Symbol> maybeSym = model.getSymbol(stmt);
-        if (maybeSym.isPresent() && maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner)) {
-            if (owner.superClass().isPresent() && owner.constructors().isEmpty()) {
-                checkImplicitSuperNoArgConstructor(owner, owner.superClass().get(), stmt.name().pos(), null, context);
+        excPass.pushSuppressed(stmt.annotations());
+        try {
+            Optional<Symbol> maybeSym = model.getSymbol(stmt);
+            if (maybeSym.isPresent() && maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner)) {
+                if (owner.superClass().isPresent() && owner.constructors().isEmpty()) {
+                    checkImplicitSuperNoArgConstructor(owner, owner.superClass().get(), stmt.name().pos(), null, context);
+                }
             }
+            analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        } finally {
+            excPass.popSuppressed();
         }
-        analyzeCompositeDeclaration(stmt, stmt.members(), context);
         return PrimitiveType.VOID;
     }
 
@@ -259,7 +276,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitInterfaceDeclarationStatement(InterfaceDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
-        analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        excPass.pushSuppressed(stmt.annotations());
+        try {
+            analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        } finally {
+            excPass.popSuppressed();
+        }
         return PrimitiveType.VOID;
     }
 
@@ -271,98 +293,103 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
 
-        // Analisa campos, construtores e métodos do corpo do enum.
-        analyzeCompositeDeclaration(stmt, stmt.members(), context);
+        excPass.pushSuppressed(stmt.annotations());
+        try {
+            // Analisa campos, construtores e métodos do corpo do enum.
+            analyzeCompositeDeclaration(stmt, stmt.members(), context);
 
-        // Analisa anotações, valores explícitos, argumentos de construtor e corpos das variantes.
-        AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
-        for (EnumVariant variant : stmt.variants()) {
-            annoVal.validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
+            // Analisa anotações, valores explícitos, argumentos de construtor e corpos das variantes.
+            AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
+            for (EnumVariant variant : stmt.variants()) {
+                annoVal.validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
 
-            if (variant.explicitValue() != null) {
-                visitExpression(variant.explicitValue(), typeCtx.withExpectedType(owner.enumBackingType()));
-            }
-
-            List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(variant.arguments().size());
-            for (Expression arg : variant.arguments()) {
-                SemanticType argType = visitExpression(arg, typeCtx.withoutCalleeAndExpectedType());
-                callArgs.add(callPass.buildCallArgument(arg, argType));
-            }
-
-            List<FunctionSymbol> ctors = owner.constructors();
-            if (ctors.isEmpty()) {
-                if (!callArgs.isEmpty()) {
-                    model.diagnostics().error(
-                            "E3072",
-                            variant.pos(),
-                            "Enum '" + owner.name() + "' has no constructor matching (" + formatArgumentTypes(callArgs) + ")."
-                    );
+                if (variant.explicitValue() != null) {
+                    visitExpression(variant.explicitValue(), typeCtx.withExpectedType(owner.enumBackingType()));
                 }
-            } else {
-                OverloadResolver.ResolutionResult res = OverloadResolver.resolve(ctors, callArgs);
-                switch (res) {
-                    case OverloadResolver.Resolved resolved -> {
-                        model.recordVariantConstructor(variant, resolved.function());
-                        adaptCallFloatArguments(variant.arguments(), resolved.function().signature());
+
+                List<OverloadResolver.CallArgument> callArgs = new ArrayList<>(variant.arguments().size());
+                for (Expression arg : variant.arguments()) {
+                    SemanticType argType = visitExpression(arg, typeCtx.withoutCalleeAndExpectedType());
+                    callArgs.add(callPass.buildCallArgument(arg, argType));
+                }
+
+                List<FunctionSymbol> ctors = owner.constructors();
+                if (ctors.isEmpty()) {
+                    if (!callArgs.isEmpty()) {
+                        model.diagnostics().error(
+                                "E3072",
+                                variant.pos(),
+                                "Enum '" + owner.name() + "' has no constructor matching (" + formatArgumentTypes(callArgs) + ")."
+                        );
                     }
-                    case OverloadResolver.Ambiguous ambiguous -> model.diagnostics().error(
-                            "E3071",
-                            variant.pos(),
-                            "Ambiguous constructor call for enum variant '" + variant.name().lexeme()
-                                    + "' in '" + owner.name() + "': " + formatSignatures(ambiguous.candidates()) + "."
-                    );
-                    case OverloadResolver.NoMatch noMatch -> model.diagnostics().error(
-                            "E3072",
-                            variant.pos(),
-                            "No matching constructor for enum variant '" + variant.name().lexeme()
-                                    + "(" + formatArgumentTypes(callArgs) + ")' in '" + owner.name()
-                                    + "'. Candidates: " + formatSignatures(noMatch.candidates()) + "."
-                    );
-                }
-            }
-
-            CompositeSemanticType.EnumVariantInfo variantInfo =
-                    owner.resolveEnumVariant(variant.name().lexeme()).orElse(null);
-            AnalysisContext variantCtx = variantInfo != null ? typeCtx.withEnumVariant(variantInfo) : typeCtx;
-
-            for (Statement vm : variant.members()) {
-                if (vm instanceof VariableDeclarationStatement fieldDecl) {
-                    annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
-                    for (VariableDeclarator declarator : fieldDecl.declarators()) {
-                        Expression init = declarator.initializer();
-                        if (init == null) {
-                            continue;
+                } else {
+                    OverloadResolver.ResolutionResult res = OverloadResolver.resolve(ctors, callArgs);
+                    switch (res) {
+                        case OverloadResolver.Resolved resolved -> {
+                            model.recordVariantConstructor(variant, resolved.function());
+                            adaptCallFloatArguments(variant.arguments(), resolved.function().signature());
                         }
-                        Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
-                        if (fieldOpt.isEmpty()) {
-                            continue;
-                        }
-                        FieldSymbol field = fieldOpt.get();
-                        SemanticType fieldType = field.type();
-                        SemanticType initType = visitExpression(init, variantCtx.withExpectedType(fieldType));
-                        BigInteger litVal = extractIntLiteralValue(init);
-                        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
-                        if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
-                            model.markZeroInitialized(init);
-                        } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
-                            model.diagnostics().error(
-                                    "E3048",
-                                    init.pos(),
-                                    "Cannot initialize field '" + field.name() + "' of type '" + fieldType.displayName()
-                                            + "' with value of type '" + initType.displayName() + "'."
-                            );
-                        } else {
-                            adaptFloatLiteralIfUntyped(init, fieldType);
-                        }
+                        case OverloadResolver.Ambiguous ambiguous -> model.diagnostics().error(
+                                "E3071",
+                                variant.pos(),
+                                "Ambiguous constructor call for enum variant '" + variant.name().lexeme()
+                                        + "' in '" + owner.name() + "': " + formatSignatures(ambiguous.candidates()) + "."
+                        );
+                        case OverloadResolver.NoMatch noMatch -> model.diagnostics().error(
+                                "E3072",
+                                variant.pos(),
+                                "No matching constructor for enum variant '" + variant.name().lexeme()
+                                        + "(" + formatArgumentTypes(callArgs) + ")' in '" + owner.name()
+                                        + "'. Candidates: " + formatSignatures(noMatch.candidates()) + "."
+                        );
                     }
                 }
-            }
 
-            for (Statement vm : variant.members()) {
-                if (vm instanceof FunctionDeclarationStatement methodDecl) {
-                    methodDecl.accept(this, variantCtx);
+                CompositeSemanticType.EnumVariantInfo variantInfo =
+                        owner.resolveEnumVariant(variant.name().lexeme()).orElse(null);
+                AnalysisContext variantCtx = variantInfo != null ? typeCtx.withEnumVariant(variantInfo) : typeCtx;
+
+                for (Statement vm : variant.members()) {
+                    if (vm instanceof VariableDeclarationStatement fieldDecl) {
+                        annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
+                        for (VariableDeclarator declarator : fieldDecl.declarators()) {
+                            Expression init = declarator.initializer();
+                            if (init == null) {
+                                continue;
+                            }
+                            Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
+                            if (fieldOpt.isEmpty()) {
+                                continue;
+                            }
+                            FieldSymbol field = fieldOpt.get();
+                            SemanticType fieldType = field.type();
+                            SemanticType initType = visitExpression(init, variantCtx.withExpectedType(fieldType));
+                            BigInteger litVal = extractIntLiteralValue(init);
+                            DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                            if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
+                                model.markZeroInitialized(init);
+                            } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
+                                model.diagnostics().error(
+                                        "E3048",
+                                        init.pos(),
+                                        "Cannot initialize field '" + field.name() + "' of type '" + fieldType.displayName()
+                                                + "' with value of type '" + initType.displayName() + "'."
+                                );
+                            } else {
+                                adaptFloatLiteralIfUntyped(init, fieldType);
+                            }
+                        }
+                    }
+                }
+
+                for (Statement vm : variant.members()) {
+                    if (vm instanceof FunctionDeclarationStatement methodDecl) {
+                        methodDecl.accept(this, variantCtx);
+                    }
                 }
             }
+        } finally {
+            excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
     }
@@ -564,24 +591,31 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         AnalysisContext ctorCtx = context.forMemberFunction(ctorScope, ctorSym, owner, true);
         List<Statement> stmts = stmt.body().statements();
 
-        int startIdx = 0;
-        boolean hasExplicitSuperCall = false;
-        if (!stmts.isEmpty()
-                && stmts.getFirst() instanceof ExpressionStatement(Expression expr)
-                && expr instanceof CallExpression superCall
-                && superCall.callee() instanceof SuperExpression superExpr) {
-            hasExplicitSuperCall = true;
-            analyzeSuperConstructorCall(superCall, superExpr, owner, ctorCtx);
-            model.recordExpressionType(superCall, PrimitiveType.VOID);
-            startIdx = 1;
-        }
+        excPass.pushSuppressed(stmt.annotations());
+        excPass.pushHandled(ctorSym.thrownTypes());
+        try {
+            int startIdx = 0;
+            boolean hasExplicitSuperCall = false;
+            if (!stmts.isEmpty()
+                    && stmts.getFirst() instanceof ExpressionStatement(Expression expr)
+                    && expr instanceof CallExpression superCall
+                    && superCall.callee() instanceof SuperExpression superExpr) {
+                hasExplicitSuperCall = true;
+                analyzeSuperConstructorCall(superCall, superExpr, owner, ctorCtx);
+                model.recordExpressionType(superCall, PrimitiveType.VOID);
+                startIdx = 1;
+            }
 
-        if (!hasExplicitSuperCall && owner.isClass() && owner.superClass().isPresent()) {
-            checkImplicitSuperNoArgConstructor(owner, owner.superClass().get(), stmt.name().pos(), stmt, ctorCtx);
-        }
+            if (!hasExplicitSuperCall && owner.isClass() && owner.superClass().isPresent()) {
+                checkImplicitSuperNoArgConstructor(owner, owner.superClass().get(), stmt.name().pos(), stmt, ctorCtx);
+            }
 
-        for (int i = startIdx; i < stmts.size(); i++) {
-            visitStatement(stmts.get(i), ctorCtx);
+            for (int i = startIdx; i < stmts.size(); i++) {
+                visitStatement(stmts.get(i), ctorCtx);
+            }
+        } finally {
+            excPass.popHandled();
+            excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
     }
@@ -695,6 +729,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 return;
             }
+            excPass.checkUnhandledThrownExceptions(superCtor, pos);
             if (ctorNode != null) {
                 model.recordImplicitSuperConstructor(ctorNode, superCtor);
             }
@@ -732,8 +767,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 ? context.forMemberFunction(functionScope, fnSym, ownerOpt.get(), !model.isStaticMethod(fnSym))
                 : context.forFunction(functionScope, fnSym);
 
-        for (Statement bodyStmt : stmt.body().statements()) {
-            visitStatement(bodyStmt, fnContext);
+        excPass.pushSuppressed(stmt.annotations());
+        excPass.pushHandled(fnSym.thrownTypes());
+        try {
+            for (Statement bodyStmt : stmt.body().statements()) {
+                visitStatement(bodyStmt, fnContext);
+            }
+        } finally {
+            excPass.popHandled();
+            excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
     }
@@ -805,133 +847,141 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 isGlobal ? AnnotationTarget.GLOBAL_VARIABLE : AnnotationTarget.LOCAL_VARIABLE,
                 context
         );
+        excPass.pushSuppressed(stmt.annotations());
+        try {
 
-        boolean isVar = DeclarationCollector.isVarType(stmt);
-        Set<TokenType> modifiers = stmt.modifiers();
-        boolean isConst = modifiers.contains(TokenType.KW_CONST);
-        boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
+            boolean isVar = DeclarationCollector.isVarType(stmt);
+            Set<TokenType> modifiers = stmt.modifiers();
+            boolean isConst = modifiers.contains(TokenType.KW_CONST);
+            boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
 
-        if (!isGlobal) {
-            for (TokenType mod : modifiers) {
-                if (ACCESS_MODIFIERS.contains(mod)) {
-                    model.diagnostics().error("E3044", stmt.pos(), "Access modifiers are not allowed on local variables.");
-                }
-            }
-            if (modifiers.contains(TokenType.KW_EXTERN)) {
-                model.diagnostics().error("E3043", stmt.pos(), "Local variables cannot be declared 'extern'.");
-            }
-            if (modifiers.contains(TokenType.KW_INLINE)) {
-                model.diagnostics().error("E2014", stmt.pos(), "Variables cannot be declared 'inline'.");
-            }
-            if (modifiers.contains(TokenType.KW_STATIC)) {
-                model.diagnostics().error("E2004", stmt.pos(), "'static' is only allowed on type members.");
-            }
-            if (modifiers.contains(TokenType.KW_RECORD)) {
-                model.diagnostics().error("E2030", stmt.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
-            }
-            if (modifiers.contains(TokenType.KW_PACK)) {
-                model.diagnostics().error("E2030", stmt.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
-            }
-        }
-
-        if (isVar) {
-            if (stmt.declarators().size() > 1) {
-                model.diagnostics().error("E3040", stmt.pos(), "'var' declarations only support a single variable per statement.");
-            }
-            for (VariableDeclarator declarator : stmt.declarators()) {
-                Token name = declarator.name();
-                SemanticType inferred = ErrorType.INSTANCE;
-
-                if (declarator.initializer() == null) {
-                    model.diagnostics().error("E3040", name.pos(), "Variable '" + name.lexeme() + "' declared with 'var' requires an initializer.");
-                } else {
-                    Expression init = declarator.initializer();
-                    inferred = visitExpression(init, context.withoutCalleeAndExpectedType());
-                    if (inferred == NullType.INSTANCE) {
-                        model.diagnostics().error("E3041", init.pos(), "Cannot infer type of 'var' from 'null'; declare an explicit type.");
-                        inferred = ErrorType.INSTANCE;
-                    } else if (inferred.isVoid()) {
-                        model.diagnostics().error("E3042", init.pos(), "Cannot initialize variable '" + name.lexeme() + "' with 'void'.");
-                        inferred = ErrorType.INSTANCE;
+            if (!isGlobal) {
+                for (TokenType mod : modifiers) {
+                    if (ACCESS_MODIFIERS.contains(mod)) {
+                        model.diagnostics().error("E3044", stmt.pos(), "Access modifiers are not allowed on local variables.");
                     }
                 }
+                if (modifiers.contains(TokenType.KW_EXTERN)) {
+                    model.diagnostics().error("E3043", stmt.pos(), "Local variables cannot be declared 'extern'.");
+                }
+                if (modifiers.contains(TokenType.KW_INLINE)) {
+                    model.diagnostics().error("E2014", stmt.pos(), "Variables cannot be declared 'inline'.");
+                }
+                if (modifiers.contains(TokenType.KW_STATIC)) {
+                    model.diagnostics().error("E2004", stmt.pos(), "'static' is only allowed on type members.");
+                }
+                if (modifiers.contains(TokenType.KW_RECORD)) {
+                    model.diagnostics().error("E2030", stmt.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+                }
+                if (modifiers.contains(TokenType.KW_PACK)) {
+                    model.diagnostics().error("E2030", stmt.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
+                }
+                if (modifiers.contains(TokenType.KW_DEFAULT)) {
+                    model.diagnostics().error("E2068", stmt.pos(), "'default' modifier is only allowed on instance methods of an interface.");
+                }
+            }
 
-                if (isWeak && !isWeakCompatible(inferred)) {
+            if (isVar) {
+                if (stmt.declarators().size() > 1) {
+                    model.diagnostics().error("E3040", stmt.pos(), "'var' declarations only support a single variable per statement.");
+                }
+                for (VariableDeclarator declarator : stmt.declarators()) {
+                    Token name = declarator.name();
+                    SemanticType inferred = ErrorType.INSTANCE;
+
+                    if (declarator.initializer() == null) {
+                        model.diagnostics().error("E3040", name.pos(), "Variable '" + name.lexeme() + "' declared with 'var' requires an initializer.");
+                    } else {
+                        Expression init = declarator.initializer();
+                        inferred = visitExpression(init, context.withoutCalleeAndExpectedType());
+                        if (inferred == NullType.INSTANCE) {
+                            model.diagnostics().error("E3041", init.pos(), "Cannot infer type of 'var' from 'null'; declare an explicit type.");
+                            inferred = ErrorType.INSTANCE;
+                        } else if (inferred.isVoid()) {
+                            model.diagnostics().error("E3042", init.pos(), "Cannot initialize variable '" + name.lexeme() + "' with 'void'.");
+                            inferred = ErrorType.INSTANCE;
+                        }
+                    }
+
+                    if (isWeak && !isWeakCompatible(inferred)) {
+                        model.diagnostics().error(
+                                "E3045",
+                                stmt.pos(),
+                                "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
+                        );
+                    }
+
+                    VariableSymbol sym = new VariableSymbol(
+                            name.lexeme(), inferred, modifiers, name.pos(), isGlobal, false, false
+                    );
+                    if (!context.scope().declareVariable(sym)) {
+                        model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
+                    } else {
+                        model.recordVariableDeclaration(declarator, sym);
+                    }
+                }
+                return PrimitiveType.VOID;
+            }
+
+            SemanticType declaredType = model.getResolvedType(stmt.type())
+                    .orElseGet(() -> resolver(context).resolve(stmt.type()));
+
+            if (!isGlobal) {
+                if (declaredType.isVoid()) {
+                    model.diagnostics().error("E3046", stmt.type().pos(), "Variable cannot have type 'void'.");
+                    declaredType = ErrorType.INSTANCE;
+                }
+                if (isWeak && !isWeakCompatible(declaredType)) {
                     model.diagnostics().error(
                             "E3045",
                             stmt.pos(),
                             "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
                     );
                 }
+            }
 
-                VariableSymbol sym = new VariableSymbol(
-                        name.lexeme(), inferred, modifiers, name.pos(), isGlobal, false, false
-                );
-                if (!context.scope().declareVariable(sym)) {
-                    model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
-                } else {
-                    model.recordVariableDeclaration(declarator, sym);
+            for (VariableDeclarator declarator : stmt.declarators()) {
+                Token name = declarator.name();
+                Expression init = declarator.initializer();
+
+                if (!isGlobal) {
+                    if (isConst && init == null) {
+                        model.diagnostics().error("E2017", name.pos(), "Constant variable '" + name.lexeme() + "' must be initialized.");
+                    }
+                    VariableSymbol sym = new VariableSymbol(
+                            name.lexeme(), declaredType, modifiers, name.pos(), false, false, false
+                    );
+                    if (!context.scope().declareVariable(sym)) {
+                        model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
+                    } else {
+                        model.recordVariableDeclaration(declarator, sym);
+                    }
+                }
+
+                if (init != null) {
+                    AnalysisContext initCtx = context.withExpectedType(declaredType);
+                    SemanticType initType = visitExpression(init, initCtx);
+                    BigInteger initLitVal = extractIntLiteralValue(init);
+                    DecodedLiteral.FloatLiteral initFloatLit = extractFloatLiteral(init);
+
+                    if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
+                        model.markZeroInitialized(init);
+                    } else if (!TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
+                        model.diagnostics().error(
+                                "E3048",
+                                init.pos(),
+                                "Cannot initialize '" + name.lexeme() + "' of type '" + declaredType.displayName()
+                                        + "' with value of type '" + initType.displayName() + "'."
+                        );
+                    } else {
+                        adaptFloatLiteralIfUntyped(init, declaredType);
+                    }
                 }
             }
             return PrimitiveType.VOID;
+        } finally {
+            excPass.popSuppressed();
         }
-
-        SemanticType declaredType = model.getResolvedType(stmt.type())
-                .orElseGet(() -> resolver(context).resolve(stmt.type()));
-
-        if (!isGlobal) {
-            if (declaredType.isVoid()) {
-                model.diagnostics().error("E3046", stmt.type().pos(), "Variable cannot have type 'void'.");
-                declaredType = ErrorType.INSTANCE;
-            }
-            if (isWeak && !isWeakCompatible(declaredType)) {
-                model.diagnostics().error(
-                        "E3045",
-                        stmt.pos(),
-                        "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces)."
-                );
-            }
-        }
-
-        for (VariableDeclarator declarator : stmt.declarators()) {
-            Token name = declarator.name();
-            Expression init = declarator.initializer();
-
-            if (!isGlobal) {
-                if (isConst && init == null) {
-                    model.diagnostics().error("E2017", name.pos(), "Constant variable '" + name.lexeme() + "' must be initialized.");
-                }
-                VariableSymbol sym = new VariableSymbol(
-                        name.lexeme(), declaredType, modifiers, name.pos(), false, false, false
-                );
-                if (!context.scope().declareVariable(sym)) {
-                    model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
-                } else {
-                    model.recordVariableDeclaration(declarator, sym);
-                }
-            }
-
-            if (init != null) {
-                AnalysisContext initCtx = context.withExpectedType(declaredType);
-                SemanticType initType = visitExpression(init, initCtx);
-                BigInteger initLitVal = extractIntLiteralValue(init);
-                DecodedLiteral.FloatLiteral initFloatLit = extractFloatLiteral(init);
-
-                if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
-                    model.markZeroInitialized(init);
-                } else if (!TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
-                    model.diagnostics().error(
-                            "E3048",
-                            init.pos(),
-                            "Cannot initialize '" + name.lexeme() + "' of type '" + declaredType.displayName()
-                                    + "' with value of type '" + initType.displayName() + "'."
-                    );
-                } else {
-                    adaptFloatLiteralIfUntyped(init, declaredType);
-                }
-            }
-        }
-        return PrimitiveType.VOID;
     }
 
     @Override
@@ -1181,6 +1231,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             adaptFloatLiteralIfUntyped(value, expectedReturn);
         }
         return PrimitiveType.VOID;
+    }
+
+    @Override
+    public SemanticType visitThrowStatement(ThrowStatement stmt, AnalysisContext context) {
+        return excPass.analyzeThrow(stmt, context);
+    }
+
+    @Override
+    public SemanticType visitTryStatement(TryStatement stmt, AnalysisContext context) {
+        return excPass.analyzeTry(stmt, context);
     }
 
     @Override
@@ -2508,7 +2568,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private boolean canStatementCompleteNormally(Statement stmt) {
         return switch (stmt) {
-            case ReturnStatement _, BreakStatement _, ContinueStatement _, YieldStatement _ -> false;
+            case ReturnStatement _, ThrowStatement _, BreakStatement _, ContinueStatement _, YieldStatement _ -> false;
+            case TryStatement tryStmt -> {
+                if (tryStmt.finallyBlock() != null && !canStatementCompleteNormally(tryStmt.finallyBlock())) {
+                    yield false;
+                }
+                if (canStatementCompleteNormally(tryStmt.tryBlock())) {
+                    yield true;
+                }
+                for (TryStatement.CatchClause c : tryStmt.catchClauses()) {
+                    if (canStatementCompleteNormally(c.body())) {
+                        yield true;
+                    }
+                }
+                yield false;
+            }
             case BlockStatement block -> {
                 for (Statement s : block.statements()) {
                     if (!canStatementCompleteNormally(s)) {
@@ -2536,6 +2610,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case IfStatement ifStmt -> containsDirectBreak(ifStmt.thenBranch())
                     || (ifStmt.elseBranch() != null && containsDirectBreak(ifStmt.elseBranch()));
             case LabeledStatement labeled -> containsDirectBreak(labeled.statement());
+            case TryStatement tryStmt -> containsDirectBreak(tryStmt.tryBlock())
+                    || tryStmt.catchClauses().stream().anyMatch(c -> containsDirectBreak(c.body()))
+                    || (tryStmt.finallyBlock() != null && containsDirectBreak(tryStmt.finallyBlock()));
             default -> false;
         };
     }

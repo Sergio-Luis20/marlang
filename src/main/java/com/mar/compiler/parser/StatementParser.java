@@ -1,5 +1,6 @@
 package com.mar.compiler.parser;
 
+import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
@@ -41,6 +42,8 @@ public class StatementParser {
             case KW_CONTINUE -> parseContinue();
             case KW_YIELD -> parseYield();
             case KW_RETURN -> parseReturn();
+            case KW_THROW -> parseThrow();
+            case KW_TRY -> parseTry();
             case AT -> {
                 List<AnnotationUse> annotations = parser.getModifierParser().parseAnnotations();
                 if (isTypeDeclarationStart()) {
@@ -273,8 +276,9 @@ public class StatementParser {
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after constructor name.");
             List<Parameter> params = parseParameterList();
             tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
+            List<MarType> thrownTypes = parseThrowsClause();
             BlockStatement body = (BlockStatement) parseBlock();
-            return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, body);
+            return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, thrownTypes, body);
         }
         Set<TokenType> mods = parser.parseModifiers();
         List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
@@ -525,7 +529,7 @@ public class StatementParser {
             return false;
         }
         TokenType afterParen = tokens.peek(offset + 1).type();
-        return afterParen == TokenType.OPEN_BRACE || afterParen == TokenType.SEMICOLON;
+        return afterParen == TokenType.OPEN_BRACE || afterParen == TokenType.SEMICOLON || afterParen == TokenType.KW_THROWS;
     }
 
     private List<Parameter> parseParameterList() throws SyntaxException {
@@ -696,6 +700,7 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         List<Parameter> parameters = parseParameterList();
         tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function parameters.");
+        List<MarType> thrownTypes = parseThrowsClause();
 
         BlockStatement body = null;
         if (tokens.check(TokenType.OPEN_BRACE)) {
@@ -704,7 +709,85 @@ public class StatementParser {
             tokens.consume(TokenType.SEMICOLON, "Expected ';' after function declaration.");
         }
 
-        return new FunctionDeclarationStatement(annotations, modifiers, typeParameters, returnType, name, parameters, body);
+        return new FunctionDeclarationStatement(annotations, modifiers, typeParameters, returnType, name, parameters, thrownTypes, body);
+    }
+
+
+    private List<MarType> parseThrowsClause() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        if (!tokens.match(TokenType.KW_THROWS)) {
+            return List.of();
+        }
+        List<MarType> thrown = new ArrayList<>();
+        do {
+            thrown.add(parser.parseType());
+        } while (tokens.match(TokenType.COMMA));
+        return thrown;
+    }
+
+    private Statement parseThrow() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'throw'
+        Expression expr = parser.parseExpression();
+        tokens.consume(TokenType.SEMICOLON, "Expected ';' after throw statement.");
+        return new ThrowStatement(keyword, expr);
+    }
+
+    private Statement parseTry() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'try'
+
+        List<VariableDeclarationStatement> resources = new ArrayList<>();
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            if (tokens.check(TokenType.CLOSE_PAREN)) {
+                throw new SyntaxException(tokens.peek().pos(), "Expected at least one resource declaration inside 'try (...)'.");
+            }
+            while (!tokens.check(TokenType.CLOSE_PAREN) && !tokens.isAtEnd()) {
+                List<AnnotationUse> resAnnos = parser.getModifierParser().parseAnnotations();
+                Set<TokenType> resMods = parser.parseModifiers();
+                MarType resType = parser.parseType();
+                Token resName = tokens.consume(TokenType.IDENTIFIER, "Expected resource variable name in 'try (...)'.");
+                tokens.consume(TokenType.ASSIGN, "Expected '=' to initialize resource '" + resName.lexeme() + "' in 'try (...)'.");
+                Expression resInit = parser.parseExpression();
+                resources.add(new VariableDeclarationStatement(
+                        resAnnos,
+                        resMods,
+                        resType,
+                        List.of(new VariableDeclarator(resName, resInit))
+                ));
+                if (!tokens.match(TokenType.SEMICOLON)) {
+                    break;
+                }
+            }
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after try-with-resources declarations.");
+        }
+
+        BlockStatement tryBlock = (BlockStatement) parseBlock();
+
+        List<TryStatement.CatchClause> catchClauses = new ArrayList<>();
+        while (tokens.match(TokenType.KW_CATCH)) {
+            Position catchPos = tokens.previous().pos();
+            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'catch'.");
+            List<MarType> exceptionTypes = new ArrayList<>();
+            do {
+                exceptionTypes.add(parser.parseType());
+            } while (tokens.match(TokenType.BAR));
+            Token varName = tokens.consume(TokenType.IDENTIFIER, "Expected exception variable name in 'catch'.");
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after catch parameter.");
+            BlockStatement catchBody = (BlockStatement) parseBlock();
+            catchClauses.add(new TryStatement.CatchClause(catchPos, exceptionTypes, varName, catchBody));
+        }
+
+        BlockStatement finallyBlock = null;
+        if (tokens.match(TokenType.KW_FINALLY)) {
+            finallyBlock = (BlockStatement) parseBlock();
+        }
+
+        if (resources.isEmpty() && catchClauses.isEmpty() && finallyBlock == null) {
+            throw new SyntaxException(keyword.pos(), "'try' statement requires at least one resource, 'catch' clause, or 'finally' block.");
+        }
+
+        return new TryStatement(keyword, resources, tryBlock, catchClauses, finallyBlock);
     }
 
     private Statement parseReturn() throws SyntaxException {

@@ -88,6 +88,7 @@ public final class AstCloner {
                 cloned.returnType(),
                 cloned.name(),
                 cloned.parameters(),
+                cloned.thrownTypes(),
                 cloned.body()
         );
     }
@@ -103,6 +104,7 @@ public final class AstCloner {
                 fn.returnType(),
                 fn.name(),
                 rewrittenParameters,
+                fn.thrownTypes(),
                 fn.body()
         );
     }

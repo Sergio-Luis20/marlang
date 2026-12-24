@@ -199,7 +199,7 @@ public enum TokenType {
         ));
         modifierKeywords = Collections.unmodifiableSet(EnumSet.of(
                 KW_PUBLIC, KW_PROTECTED, KW_INTERNAL, KW_FAMILY, KW_PRIVATE, KW_PACK,
-                KW_STATIC, KW_WEAK, KW_CONST, KW_ABSTRACT, KW_SEALED, KW_NONSEALED, KW_EXTERN,
+                KW_STATIC, KW_WEAK, KW_CONST, KW_ABSTRACT, KW_DEFAULT, KW_SEALED, KW_NONSEALED, KW_EXTERN,
                 KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE, KW_INLINE, KW_RECORD
         ));
         literals = Collections.unmodifiableSet(EnumSet.of(

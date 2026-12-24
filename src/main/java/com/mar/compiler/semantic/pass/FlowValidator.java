@@ -139,7 +139,8 @@ public final class FlowValidator {
 
     private FlowOutcome analyzeStatement(Statement stmt, boolean emitWarnings) {
         return switch (stmt) {
-            case ReturnStatement _ -> FlowOutcome.RETURNS;
+            case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
+            case TryStatement tryStmt -> analyzeTry(tryStmt, emitWarnings);
             case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
             case BlockStatement block -> analyzeSequence(block.statements(), emitWarnings);
             case IfStatement ifStmt -> analyzeIf(ifStmt, emitWarnings);
@@ -184,6 +185,34 @@ public final class FlowValidator {
             current = analyzeStatement(stmt, emitWarnings);
         }
         return current;
+    }
+
+    private FlowOutcome analyzeTry(TryStatement tryStmt, boolean emitWarnings) {
+        FlowOutcome tryOutcome = analyzeStatement(tryStmt.tryBlock(), emitWarnings);
+        boolean allReturn = (tryOutcome == FlowOutcome.RETURNS);
+        boolean allNonContinuing = (tryOutcome != FlowOutcome.CONTINUES);
+
+        for (TryStatement.CatchClause clause : tryStmt.catchClauses()) {
+            FlowOutcome catchOutcome = analyzeStatement(clause.body(), emitWarnings);
+            if (catchOutcome != FlowOutcome.RETURNS) {
+                allReturn = false;
+            }
+            if (catchOutcome == FlowOutcome.CONTINUES) {
+                allNonContinuing = false;
+            }
+        }
+
+        FlowOutcome tryCatchOutcome = allReturn
+                ? FlowOutcome.RETURNS
+                : (allNonContinuing ? FlowOutcome.JUMPS : FlowOutcome.CONTINUES);
+
+        if (tryStmt.finallyBlock() != null) {
+            FlowOutcome finOutcome = analyzeStatement(tryStmt.finallyBlock(), emitWarnings);
+            if (finOutcome != FlowOutcome.CONTINUES) {
+                return finOutcome;
+            }
+        }
+        return tryCatchOutcome;
     }
 
     private FlowOutcome analyzeIf(IfStatement ifStmt, boolean emitWarnings) {
@@ -257,7 +286,23 @@ public final class FlowValidator {
     private static FlowOutcome analyzeSequenceStatic(List<Statement> statements) {
         for (Statement stmt : statements) {
             FlowOutcome out = switch (stmt) {
-                case YieldStatement _, ReturnStatement _ -> FlowOutcome.RETURNS;
+                case YieldStatement _, ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
+                case TryStatement tryStmt -> {
+                    FlowOutcome tryOut = analyzeSequenceStatic(tryStmt.tryBlock().statements());
+                    boolean allYield = (tryOut == FlowOutcome.RETURNS);
+                    for (TryStatement.CatchClause c : tryStmt.catchClauses()) {
+                        if (analyzeSequenceStatic(c.body().statements()) != FlowOutcome.RETURNS) {
+                            allYield = false;
+                        }
+                    }
+                    if (tryStmt.finallyBlock() != null) {
+                        FlowOutcome finOut = analyzeSequenceStatic(tryStmt.finallyBlock().statements());
+                        if (finOut != FlowOutcome.CONTINUES) {
+                            yield finOut;
+                        }
+                    }
+                    yield allYield ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
                 case BreakStatement _, ContinueStatement _ -> FlowOutcome.JUMPS;
                 case BlockStatement block -> analyzeSequenceStatic(block.statements());
                 case IfStatement ifStmt -> {
@@ -304,6 +349,9 @@ public final class FlowValidator {
             case IfStatement ifStmt -> containsBreak(ifStmt.thenBranch())
                     || (ifStmt.elseBranch() != null && containsBreak(ifStmt.elseBranch()));
             case LabeledStatement labeled -> containsBreak(labeled.statement());
+            case TryStatement tryStmt -> containsBreak(tryStmt.tryBlock())
+                    || tryStmt.catchClauses().stream().anyMatch(c -> containsBreak(c.body()))
+                    || (tryStmt.finallyBlock() != null && containsBreak(tryStmt.finallyBlock()));
             default -> false;
         };
     }

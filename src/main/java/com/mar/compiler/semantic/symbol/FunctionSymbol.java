@@ -2,6 +2,7 @@ package com.mar.compiler.semantic.symbol;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.FunctionSemanticType;
 
 import java.util.List;
@@ -13,12 +14,25 @@ public record FunctionSymbol(
         List<String> parameterNames,
         Set<TokenType> modifiers,
         Position declarationPos,
-        boolean hasBody
+        boolean hasBody,
+        List<CompositeSemanticType> thrownTypes
 ) implements Symbol {
 
     public FunctionSymbol {
         parameterNames = List.copyOf(parameterNames);
         modifiers = Set.copyOf(modifiers);
+        thrownTypes = List.copyOf(thrownTypes);
+    }
+
+    public FunctionSymbol(
+            String name,
+            FunctionSemanticType signature,
+            List<String> parameterNames,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            boolean hasBody
+    ) {
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of());
     }
 
     @Override
@@ -32,6 +46,10 @@ public record FunctionSymbol(
 
     public boolean isVariadic() {
         return signature.variadic();
+    }
+
+    public boolean isBodylessDefault() {
+        return modifiers.contains(TokenType.KW_DEFAULT) && !hasBody;
     }
 
     public boolean hasSameParameterSignature(FunctionSymbol other) {

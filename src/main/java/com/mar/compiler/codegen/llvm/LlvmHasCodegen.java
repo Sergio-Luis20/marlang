@@ -696,7 +696,6 @@ final class LlvmHasCodegen {
 
             fn.startBlock(ifaceLbl);
             runtime.requireOoCheckTypeInfo();
-            runtime.declareAbort();
             cg.ooMeta.ensureTypeInfoDeclared(comp);
             String rawIf = fn.nextTemp("rif");
             String obj = fn.nextTemp("ub.obj");
@@ -711,8 +710,7 @@ final class LlvmHasCodegen {
             fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
 
             fn.startBlock(trapLbl);
-            fn.emit("call void @abort()");
-            fn.emitTerminator("unreachable");
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot unbox null interface to value type", fn);
 
             fn.startBlock(okLbl);
             String actualTi = fn.nextTemp("ub.ti");

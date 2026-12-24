@@ -5,6 +5,8 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.TryStatement;
+import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
@@ -22,7 +24,8 @@ public final class SemanticModel {
 
     private final TargetLayout layout;
     private final DiagnosticBag diagnostics = new DiagnosticBag();
-    private final Scope moduleScope = new Scope(ScopeKind.MODULE, null);
+    private final Scope builtinScope = new Scope(ScopeKind.MODULE, null);
+    private final Scope moduleScope = new Scope(ScopeKind.MODULE, builtinScope);
     private final ModuleId moduleId;
 
     private final Map<Expression, SemanticType> expressionTypes = new IdentityHashMap<>();
@@ -41,6 +44,14 @@ public final class SemanticModel {
     private final Map<BlockExpression, SemanticType> emptyBraceTargets = new IdentityHashMap<>();
     private final Map<Parameter, DestructureBinding> destructureBindings = new IdentityHashMap<>();
     private final Map<CallExpression, FunctionSemanticType> dynamicDummyCalls = new IdentityHashMap<>();
+    private final Map<TryStatement.CatchClause, CatchPlan> catchPlans = new IdentityHashMap<>();
+    private final Map<VariableDeclarationStatement, VariableSymbol> tryResources = new IdentityHashMap<>();
+
+    public record CatchPlan(List<CompositeSemanticType> exceptionTypes, VariableSymbol variableSymbol) {
+        public CatchPlan {
+            exceptionTypes = List.copyOf(exceptionTypes);
+        }
+    }
 
     public record InitializerPlan(CompositeSemanticType targetType, Map<FieldSymbol, Expression> fieldValues) {
         public InitializerPlan {
@@ -135,6 +146,7 @@ public final class SemanticModel {
     public SemanticModel(TargetLayout layout, ModuleId moduleId) {
         this.layout = Objects.requireNonNull(layout, "layout cannot be null");
         this.moduleId = Objects.requireNonNull(moduleId, "moduleId cannot be null");
+        BuiltinTypes.populateBuiltins(builtinScope, this);
     }
 
     public SemanticModel(TargetLayout layout) {
@@ -893,5 +905,21 @@ public final class SemanticModel {
 
     public List<String> dependencyInitFunctions() {
         return Collections.unmodifiableList(dependencyInitFunctions);
+    }
+
+    public void recordCatchPlan(TryStatement.CatchClause clause, CatchPlan plan) {
+        catchPlans.put(clause, plan);
+    }
+
+    public Optional<CatchPlan> getCatchPlan(TryStatement.CatchClause clause) {
+        return Optional.ofNullable(catchPlans.get(clause));
+    }
+
+    public void recordTryResource(VariableDeclarationStatement resourceDecl, VariableSymbol symbol) {
+        tryResources.put(resourceDecl, symbol);
+    }
+
+    public Optional<VariableSymbol> getTryResource(VariableDeclarationStatement resourceDecl) {
+        return Optional.ofNullable(tryResources.get(resourceDecl));
     }
 }

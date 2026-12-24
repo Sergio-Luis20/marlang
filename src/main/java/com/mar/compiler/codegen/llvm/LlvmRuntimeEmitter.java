@@ -2,6 +2,7 @@ package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.StringSemanticType;
 
 /**
@@ -68,12 +69,22 @@ final class LlvmRuntimeEmitter {
     static final String HAS_ENTRY_VISIBLE_FN = "__mar_has_entry_visible";
     static final String HAS_LOOKUP_FN = "__mar_has_lookup";
 
+    static final String EX_FRAME_LLVM_TYPE = "%__mar_ex_frame";
+    static final String EX_TOP_GLOBAL = "__mar_ex_top";
+    static final String EX_CURRENT_GLOBAL = "__mar_current_ex";
+    static final String EX_PUSH_FN = "__mar_ex_push";
+    static final String EX_POP_FN = "__mar_ex_pop";
+    static final String EX_THROW_FN = "__mar_throw";
+    static final String EX_THROW_BUILTIN_FN = "__mar_throw_builtin";
+    static final String EX_UNCAUGHT_FN = "__mar_uncaught_exception";
+
     private final IrModuleBuilder module;
     private final LlvmOoRuntimeEmitter ooEmitter;
     private final LlvmStringRuntimeEmitter stringEmitter;
     private final LlvmIeeeConvRuntimeEmitter ieeeConvEmitter;
     private final LlvmIeeeDecimalRuntimeEmitter ieeeDecEmitter;
     private final LlvmDummyRuntimeEmitter dummyEmitter;
+    private final LlvmExceptionRuntimeEmitter exceptionEmitter;
 
     private boolean emittedOoTypes = false;
     private boolean emittedDummyTypes = false;
@@ -124,14 +135,17 @@ final class LlvmRuntimeEmitter {
     private boolean needDirVisible = false;
     private boolean needHasEntryVisible = false;
     private boolean needHasLookup = false;
+    private boolean needExceptionRuntime = false;
+    private boolean emittedExceptionRuntime = false;
 
-    LlvmRuntimeEmitter(IrModuleBuilder module) {
+    LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
         this.ooEmitter = new LlvmOoRuntimeEmitter(module, this);
         this.stringEmitter = new LlvmStringRuntimeEmitter(module, this);
         this.ieeeConvEmitter = new LlvmIeeeConvRuntimeEmitter(module, this);
         this.ieeeDecEmitter = new LlvmIeeeDecimalRuntimeEmitter(module, this);
         this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this);
+        this.exceptionEmitter = new LlvmExceptionRuntimeEmitter(module, this, cg);
     }
 
     // ==================== Shared Slice, Interface & String IR Helpers ====================
@@ -320,63 +334,96 @@ final class LlvmRuntimeEmitter {
     void declareMemcmp() { module.declareExtern("memcmp", "declare i32 @memcmp(ptr, ptr, i64)"); }
     void declareStrlen() { module.declareExtern("strlen", "declare i64 @strlen(ptr)"); }
     void declareAbort() { module.declareExtern("abort", "declare void @abort()"); }
+    void declarePrintf() { module.declareExtern("printf", "declare i32 @printf(ptr, ...)"); }
+    void declareFflush() { module.declareExtern("fflush", "declare i32 @fflush(ptr)"); }
+    void declareExit() { module.declareExtern("exit", "declare void @exit(i32) noreturn"); }
+
+    void requireExceptionRuntime() {
+        exceptionEmitter.declareExceptionFrameType();
+        needExceptionRuntime = true;
+    }
+
+    void emitSetjmpCall(String resultTemp, String framePtr, FunctionBuilder fn) {
+        requireExceptionRuntime();
+        exceptionEmitter.emitSetjmpCall(resultTemp, framePtr, fn);
+    }
+
+    void emitThrowBuiltin(CompositeSemanticType exceptionClass, String message, FunctionBuilder fn) {
+        exceptionEmitter.emitThrowBuiltin(exceptionClass, message, fn);
+    }
 
     // ==================== Helper Emission Entry Point ====================
 
-    void emitRequestedHelpers() {
-        if (needSliceToStr) {
+    private final java.util.Set<String> emittedHelpers = new java.util.HashSet<>();
+
+    private boolean markOnce(String key) {
+        return emittedHelpers.add(key);
+    }
+
+    boolean emitRequestedHelpers() {
+        boolean any = false;
+        if (needSliceToStr && markOnce("sliceToStr")) {
             needU64ToStr = true;
             needStrConcat = true;
             stringEmitter.emitSliceToStringHelper();
+            any = true;
         }
-        if (needStrHash) {
+        if (needStrHash && markOnce("strHash")) {
             needBytesHash = true;
             stringEmitter.emitStrHashHelper();
+            any = true;
         }
-        if (needStrCString) stringEmitter.emitStrCStringHelper();
-        if (needStrIsNullTerm) stringEmitter.emitStrIsNullTerminatedHelper();
-        if (needStrToCReady) stringEmitter.emitStrToCReadyHelper();
-        if (needStrConcat) stringEmitter.emitStrConcatHelper();
-        if (needStrEq) stringEmitter.emitStrEqHelper();
-        if (needI64ToStr) stringEmitter.emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true);
-        if (needU64ToStr) stringEmitter.emitIntToStringHelper(U64_TO_STR_FN, "i64", 24, false);
-        if (needI128ToStr) stringEmitter.emitIntToStringHelper(I128_TO_STR_FN, "i128", 48, true);
-        if (needU128ToStr) stringEmitter.emitIntToStringHelper(U128_TO_STR_FN, "i128", 48, false);
-        if (needLenToInt) stringEmitter.emitLenToNarrowIntHelper(LEN_TO_INT_FN, 0x7FFF_FFFFL);
-        if (needLenToUint) stringEmitter.emitLenToNarrowIntHelper(LEN_TO_UINT_FN, 0xFFFF_FFFFL);
-        if (needCharToStr) stringEmitter.emitCharToStringHelper();
-        if (needF64ToStr) stringEmitter.emitF64ToStringHelper();
-        if (needF128ToStr) ieeeDecEmitter.emitF128ToStringHelper();
-        if (needF128Cmp) ieeeConvEmitter.emitF128CmpHelper();
-        if (needF128ToIeeeBits) ieeeConvEmitter.emitF128ToIeeeBitsHelper();
-        if (needF64ToF128) ieeeConvEmitter.emitF64ToF128Helper();
-        if (needF128ToI128) ieeeConvEmitter.emitF128ToI128Helper();
-        if (needI128ToIeeeBits) ieeeConvEmitter.emitI128ToIeeeBitsHelper();
-        if (needI128ToF128) ieeeConvEmitter.emitI128ToF128Helper();
-        if (needPtrToStr) stringEmitter.emitPtrToStringHelper();
-        if (needBytesHash) stringEmitter.emitBytesHashHelper();
-        if (needParseI128) stringEmitter.emitParseIntHelper(PARSE_I128_FN, true);
-        if (needParseU128) stringEmitter.emitParseIntHelper(PARSE_U128_FN, false);
-        if (needParseIeeeBits) ieeeDecEmitter.emitParseIeeeBitsHelper();
-        if (needDummyRuntime) dummyEmitter.emitDynamicDummyHelpers();
-        if (needStaticDummyRuntime) dummyEmitter.emitStaticDummyHelpers();
-        if (needDynValToStr) dummyEmitter.emitDynValToStrHelper();
-        if (needParseBool) stringEmitter.emitParseBoolHelper();
+        if (needStrCString && markOnce("strCString")) { stringEmitter.emitStrCStringHelper(); any = true; }
+        if (needStrIsNullTerm && markOnce("strIsNullTerm")) { stringEmitter.emitStrIsNullTerminatedHelper(); any = true; }
+        if (needStrToCReady && markOnce("strToCReady")) { stringEmitter.emitStrToCReadyHelper(); any = true; }
+        if (needStrConcat && markOnce("strConcat")) { stringEmitter.emitStrConcatHelper(); any = true; }
+        if (needStrEq && markOnce("strEq")) { stringEmitter.emitStrEqHelper(); any = true; }
+        if (needI64ToStr && markOnce("i64ToStr")) { stringEmitter.emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true); any = true; }
+        if (needU64ToStr && markOnce("u64ToStr")) { stringEmitter.emitIntToStringHelper(U64_TO_STR_FN, "i64", 24, false); any = true; }
+        if (needI128ToStr && markOnce("i128ToStr")) { stringEmitter.emitIntToStringHelper(I128_TO_STR_FN, "i128", 48, true); any = true; }
+        if (needU128ToStr && markOnce("u128ToStr")) { stringEmitter.emitIntToStringHelper(U128_TO_STR_FN, "i128", 48, false); any = true; }
+        if (needLenToInt && markOnce("lenToInt")) { stringEmitter.emitLenToNarrowIntHelper(LEN_TO_INT_FN, 0x7FFF_FFFFL); any = true; }
+        if (needLenToUint && markOnce("lenToUint")) { stringEmitter.emitLenToNarrowIntHelper(LEN_TO_UINT_FN, 0xFFFF_FFFFL); any = true; }
+        if (needCharToStr && markOnce("charToStr")) { stringEmitter.emitCharToStringHelper(); any = true; }
+        if (needF64ToStr && markOnce("f64ToStr")) { stringEmitter.emitF64ToStringHelper(); any = true; }
+        if (needF128ToStr && markOnce("f128ToStr")) { ieeeDecEmitter.emitF128ToStringHelper(); any = true; }
+        if (needF128Cmp && markOnce("f128Cmp")) { ieeeConvEmitter.emitF128CmpHelper(); any = true; }
+        if (needF128ToIeeeBits && markOnce("f128ToIeeeBits")) { ieeeConvEmitter.emitF128ToIeeeBitsHelper(); any = true; }
+        if (needF64ToF128 && markOnce("f64ToF128")) { ieeeConvEmitter.emitF64ToF128Helper(); any = true; }
+        if (needF128ToI128 && markOnce("f128ToI128")) { ieeeConvEmitter.emitF128ToI128Helper(); any = true; }
+        if (needI128ToIeeeBits && markOnce("i128ToIeeeBits")) { ieeeConvEmitter.emitI128ToIeeeBitsHelper(); any = true; }
+        if (needI128ToF128 && markOnce("i128ToF128")) { ieeeConvEmitter.emitI128ToF128Helper(); any = true; }
+        if (needPtrToStr && markOnce("ptrToStr")) { stringEmitter.emitPtrToStringHelper(); any = true; }
+        if (needBytesHash && markOnce("bytesHash")) { stringEmitter.emitBytesHashHelper(); any = true; }
+        if (needParseI128 && markOnce("parseI128")) { stringEmitter.emitParseIntHelper(PARSE_I128_FN, true); any = true; }
+        if (needParseU128 && markOnce("parseU128")) { stringEmitter.emitParseIntHelper(PARSE_U128_FN, false); any = true; }
+        if (needParseIeeeBits && markOnce("parseIeeeBits")) { ieeeDecEmitter.emitParseIeeeBitsHelper(); any = true; }
+        if (needDummyRuntime && markOnce("dummyRuntime")) { dummyEmitter.emitDynamicDummyHelpers(); any = true; }
+        if (needStaticDummyRuntime && markOnce("staticDummyRuntime")) { dummyEmitter.emitStaticDummyHelpers(); any = true; }
+        if (needDynValToStr && markOnce("dynValToStr")) { dummyEmitter.emitDynValToStrHelper(); any = true; }
+        if (needParseBool && markOnce("parseBool")) { stringEmitter.emitParseBoolHelper(); any = true; }
 
-        if (needOoIsSubtype) ooEmitter.emitOoIsSubtypeHelper();
-        if (needOoCheckTypeInfo) ooEmitter.emitOoCheckTypeInfoHelper();
-        if (needOoCheckClassCast) ooEmitter.emitOoCheckClassCastHelper();
-        if (needOoFindItable) ooEmitter.emitOoFindItableHelper();
-        if (needOoLookupItable) ooEmitter.emitOoLookupItableHelper();
-        if (needOoDynToIface) ooEmitter.emitOoDynToIfaceHelper();
-        if (needOoIfaceCast) ooEmitter.emitOoIfaceCastHelper();
-        if (needOoIsClass) ooEmitter.emitOoIsClassHelper();
-        if (needOoIsIfaceInstance) ooEmitter.emitOoIsIfaceInstanceHelper();
-        if (needOoTryObjToIface) ooEmitter.emitOoTryObjToIfaceHelper();
-        if (needOoTryIfaceToIface) ooEmitter.emitOoTryIfaceToIfaceHelper();
-        if (needCstrEq) ooEmitter.emitCstrEqHelper();
-        if (needDirVisible) ooEmitter.emitDirVisibleHelper();
-        if (needHasEntryVisible) ooEmitter.emitHasEntryVisibleHelper();
-        if (needHasLookup) ooEmitter.emitHasLookupHelper();
+        if (needOoIsSubtype && markOnce("ooIsSubtype")) { ooEmitter.emitOoIsSubtypeHelper(); any = true; }
+        if (needOoCheckTypeInfo && markOnce("ooCheckTypeInfo")) { ooEmitter.emitOoCheckTypeInfoHelper(); any = true; }
+        if (needOoCheckClassCast && markOnce("ooCheckClassCast")) { ooEmitter.emitOoCheckClassCastHelper(); any = true; }
+        if (needOoFindItable && markOnce("ooFindItable")) { ooEmitter.emitOoFindItableHelper(); any = true; }
+        if (needOoLookupItable && markOnce("ooLookupItable")) { ooEmitter.emitOoLookupItableHelper(); any = true; }
+        if (needOoDynToIface && markOnce("ooDynToIface")) { ooEmitter.emitOoDynToIfaceHelper(); any = true; }
+        if (needOoIfaceCast && markOnce("ooIfaceCast")) { ooEmitter.emitOoIfaceCastHelper(); any = true; }
+        if (needOoIsClass && markOnce("ooIsClass")) { ooEmitter.emitOoIsClassHelper(); any = true; }
+        if (needOoIsIfaceInstance && markOnce("ooIsIfaceInstance")) { ooEmitter.emitOoIsIfaceInstanceHelper(); any = true; }
+        if (needOoTryObjToIface && markOnce("ooTryObjToIface")) { ooEmitter.emitOoTryObjToIfaceHelper(); any = true; }
+        if (needOoTryIfaceToIface && markOnce("ooTryIfaceToIface")) { ooEmitter.emitOoTryIfaceToIfaceHelper(); any = true; }
+        if (needCstrEq && markOnce("cstrEq")) { ooEmitter.emitCstrEqHelper(); any = true; }
+        if (needDirVisible && markOnce("dirVisible")) { ooEmitter.emitDirVisibleHelper(); any = true; }
+        if (needHasEntryVisible && markOnce("hasEntryVisible")) { ooEmitter.emitHasEntryVisibleHelper(); any = true; }
+        if (needHasLookup && markOnce("hasLookup")) { ooEmitter.emitHasLookupHelper(); any = true; }
+
+        if (needExceptionRuntime && !emittedExceptionRuntime) {
+            emittedExceptionRuntime = true;
+            exceptionEmitter.emitExceptionRuntimeHelpers();
+            any = true;
+        }
+        return any;
     }
 }

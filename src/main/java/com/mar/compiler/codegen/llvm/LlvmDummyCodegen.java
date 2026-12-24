@@ -194,7 +194,6 @@ final class LlvmDummyCodegen {
             List<LlvmValue> args,
             FunctionBuilder fn
     ) {
-        runtime.declareAbort();
         runtime.declareDummyTypes();
         String tag = fn.nextTemp("dfc.tag");
         String lo = fn.nextTemp("dfc.lo");
@@ -205,10 +204,11 @@ final class LlvmDummyCodegen {
 
         String rawFnLbl = fn.nextLabel("dfc.raw");
         String delLbl = fn.nextLabel("dfc.del");
-        String trapLbl = fn.nextLabel("dfc.trap");
+        String nullTrapLbl = fn.nextLabel("dfc.null");
+        String castTrapLbl = fn.nextLabel("dfc.cast");
         String doneLbl = fn.nextLabel("dfc.done");
-        fn.emitTerminator("switch i32 " + tag + ", label %" + trapLbl
-                + " [ i32 8, label %" + rawFnLbl + " i32 9, label %" + delLbl + " ]");
+        fn.emitTerminator("switch i32 " + tag + ", label %" + castTrapLbl
+                + " [ i32 0, label %" + nullTrapLbl + " i32 8, label %" + rawFnLbl + " i32 9, label %" + delLbl + " ]");
 
         SemanticType retType = callSig.returnType();
         String retLlvm = LlvmTypeMapper.map(retType);
@@ -221,7 +221,7 @@ final class LlvmDummyCodegen {
         String rawCallLbl = fn.nextLabel("dfc.rcall");
         fn.emit(rawPtr + " = inttoptr i64 " + lo + " to ptr");
         fn.emit(rpNull + " = icmp eq ptr " + rawPtr + ", null");
-        fn.emitTerminator("br i1 " + rpNull + ", label %" + trapLbl + ", label %" + rawCallLbl);
+        fn.emitTerminator("br i1 " + rpNull + ", label %" + nullTrapLbl + ", label %" + rawCallLbl);
 
         fn.startBlock(rawCallLbl);
         LlvmValue rawRes = cg.emitIndirectPointerCall(rawPtr, retType, args, "dfcr", fn);
@@ -239,7 +239,7 @@ final class LlvmDummyCodegen {
         fn.emit(dFnPtr + " = inttoptr i64 " + lo + " to ptr");
         fn.emit(dEnvPtr + " = inttoptr i64 " + hi + " to ptr");
         fn.emit(dpNull + " = icmp eq ptr " + dFnPtr + ", null");
-        fn.emitTerminator("br i1 " + dpNull + ", label %" + trapLbl + ", label %" + delCallLbl);
+        fn.emitTerminator("br i1 " + dpNull + ", label %" + nullTrapLbl + ", label %" + delCallLbl);
 
         fn.startBlock(delCallLbl);
         List<LlvmValue> delArgs = new ArrayList<>(1 + args.size());
@@ -251,9 +251,11 @@ final class LlvmDummyCodegen {
         }
         fn.emitTerminator("br label %" + doneLbl);
 
-        fn.startBlock(trapLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        fn.startBlock(nullTrapLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot invoke null or missing dynamic field", fn);
+
+        fn.startBlock(castTrapLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Dynamic field is not callable", fn);
 
         fn.startBlock(doneLbl);
         return resSlot == null ? LlvmValue.VOID : cg.loadSlot(resSlot, retType, "dfc.val", fn);
@@ -537,7 +539,6 @@ final class LlvmDummyCodegen {
     }
 
     LlvmValue emitUnboxDynamicValue(LlvmValue dynVal, SemanticType targetType, boolean explicitCast, FunctionBuilder fn) {
-        runtime.declareAbort();
         runtime.declareDummyTypes();
         if (targetType == DynamicValueType.INSTANCE) {
             return dynVal;
@@ -569,7 +570,7 @@ final class LlvmDummyCodegen {
             fn.emit("store " + dstLlvm + " " + LlvmTypeMapper.zeroValue(targetType) + ", ptr " + resSlot);
             fn.emitTerminator("br label %" + doneLbl);
         } else {
-            fn.emitTerminator("br label %" + trapLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot unbox null or missing dynamic field", fn);
         }
 
         fn.startBlock(presentLbl);
@@ -756,8 +757,7 @@ final class LlvmDummyCodegen {
         }
 
         fn.startBlock(trapLbl);
-        fn.emit("call void @abort()");
-        fn.emitTerminator("unreachable");
+        runtime.emitThrowBuiltin(BuiltinTypes.CAST_EXCEPTION, "Incompatible dynamic field type", fn);
 
         fn.startBlock(doneLbl);
         return cg.loadSlot(resSlot, targetType, "ubx.res", fn);
