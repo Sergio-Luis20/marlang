@@ -261,6 +261,7 @@ final class SemanticCallAnalyzer {
         }
 
         if (calleeType == DynamicValueType.INSTANCE) {
+            sa.dummyPass.checkDynamicCalleeKnownType(callee, callee.pos());
             List<SemanticType> argTypes = new ArrayList<>(rawArgs.size());
             for (Expression arg : rawArgs) {
                 argTypes.add(sa.visitExpression(arg, context.withoutCalleeAndExpectedType()));
@@ -478,6 +479,19 @@ final class SemanticCallAnalyzer {
             return sig.returnType();
         }
 
+        if (member.kind() == MemberKind.DUMMY_SET && !member.autoDereferenced()) {
+            SemanticType objType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
+            if (objType instanceof CompositeSemanticType comp && comp.isDummy()
+                    && !sa.isModifiableLValue(mem.object(), context)) {
+                model.diagnostics().error(
+                        "E3030",
+                        mem.identifier().pos(),
+                        "Cannot call 'set' on non-modifiable or 'const' static dummy value."
+                );
+            }
+        }
+
+        List<SemanticType> evaluatedArgTypes = new ArrayList<>(rawArgs.size());
         for (int i = 0; i < rawArgs.size(); i++) {
             Expression argExpr = rawArgs.get(i);
             SemanticType expected = expectedParams.get(i);
@@ -485,6 +499,7 @@ final class SemanticCallAnalyzer {
                     argExpr,
                     context.withoutCalleeAndExpectedType().withExpectedType(expected)
             );
+            evaluatedArgTypes.add(argType);
             if (!argType.isError()) {
                 BigInteger lit = sa.extractIntLiteralValue(argExpr);
                 DecodedLiteral.FloatLiteral flit = sa.extractFloatLiteral(argExpr);
@@ -497,9 +512,17 @@ final class SemanticCallAnalyzer {
                     );
                 } else {
                     sa.adaptFloatLiteralIfUntyped(argExpr, expected);
+                    sa.dummyPass.checkDynamicUnboxing(expected, argExpr, false, argExpr.pos());
                 }
             }
         }
+        if ((member.kind() == MemberKind.DUMMY_SET
+                || member.kind() == MemberKind.DUMMY_FORCE_SET
+                || member.kind() == MemberKind.DUMMY_SET_IF_ABSENT)
+                && evaluatedArgTypes.size() >= 2) {
+            model.recordDummySetValueType(call, evaluatedArgTypes.get(1));
+        }
+        sa.dummyPass.onDummyMethodCalled(call, mem, member.kind(), rawArgs, evaluatedArgTypes, call.pos());
         return sig.returnType();
     }
 

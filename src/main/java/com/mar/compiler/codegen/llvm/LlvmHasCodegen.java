@@ -1,6 +1,7 @@
 package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.type.*;
@@ -1291,5 +1292,109 @@ final class LlvmHasCodegen {
         LlvmValue converted = cg.opGen.convertValue(cg.opGen.emitBinaryOp(binOp, cur, rhs, targetType, fn), targetType, fn);
         emitHasSetSet(hs, converted, ctx);
         return converted;
+    }
+
+    // ==================== Generic 'has' / 'has set' Constraint Member Dispatch ====================
+
+    private String emitGenericHasReceiverPtr(
+            Expression objExpr,
+            CompositeSemanticType owner,
+            boolean autoDeref,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        if (owner.isClass()) {
+            return cg.emitClassReceiverPtr(objExpr, autoDeref, ctx);
+        }
+        if (owner.isEnum()) {
+            LlvmValue enumVal = autoDeref
+                    ? cg.loadSlot(cg.eval(objExpr, ctx).operand(), owner, "gh.enum", fn)
+                    : cg.eval(objExpr, ctx);
+            return cg.enumGen.emitEnumDataEntryPtr(owner, enumVal.operand(), fn);
+        }
+        return cg.emitCompositeAddress(objExpr, autoDeref, ctx);
+    }
+
+    LlvmValue emitGenericHasGet(
+            MemberAccessExpression expr,
+            SemanticModel.GenericHasBinding ghb,
+            boolean autoDeref,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        HasResolution res = ghb.resolution();
+        CompositeSemanticType owner = ghb.concreteOwner();
+        SemanticType attrType = ghb.attributeType();
+        String recvPtr = emitGenericHasReceiverPtr(expr.object(), owner, autoDeref, ctx);
+
+        LlvmValue rawVal = switch (res.kind()) {
+            case STATIC_FIELD -> {
+                String fPtr = cg.emitFieldPtr(recvPtr, owner, res.field(), fn);
+                yield cg.loadSlot(fPtr, res.field().type(), res.field().name(), owner.isPacked(), fn);
+            }
+            case STATIC_PROPERTY -> {
+                PropertyReceiver propRecv = new PropertyReceiver(owner, false, false, null, recvPtr);
+                yield cg.emitPropertyGetWithReceiver(res.property(), propRecv, fn);
+            }
+            case STATIC_RECORD_ACCESSOR -> owner.isClass()
+                    ? cg.emitClassMethodCall(owner, res.method(), recvPtr, List.of(), null, fn)
+                    : cg.emitValueMethodCall(owner, res.method(), recvPtr, List.of(), null, fn);
+            case STATIC_METHOD -> {
+                String tramp = emitMethodDelegateTrampoline(owner, res.method());
+                String boundPtr = recvPtr;
+                SemanticType rawRecvType = cg.exprType(expr.object());
+                if (owner.isValueType() && !owner.isEnum() && !(rawRecvType instanceof ManagedRefSemanticType)) {
+                    runtime.declareMalloc();
+                    LlvmValue copy = cg.loadSlot(recvPtr, owner, "del.copy", fn);
+                    boundPtr = fn.nextTemp("del.box");
+                    fn.emit(boundPtr + " = call ptr @malloc(i64 " + owner.sizeBytes() + ")");
+                    fn.emit("store " + copy.typed() + ", ptr " + boundPtr);
+                }
+                yield new LlvmValue(
+                        LlvmTypeMapper.DELEGATE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packDelegate(fn, "@" + tramp, boundPtr, "del"),
+                        attrType
+                );
+            }
+            default -> throw new IllegalStateException("Unexpected GenericHasBinding kind: " + res.kind());
+        };
+        return cg.opGen.convertValue(rawVal, attrType, fn);
+    }
+
+    LlvmValue emitGenericHasAssignment(
+            AssignmentExpression expr,
+            MemberAccessExpression mem,
+            SemanticModel.GenericHasBinding ghb,
+            boolean autoDeref,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        HasResolution res = ghb.resolution();
+        CompositeSemanticType owner = ghb.concreteOwner();
+        SemanticType targetType = ghb.attributeType();
+        String targetLlvm = LlvmTypeMapper.map(targetType);
+        String recvPtr = emitGenericHasReceiverPtr(mem.object(), owner, autoDeref, ctx);
+
+        LlvmValue val = (model.isZeroInitialized(expr) || model.isZeroInitialized(expr.value()))
+                ? new LlvmValue(targetLlvm, LlvmTypeMapper.zeroValue(targetType), targetType)
+                : cg.opGen.convertValue(cg.eval(expr.value(), ctx), targetType, fn);
+
+        if (res.kind() == HasResolution.Kind.STATIC_FIELD) {
+            LlvmValue checked = val.semanticType().equals(res.field().type())
+                    ? val
+                    : cg.opGen.emitPolymorphicOrRefCast(val, res.field().type(), fn);
+            String fPtr = cg.emitFieldPtr(recvPtr, owner, res.field(), fn);
+            cg.emitStore(checked.llvmType(), checked.operand(), fPtr, owner.isPacked(), fn);
+            return val;
+        }
+        if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
+            LlvmValue checked = val.semanticType().equals(res.property().type())
+                    ? val
+                    : cg.opGen.emitPolymorphicOrRefCast(val, res.property().type(), fn);
+            PropertyReceiver propRecv = new PropertyReceiver(owner, false, false, null, recvPtr);
+            cg.emitPropertySetWithReceiver(res.property(), propRecv, checked, fn);
+            return val;
+        }
+        throw new IllegalStateException("Non-writable GenericHasBinding target: " + res.kind());
     }
 }

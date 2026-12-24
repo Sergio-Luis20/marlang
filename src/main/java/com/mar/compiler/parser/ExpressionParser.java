@@ -206,7 +206,7 @@ public class ExpressionParser {
             Expression operand = parseUnary();
             return new CastExpression(openParen, targetType, operand);
         }
-        if (tokens.peek().type().isUnaryOperator()) {
+        if (tokens.peek().type().isUnaryOperator() || tokens.check(TokenType.KW_NONSEALED)) {
             Token operator = tokens.advance();
             Expression operand = parseUnary();
             return new UnaryExpression(operator, operand);
@@ -521,7 +521,18 @@ public class ExpressionParser {
     private Expression parseNewExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'new'
+
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            Expression init = parseBraceExpression();
+            return new NewBraceExpression(keyword, null, init);
+        }
+
         MarType targetType = parser.parseNonFunctionType();
+
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            Expression init = parseBraceExpression();
+            return new NewBraceExpression(keyword, targetType, init);
+        }
 
         if (tokens.match(TokenType.OPEN_BRACKET)) {
             Expression size = parseExpression();
@@ -529,7 +540,7 @@ public class ExpressionParser {
             return new NewArrayExpression(keyword, targetType, size, closeBracket);
         }
 
-        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' or '[' after type in 'new' expression.");
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(', '[', or '{' after type in 'new' expression.");
         List<Expression> arguments = parseArgumentList();
         Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
         return new NewObjectExpression(keyword, targetType, arguments, closeParen);
@@ -608,7 +619,7 @@ public class ExpressionParser {
         }
 
         Token firstInside = tokens.peek(1);
-        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || typeLen > 1;
+        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || firstInside.type() == TokenType.KW_SEALED || typeLen > 1;
         TokenType after = tokens.peek(closeParenOffset + 1).type();
 
         if (unambiguouslyType) {

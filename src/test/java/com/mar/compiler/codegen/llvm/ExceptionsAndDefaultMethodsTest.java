@@ -316,6 +316,12 @@ class ExceptionsAndDefaultMethodsTest {
                 class Dog extends Animal {}
                 class Cat extends Animal {}
                 enum Color { RED, BLUE }
+                
+                dummy giveDummy() {
+                    return {
+                        x: "hello"
+                    }
+                }
 
                 int main() {
                     int caughtMask = 0;
@@ -347,7 +353,7 @@ class ExceptionsAndDefaultMethodsTest {
                     }
 
                     try {
-                        dummy d = { x: "hello" };
+                        dummy d = giveDummy();
                         int n = d.x;
                     } catch (CastException e) {
                         caughtMask |= 16;

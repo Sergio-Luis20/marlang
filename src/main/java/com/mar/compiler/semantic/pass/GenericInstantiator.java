@@ -157,13 +157,19 @@ public final class GenericInstantiator {
 
         activeDepth++;
         try {
-            // 1. Validate bounds on each type parameter.
-            validateTypeParameterBounds(template.name(), template.typeParameters(), typeArgs, bindings, usePos);
+            // 1. Validate bounds and 'has'/'has set' constraints on each type parameter.
+            List<SemanticModel.GenericHasBinding> hasBindings = new ArrayList<>();
+            validateTypeParameterBounds(
+                    template.name(), template.typeParameters(), typeArgs, bindings, usePos,
+                    template.ownerModule(), null, hasBindings
+            );
 
             // 2. Clone AST as a concrete non-generic type declaration and populate via DeclarationCollector.
             Statement clonedAst = AstCloner.cloneAsConcreteType(template.declarationAst());
             model.recordSymbol(clonedAst, new TypeSymbol(concrete));
             model.registerDeclaredType(concrete);
+            model.recordSpecializationHasBindings(clonedAst, hasBindings);
+            model.recordTypeHasBindings(concrete, hasBindings);
 
             DeclarationCollector collector = new DeclarationCollector(model, new TypeResolver(model, bindings));
             collector.populateSpecializedTypeMembers(concrete, clonedAst);
@@ -373,11 +379,14 @@ public final class GenericInstantiator {
             );
 
             if (templates.size() == 1) {
-                if (!validateTypeParameterBounds(tpl.name(), tpl.typeParameters(), inferredArgs, bindings, callPos)) {
+                if (!validateTypeParameterBounds(
+                        tpl.name(), tpl.typeParameters(), inferredArgs, bindings, callPos,
+                        tpl.ownerModule(), tpl.ownerType(), null)) {
                     return new NoMatchGeneric(templates, true);
                 }
             } else {
-                if (!checkTypeParameterBoundsSilently(tpl.typeParameters(), inferredArgs, bindings)) {
+                if (!checkTypeParameterBoundsSilently(
+                        tpl.typeParameters(), inferredArgs, bindings, tpl.ownerModule(), tpl.ownerType())) {
                     sawBoundError = true;
                     continue;
                 }
@@ -509,6 +518,7 @@ public final class GenericInstantiator {
                         boolean weakOk = effType.isError()
                                 || effType instanceof ManagedRefSemanticType
                                 || effType == ObjectSemanticType.INSTANCE
+                                || effType instanceof DummySemanticType
                                 || (effType instanceof CompositeSemanticType comp && comp.isReferenceType());
                         if (!weakOk) {
                             model.diagnostics().error(
@@ -532,6 +542,14 @@ public final class GenericInstantiator {
                 }
             }
 
+            List<CompositeSemanticType> thrownTypes = new ArrayList<>();
+            for (MarType thrownAst : clonedAst.thrownTypes()) {
+                SemanticType tRes = resolver.resolve(thrownAst);
+                if (BuiltinTypes.isThrowable(tRes)) {
+                    thrownTypes.add((CompositeSemanticType) tRes);
+                }
+            }
+
             FunctionSemanticType sig = new FunctionSemanticType(retType, paramTypes, variadic);
             String specializedFnName = formatSpecializedName(template.name(), typeArgs);
             FunctionSymbol concreteSym = new FunctionSymbol(
@@ -540,8 +558,19 @@ public final class GenericInstantiator {
                     paramNames,
                     template.modifiers(),
                     template.declarationPos(),
-                    clonedAst.body() != null
+                    clonedAst.body() != null,
+                    thrownTypes
             );
+
+            List<SemanticModel.GenericHasBinding> hasBindings = new ArrayList<>();
+            if (template.isMemberMethod() && template.ownerType() != null) {
+                hasBindings.addAll(model.getTypeHasBindings(template.ownerType()));
+            }
+            collectGenericHasBindingsSilently(
+                    template.typeParameters(), typeArgs, bindings,
+                    template.ownerModule(), template.ownerType(), hasBindings
+            );
+            model.recordSpecializationHasBindings(clonedAst, hasBindings);
 
             fnCache.put(key, concreteSym);
             model.recordSymbol(clonedAst, concreteSym);
@@ -571,7 +600,10 @@ public final class GenericInstantiator {
             List<TypeParameter> typeParams,
             List<SemanticType> typeArgs,
             Map<String, SemanticType> bindings,
-            Position usePos
+            Position usePos,
+            ModuleId callerModule,
+            CompositeSemanticType callerType,
+            List<SemanticModel.GenericHasBinding> bindingSink
     ) {
         TypeResolver boundResolver = new TypeResolver(model, bindings);
         boolean allOk = true;
@@ -579,34 +611,72 @@ public final class GenericInstantiator {
         for (int i = 0; i < typeParams.size(); i++) {
             TypeParameter tp = typeParams.get(i);
             SemanticType arg = typeArgs.get(i);
-            if (!tp.hasBounds() || arg.isError()) {
+            if (arg.isError()) {
                 continue;
             }
-            if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
-                for (MarType boundAst : tp.bounds()) {
-                    SemanticType boundType = boundResolver.resolve(boundAst);
-                    if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+            if (tp.hasBounds()) {
+                if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
+                    for (MarType boundAst : tp.bounds()) {
+                        SemanticType boundType = boundResolver.resolve(boundAst);
+                        if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+                            model.diagnostics().error(
+                                    "E1013",
+                                    usePos,
+                                    "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
+                                            + "' of '" + ownerName + "' does not satisfy bound 'extends "
+                                            + boundType.displayName() + "'."
+                            );
+                            allOk = false;
+                        }
+                    }
+                } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
+                    SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
+                    if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
                         model.diagnostics().error(
-                                "E1013",
+                                "E1014",
                                 usePos,
                                 "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
-                                        + "' of '" + ownerName + "' does not satisfy bound 'extends "
+                                        + "' of '" + ownerName + "' does not satisfy bound 'super "
                                         + boundType.displayName() + "'."
                         );
                         allOk = false;
                     }
                 }
-            } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
-                SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
-                if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
-                    model.diagnostics().error(
-                            "E1014",
-                            usePos,
-                            "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
-                                    + "' of '" + ownerName + "' does not satisfy bound 'super "
-                                    + boundType.displayName() + "'."
+            }
+            if (tp.hasHasConstraints()) {
+                for (TypeParameter.HasConstraint hc : tp.hasConstraints()) {
+                    SemanticType attrType = boundResolver.resolve(hc.attributeType());
+                    if (attrType.isError()) {
+                        allOk = false;
+                        continue;
+                    }
+                    if (attrType.isVoid()) {
+                        model.diagnostics().error("E3064", hc.attributeType().pos(), "Generic 'has' constraint cannot use attribute type 'void'.");
+                        allOk = false;
+                        continue;
+                    }
+                    HasResolution res = StaticHasResolver.resolveForConstraint(
+                            arg, attrType, true, hc.writable(), callerModule, callerType, model
                     );
-                    allOk = false;
+                    if (res.kind() == HasResolution.Kind.ALWAYS_FALSE) {
+                        model.diagnostics().error(
+                                "E1019",
+                                usePos,
+                                "Type argument '" + arg.displayName() + "' for type parameter '" + tp.name().lexeme()
+                                        + "' of '" + ownerName + "' does not satisfy constraint 'has"
+                                        + (hc.writable() ? " set " : " ") + attrType.displayName() + "'."
+                        );
+                        allOk = false;
+                    } else if (bindingSink != null && hc.hasBinding() && res.resolvedOwner() != null) {
+                        bindingSink.add(new SemanticModel.GenericHasBinding(
+                                tp.name().lexeme(),
+                                res.resolvedOwner(),
+                                hc.bindingName().lexeme(),
+                                attrType,
+                                hc.writable(),
+                                res
+                        ));
+                    }
                 }
             }
         }
@@ -616,30 +686,83 @@ public final class GenericInstantiator {
     private boolean checkTypeParameterBoundsSilently(
             List<TypeParameter> typeParams,
             List<SemanticType> typeArgs,
-            Map<String, SemanticType> bindings
+            Map<String, SemanticType> bindings,
+            ModuleId callerModule,
+            CompositeSemanticType callerType
     ) {
         TypeResolver boundResolver = new TypeResolver(model, bindings);
         for (int i = 0; i < typeParams.size(); i++) {
             TypeParameter tp = typeParams.get(i);
             SemanticType arg = typeArgs.get(i);
-            if (!tp.hasBounds() || arg.isError()) {
+            if (arg.isError()) {
                 continue;
             }
-            if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
-                for (MarType boundAst : tp.bounds()) {
-                    SemanticType boundType = boundResolver.resolve(boundAst);
-                    if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+            if (tp.hasBounds()) {
+                if (tp.boundKind() == TypeParameter.BoundKind.EXTENDS) {
+                    for (MarType boundAst : tp.bounds()) {
+                        SemanticType boundType = boundResolver.resolve(boundAst);
+                        if (!boundType.isError() && !satisfiesUpperBound(arg, boundType)) {
+                            return false;
+                        }
+                    }
+                } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
+                    SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
+                    if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
                         return false;
                     }
                 }
-            } else if (tp.boundKind() == TypeParameter.BoundKind.SUPER) {
-                SemanticType boundType = boundResolver.resolve(tp.bounds().getFirst());
-                if (!boundType.isError() && !satisfiesLowerBound(arg, boundType)) {
-                    return false;
+            }
+            if (tp.hasHasConstraints()) {
+                for (TypeParameter.HasConstraint hc : tp.hasConstraints()) {
+                    SemanticType attrType = boundResolver.resolve(hc.attributeType());
+                    if (attrType.isError() || attrType.isVoid()) {
+                        return false;
+                    }
+                    HasResolution res = StaticHasResolver.resolveForConstraint(
+                            arg, attrType, true, hc.writable(), callerModule, callerType, model
+                    );
+                    if (res.kind() == HasResolution.Kind.ALWAYS_FALSE) {
+                        return false;
+                    }
                 }
             }
         }
         return true;
+    }
+
+    private void collectGenericHasBindingsSilently(
+            List<TypeParameter> typeParams,
+            List<SemanticType> typeArgs,
+            Map<String, SemanticType> bindings,
+            ModuleId callerModule,
+            CompositeSemanticType callerType,
+            List<SemanticModel.GenericHasBinding> bindingSink
+    ) {
+        TypeResolver boundResolver = new TypeResolver(model, bindings);
+        for (int i = 0; i < typeParams.size(); i++) {
+            TypeParameter tp = typeParams.get(i);
+            if (!tp.hasHasConstraints()) continue;
+            SemanticType arg = typeArgs.get(i);
+            if (arg.isError()) continue;
+            for (TypeParameter.HasConstraint hc : tp.hasConstraints()) {
+                if (!hc.hasBinding()) continue;
+                SemanticType attrType = boundResolver.resolve(hc.attributeType());
+                if (attrType.isError() || attrType.isVoid()) continue;
+                HasResolution res = StaticHasResolver.resolveForConstraint(
+                        arg, attrType, true, hc.writable(), callerModule, callerType, model
+                );
+                if (res.kind() != HasResolution.Kind.ALWAYS_FALSE && res.resolvedOwner() != null) {
+                    bindingSink.add(new SemanticModel.GenericHasBinding(
+                            tp.name().lexeme(),
+                            res.resolvedOwner(),
+                            hc.bindingName().lexeme(),
+                            attrType,
+                            hc.writable(),
+                            res
+                    ));
+                }
+            }
+        }
     }
 
     public static boolean satisfiesUpperBound(SemanticType arg, SemanticType upperBound) {

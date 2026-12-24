@@ -618,8 +618,18 @@ final class LlvmOperatorCodegen {
         if (srcType == DynamicValueType.INSTANCE) {
             return cg.dummyGen.emitUnboxDynamicValue(val, targetType, false, fn);
         }
-        if (targetType == DummySemanticType.INSTANCE && srcType instanceof CompositeSemanticType sc && sc.isDummy()) {
-            return cg.dummyGen.emitPromoteStaticDummyToDynamic(val, sc, fn);
+        if (targetType instanceof DummySemanticType dt) {
+            if (srcType instanceof DummySemanticType) {
+                return new LlvmValue("ptr", val.operand(), dt);
+            }
+            if (srcType instanceof ManagedRefSemanticType(SemanticType inner)
+                    && inner instanceof CompositeSemanticType sc && sc.isDummy()) {
+                return cg.dummyGen.emitWrapStaticDummy(val, sc, dt, fn);
+            }
+            if (srcType instanceof PointerSemanticType(SemanticType pointee)
+                    && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
+                return cg.dummyGen.emitWrapStaticDummy(val, sc, dt, fn);
+            }
         }
         if (targetType instanceof StructuralDummyType sd) {
             return cg.dummyGen.emitConvertToStructuralDummy(val, sd, fn);

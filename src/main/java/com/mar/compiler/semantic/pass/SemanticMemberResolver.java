@@ -279,9 +279,17 @@ final class SemanticMemberResolver {
 
         String memberName = expr.identifier().lexeme();
 
-        // Caso 1.5: dummy dinâmico (campos dinâmicos mutáveis + reflexão).
-        if (baseType == DummySemanticType.INSTANCE) {
-            return resolveDynamicDummyMemberAccess(expr, memberName, autoDeref, context);
+        // Caso 1.5: dummy dinâmico / sealed dummy / dummy const (campos dinâmicos + reflexão).
+        if (baseType instanceof DummySemanticType dummyType) {
+            return resolveDynamicDummyMemberAccess(expr, dummyType, memberName, autoDeref, context);
+        }
+
+        // Caso 1.75: binding nomeado de constraint genérica 'has' / 'has set' (ex.: <T has Vec2 vec> -> t.vec), ignorado quando '.this.'.
+        if (!expr.directThis() && baseType instanceof CompositeSemanticType compBase) {
+            Optional<SemanticModel.GenericHasBinding> ghbOpt = sa.resolveGenericHasBinding(compBase, memberName);
+            if (ghbOpt.isPresent()) {
+                return resolveGenericHasMemberAccess(expr, ghbOpt.get(), autoDeref, context);
+            }
         }
 
         // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface/dummy estático.
@@ -435,6 +443,66 @@ final class SemanticMemberResolver {
         return member.type();
     }
 
+    private SemanticType resolveGenericHasMemberAccess(
+            MemberAccessExpression expr,
+            SemanticModel.GenericHasBinding ghb,
+            boolean autoDeref,
+            AnalysisContext context
+    ) {
+        if (expr.safe() && !ghb.attributeType().isNullable()) {
+            model.diagnostics().error(
+                    "E3068",
+                    expr.identifier().pos(),
+                    "Safe navigation '?.' cannot produce non-nullable type '" + ghb.attributeType().displayName() + "'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        HasResolution res = ghb.resolution();
+        boolean readOnly = !ghb.writable();
+        if (readOnly && context.isWriteOnlyTarget()) {
+            model.diagnostics().error(
+                    "E3030",
+                    expr.identifier().pos(),
+                    "Generic 'has' binding '" + ghb.bindingName() + "' is read-only; declare 'has set "
+                            + ghb.attributeType().displayName() + " " + ghb.bindingName() + "' to allow writes."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        // Exact-type field: direct zero-cost field access (supports t.vec.x++ on struct fields when 'has set')!
+        if (res.kind() == HasResolution.Kind.STATIC_FIELD && res.field().type().equals(ghb.attributeType())) {
+            FieldSymbol field = res.field();
+            CompositeSemanticType owner = res.resolvedOwner();
+            MemberKind kind = switch (owner.kind()) {
+                case CLASS -> MemberKind.CLASS_FIELD;
+                case STRUCT, DUMMY -> MemberKind.STRUCT_FIELD;
+                case ENUM -> MemberKind.ENUM_FIELD;
+                default -> MemberKind.UNION_FIELD;
+            };
+            ResolvedMember member = new ResolvedMember(kind, field.name(), field.type(), false, readOnly, autoDeref);
+            model.recordMember(expr, member);
+            model.recordResolvedField(expr, field);
+            return field.type();
+        }
+
+        // Exact-type property: direct property dispatch!
+        if (res.kind() == HasResolution.Kind.STATIC_PROPERTY && res.property().type().equals(ghb.attributeType())) {
+            CompositeSemanticType.PropertyInfo prop = res.property();
+            ResolvedMember member = new ResolvedMember(MemberKind.PROPERTY, prop.name(), prop.type(), false, readOnly, autoDeref);
+            model.recordMember(expr, member);
+            model.recordResolvedProperty(expr, prop);
+            return prop.type();
+        }
+
+        // Covariant field/property, record accessor, or method delegate
+        ResolvedMember member = new ResolvedMember(
+                MemberKind.GENERIC_HAS_BINDING, ghb.bindingName(), ghb.attributeType(), false, readOnly, autoDeref
+        );
+        model.recordMember(expr, member);
+        model.recordGenericHasTarget(expr, ghb);
+        return ghb.attributeType();
+    }
+
     private ResolvedMember resolveStaticDummyReflectionMember(String memberName, boolean autoDeref) {
         return switch (memberName) {
             case "fieldCount" -> new ResolvedMember(
@@ -458,12 +526,28 @@ final class SemanticMemberResolver {
                     new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
                     true, true, autoDeref
             );
+            case "isDynamic" -> new ResolvedMember(
+                    MemberKind.DUMMY_IS_DYNAMIC, "isDynamic",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of()),
+                    true, true, autoDeref
+            );
+            case "toDynamic" -> new ResolvedMember(
+                    MemberKind.DUMMY_TO_DYNAMIC, "toDynamic",
+                    new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                    true, true, autoDeref
+            );
+            case "set" -> new ResolvedMember(
+                    MemberKind.DUMMY_SET, "set",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                    true, true, autoDeref
+            );
             default -> null;
         };
     }
 
     private SemanticType resolveDynamicDummyMemberAccess(
             MemberAccessExpression expr,
+            DummySemanticType dummyType,
             String memberName,
             boolean autoDeref,
             AnalysisContext context
@@ -491,8 +575,23 @@ final class SemanticMemberResolver {
                         new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(StringSemanticType.INSTANCE)),
                         true, true, autoDeref
                 );
+                case "isDynamic" -> new ResolvedMember(
+                        MemberKind.DUMMY_IS_DYNAMIC, "isDynamic",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of()),
+                        true, true, autoDeref
+                );
+                case "toDynamic" -> new ResolvedMember(
+                        MemberKind.DUMMY_TO_DYNAMIC, "toDynamic",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
                 case "set" -> new ResolvedMember(
                         MemberKind.DUMMY_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "forceSet" -> new ResolvedMember(
+                        MemberKind.DUMMY_FORCE_SET, "forceSet",
                         new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
                         true, true, autoDeref
                 );
@@ -504,6 +603,11 @@ final class SemanticMemberResolver {
                 case "remove" -> new ResolvedMember(
                         MemberKind.DUMMY_REMOVE, "remove",
                         new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "clear" -> new ResolvedMember(
+                        MemberKind.DUMMY_CLEAR, "clear",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of()),
                         true, true, autoDeref
                 );
                 case "toString" -> new ResolvedMember(
@@ -518,7 +622,7 @@ final class SemanticMemberResolver {
                 );
                 case "equals" -> new ResolvedMember(
                         MemberKind.BUILTIN_EQUALS, "equals",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.SEALED_CONST)),
                         true, true, autoDeref
                 );
                 default -> null;
@@ -526,6 +630,28 @@ final class SemanticMemberResolver {
             if (refl != null) {
                 if (refl.isMethod()) {
                     if (context.isExpectingCallee()) {
+                        boolean isLayoutMutator = refl.kind() == MemberKind.DUMMY_FORCE_SET
+                                || refl.kind() == MemberKind.DUMMY_SET_IF_ABSENT
+                                || refl.kind() == MemberKind.DUMMY_REMOVE
+                                || refl.kind() == MemberKind.DUMMY_CLEAR;
+                        boolean isValueMutator = isLayoutMutator || refl.kind() == MemberKind.DUMMY_SET;
+                        if (dummyType.isConstFields() && isValueMutator) {
+                            model.diagnostics().error(
+                                    "E3030",
+                                    expr.identifier().pos(),
+                                    "Cannot call mutating method '" + memberName + "' on '" + dummyType.displayName() + "'."
+                            );
+                            return ErrorType.INSTANCE;
+                        }
+                        if (dummyType.isSealed() && isLayoutMutator) {
+                            model.diagnostics().error(
+                                    "E3030",
+                                    expr.identifier().pos(),
+                                    "Method '" + memberName + "' cannot be called on '" + dummyType.displayName()
+                                            + "' because its layout is sealed."
+                            );
+                            return ErrorType.INSTANCE;
+                        }
                         model.recordMember(expr, refl);
                         return refl.type();
                     }
@@ -541,10 +667,22 @@ final class SemanticMemberResolver {
             }
         }
 
+        if (dummyType.isConstFields() && context.isWriteOnlyTarget()) {
+            model.diagnostics().error(
+                    "E3030",
+                    expr.identifier().pos(),
+                    "Cannot modify field '" + memberName + "' of '" + dummyType.displayName() + "'."
+            );
+            return ErrorType.INSTANCE;
+        }
+
         ResolvedMember dynField = new ResolvedMember(
-                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, false, autoDeref
+                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, dummyType.isConstFields(), autoDeref
         );
         model.recordMember(expr, dynField);
+        if (!context.isWriteOnlyTarget()) {
+            sa.dummyPass.onDynamicFieldRead(expr, expr.object(), memberName);
+        }
         return DynamicValueType.INSTANCE;
     }
 

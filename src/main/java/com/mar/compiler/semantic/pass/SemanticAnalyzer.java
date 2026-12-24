@@ -111,6 +111,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     final Map<Scope, Map<HasSetKey, HasSetBinding>> scopeHasSetBindings = new IdentityHashMap<>();
 
+    private final Deque<List<SemanticModel.GenericHasBinding>> activeGenericHasBindings = new ArrayDeque<>();
+
     public SemanticAnalyzer(SemanticModel model) {
         this.model = model;
         this.typeResolver = new TypeResolver(model);
@@ -162,7 +164,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         while (model.hasPendingSpecializations()) {
             for (GenericSpecialization.TypeSpecialization spec : model.drainPendingTypeSpecializations()) {
                 AnalysisContext specCtx = moduleContext.withTypeBindings(spec.bindings());
-                spec.clonedAst().accept(this, specCtx);
+                List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
+                activeGenericHasBindings.push(hasBindings);
+                try {
+                    spec.clonedAst().accept(this, specCtx);
+                } finally {
+                    activeGenericHasBindings.pop();
+                }
             }
             for (GenericSpecialization.FunctionSpecialization spec : model.drainPendingFunctionSpecializations()) {
                 AnalysisContext specCtx = moduleContext.withTypeBindings(spec.bindings());
@@ -170,13 +178,33 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     specCtx = specCtx.forType(model.moduleScope(), spec.template().ownerType())
                             .withTypeBindings(spec.bindings());
                 }
-                spec.clonedAst().accept(this, specCtx);
+                List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
+                activeGenericHasBindings.push(hasBindings);
+                try {
+                    spec.clonedAst().accept(this, specCtx);
+                } finally {
+                    activeGenericHasBindings.pop();
+                }
             }
         }
     }
 
     TypeResolver resolver(AnalysisContext context) {
         return typeResolver.withBindings(context.typeBindings());
+    }
+
+    Optional<SemanticModel.GenericHasBinding> resolveGenericHasBinding(
+            CompositeSemanticType concreteOwner,
+            String bindingName
+    ) {
+        for (List<SemanticModel.GenericHasBinding> frame : activeGenericHasBindings) {
+            for (SemanticModel.GenericHasBinding b : frame) {
+                if (b.concreteOwner().equals(concreteOwner) && b.bindingName().equals(bindingName)) {
+                    return Optional.of(b);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     SemanticType visitExpression(Expression expr, AnalysisContext context) {
@@ -918,6 +946,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
                     } else {
                         model.recordVariableDeclaration(declarator, sym);
+                        if (declarator.initializer() != null) {
+                            dummyPass.onVariableInitialized(sym, declarator.initializer());
+                        }
                     }
                 }
                 return PrimitiveType.VOID;
@@ -975,6 +1006,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         );
                     } else {
                         adaptFloatLiteralIfUntyped(init, declaredType);
+                        dummyPass.checkDynamicUnboxing(declaredType, init, false, init.pos());
+                        if (declaredType instanceof StructuralDummyType sd) {
+                            dummyPass.checkStructuralArgument(sd, init, init.pos());
+                        }
+                        model.getVariableDeclaration(declarator).ifPresent(v -> dummyPass.onVariableInitialized(v, init));
                     }
                 }
             }
@@ -1005,10 +1041,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         requireBooleanCondition(ifStatement.condition(), context, "if");
         FlowBindings condFlow = flowOf(ifStatement.condition());
 
+        var beforeSnap = dummyPass.snapshotSchemas();
         visitStatement(ifStatement.thenBranch(), withBindings(context, condFlow.whenTrue(), condFlow.hasSetWhenTrue()));
+        var thenSnap = dummyPass.snapshotSchemas();
+        dummyPass.restoreSchemas(beforeSnap);
         if (ifStatement.elseBranch() != null) {
             visitStatement(ifStatement.elseBranch(), withBindings(context, condFlow.whenFalse(), condFlow.hasSetWhenFalse()));
         }
+        var elseSnap = dummyPass.snapshotSchemas();
+        dummyPass.mergeSchemas(thenSnap, elseSnap);
 
         boolean thenCompletes = canStatementCompleteNormally(ifStatement.thenBranch());
         boolean elseCompletes = ifStatement.elseBranch() == null
@@ -1027,6 +1068,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         requireBooleanCondition(whileStatement.condition(), context, "while");
         FlowBindings condFlow = flowOf(whileStatement.condition());
 
+        dummyPass.invalidateSchemasForLoop();
         Scope loopScope = new Scope(ScopeKind.LOOP, context.scope());
         declareFlowBindingsIntoScope(condFlow.whenTrue(), condFlow.hasSetWhenTrue(), loopScope);
         visitStatement(whileStatement.body(), context.enterLoop(loopScope));
@@ -1055,6 +1097,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitDoWhileStatement(DoWhileStatement doWhileStatement, AnalysisContext context) {
+        dummyPass.invalidateSchemasForLoop();
         Scope loopScope = new Scope(ScopeKind.LOOP, context.scope());
         visitStatement(doWhileStatement.body(), context.enterLoop(loopScope));
         requireBooleanCondition(doWhileStatement.condition(), context, "do-while");
@@ -1069,6 +1112,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (forStatement.initializer() != null) {
             visitStatement(forStatement.initializer(), loopCtx);
         }
+        dummyPass.invalidateSchemasForLoop();
         FlowBindings condFlow = FlowBindings.EMPTY;
         if (forStatement.condition() != null) {
             requireBooleanCondition(forStatement.condition(), loopCtx, "for");
@@ -1141,6 +1185,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Scope switchScope = new Scope(ScopeKind.SWITCH, context.scope());
         AnalysisContext switchCtx = context.enterSwitch(switchScope);
 
+        dummyPass.invalidateSchemasForLoop();
         boolean seenDefault = false;
         for (SwitchCase switchCase : switchStatement.cases()) {
             if (switchCase.isDefault()) {
@@ -1229,6 +1274,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             );
         } else {
             adaptFloatLiteralIfUntyped(value, expectedReturn);
+            dummyPass.checkDynamicUnboxing(expectedReturn, value, false, value.pos());
+            if (expectedReturn instanceof StructuralDummyType sd) {
+                dummyPass.checkStructuralArgument(sd, value, value.pos());
+            }
         }
         return PrimitiveType.VOID;
     }
@@ -1240,7 +1289,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitTryStatement(TryStatement stmt, AnalysisContext context) {
-        return excPass.analyzeTry(stmt, context);
+        dummyPass.invalidateSchemasForLoop();
+        SemanticType t = excPass.analyzeTry(stmt, context);
+        dummyPass.invalidateSchemasForLoop();
+        return t;
     }
 
     @Override
@@ -1582,6 +1634,36 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 yield ErrorType.INSTANCE;
             }
+            case KW_NONSEALED -> {
+                if (operandType instanceof DummySemanticType dt) {
+                    yield DummySemanticType.of(false, dt.isConstFields());
+                }
+                if (operandType instanceof PointerSemanticType(SemanticType pointee)
+                        && pointee instanceof CompositeSemanticType comp && comp.isDummy()) {
+                    yield DummySemanticType.INSTANCE;
+                }
+                if (operandType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                        && refTarget instanceof CompositeSemanticType comp && comp.isDummy()) {
+                    yield DummySemanticType.INSTANCE;
+                }
+                if (operandType instanceof CompositeSemanticType comp && comp.isDummy()) {
+                    model.diagnostics().error(
+                            "E3019",
+                            expression.pos(),
+                            "Operator 'nonsealed' requires a static dummy reference/pointer ('" + comp.name()
+                                    + "^' or '" + comp.name() + "*') or 'sealed dummy'; use 'nonsealed &expr' for stack value '"
+                                    + comp.name() + "'."
+                    );
+                    yield ErrorType.INSTANCE;
+                }
+                model.diagnostics().error(
+                        "E3019",
+                        expression.pos(),
+                        "Operator 'nonsealed' requires a static dummy reference/pointer or 'sealed dummy' (got '"
+                                + operandType.displayName() + "')."
+                );
+                yield ErrorType.INSTANCE;
+            }
             case KW_DEFER -> {
                 model.diagnostics().error("E3021", expression.pos(), "'defer' is not supported yet.");
                 yield ErrorType.INSTANCE;
@@ -1725,6 +1807,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     || left.equals(TypeCompatibility.VOID_POINTER_TYPE)
                     || right.equals(TypeCompatibility.VOID_POINTER_TYPE);
         }
+        if (left instanceof DummySemanticType && right instanceof DummySemanticType) {
+            return true;
+        }
         if (areOoReferenceComparable(left, right)) {
             return true;
         }
@@ -1780,6 +1865,25 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
             } else {
                 adaptFloatLiteralIfUntyped(expr.value(), targetType);
+                dummyPass.checkDynamicUnboxing(targetType, expr.value(), false, expr.value().pos());
+                if (targetType instanceof StructuralDummyType sd) {
+                    dummyPass.checkStructuralArgument(sd, expr.value(), expr.value().pos());
+                }
+                if (expr.target() instanceof MemberAccessExpression targetMem
+                        && model.getResolvedMember(targetMem).map(m -> m.kind() == MemberKind.DUMMY_DYNAMIC_FIELD).orElse(false)) {
+                    dummyPass.onDynamicFieldAssigned(
+                            targetMem.object(),
+                            targetMem.identifier().lexeme(),
+                            expr.value(),
+                            valueType,
+                            valueLit,
+                            valueFloatLit,
+                            expr.operator().pos()
+                    );
+                } else if (expr.target() instanceof IdentifierExpression targetId
+                        && model.getSymbol(targetId).orElse(null) instanceof VariableSymbol targetVar) {
+                    dummyPass.onVariableReassigned(targetVar, expr.value());
+                }
                 if (hasSetOpt.isPresent()) {
                     HasResolution res = model.getHasResolution(hasSetOpt.get().originExpr()).orElse(null);
                     if (res != null && res.actualAttributeType() != null && valueType != NullType.INSTANCE) {
@@ -2062,10 +2166,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     public SemanticType visitBlockExpression(BlockExpression expr, AnalysisContext context) {
         if (expr.statements().isEmpty() && context.expectedType() != null) {
             SemanticType exp = context.expectedType();
-            if (exp == DummySemanticType.INSTANCE
-                    || (exp instanceof CompositeSemanticType comp && (comp.isStruct() || comp.isUnion() || comp.isDummy()))) {
-                model.recordEmptyBraceTarget(expr, exp);
-                return exp;
+            if (exp instanceof DummySemanticType) {
+                model.recordEmptyBraceTarget(expr, DummySemanticType.INSTANCE);
+                dummyPass.recordEmptyBraceDummySchema(expr);
+                return DummySemanticType.INSTANCE;
+            }
+            if (exp instanceof CompositeSemanticType comp && (comp.isStruct() || comp.isUnion() || comp.isDummy())) {
+                model.recordEmptyBraceTarget(expr, comp);
+                return comp;
             }
         }
         Scope blockScope = new Scope(ScopeKind.BLOCK_EXPRESSION, context.scope());
@@ -2174,6 +2282,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitNewBraceExpression(NewBraceExpression expr, AnalysisContext context) {
+        return dummyPass.analyzeNewBrace(expr, context);
+    }
+
+    @Override
     public SemanticType visitNewArrayExpression(NewArrayExpression expr, AnalysisContext context) {
         SemanticType elemType = resolver(context).resolve(expr.elementType());
         SemanticType sizeType = visitExpression(expr.size(), context.withoutCalleeAndExpectedType());
@@ -2264,6 +2377,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (targetType instanceof PrimitiveType tp && tp.isFloating()) {
             adaptFloatLiteralIfUntyped(expr.expression(), tp);
         }
+        dummyPass.checkDynamicUnboxing(targetType, expr.expression(), true, expr.pos());
         model.recordCastKind(expr, kind);
         return targetType;
     }
@@ -2521,7 +2635,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return type.isError()
                 || type instanceof ManagedRefSemanticType
                 || type == ObjectSemanticType.INSTANCE
-                || type == DummySemanticType.INSTANCE
+                || type instanceof DummySemanticType
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
     }
 
@@ -2902,6 +3016,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (left.equals(right)) {
             return true;
         }
+        if (left instanceof DummySemanticType && right instanceof DummySemanticType) {
+            return true;
+        }
         if (areOoReferenceComparable(left, right)) {
             return true;
         }
@@ -3006,7 +3123,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 && (!model.hasFieldDefault(field) || field.owner().isEnum() || field.owner().isRecord());
     }
 
-    private boolean isModifiableLValue(Expression expr, AnalysisContext context) {
+    boolean isModifiableLValue(Expression expr, AnalysisContext context) {
         return switch (expr) {
             case IdentifierExpression id -> model.getSymbol(id)
                     .map(sym -> switch (sym) {
@@ -3148,12 +3265,25 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         List<SemanticType> params = sig.parameterTypes();
         int fixedCount = sig.variadic() ? params.size() - 1 : params.size();
         for (int i = 0; i < Math.min(argExprs.size(), fixedCount); i++) {
-            adaptFloatLiteralIfUntyped(argExprs.get(i), params.get(i));
+            Expression arg = argExprs.get(i);
+            SemanticType pType = params.get(i);
+            adaptFloatLiteralIfUntyped(arg, pType);
+            dummyPass.checkDynamicUnboxing(pType, arg, false, arg.pos());
+            if (pType instanceof StructuralDummyType sd) {
+                dummyPass.checkStructuralArgument(sd, arg, arg.pos());
+            }
+            dummyPass.invalidateSchemaOnCallArg(arg, pType);
         }
         if (sig.variadic() && !params.isEmpty()) {
             SemanticType elemType = sig.variadicElementType();
             for (int i = fixedCount; i < argExprs.size(); i++) {
-                adaptFloatLiteralIfUntyped(argExprs.get(i), elemType);
+                Expression arg = argExprs.get(i);
+                adaptFloatLiteralIfUntyped(arg, elemType);
+                dummyPass.checkDynamicUnboxing(elemType, arg, false, arg.pos());
+                if (elemType instanceof StructuralDummyType sd) {
+                    dummyPass.checkStructuralArgument(sd, arg, arg.pos());
+                }
+                dummyPass.invalidateSchemaOnCallArg(arg, elemType);
             }
         }
     }
@@ -3165,7 +3295,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private Optional<String> getConstantString(Expression expr) {
+    Optional<String> getConstantString(Expression expr) {
         if (expr instanceof LiteralExpression lit
                 && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.StringLiteral(
                 DecodedLiteral.StringPrefix prefix, String value

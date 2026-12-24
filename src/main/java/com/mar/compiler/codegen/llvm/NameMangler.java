@@ -306,7 +306,7 @@ public final class NameMangler {
                 }
                 yield sb.toString();
             }
-            case DummySemanticType _ -> "D";
+            case DummySemanticType d -> "D" + (d.isSealed() ? "s" : "") + (d.isConstFields() ? "c" : "");
             case DynamicValueType _ -> "Y";
             case StructuralDummyType sd -> {
                 StringBuilder sb = new StringBuilder("K").append(sd.fields().size()).append('_');

@@ -7,8 +7,8 @@ ORDEM DE EXECUÇÃO PLANEJADA
 6. [CONCLUÍDO] Ergonomia do parser, tipos e layout (pack, limites opcionais em slices arr[..5]/arr[2..], sizeof(expr), membros estáticos em primitivos int.MAX_VALUE/int.parse, modificadores em parâmetros, pipeline com símbolos importados)
 7. [CONCLUÍDO] Inicializadores inline de struct/union + sistema de dummy (estático e dinâmico) e desestruturação em parâmetros (+ refatoração modular de LlvmRuntimeEmitter, LlvmCodeGenerator e SemanticAnalyzer)
 8. [CONCLUÍDO] Exceções (Throwable / Error / Exception + subclasses, try/catch/multi-catch/finally/throw, try-with-resources com Closeable, cláusula 'throws' como warning suprimível por @SuppressWarnings, métodos 'default' sem corpo em interfaces, e migração dos traps @abort() para exceções reais)
-9. [PRÓXIMO] Refinamentos de dummy (POD na stack + 'User^ u = new { ... }' na heap, sealed dummy / nonsealed, isDynamic/toDynamic/clear/set/forceSet, inferência estática de CastException) + constraints 'has' / 'has set' em generics
-10. ARC (retain/release e weak)
+9. [CONCLUÍDO] Refinamentos de dummy (POD na stack + 'User^ u = new { ... }' / 'new Type { ... }' na heap, sealed dummy / nonsealed, isDynamic/toDynamic/clear/set/forceSet, inferência estática de CastException, ';' opcional após expressões terminadas em '}') + constraints 'has' / 'has set' em generics
+10. [PRÓXIMO] ARC (retain/release e weak)
 11. marstdlib (prelude, Enum<T>, Comparable<T> e collections)
 
 
@@ -19,39 +19,18 @@ ORDEM DE EXECUÇÃO PLANEJADA
 
 2. Parser e AST
 
-- Constraints 'has' / 'has set' em generics (etapa 9):
-  - Estender parâmetros de tipo genérico para suportar 'T has SomeType', 'T has set SomeType' e forma nomeada opcional (ex.: 'T has SomeType pos' / 'T has set Vector3 pos'), combinável com 'extends'.
-
 - Desambiguações pendentes no parser:
   - a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
   - (fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
 
 - Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
 
-- Qualificadores granulares de tipo: weak e const moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User[], ponteiro para dado constante (const byte* const) ou 'const sealed dummy const x', e não guarda a posição individual de cada modificador para mensagens de erro.
-- Parser de 'sealed dummy' e expressão unária 'nonsealed expr' (etapa 9).
+- Qualificadores granulares de tipo: weak e const ainda moram em modifiers da declaração (Set<TokenType>) fora de 'sealed dummy const', o que impede expressar weak User[] ou ponteiro para dado constante (const byte* const), e não guarda a posição individual de cada modificador para mensagens de erro.
 
 - Outras palavras-chave já no TokenType, mas sem parser/AST: synchronized, volatile em variáveis e defer (E3021).
 
 
 3. Análise Semântica (com.mar.compiler.semantic)
-
-- Refinamentos do sistema de dummy (etapa 9):
-  - Semântica POD na stack + alocação na heap sem construtores: dummies estáticos são puramente POD (sem construtores) — instanciados na stack via 'User u = { username: "Foo" }', na heap como referência gerenciada via 'User^ u = new { username: "Foo" }' (zero-copy ao passar para 'sealed dummy' ou 'nonsealed'), e via ponteiro cru com 'User* u = malloc(sizeof(User)); *u = { username: "Foo" };'.
-  - Qualificador 'sealed dummy' e opt-in 'nonsealed expr':
-    - 'sealed dummy' representa um dummy de layout imutável (dados mutáveis), aceitando tanto dummies estáticos quanto dinâmicos sem cópia; compõe com 'const' (ex.: 'const sealed dummy const x' = referência constante para dummy selado de campos constantes).
-    - Em 'sealed dummy', métodos de alteração de layout ('forceSet', 'setIfAbsent', 'remove', 'clear') são barrados em tempo de compilação.
-    - Dummies estáticos NÃO são atribuíveis implicitamente a 'dummy' (não-selado); o usuário pode aceitar explicitamente o risco com 'nonsealed user' (sem copiar), lançando 'UnsupportedOperationException' em runtime caso qualquer operação de mudança de layout seja chamada.
-  - Métodos de conversão/inspeção: adicionar 'isDynamic()' (false em estático, true em dinâmico), 'toDynamic()' (cópia dinâmica para estático ou a própria instância para dinâmico) e 'clear()' em dummy dinâmico.
-  - Detecção estática de CastException: sempre que o compilador conseguir inferir em tempo de compilação que uma leitura, atribuição ou passagem de campo de dummy vai falhar com CastException (ex.: 'void f({ float x })' com 'f({ x: "foo" })'; 'dummy a = { int x: 23 }; string b = a.x; a.x = "abc";'), barrar já em tempo de compilação com testes dedicados; só deixar para runtime quando o tipo não puder ser inferido.
-  - Semântica unificada de '.set(name, val)' e 'x.y = val' + '.forceSet':
-    - '.set' existe tanto em dummies dinâmicos quanto em estáticos/'sealed dummy' e tem comportamento equivalente a 'x.y = val': atualiza o valor se o campo existir com tipo compatível; lança 'CastException' se o campo existir com tipo incompatível; cria o campo preservando o tipo estático passado (respeitando casts como '(Animal) dog') em 'dummy' dinâmico não-selado; lança 'UnsupportedOperationException' ao tentar criar campo inexistente em dummy estático ou através de visão 'sealed dummy'.
-    - O retorno 'boolean' de '.set' indica se houve alteração efetiva (true se criou ou mudou o valor; false se o valor já era igual).
-    - Adicionar '.forceSet(name, val)' em 'dummy' (não-selado) para sobrescrever valor e tipo do campo.
-
-- Constraints 'has' / 'has set' em generics (etapa 9):
-  - Validar no GenericInstantiator que o argumento de tipo concreto satisfaz 'has T' / 'has set T' (respeitando visibilidade a partir do módulo da declaração genérica e resolução única / @Expose).
-  - Permitir acesso direto ao atributo vinculado dentro do corpo genérico quando nomeado, com custo zero após monomorfização.
 
 - Extensões futuras de Annotations:
   - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).
@@ -89,9 +68,11 @@ ORDEM DE EXECUÇÃO PLANEJADA
 - Annotations retidas em runtime:
   - Metadados em .rodata de annotations retidas em runtime (quando @Retention existir).
 
-- ARC (retain/release e weak): inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], boxing struct->interface, boxing struct->delegate, concatenação de string e toString() alocam sem liberar).
+- ARC (retain/release e weak) e gerenciamento seguro de memória (etapa 10):
+  - Inserção automática em atribuições, retornos, saídas de bloco e break/continue rotulados, bloco de controle para weak, destrutores/finalização e liberação de memória (hoje new T(...), new T[n], new { ... }, boxing struct->interface, boxing struct->delegate, concatenação de string e toString() alocam sem liberar).
+  - Introspecção em runtime de valor vs. referência e referência gerenciada (ARC) vs. ponteiro manual; 'free(ptr)' deve validar o ponteiro em runtime e lançar exceção (ex.: IllegalArgumentException) caso seja inválido ou aponte para referência gerenciada/stack, em vez de undefined behavior como em C.
 
-- Migração para marstdlib (prelude e collections):
+- Migração para marstdlib (prelude e collections) (etapa 11):
   - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, lookup de has/itables, int.parse, etc.) para arquivos .mar da biblioteca padrão.
   - Implementar as interfaces e coleções base em .mar (Comparable<T>, Enum<T extends Enum<T>> ligada implicitamente aos enums, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
 

@@ -1190,6 +1190,23 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 emitStore(llvmType, newVal, addr, unal, fn);
                 yield new LlvmValue(llvmType, postfix ? oldVal : newVal, resultType);
             }
+            case KW_NONSEALED -> {
+                LlvmValue opVal = eval(expr.operand(), ctx);
+                SemanticType opType = opVal.semanticType();
+                DummySemanticType targetDummy = (DummySemanticType) resultType;
+                if (opType instanceof DummySemanticType) {
+                    yield new LlvmValue("ptr", opVal.operand(), targetDummy);
+                }
+                if (opType instanceof PointerSemanticType(SemanticType pointee)
+                        && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
+                    yield dummyGen.emitWrapStaticDummy(opVal, sc, targetDummy, fn);
+                }
+                if (opType instanceof ManagedRefSemanticType(SemanticType refTarget)
+                        && refTarget instanceof CompositeSemanticType sc && sc.isDummy()) {
+                    yield dummyGen.emitWrapStaticDummy(opVal, sc, targetDummy, fn);
+                }
+                throw new IllegalStateException("Unexpected operand type for nonsealed: " + opType.displayName());
+            }
             default -> throw new UnsupportedOperationException("Unsupported unary operator in codegen: " + op);
         };
     }
@@ -1244,6 +1261,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         if (expr.target() instanceof MemberAccessExpression mem && model.getHasSetTarget(mem).isPresent()) {
             return hasGen.emitHasSetAssignment(expr, model.getHasSetTarget(mem).orElseThrow(), ctx);
+        }
+
+        if (expr.target() instanceof MemberAccessExpression mem && model.getGenericHasTarget(mem).isPresent()) {
+            boolean autoDeref = model.getResolvedMember(mem).map(ResolvedMember::autoDereferenced).orElse(false);
+            return hasGen.emitGenericHasAssignment(expr, mem, model.getGenericHasTarget(mem).orElseThrow(), autoDeref, ctx);
         }
 
         if (expr.target() instanceof MemberAccessExpression mem
@@ -1387,6 +1409,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (member.kind() == MemberKind.HAS_SET_BINDING) {
             HasSetBinding hs = model.getHasSetTarget(expr).orElseThrow();
             return hasGen.emitHasSetGet(hs, ctx);
+        }
+
+        if (member.kind() == MemberKind.GENERIC_HAS_BINDING) {
+            SemanticModel.GenericHasBinding ghb = model.getGenericHasTarget(expr).orElseThrow();
+            return hasGen.emitGenericHasGet(expr, ghb, member.autoDereferenced(), ctx);
         }
 
         if (member.kind() == MemberKind.PROPERTY) {
@@ -1583,7 +1610,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             : emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
                     return emitValueMethodCall(recvOwner, target, recvPtr, evalArgs(call.arguments(), ctx), call, fn);
                 }
-                return builtInGen.emitBuiltInMethodCall(mem, member, call.arguments(), ctx);
+                return builtInGen.emitBuiltInMethodCall(call, mem, member, call.arguments(), ctx);
             }
         }
 
@@ -1778,7 +1805,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         Optional<SemanticType> emptyTarget = model.getEmptyBraceTarget(expr);
         if (emptyTarget.isPresent()) {
             SemanticType t = emptyTarget.get();
-            if (t == DummySemanticType.INSTANCE) {
+            if (t instanceof DummySemanticType) {
                 runtime.requireDummyRuntime();
                 String d = fn.nextTemp("dnew");
                 fn.emit(d + " = call ptr @" + LlvmRuntimeEmitter.DUMMY_NEW_FN + "()");
@@ -1863,8 +1890,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (src.semanticType() == DynamicValueType.INSTANCE) {
                     yield dummyGen.emitUnboxDynamicValue(src, targetType, true, fn);
                 }
-                if (targetType == DummySemanticType.INSTANCE && src.semanticType() instanceof CompositeSemanticType sc && sc.isDummy()) {
-                    yield dummyGen.emitPromoteStaticDummyToDynamic(src, sc, fn);
+                if (targetType instanceof DummySemanticType dt) {
+                    if (src.semanticType() instanceof DummySemanticType) {
+                        yield new LlvmValue("ptr", src.operand(), dt);
+                    }
+                    if (src.semanticType() instanceof ManagedRefSemanticType(SemanticType inner)
+                            && inner instanceof CompositeSemanticType sc && sc.isDummy()) {
+                        yield dummyGen.emitWrapStaticDummy(src, sc, dt, fn);
+                    }
+                    if (src.semanticType() instanceof PointerSemanticType(SemanticType pointee)
+                            && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
+                        yield dummyGen.emitWrapStaticDummy(src, sc, dt, fn);
+                    }
                 }
                 yield opGen.emitPolymorphicOrRefCast(src, targetType, fn);
             }
@@ -1939,6 +1976,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emit(ptr + " = call ptr @calloc(i64 1, i64 " + composite.sizeBytes() + ")");
         emitValueObjectConstruction(expr, composite, expr.arguments(), ptr, ctx);
         return new LlvmValue("ptr", ptr, refType);
+    }
+
+    @Override
+    public LlvmValue visitNewBraceExpression(NewBraceExpression expr, CodegenContext ctx) {
+        return dummyGen.emitNewBraceExpression(expr, ctx);
     }
 
     @Override
@@ -3389,7 +3431,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         };
     }
 
-    private String emitClassReceiverPtr(Expression objExpr, boolean autoDeref, CodegenContext ctx) {
+    String emitClassReceiverPtr(Expression objExpr, boolean autoDeref, CodegenContext ctx) {
         LlvmValue val = eval(objExpr, ctx);
         if (autoDeref) {
             return loadPtr(val.operand(), ctx.fn());
@@ -3416,7 +3458,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return tmp;
     }
 
-    private String emitCompositeAddress(Expression expr, boolean autoDeref, CodegenContext ctx) {
+    String emitCompositeAddress(Expression expr, boolean autoDeref, CodegenContext ctx) {
         if (autoDeref) {
             return eval(expr, ctx).operand();
         }

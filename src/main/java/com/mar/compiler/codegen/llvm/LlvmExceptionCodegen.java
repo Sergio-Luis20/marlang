@@ -871,6 +871,7 @@ final class LlvmExceptionCodegen {
             case AsBindingExpression ab -> containsTryExpression(ab.expression());
             case HasCheckExpression hc -> containsTryExpression(hc.expression());
             case NewObjectExpression no -> no.arguments().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
+            case NewBraceExpression nb -> containsTryExpression(nb.initializer());
             case NewArrayExpression na -> containsTryExpression(na.size());
             case StackArrayAllocationExpression sa -> containsTryExpression(sa.size());
             case StringInterpolationExpression si -> si.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);

@@ -1,0 +1,435 @@
+package com.mar.compiler.codegen.llvm;
+
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.lexer.Lexer;
+import com.mar.compiler.parser.Parser;
+import com.mar.compiler.semantic.SemanticChecker;
+import com.mar.compiler.semantic.model.SemanticModel;
+import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class DummyRefinementsAndGenericHasTest {
+
+    private final ClangDriver clang = new ClangDriver();
+    private final LlvmNativeBackend nativeBackend = new LlvmNativeBackend();
+
+    private static List<Statement> parse(String source) throws Exception {
+        try (Lexer lexer = new Lexer(source)) {
+            return new Parser(lexer.getTokens()).parseStatements(t -> !t.isAtEnd());
+        }
+    }
+
+    private static SemanticModel check(String source) throws Exception {
+        return new SemanticChecker().analyze(parse(source));
+    }
+
+    private ClangDriver.ProcessResult compileAndRun(String source, Path tempDir, String name) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        List<Statement> stmts = parse(source);
+        SemanticModel model = new SemanticChecker().analyze(stmts);
+        assertFalse(model.hasErrors(), () -> "Unexpected semantic errors: " + model.diagnostics().errors());
+
+        String ir = new LlvmCodeGenerator(model).generate(stmts);
+        String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
+        Path obj = tempDir.resolve(name + objExt);
+        Path exe = tempDir.resolve(name);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+
+        ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
+        assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- IR ---\n" + ir);
+        return clang.runExecutable(exe);
+    }
+
+    private static String normalizeNewlines(String s) {
+        return s.replace("\r\n", "\n");
+    }
+
+    @Test
+    @DisplayName("E2E: POD stack vs heap 'new { ... }' / 'new Type { ... }' / raw malloc + by-value copy vs pointer")
+    void staticDummyPodStackHeapAndPointers(@TempDir Path tempDir) throws Exception {
+        String source = """
+                extern int printf(byte* fmt, object... args);
+                extern void* malloc(ulong size);
+
+                dummy User {
+                    string username = "anon";
+                    int age = 18;
+                }
+
+                void copyBump(User u) {
+                    u.age = 999;
+                }
+
+                void ptrBump(User* u) {
+                    u.age += 10;
+                }
+
+                void refBump(User^ u) {
+                    u.age += 5;
+                }
+
+                int main() {
+                    User stackU = { username: "Ana", age: 20 }
+                    copyBump(stackU);
+                    int afterCopy = stackU.age;
+                    ptrBump(&stackU);
+
+                    User^ heapU = new { username: "Bob", age: 40 }
+                    refBump(heapU);
+
+                    var explicitHeap = new User { username: "Cid" }
+
+                    User* rawU = (User*) malloc(sizeof(User));
+                    *rawU = { username: "Dan", age: 50 }
+                    rawU.age += 1;
+
+                    printf(c"copy=%d stack=%d heap=%s:%d exp=%s:%d raw=%s:%d\\n",
+                           afterCopy, stackU.age,
+                           heapU.username.cString(), heapU.age,
+                           explicitHeap.username.cString(), explicitHeap.age,
+                           rawU.username.cString(), rawU.age);
+                    return 0;
+                }
+                """;
+        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "dummy_pod_heap");
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("copy=20 stack=30 heap=Bob:45 exp=Cid:18 raw=Dan:51\n", normalizeNewlines(res.output()));
+    }
+
+    @Test
+    @DisplayName("E2E: sealed dummy zero-copy views, nonsealed opt-in, isDynamic/toDynamic/clear, unified set/forceSet")
+    void sealedDummyNonsealedAndUnifiedApi(@TempDir Path tempDir) throws Exception {
+        String source = """
+                extern int printf(byte* fmt, object... args);
+
+                class Animal {
+                    public string kind() { return "Animal"; }
+                }
+                class Dog extends Animal {
+                    @Override public string kind() { return "Dog"; }
+                }
+                class Cat extends Animal {
+                    @Override public string kind() { return "Cat"; }
+                }
+                class Car {}
+
+                dummy User {
+                    string name;
+                    int score;
+                }
+
+                void bumpThroughSealed(sealed dummy s) {
+                    int cur = s.score;
+                    s.score = cur + 7;
+                }
+
+                dummy makeOpaqueAnimalHolder() {
+                    dummy d = {}
+                    d.set("pet", (Animal) new Dog());
+                    return d;
+                }
+
+                int main() {
+                    User^ u = new { name: "Leo", score: 10 }
+                    User su = { name: "Mia", score: 5 }
+
+                    // 1. Zero-copy sealed dummy over User^ and &su
+                    sealed dummy sHeap = u;
+                    sealed dummy sStack = &su;
+                    bumpThroughSealed(sHeap);
+                    bumpThroughSealed(sStack);
+
+                    // 2. isDynamic & toDynamic
+                    boolean stDyn1 = u.isDynamic();
+                    boolean stDyn2 = sHeap.isDynamic();
+                    dummy copyFromStatic = sHeap.toDynamic();
+                    boolean copyIsDyn = copyFromStatic.isDynamic();
+                    copyFromStatic.set("score", 999);
+                    copyFromStatic.set("extra", "added");
+
+                    // 3. toDynamic on dynamic returns self (===)
+                    dummy dyn = { int x: 10, string tag: "ok" }
+                    boolean dynIsDyn = dyn.isDynamic();
+                    boolean sameSelf = (dyn.toDynamic() === dyn);
+
+                    // 4. Unified boolean set(...) return semantics + forceSet + clear
+                    boolean chSame = dyn.set("x", 10);
+                    boolean chDiff = dyn.set("x", 25);
+                    boolean chNew = dyn.set("z", 3.5);
+                    boolean stSame = u.set("score", 17);
+                    boolean stDiff = u.set("score", 21);
+
+                    dyn.forceSet("x", "now-string");
+                    string newX = dyn.x;
+                    string xType = dyn.typeOf("x");
+
+                    // 5. Static cast type preservation in .set + runtime subtype check
+                    dummy petBox = makeOpaqueAnimalHolder();
+                    string petType = petBox.typeOf("pet");
+                    boolean swappedToCat = petBox.set("pet", new Cat());
+                    Animal petAfter = petBox.pet;
+                    int caughtMask = 0;
+
+                    try {
+                        petBox.set("pet", new Car());
+                    } catch (CastException e) {
+                        caughtMask |= 1;
+                    }
+
+                    // 6. Sealed dummy and nonsealed static dummy throw UnsupportedOperationException on layout changes
+                    try {
+                        sHeap.set("missing", 1);
+                    } catch (UnsupportedOperationException e) {
+                        caughtMask |= 2;
+                    }
+                    try {
+                        u.set("missing", 1);
+                    } catch (UnsupportedOperationException e) {
+                        caughtMask |= 4;
+                    }
+
+                    dummy ns = nonsealed u;
+                    ns.set("score", 33);
+                    try { ns.forceSet("score", "bad"); } catch (UnsupportedOperationException e) { caughtMask |= 8; }
+                    try { ns.setIfAbsent("k", 1); } catch (UnsupportedOperationException e) { caughtMask |= 16; }
+                    try { ns.remove("score"); } catch (UnsupportedOperationException e) { caughtMask |= 32; }
+                    try { ns.clear(); } catch (UnsupportedOperationException e) { caughtMask |= 64; }
+
+                    // 7. clear() works on real dynamic dummy
+                    dyn.clear();
+                    ulong afterClear = dyn.fieldCount;
+
+                    printf(c"u=%d su=%d copy=%d/%s dyn=%d/%d/%d/%d ch=%d/%d/%d/%d/%d fs=%s(%s) pet=%s/%d/%s mask=%d clr=%llu\\n",
+                           u.score, su.score,
+                           (int) copyFromStatic.score, ((string) copyFromStatic.extra).cString(),
+                           stDyn1 ? 1 : 0, stDyn2 ? 1 : 0, copyIsDyn ? 1 : 0, (dynIsDyn && sameSelf) ? 1 : 0,
+                           chSame ? 1 : 0, chDiff ? 1 : 0, chNew ? 1 : 0, stSame ? 1 : 0, stDiff ? 1 : 0,
+                           newX.cString(), xType.cString(),
+                           petType.cString(), swappedToCat ? 1 : 0, petAfter.kind().cString(),
+                           caughtMask, afterClear);
+                    return 0;
+                }
+                """;
+        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "dummy_sealed_unified");
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals(
+                "u=33 su=12 copy=999/added dyn=0/0/1/1 ch=0/1/1/0/1 fs=now-string(string) pet=Animal/1/Cat mask=127 clr=0\n",
+                normalizeNewlines(res.output())
+        );
+    }
+
+    @Test
+    @DisplayName("Semantic: static CastException detection (E3049) & sealed/const/nonsealed restrictions")
+    void staticCastExceptionAndSealedRestrictions() throws Exception {
+        // 1. Structural param type mismatch at call site
+        SemanticModel m1 = check("""
+                void f({ float x }) {}
+                void test() { f({ x: "foo" }); }
+                """);
+        assertTrue(m1.hasErrors(), "Expected compile-time error for structural field type mismatch");
+
+        // 2. Reading tracked dynamic dummy field into incompatible type
+        SemanticModel m2 = check("""
+                void test() {
+                    dummy a = { int x: 23 }
+                    string b = a.x;
+                }
+                """);
+        assertTrue(m2.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + m2.diagnostics().errors());
+
+        // 3. Assigning incompatible type to tracked dynamic dummy field (both a.x = ... and a.set(...))
+        SemanticModel m3 = check("""
+                void test() {
+                    dummy a = { int x: 23 }
+                    a.x = "abc";
+                }
+                """);
+        assertTrue(m3.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + m3.diagnostics().errors());
+
+        SemanticModel m4 = check("""
+                void test() {
+                    dummy a = { int x: 23 }
+                    a.set("x", "abc");
+                }
+                """);
+        assertTrue(m4.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + m4.diagnostics().errors());
+
+        // 4. Calling non-callable tracked dynamic dummy field
+        SemanticModel m5 = check("""
+                void test() {
+                    dummy a = { int x: 23 }
+                    int r = a.x();
+                }
+                """);
+        assertTrue(m5.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + m5.diagnostics().errors());
+
+        // 5. Static dummy value cannot be passed directly to sealed dummy or nonsealed (must use &u or User^)
+        SemanticModel m6 = check("""
+                dummy User { int age; }
+                void f(sealed dummy s) {}
+                void test() {
+                    User u = { age: 10 }
+                    f(u);
+                }
+                """);
+        assertTrue(m6.hasErrors(), "Expected error passing stack value User to sealed dummy");
+
+        // 6. User^ cannot implicitly convert to unsealed dummy without nonsealed
+        SemanticModel m7 = check("""
+                dummy User { int age; }
+                void test() {
+                    User^ u = new { age: 10 }
+                    dummy d = u;
+                }
+                """);
+        assertTrue(m7.hasErrors(), "Expected error assigning User^ to unsealed dummy without nonsealed");
+
+        // 7. Layout-mutating methods blocked on sealed dummy; value mutations blocked on sealed dummy const
+        SemanticModel m8 = check("""
+                void test(sealed dummy s, const sealed dummy const c) {
+                    s.forceSet("x", 1);
+                    s.setIfAbsent("x", 1);
+                    s.remove("x");
+                    s.clear();
+                    c.x = 2;
+                    c.set("x", 2);
+                }
+                """);
+        assertEquals(6, m8.diagnostics().errors().size(),
+                "Expected 6 E3030 errors, got: " + m8.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("E2E: generic 'has' / 'has set' constraints (named bindings, extends + has, in-place struct mutation, .this., delegates)")
+    void genericHasConstraintsE2E(@TempDir Path tempDir) throws Exception {
+        String source = """
+                extern int printf(byte* fmt, object... args);
+
+                struct Vec2 {
+                    public int x;
+                    public int y;
+                    public Vec2(int x, int y) { this.x = x; this.y = y; }
+                }
+
+                class Entity {
+                    public int id;
+                    public Entity(int id) { this.id = id; }
+                }
+
+                class Player extends Entity {
+                    @Expose public Vec2 location;
+                    public Vec2 vel;
+                    public int pos = 777; // same name as constraint binding to test .this. disambiguation!
+                    public Player(int id, int x, int y) {
+                        super(id);
+                        this.location = Vec2(x, y);
+                        this.vel = Vec2(1, 2);
+                    }
+                    public int boost(int n) { return n * 2; }
+                }
+
+                struct Crate {
+                    private Vec2 _coords;
+                    public Vec2 coords {
+                        get => this._coords;
+                        set { this._coords = value; }
+                    }
+                    public Crate(int x, int y) { this._coords = Vec2(x, y); }
+                }
+
+                <T has set Vec2 pos> void moveRight(T entity, int dx) {
+                    entity.pos.x += dx;
+                }
+
+                <T has set Vec2 pos> void movePtrRight(T* entity, int dx) {
+                    Vec2 cur = entity.pos;
+                    cur.x += dx;
+                    entity.pos = cur;
+                }
+
+                <T extends Entity & has Vec2 pos> int sumIdAndX(T e) {
+                    return e.id + e.pos.x;
+                }
+
+                <T has int(int)^ fn> int applyFn(T obj, int v) {
+                    return obj.fn(v);
+                }
+
+                class Tracker<T has set Vec2 pos> {
+                    public T target;
+                    public Tracker(T target) { this.target = target; }
+                    public void nudgeY(int dy) {
+                        this.target.pos.y += dy;
+                    }
+                    public int getY() {
+                        return this.target.pos.y;
+                    }
+                }
+
+                int main() {
+                    Player p = new Player(100, 3, 4);
+                    moveRight(p, 5);
+                    int s = sumIdAndX(p);
+                    int doubled = applyFn(p, 21);
+
+                    Tracker<Player> tr = new Tracker<>(p);
+                    tr.nudgeY(10);
+
+                    Crate c = Crate(1, 2);
+                    movePtrRight(&c, 9);
+
+                    printf(c"px=%d py=%d sum=%d direct=%d fn=%d cx=%d ty=%d\\n",
+                           p.location.x, p.location.y, s, p.this.pos, doubled, c.coords.x, tr.getY());
+                    return 0;
+                }
+                """;
+        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "generic_has_constraints");
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("px=8 py=14 sum=108 direct=777 fn=42 cx=10 ty=14\n", normalizeNewlines(res.output()));
+    }
+
+    @Test
+    @DisplayName("Semantic: generic 'has' / 'has set' constraint violations (E1019 & read-only write E3030)")
+    void genericHasConstraintErrors() throws Exception {
+        // Missing attribute -> E1019
+        SemanticModel m1 = check("""
+                struct Vec2 { public int x; }
+                class Rock { public int weight; }
+                <T has Vec2 pos> int getX(T t) { return t.pos.x; }
+                void test() { getX(new Rock()); }
+                """);
+        assertTrue(m1.diagnostics().errors().stream().anyMatch(d -> "E1019".equals(d.code())),
+                "Expected E1019, got: " + m1.diagnostics().errors());
+
+        // Const field cannot satisfy 'has set' -> E1019
+        SemanticModel m2 = check("""
+                struct Vec2 { public int x; }
+                class Frozen { public const Vec2 p = Vec2(); }
+                <T has set Vec2 pos> void reset(T t) { t.pos = Vec2(); }
+                void test() { reset(new Frozen()); }
+                """);
+        assertTrue(m2.diagnostics().errors().stream().anyMatch(d -> "E1019".equals(d.code())),
+                "Expected E1019, got: " + m2.diagnostics().errors());
+
+        // Writing through read-only 'has' binding -> E3030
+        SemanticModel m3 = check("""
+                struct Vec2 { public int x; }
+                class Mover { public Vec2 p; }
+                <T has Vec2 pos> void badWrite(T t) { t.pos = Vec2(); }
+                void test() { badWrite(new Mover()); }
+                """);
+        assertTrue(m3.diagnostics().errors().stream().anyMatch(d -> "E3030".equals(d.code())),
+                "Expected E3030, got: " + m3.diagnostics().errors());
+    }
+}

@@ -4,6 +4,7 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
@@ -13,10 +14,12 @@ import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -79,11 +82,14 @@ public class StatementParser {
 
     private Statement parseVariableOrFunctionDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        Set<TokenType> modifiers = parser.parseModifiers();
+        Set<TokenType> rawMods = parser.parseModifiers();
         List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
                 ? parser.parseTypeParameterList()
                 : List.of();
-        MarType declaredType = parser.parseType();
+        MarType rawType = parser.parseType();
+        SealedSplit split = splitSealedDummyModifier(rawMods, rawType);
+        Set<TokenType> modifiers = split.modifiers();
+        MarType declaredType = split.type();
         Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
 
         if (!typeParameters.isEmpty()) {
@@ -212,8 +218,11 @@ public class StatementParser {
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
             List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
-            Set<TokenType> mods = parser.parseModifiers();
-            MarType fieldType = parser.parseType();
+            Set<TokenType> rawMods = parser.parseModifiers();
+            MarType rawFieldType = parser.parseType();
+            SealedSplit dSplit = splitSealedDummyModifier(rawMods, rawFieldType);
+            Set<TokenType> mods = dSplit.modifiers();
+            MarType fieldType = dSplit.type();
             if (tokens.check(TokenType.OPEN_PAREN)) {
                 throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare constructors.");
             }
@@ -280,11 +289,14 @@ public class StatementParser {
             BlockStatement body = (BlockStatement) parseBlock();
             return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, thrownTypes, body);
         }
-        Set<TokenType> mods = parser.parseModifiers();
+        Set<TokenType> rawMods = parser.parseModifiers();
         List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
                 ? parser.parseTypeParameterList()
                 : List.of();
-        MarType memberType = parser.parseType();
+        MarType rawType = parser.parseType();
+        SealedSplit split = splitSealedDummyModifier(rawMods, rawType);
+        Set<TokenType> mods = split.modifiers();
+        MarType memberType = split.type();
         Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
         if (!typeParameters.isEmpty()) {
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
@@ -365,7 +377,7 @@ public class StatementParser {
         Expression initializer = null;
         if (tokens.match(TokenType.ASSIGN)) {
             initializer = parser.parseExpression();
-            if (initializer.requiresSemicolonInExprStmt()) {
+            if (requiresSemicolon(initializer)) {
                 tokens.consume(TokenType.SEMICOLON, "Expected ';' after property initializer.");
             } else {
                 tokens.match(TokenType.SEMICOLON);
@@ -544,8 +556,11 @@ public class StatementParser {
                     if (skipDestructureParam(0) > 0) {
                         parameters.add(parseDestructureParameter(paramAnnos, parameters.size()));
                     } else {
-                        Set<TokenType> paramMods = parser.parseModifiers();
-                        MarType paramType = parser.parseType();
+                        Set<TokenType> rawParamMods = parser.parseModifiers();
+                        MarType rawParamType = parser.parseType();
+                        SealedSplit pSplit = splitSealedDummyModifier(rawParamMods, rawParamType);
+                        Set<TokenType> paramMods = pSplit.modifiers();
+                        MarType paramType = pSplit.type();
                         boolean variadic = tokens.match(TokenType.ELLIPSIS);
                         Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
                         parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
@@ -679,7 +694,7 @@ public class StatementParser {
         VariableDeclarator last = declarators.getLast();
         boolean requiresSemicolon = forceSemicolon
                 || last.initializer() == null
-                || last.initializer().requiresSemicolonInExprStmt();
+                || requiresSemicolon(last.initializer());
 
         if (requiresSemicolon) {
             tokens.consume(TokenType.SEMICOLON, "Expected ';' after variable declaration.");
@@ -729,7 +744,11 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'throw'
         Expression expr = parser.parseExpression();
-        tokens.consume(TokenType.SEMICOLON, "Expected ';' after throw statement.");
+        if (requiresSemicolon(expr)) {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after throw statement.");
+        } else {
+            tokens.match(TokenType.SEMICOLON);
+        }
         return new ThrowStatement(keyword, expr);
     }
 
@@ -744,8 +763,11 @@ public class StatementParser {
             }
             while (!tokens.check(TokenType.CLOSE_PAREN) && !tokens.isAtEnd()) {
                 List<AnnotationUse> resAnnos = parser.getModifierParser().parseAnnotations();
-                Set<TokenType> resMods = parser.parseModifiers();
-                MarType resType = parser.parseType();
+                Set<TokenType> rawResMods = parser.parseModifiers();
+                MarType rawResType = parser.parseType();
+                SealedSplit rSplit = splitSealedDummyModifier(rawResMods, rawResType);
+                Set<TokenType> resMods = rSplit.modifiers();
+                MarType resType = rSplit.type();
                 Token resName = tokens.consume(TokenType.IDENTIFIER, "Expected resource variable name in 'try (...)'.");
                 tokens.consume(TokenType.ASSIGN, "Expected '=' to initialize resource '" + resName.lexeme() + "' in 'try (...)'.");
                 Expression resInit = parser.parseExpression();
@@ -797,7 +819,11 @@ public class StatementParser {
         if (!tokens.check(TokenType.SEMICOLON)) {
             value = parser.parseExpression();
         }
-        tokens.consume(TokenType.SEMICOLON, "Expected ';' after return statement.");
+        if (requiresSemicolon(value)) {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after return statement.");
+        } else {
+            tokens.match(TokenType.SEMICOLON);
+        }
         return new ReturnStatement(keyword, value);
     }
 
@@ -827,7 +853,11 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'yield'
         Expression value = parser.parseExpression();
-        tokens.consume(TokenType.SEMICOLON, "Expected ';' after yield expression.");
+        if (requiresSemicolon(value)) {
+            tokens.consume(TokenType.SEMICOLON, "Expected ';' after yield expression.");
+        } else {
+            tokens.match(TokenType.SEMICOLON);
+        }
         return new YieldStatement(keyword, value);
     }
 
@@ -937,8 +967,11 @@ public class StatementParser {
         Statement initializer = null;
         if (!tokens.match(TokenType.SEMICOLON)) {
             if (isDeclarationStart()) {
-                Set<TokenType> modifiers = parser.parseModifiers();
-                MarType type = parser.parseType();
+                Set<TokenType> rawMods = parser.parseModifiers();
+                MarType rawType = parser.parseType();
+                SealedSplit fSplit = splitSealedDummyModifier(rawMods, rawType);
+                Set<TokenType> modifiers = fSplit.modifiers();
+                MarType type = fSplit.type();
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
                 initializer = parseVariableDeclarationRest(List.of(), modifiers, type, name, true);
             } else {
@@ -976,7 +1009,7 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         Expression expr = parser.parseExpression();
 
-        if (expr.requiresSemicolonInExprStmt()) {
+        if (requiresSemicolon(expr)) {
             tokens.consume(TokenType.SEMICOLON, "Expected ';' after expression statement.");
         } else {
             tokens.match(TokenType.SEMICOLON);
@@ -985,4 +1018,60 @@ public class StatementParser {
         return new ExpressionStatement(expr);
     }
 
+
+    private record SealedSplit(Set<TokenType> modifiers, MarType type) {
+    }
+
+    private static SealedSplit splitSealedDummyModifier(Set<TokenType> modifiers, MarType type) {
+        if (!modifiers.contains(TokenType.KW_SEALED)) {
+            return new SealedSplit(modifiers, type);
+        }
+        MarType updated = applySealedToDummyRoot(type);
+        if (updated == type) {
+            return new SealedSplit(modifiers, type);
+        }
+        EnumSet<TokenType> stripped = EnumSet.copyOf(modifiers);
+        stripped.remove(TokenType.KW_SEALED);
+        return new SealedSplit(stripped, updated);
+    }
+
+    private static MarType applySealedToDummyRoot(MarType type) {
+        return switch (type) {
+            case SimpleType st when st.type().type() == TokenType.KW_DUMMY && !st.sealed() ->
+                    st.withSealed(true);
+            case PointerType ptr -> {
+                MarType inner = applySealedToDummyRoot(ptr.baseType());
+                yield inner == ptr.baseType() ? ptr : new PointerType(inner);
+            }
+            case ManagedReferenceType ref -> {
+                MarType inner = applySealedToDummyRoot(ref.baseType());
+                yield inner == ref.baseType() ? ref : new ManagedReferenceType(inner);
+            }
+            case ArrayType arr -> {
+                MarType inner = applySealedToDummyRoot(arr.baseType());
+                yield inner == arr.baseType() ? arr : new ArrayType(inner);
+            }
+            case FunctionType fn -> {
+                MarType inner = applySealedToDummyRoot(fn.returnType());
+                yield inner == fn.returnType() ? fn : new FunctionType(inner, fn.parameterTypes());
+            }
+            default -> type;
+        };
+    }
+
+    private static boolean requiresSemicolon(Expression expr) {
+        if (expr == null) {
+            return true;
+        }
+        if (expr instanceof DummyLiteralExpression || expr instanceof InitializerExpression) {
+            return false;
+        }
+        if (expr instanceof NewBraceExpression nb) {
+            return requiresSemicolon(nb.initializer());
+        }
+        if (expr instanceof AssignmentExpression assign) {
+            return requiresSemicolon(assign.value());
+        }
+        return expr.requiresSemicolonInExprStmt();
+    }
 }

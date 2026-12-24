@@ -51,6 +51,33 @@ final class LlvmDummyCodegen {
         return cg.loadSlot(slot, target, target.name(), fn);
     }
 
+    LlvmValue emitNewBraceExpression(NewBraceExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        runtime.declareCalloc();
+        CompositeSemanticType target = model.getNewBraceTarget(expr).orElseThrow(
+                () -> new IllegalStateException("Missing new-brace target at " + expr.pos())
+        );
+        LlvmValue initVal = cg.eval(expr.initializer(), ctx);
+        String heapPtr = fn.nextTemp("new.pod");
+        fn.emit(heapPtr + " = call ptr @calloc(i64 1, i64 " + target.sizeBytes() + ")");
+        fn.emit("store " + initVal.typed() + ", ptr " + heapPtr);
+        return new LlvmValue("ptr", heapPtr, new ManagedRefSemanticType(target));
+    }
+
+    LlvmValue emitWrapStaticDummy(
+            LlvmValue ptrVal,
+            CompositeSemanticType sc,
+            DummySemanticType targetType,
+            FunctionBuilder fn
+    ) {
+        runtime.requireDummyRuntime();
+        ensureStaticDummyDescriptorDeclared(sc);
+        String res = fn.nextTemp("dwrap");
+        fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.DUMMY_WRAP_STATIC_FN
+                + "(ptr " + ptrVal.operand() + ", ptr @" + NameMangler.mangleDummyDesc(sc) + ")");
+        return new LlvmValue("ptr", res, targetType);
+    }
+
     LlvmValue emitDummyLiteralExpression(DummyLiteralExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         SemanticModel.DummyLiteralPlan plan = model.getDummyLiteralPlan(expr).orElseThrow(
@@ -114,7 +141,7 @@ final class LlvmDummyCodegen {
                 LlvmValue typedVal = cg.opGen.convertValue(rawVal, fp.fieldType(), fn);
                 boxed = emitBoxDynamicValue(typedVal, fp.fieldType(), fn);
             }
-            fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
+            fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_FORCE_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
         }
         return new LlvmValue("ptr", d, DummySemanticType.INSTANCE);
     }
@@ -183,8 +210,10 @@ final class LlvmDummyCodegen {
         LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(member.name()), fn);
         LlvmValue rhs = cg.eval(expr.value(), ctx);
         LlvmValue boxed = emitBoxDynamicValue(rhs, rhs.semanticType(), fn);
-        fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_SET_FN
-                + "(ptr " + recv.operand() + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
+        boolean allowCreate = !(recv.semanticType() instanceof DummySemanticType dt && dt.isSealed());
+        String changed = fn.nextTemp("dset.ch");
+        fn.emit(changed + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_SET_FN
+                + "(ptr " + recv.operand() + ", " + keyStr.typed() + ", " + boxed.typed() + ", i1 " + allowCreate + ")");
         return boxed;
     }
 
@@ -286,10 +315,18 @@ final class LlvmDummyCodegen {
             String nameSliceLit = LlvmTypeMapper.SLICE_LLVM_TYPE + " { ptr " + fNameStr.globalName()
                     + ", i64 " + fNameStr.utf8ByteLength() + " }";
             nameEntries.add(nameSliceLit);
+            String tiOperand = "null";
+            if (f.type() instanceof CompositeSemanticType fc && fc.isClass()) {
+                cg.ooMeta.ensureTypeInfoDeclared(fc);
+                tiOperand = "@" + NameMangler.mangleTypeInfo(fc);
+            }
+            long fSize = model.layout().sizeOf(f.type()).orElse(8L);
             metaEntries.add(LlvmTypeMapper.STATIC_DUMMY_FIELD_LLVM_TYPE + " { "
                     + nameSliceLit + ", ptr " + fTypeStr.globalName()
                     + ", i64 " + f.byteOffset()
-                    + ", i32 " + staticTag + " }");
+                    + ", i32 " + staticTag
+                    + ", ptr " + tiOperand
+                    + ", i64 " + fSize + " }");
         }
 
         cg.addGlobalDef(metaRaw, isLinkonce, isPrivate,
@@ -363,7 +400,7 @@ final class LlvmDummyCodegen {
             fn.emit(fv + " = extractvalue " + sc.llvmTypeName() + " " + val.operand() + ", " + field.fieldIndex());
             LlvmValue boxed = emitBoxDynamicValue(new LlvmValue(fLlvm, fv, field.type()), field.type(), fn);
             LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(field.name()), fn);
-            fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
+            fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_FORCE_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
         }
         return new LlvmValue("ptr", d, DummySemanticType.INSTANCE);
     }
@@ -494,8 +531,13 @@ final class LlvmDummyCodegen {
         if ("ptr".equals(val.llvmType())) {
             String pi = fn.nextTemp("bpi");
             fn.emit(pi + " = ptrtoint ptr " + val.operand() + " to i64");
+            String tiOperand = "null";
+            if (type instanceof CompositeSemanticType cls && cls.isClass()) {
+                cg.ooMeta.ensureTypeInfoDeclared(cls);
+                tiOperand = "@" + NameMangler.mangleTypeInfo(cls);
+            }
             return new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE,
-                    packDynValIr(fn, 8, typeName.globalName(), pi, "0"), DynamicValueType.INSTANCE);
+                    packDynValIr(fn, 8, typeName.globalName(), pi, "0", tiOperand), DynamicValueType.INSTANCE);
         }
         if (LlvmTypeMapper.SLICE_LLVM_TYPE.equals(val.llvmType())) {
             String p = fn.nextTemp("bfp"), l = fn.nextTemp("bfl"), pi = fn.nextTemp("bfpi");
@@ -530,12 +572,17 @@ final class LlvmDummyCodegen {
     }
 
     private static String packDynValIr(FunctionBuilder fn, int tag, String typeNamePtr, String lo, String hi) {
-        String d0 = fn.nextTemp("dv0"), d1 = fn.nextTemp("dv1"), d2 = fn.nextTemp("dv2"), d3 = fn.nextTemp("dv");
+        return packDynValIr(fn, tag, typeNamePtr, lo, hi, "null");
+    }
+
+    private static String packDynValIr(FunctionBuilder fn, int tag, String typeNamePtr, String lo, String hi, String typeInfoPtr) {
+        String d0 = fn.nextTemp("dv0"), d1 = fn.nextTemp("dv1"), d2 = fn.nextTemp("dv2"), d3 = fn.nextTemp("dv3"), d4 = fn.nextTemp("dv");
         fn.emit(d0 + " = insertvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " undef, i32 " + tag + ", 0");
         fn.emit(d1 + " = insertvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + d0 + ", ptr " + typeNamePtr + ", 1");
         fn.emit(d2 + " = insertvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + d1 + ", i64 " + lo + ", 2");
         fn.emit(d3 + " = insertvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + d2 + ", i64 " + hi + ", 3");
-        return d3;
+        fn.emit(d4 + " = insertvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + d3 + ", ptr " + typeInfoPtr + ", 4");
+        return d4;
     }
 
     LlvmValue emitUnboxDynamicValue(LlvmValue dynVal, SemanticType targetType, boolean explicitCast, FunctionBuilder fn) {
@@ -713,6 +760,12 @@ final class LlvmDummyCodegen {
             fn.startBlock(okLbl);
             String pv = fn.nextTemp("upv");
             fn.emit(pv + " = inttoptr i64 " + lo + " to ptr");
+            if (targetType instanceof CompositeSemanticType tc && tc.isClass()) {
+                runtime.requireOoCheckClassCast();
+                cg.ooMeta.ensureTypeInfoDeclared(tc);
+                fn.emit("call void @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                        + "(ptr " + pv + ", ptr @" + NameMangler.mangleTypeInfo(tc) + ")");
+            }
             fn.emit("store ptr " + pv + ", ptr " + resSlot);
             fn.emitTerminator("br label %" + doneLbl);
         } else if (LlvmTypeMapper.SLICE_LLVM_TYPE.equals(dstLlvm)) {

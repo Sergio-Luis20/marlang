@@ -40,6 +40,9 @@ public interface ASTVisitor<R, C> {
     }
     R visitBlockExpression(BlockExpression blockExpression, C context);
     R visitNewObjectExpression(NewObjectExpression newObjectExpression, C context);
+    default R visitNewBraceExpression(NewBraceExpression newBraceExpression, C context) {
+        throw new UnsupportedOperationException("visitNewBraceExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitNewArrayExpression(NewArrayExpression newArrayExpression, C context);
     R visitStackArrayAllocationExpression(StackArrayAllocationExpression stackArrayAllocationExpression, C context);
     R visitSliceExpression(SliceExpression sliceExpression, C context);

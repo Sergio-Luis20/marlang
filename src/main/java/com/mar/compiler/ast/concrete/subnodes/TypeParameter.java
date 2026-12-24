@@ -9,7 +9,8 @@ import java.util.List;
 public record TypeParameter(
         Token name,
         BoundKind boundKind,
-        List<MarType> bounds
+        List<MarType> bounds,
+        List<HasConstraint> hasConstraints
 ) {
     public enum BoundKind {
         NONE,
@@ -17,12 +18,28 @@ public record TypeParameter(
         SUPER
     }
 
+    public record HasConstraint(
+            Position pos,
+            boolean writable,
+            MarType attributeType,
+            Token bindingName
+    ) {
+        public boolean hasBinding() {
+            return bindingName != null;
+        }
+    }
+
     public TypeParameter {
         bounds = List.copyOf(bounds);
+        hasConstraints = List.copyOf(hasConstraints);
+    }
+
+    public TypeParameter(Token name, BoundKind boundKind, List<MarType> bounds) {
+        this(name, boundKind, bounds, List.of());
     }
 
     public TypeParameter(Token name) {
-        this(name, BoundKind.NONE, List.of());
+        this(name, BoundKind.NONE, List.of(), List.of());
     }
 
     public Position pos() {
@@ -31,5 +48,9 @@ public record TypeParameter(
 
     public boolean hasBounds() {
         return boundKind != BoundKind.NONE && !bounds.isEmpty();
+    }
+
+    public boolean hasHasConstraints() {
+        return !hasConstraints.isEmpty();
     }
 }

@@ -46,6 +46,21 @@ public final class SemanticModel {
     private final Map<CallExpression, FunctionSemanticType> dynamicDummyCalls = new IdentityHashMap<>();
     private final Map<TryStatement.CatchClause, CatchPlan> catchPlans = new IdentityHashMap<>();
     private final Map<VariableDeclarationStatement, VariableSymbol> tryResources = new IdentityHashMap<>();
+    private final Map<NewBraceExpression, CompositeSemanticType> newBraceTargets = new IdentityHashMap<>();
+    private final Map<CallExpression, SemanticType> dummySetValueTypes = new IdentityHashMap<>();
+    private final Map<ASTNode, List<GenericHasBinding>> specializationHasBindings = new IdentityHashMap<>();
+    private final Map<CompositeSemanticType, List<GenericHasBinding>> typeHasBindings = new IdentityHashMap<>();
+    private final Map<MemberAccessExpression, GenericHasBinding> resolvedGenericHasTargets = new IdentityHashMap<>();
+
+    public record GenericHasBinding(
+            String typeParamName,
+            CompositeSemanticType concreteOwner,
+            String bindingName,
+            SemanticType attributeType,
+            boolean writable,
+            HasResolution resolution
+    ) {
+    }
 
     public record CatchPlan(List<CompositeSemanticType> exceptionTypes, VariableSymbol variableSymbol) {
         public CatchPlan {
@@ -921,5 +936,51 @@ public final class SemanticModel {
 
     public Optional<VariableSymbol> getTryResource(VariableDeclarationStatement resourceDecl) {
         return Optional.ofNullable(tryResources.get(resourceDecl));
+    }
+
+    public void recordNewBraceTarget(NewBraceExpression expr, CompositeSemanticType target) {
+        newBraceTargets.put(expr, target);
+    }
+
+    public Optional<CompositeSemanticType> getNewBraceTarget(NewBraceExpression expr) {
+        return Optional.ofNullable(newBraceTargets.get(expr));
+    }
+
+    public void recordDummySetValueType(CallExpression call, SemanticType valueType) {
+        dummySetValueTypes.put(call, valueType);
+    }
+
+    public Optional<SemanticType> getDummySetValueType(CallExpression call) {
+        return Optional.ofNullable(dummySetValueTypes.get(call));
+    }
+
+    public void recordSpecializationHasBindings(ASTNode clonedAst, List<GenericHasBinding> bindings) {
+        if (!bindings.isEmpty()) {
+            specializationHasBindings.put(clonedAst, List.copyOf(bindings));
+        }
+    }
+
+    public List<GenericHasBinding> getSpecializationHasBindings(ASTNode clonedAst) {
+        List<GenericHasBinding> list = specializationHasBindings.get(clonedAst);
+        return list == null ? List.of() : list;
+    }
+
+    public void recordTypeHasBindings(CompositeSemanticType type, List<GenericHasBinding> bindings) {
+        if (!bindings.isEmpty()) {
+            typeHasBindings.put(type, List.copyOf(bindings));
+        }
+    }
+
+    public List<GenericHasBinding> getTypeHasBindings(CompositeSemanticType type) {
+        List<GenericHasBinding> list = typeHasBindings.get(type);
+        return list == null ? List.of() : list;
+    }
+
+    public void recordGenericHasTarget(MemberAccessExpression expr, GenericHasBinding binding) {
+        resolvedGenericHasTargets.put(expr, binding);
+    }
+
+    public Optional<GenericHasBinding> getGenericHasTarget(MemberAccessExpression expr) {
+        return Optional.ofNullable(resolvedGenericHasTargets.get(expr));
     }
 }

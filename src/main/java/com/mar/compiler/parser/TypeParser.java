@@ -52,18 +52,32 @@ public class TypeParser {
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected type parameter name.");
                 TypeParameter.BoundKind boundKind = TypeParameter.BoundKind.NONE;
                 List<MarType> bounds = new ArrayList<>();
+                List<TypeParameter.HasConstraint> hasConstraints = new ArrayList<>();
 
                 if (pendingClosingAngles == 0 && tokens.match(TokenType.KW_EXTENDS)) {
                     boundKind = TypeParameter.BoundKind.EXTENDS;
                     do {
-                        bounds.add(parseTypeInternal(true));
+                        if (pendingClosingAngles == 0 && tokens.check(TokenType.KW_HAS)) {
+                            hasConstraints.add(parseHasConstraint(tokens));
+                        } else {
+                            bounds.add(parseTypeInternal(true));
+                        }
                     } while (pendingClosingAngles == 0 && tokens.match(TokenType.AMPERSAND));
                 } else if (pendingClosingAngles == 0 && tokens.match(TokenType.KW_SUPER)) {
                     boundKind = TypeParameter.BoundKind.SUPER;
                     bounds.add(parseTypeInternal(true));
                 }
 
-                params.add(new TypeParameter(name, boundKind, bounds));
+                while (pendingClosingAngles == 0 && tokens.check(TokenType.KW_HAS)) {
+                    hasConstraints.add(parseHasConstraint(tokens));
+                    while (pendingClosingAngles == 0 && tokens.check(TokenType.AMPERSAND)
+                            && tokens.peek(1).type() == TokenType.KW_HAS) {
+                        tokens.advance(); // consume '&'
+                        hasConstraints.add(parseHasConstraint(tokens));
+                    }
+                }
+
+                params.add(new TypeParameter(name, boundKind, bounds, hasConstraints));
             } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
 
             consumeClosingAngle(tokens, "Expected '>' after type parameter list.");
@@ -72,6 +86,23 @@ public class TypeParser {
         } finally {
             pendingClosingAngles = 0;
         }
+    }
+
+
+    private TypeParameter.HasConstraint parseHasConstraint(TokenStream tokens) throws SyntaxException {
+        Token hasTok = tokens.consume(TokenType.KW_HAS, "Expected 'has'.");
+        boolean writable = false;
+        if (tokens.peek().type() == TokenType.IDENTIFIER
+                && "set".equals(tokens.peek().lexeme())
+                && skipType(1) > 0) {
+            tokens.advance(); // consume contextual 'set'
+            writable = true;
+        }
+        MarType attrType = parseTypeInternal(true);
+        Token bindingName = (pendingClosingAngles == 0 && tokens.check(TokenType.IDENTIFIER))
+                ? tokens.advance()
+                : null;
+        return new TypeParameter.HasConstraint(hasTok.pos(), writable, attrType, bindingName);
     }
 
     /**
@@ -97,6 +128,11 @@ public class TypeParser {
 
     private MarType parseTypeInternal(boolean allowFunctionType) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        boolean sealedDummy = false;
+        if (tokens.check(TokenType.KW_SEALED) && tokens.peek(1).type() == TokenType.KW_DUMMY) {
+            tokens.advance(); // consume 'sealed'
+            sealedDummy = true;
+        }
         Token typeToken = tokens.peek();
 
         boolean isPrimitive = typeToken.type().isTypeKeyword();
@@ -105,6 +141,11 @@ public class TypeParser {
         }
         tokens.advance();
 
+        boolean constFields = false;
+        if (typeToken.type() == TokenType.KW_DUMMY && tokens.match(TokenType.KW_CONST)) {
+            constFields = true;
+        }
+
         Token qualifier = null;
         if (!isPrimitive && tokens.check(TokenType.DOT) && tokens.peek(1).type() == TokenType.IDENTIFIER) {
             qualifier = typeToken;
@@ -112,7 +153,7 @@ public class TypeParser {
             typeToken = tokens.advance(); // consume type name
         }
 
-        MarType type = new SimpleType(qualifier, typeToken, isPrimitive);
+        MarType type = new SimpleType(qualifier, typeToken, isPrimitive, sealedDummy, constFields);
 
         if (tokens.match(TokenType.LT)) {
             List<MarType> genericParams = new ArrayList<>();
@@ -234,11 +275,17 @@ public class TypeParser {
             if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.KW_EXTENDS) {
                 offset++;
                 while (true) {
-                    int boundLen = skipTypeInternal(offset, true, pendingGt);
-                    if (boundLen == 0) {
-                        return 0;
+                    if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.KW_HAS) {
+                        int hasLen = skipHasConstraint(tokens, offset, pendingGt);
+                        if (hasLen == 0) return 0;
+                        offset += hasLen;
+                    } else {
+                        int boundLen = skipTypeInternal(offset, true, pendingGt);
+                        if (boundLen == 0) {
+                            return 0;
+                        }
+                        offset += boundLen;
                     }
-                    offset += boundLen;
                     if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.AMPERSAND) {
                         offset++;
                     } else {
@@ -254,6 +301,19 @@ public class TypeParser {
                 offset += boundLen;
             }
 
+            while (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.KW_HAS) {
+                int hasLen = skipHasConstraint(tokens, offset, pendingGt);
+                if (hasLen == 0) return 0;
+                offset += hasLen;
+                while (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.AMPERSAND
+                        && tokens.peek(offset + 1).type() == TokenType.KW_HAS) {
+                    offset++; // consume '&'
+                    int nextHas = skipHasConstraint(tokens, offset, pendingGt);
+                    if (nextHas == 0) return 0;
+                    offset += nextHas;
+                }
+            }
+
             if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
                 offset++;
             } else {
@@ -266,6 +326,30 @@ public class TypeParser {
             return 0;
         }
         return closeOffset - baseOffset;
+    }
+
+
+    private int skipHasConstraint(TokenStream tokens, int baseOffset, int[] pendingGt) {
+        if (tokens.peek(baseOffset).type() != TokenType.KW_HAS) {
+            return 0;
+        }
+        int offset = baseOffset + 1;
+        Token maybeSet = tokens.peek(offset);
+        if (maybeSet.type() == TokenType.IDENTIFIER && "set".equals(maybeSet.lexeme())) {
+            int[] probeGt = {0};
+            if (skipTypeInternal(offset + 1, true, probeGt) > 0) {
+                offset++;
+            }
+        }
+        int typeLen = skipTypeInternal(offset, true, pendingGt);
+        if (typeLen == 0) {
+            return 0;
+        }
+        offset += typeLen;
+        if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.IDENTIFIER) {
+            offset++;
+        }
+        return offset - baseOffset;
     }
 
     public int skipTypeArgumentList(int baseOffset, boolean allowEmpty) {
@@ -302,12 +386,19 @@ public class TypeParser {
 
     private int skipTypeInternal(int baseOffset, boolean allowFunctionType, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
-        Token current = tokens.peek(baseOffset);
+        int offset = baseOffset;
+        if (tokens.peek(offset).type() == TokenType.KW_SEALED
+                && tokens.peek(offset + 1).type() == TokenType.KW_DUMMY) {
+            offset++;
+        }
+        Token current = tokens.peek(offset);
         if (!current.type().isTypeKeyword() && current.type() != TokenType.IDENTIFIER) {
             return 0;
         }
-
-        int offset = baseOffset + 1;
+        offset++;
+        if (current.type() == TokenType.KW_DUMMY && tokens.peek(offset).type() == TokenType.KW_CONST) {
+            offset++;
+        }
 
         if (current.type() == TokenType.IDENTIFIER
                 && tokens.peek(offset).type() == TokenType.DOT

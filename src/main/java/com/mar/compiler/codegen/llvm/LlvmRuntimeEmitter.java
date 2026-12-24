@@ -40,11 +40,16 @@ final class LlvmRuntimeEmitter {
     static final String PARSE_IEEE_BITS_FN = "__mar_parse_ieee_bits";
     static final String PARSE_BOOL_FN = "__mar_parse_bool";
     static final String DUMMY_NEW_FN = "__mar_dummy_new";
+    static final String DUMMY_WRAP_STATIC_FN = "__mar_dummy_wrap_static";
+    static final String DUMMY_IS_DYNAMIC_FN = "__mar_dummy_is_dynamic";
+    static final String DUMMY_TO_DYNAMIC_FN = "__mar_dummy_to_dynamic";
     static final String DUMMY_SET_FN = "__mar_dummy_set";
+    static final String DUMMY_FORCE_SET_FN = "__mar_dummy_force_set";
     static final String DUMMY_SET_IF_ABSENT_FN = "__mar_dummy_set_if_absent";
     static final String DUMMY_GET_FN = "__mar_dummy_get";
     static final String DUMMY_HAS_FN = "__mar_dummy_has";
     static final String DUMMY_REMOVE_FN = "__mar_dummy_remove";
+    static final String DUMMY_CLEAR_FN = "__mar_dummy_clear";
     static final String DUMMY_TYPE_OF_FN = "__mar_dummy_type_of";
     static final String DUMMY_FIELD_COUNT_FN = "__mar_dummy_field_count";
     static final String DUMMY_FIELDS_FN = "__mar_dummy_fields";
@@ -52,6 +57,8 @@ final class LlvmRuntimeEmitter {
     static final String STATIC_DUMMY_HAS_FN = "__mar_static_dummy_has";
     static final String STATIC_DUMMY_TYPE_OF_FN = "__mar_static_dummy_type_of";
     static final String STATIC_DUMMY_GET_FN = "__mar_static_dummy_get";
+    static final String STATIC_DUMMY_SET_FN = "__mar_static_dummy_set";
+    static final String STATIC_DUMMY_TO_DYNAMIC_FN = "__mar_static_dummy_to_dynamic";
 
     static final String OO_IS_SUBTYPE_FN = "__mar_is_subtype";
     static final String OO_CHECK_TYPEINFO_FN = "__mar_check_typeinfo";
@@ -184,12 +191,12 @@ final class LlvmRuntimeEmitter {
             return;
         }
         emittedDummyTypes = true;
-        module.addTypeDefinition(LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " = type { i32, ptr, i64, i64 }");
+        module.addTypeDefinition(LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " = type { i32, ptr, i64, i64, ptr }");
         module.addTypeDefinition(LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + " = type { "
                 + LlvmTypeMapper.SLICE_LLVM_TYPE + ", " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " }");
-        module.addTypeDefinition(LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + " = type { ptr, i64, i64 }");
+        module.addTypeDefinition(LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + " = type { ptr, i64, i64, ptr }");
         module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_FIELD_LLVM_TYPE + " = type { "
-                + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr, i64, i32 }");
+                + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr, i64, i32, ptr, i64 }");
         module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_DESC_LLVM_TYPE + " = type { i64, ptr, ptr }");
     }
 
@@ -232,8 +239,31 @@ final class LlvmRuntimeEmitter {
     void requireParseI128() { needParseI128 = true; }
     void requireParseU128() { needParseU128 = true; }
     void requireParseIeeeBits() { needStrEq = true; needParseIeeeBits = true; }
-    void requireDummyRuntime() { declareDummyTypes(); needStrEq = true; needDummyRuntime = true; }
-    void requireStaticDummyRuntime() { declareDummyTypes(); needStrEq = true; needStaticDummyRuntime = true; }
+    void requireDummyRuntime() {
+        declareDummyTypes();
+        needStrEq = true;
+        needCstrEq = true;
+        requireOoIsClass();
+        requireExceptionRuntime();
+        needF64ToF128 = true;
+        needI128ToF128 = true;
+        needF128ToIeeeBits = true;
+        needI128ToIeeeBits = true;
+        needDummyRuntime = true;
+        needStaticDummyRuntime = true;
+    }
+    void requireStaticDummyRuntime() {
+        declareDummyTypes();
+        needStrEq = true;
+        needCstrEq = true;
+        requireOoIsClass();
+        requireExceptionRuntime();
+        needF64ToF128 = true;
+        needI128ToF128 = true;
+        needF128ToIeeeBits = true;
+        needI128ToIeeeBits = true;
+        needStaticDummyRuntime = true;
+    }
     void requireDynValToStr() {
         declareDummyTypes();
         needI128ToStr = true;

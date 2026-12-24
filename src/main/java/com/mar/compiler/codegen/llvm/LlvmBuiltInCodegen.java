@@ -266,25 +266,111 @@ final class LlvmBuiltInCodegen {
     }
 
     LlvmValue emitBuiltInMethodCall(
+            CallExpression call,
             MemberAccessExpression mem,
             ResolvedMember member,
             List<Expression> arguments,
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
+        SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
+        SemanticType unwrappedObj = rawObjType;
+        if (member.autoDereferenced()) {
+            unwrappedObj = switch (rawObjType) {
+                case PointerSemanticType p -> p.pointee();
+                case ManagedRefSemanticType r -> r.target();
+                default -> rawObjType;
+            };
+        }
+
+        // In-place static dummy methods (set / get / toDynamic / isDynamic) operate on the real address, not a copied value!
+        if (unwrappedObj instanceof CompositeSemanticType staticDummy && staticDummy.isDummy()
+                && (member.kind() == MemberKind.DUMMY_SET
+                || member.kind() == MemberKind.DUMMY_GET
+                || member.kind() == MemberKind.DUMMY_TO_DYNAMIC
+                || member.kind() == MemberKind.DUMMY_IS_DYNAMIC)) {
+            return emitStaticDummyAddressMethod(call, mem, member, staticDummy, arguments, ctx);
+        }
+
         LlvmValue obj = cg.eval(mem.object(), ctx);
 
         if (mem.safe()) {
             SemanticType retType = ((FunctionSemanticType) member.type()).returnType();
             return cg.emitSafeNullGuard(obj, retType, "safe.call", fn, () -> {
                 LlvmValue recv = autoDerefIfNeeded(obj, member, fn);
-                return invokeBuiltInMethod(recv, member.kind(), arguments, ctx);
+                return invokeBuiltInMethod(call, recv, member.kind(), arguments, ctx);
             });
         }
-        return invokeBuiltInMethod(autoDerefIfNeeded(obj, member, fn), member.kind(), arguments, ctx);
+        return invokeBuiltInMethod(call, autoDerefIfNeeded(obj, member, fn), member.kind(), arguments, ctx);
+    }
+
+    private LlvmValue emitStaticDummyAddressMethod(
+            CallExpression call,
+            MemberAccessExpression mem,
+            ResolvedMember member,
+            CompositeSemanticType sd,
+            List<Expression> arguments,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        if (member.kind() == MemberKind.DUMMY_IS_DYNAMIC) {
+            cg.eval(mem.object(), ctx);
+            return new LlvmValue("i1", "false", PrimitiveType.BOOLEAN);
+        }
+        if (mem.safe()) {
+            LlvmValue ptrObj = cg.eval(mem.object(), ctx);
+            SemanticType retType = ((FunctionSemanticType) member.type()).returnType();
+            return cg.emitSafeNullGuard(ptrObj, retType, "safe.sdcall", fn,
+                    () -> invokeStaticDummyAddressMethod(call, sd, ptrObj.operand(), member.kind(), arguments, ctx));
+        }
+        String objPtr = cg.emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
+        return invokeStaticDummyAddressMethod(call, sd, objPtr, member.kind(), arguments, ctx);
+    }
+
+    private LlvmValue invokeStaticDummyAddressMethod(
+            CallExpression call,
+            CompositeSemanticType sd,
+            String objPtr,
+            MemberKind kind,
+            List<Expression> arguments,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        cg.dummyGen.ensureStaticDummyDescriptorDeclared(sd);
+        String descGlobal = "@" + NameMangler.mangleDummyDesc(sd);
+        return switch (kind) {
+            case DUMMY_TO_DYNAMIC -> {
+                runtime.requireDummyRuntime();
+                String res = fn.nextTemp("sd2dyn");
+                fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.STATIC_DUMMY_TO_DYNAMIC_FN
+                        + "(ptr " + descGlobal + ", ptr " + objPtr + ")");
+                yield new LlvmValue("ptr", res, DummySemanticType.INSTANCE);
+            }
+            case DUMMY_GET -> {
+                runtime.requireStaticDummyRuntime();
+                LlvmValue nameArg = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), StringSemanticType.INSTANCE, fn);
+                String res = fn.nextTemp("sdget");
+                fn.emit(res + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STATIC_DUMMY_GET_FN
+                        + "(ptr " + descGlobal + ", ptr " + objPtr + ", " + nameArg.typed() + ")");
+                yield new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, res, DynamicValueType.INSTANCE);
+            }
+            case DUMMY_SET -> {
+                runtime.requireStaticDummyRuntime();
+                LlvmValue nameArg = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), StringSemanticType.INSTANCE, fn);
+                LlvmValue valArg = cg.eval(arguments.get(1), ctx);
+                SemanticType boxType = model.getDummySetValueType(call).orElse(valArg.semanticType());
+                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, boxType, fn);
+                String res = fn.nextTemp("sdset");
+                fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.STATIC_DUMMY_SET_FN
+                        + "(ptr " + descGlobal + ", ptr " + objPtr + ", " + nameArg.typed() + ", " + boxed.typed() + ")");
+                yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            default -> throw new IllegalStateException("Unexpected static dummy address method: " + kind);
+        };
     }
 
     private LlvmValue invokeBuiltInMethod(
+            CallExpression call,
             LlvmValue recv,
             MemberKind kind,
             List<Expression> arguments,
@@ -311,7 +397,10 @@ final class LlvmBuiltInCodegen {
                 yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
             }
             case BUILTIN_EQUALS -> {
-                LlvmValue arg = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), recv.semanticType(), fn);
+                SemanticType eqTarget = recv.semanticType() instanceof DummySemanticType
+                        ? DummySemanticType.SEALED_CONST
+                        : recv.semanticType();
+                LlvmValue arg = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), eqTarget, fn);
                 yield cg.opGen.emitEqualityComparison(recv, arg, false, fn);
             }
             case BUILTIN_HASH_CODE -> emitHashCode(recv, fn);
@@ -372,12 +461,37 @@ final class LlvmBuiltInCodegen {
                         + "(ptr " + recv.operand() + ", " + nameArg.typed() + ")");
                 yield new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, res, DynamicValueType.INSTANCE);
             }
+            case DUMMY_IS_DYNAMIC -> {
+                runtime.requireDummyRuntime();
+                String res = fn.nextTemp("disdyn");
+                fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_IS_DYNAMIC_FN + "(ptr " + recv.operand() + ")");
+                yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            case DUMMY_TO_DYNAMIC -> {
+                runtime.requireDummyRuntime();
+                String res = fn.nextTemp("d2dyn");
+                fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.DUMMY_TO_DYNAMIC_FN + "(ptr " + recv.operand() + ")");
+                yield new LlvmValue("ptr", res, DummySemanticType.INSTANCE);
+            }
             case DUMMY_SET -> {
                 runtime.requireDummyRuntime();
                 LlvmValue nameArg = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), StringSemanticType.INSTANCE, fn);
                 LlvmValue valArg = cg.eval(arguments.get(1), ctx);
-                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, valArg.semanticType(), fn);
-                fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_SET_FN
+                SemanticType boxType = model.getDummySetValueType(call).orElse(valArg.semanticType());
+                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, boxType, fn);
+                boolean allowCreate = !(recv.semanticType() instanceof DummySemanticType dt && dt.isSealed());
+                String res = fn.nextTemp("dset");
+                fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_SET_FN
+                        + "(ptr " + recv.operand() + ", " + nameArg.typed() + ", " + boxed.typed() + ", i1 " + allowCreate + ")");
+                yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            case DUMMY_FORCE_SET -> {
+                runtime.requireDummyRuntime();
+                LlvmValue nameArg = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), StringSemanticType.INSTANCE, fn);
+                LlvmValue valArg = cg.eval(arguments.get(1), ctx);
+                SemanticType boxType = model.getDummySetValueType(call).orElse(valArg.semanticType());
+                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, boxType, fn);
+                fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_FORCE_SET_FN
                         + "(ptr " + recv.operand() + ", " + nameArg.typed() + ", " + boxed.typed() + ")");
                 yield LlvmValue.VOID;
             }
@@ -385,7 +499,8 @@ final class LlvmBuiltInCodegen {
                 runtime.requireDummyRuntime();
                 LlvmValue nameArg = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), StringSemanticType.INSTANCE, fn);
                 LlvmValue valArg = cg.eval(arguments.get(1), ctx);
-                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, valArg.semanticType(), fn);
+                SemanticType boxType = model.getDummySetValueType(call).orElse(valArg.semanticType());
+                LlvmValue boxed = cg.dummyGen.emitBoxDynamicValue(valArg, boxType, fn);
                 String res = fn.nextTemp("dsia");
                 fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_SET_IF_ABSENT_FN
                         + "(ptr " + recv.operand() + ", " + nameArg.typed() + ", " + boxed.typed() + ")");
@@ -398,6 +513,11 @@ final class LlvmBuiltInCodegen {
                 fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_REMOVE_FN
                         + "(ptr " + recv.operand() + ", " + nameArg.typed() + ")");
                 yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
+            case DUMMY_CLEAR -> {
+                runtime.requireDummyRuntime();
+                fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_CLEAR_FN + "(ptr " + recv.operand() + ")");
+                yield LlvmValue.VOID;
             }
             case LENGTH_UINT -> {
                 runtime.requireLenToUint();

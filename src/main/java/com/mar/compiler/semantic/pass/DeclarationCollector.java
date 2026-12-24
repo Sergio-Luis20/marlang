@@ -257,6 +257,19 @@ public final class DeclarationCollector {
                         "Duplicate type parameter '" + tp.name().lexeme() + "' in '" + ownerName + "'."
                 );
             }
+            if (tp.hasHasConstraints()) {
+                Set<String> seenHasNames = new HashSet<>();
+                for (TypeParameter.HasConstraint hc : tp.hasConstraints()) {
+                    if (hc.hasBinding() && !seenHasNames.add(hc.bindingName().lexeme())) {
+                        model.diagnostics().error(
+                                "E1017",
+                                hc.bindingName().pos(),
+                                "Duplicate 'has' constraint binding name '" + hc.bindingName().lexeme()
+                                        + "' on type parameter '" + tp.name().lexeme() + "'."
+                        );
+                    }
+                }
+            }
         }
     }
 
@@ -1714,6 +1727,7 @@ public final class DeclarationCollector {
                 }
                 yield false;
             }
+            case NewBraceExpression nb -> exprUsesContextualField(nb.initializer());
             case NewArrayExpression na -> exprUsesContextualField(na.size());
             case StackArrayAllocationExpression sa -> exprUsesContextualField(sa.size());
             case StringInterpolationExpression si -> {
@@ -2921,7 +2935,7 @@ public final class DeclarationCollector {
         return type.isError()
                 || type instanceof ManagedRefSemanticType
                 || type == ObjectSemanticType.INSTANCE
-                || type == DummySemanticType.INSTANCE
+                || type instanceof DummySemanticType
                 || (type instanceof CompositeSemanticType comp && comp.isReferenceType());
     }
 
