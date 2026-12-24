@@ -114,6 +114,7 @@ final class LlvmExceptionCodegen {
             String mp = fn.nextTemp("mp");
             String cp = fn.nextTemp("cp");
             String sp = fn.nextTemp("sp");
+            cg.arcGen.emitRetainValue("%msg", StringSemanticType.INSTANCE, false, fn);
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %msg, ptr " + mp);
             fn.emit(cp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + causeIdx);
@@ -134,6 +135,8 @@ final class LlvmExceptionCodegen {
             String mp = fn.nextTemp("mp");
             String cp = fn.nextTemp("cp");
             String sp = fn.nextTemp("sp");
+            cg.arcGen.emitRetainValue("%msg", StringSemanticType.INSTANCE, false, fn);
+            cg.arcGen.emitRetainValue("%cause", BuiltinTypes.THROWABLE, false, fn);
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %msg, ptr " + mp);
             fn.emit(cp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + causeIdx);
@@ -154,6 +157,7 @@ final class LlvmExceptionCodegen {
             String mv = fn.nextTemp("mv");
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
             fn.emit(mv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + mp);
+            cg.arcGen.emitRetainValue(mv, StringSemanticType.INSTANCE, false, fn);
             fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + mv);
             module.addFunction(fn);
         }
@@ -166,13 +170,16 @@ final class LlvmExceptionCodegen {
             String cv = fn.nextTemp("cv");
             fn.emit(cp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + causeIdx);
             fn.emit(cv + " = load ptr, ptr " + cp);
+            cg.arcGen.emitRetainValue(cv, BuiltinTypes.THROWABLE, false, fn);
             fn.emitTerminator("ret ptr " + cv);
             module.addFunction(fn);
         }
 
         // 6. void addSuppressed(Throwable ex)
         {
+            runtime.requireArcRuntime();
             runtime.declareMalloc();
+            runtime.declareFree();
             runtime.declareMemcpy();
             String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_ADD_SUPPRESSED, false, false);
             FunctionBuilder fn = new FunctionBuilder(
@@ -214,10 +221,12 @@ final class LlvmExceptionCodegen {
             String oldBytes = fn.nextTemp("obytes");
             fn.emit(oldBytes + " = shl i64 " + oldLen + ", 3");
             fn.emit("call ptr @memcpy(ptr " + newBuf + ", ptr " + oldBuf + ", i64 " + oldBytes + ")");
+            fn.emit("call void @free(ptr " + oldBuf + ")");
             fn.emitTerminator("br label %" + storeLbl);
 
             fn.startBlock(storeLbl);
             String dstElem = fn.nextTemp("delem");
+            fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr %sup)");
             fn.emit(dstElem + " = getelementptr ptr, ptr " + newBuf + ", i64 " + oldLen);
             fn.emit("store ptr %sup, ptr " + dstElem);
             String packed = LlvmRuntimeEmitter.packSlice(fn, newBuf, newLen, "nsup");
@@ -286,6 +295,7 @@ final class LlvmExceptionCodegen {
                     + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + clsStr + ", " + sep.typed() + ")");
             fn.emit(p2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
                     + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + p1 + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + msg + ")");
+            cg.arcGen.emitReleaseValue(p1, StringSemanticType.INSTANCE, false, fn);
             fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + p2);
             module.addFunction(fn);
         }
@@ -354,9 +364,13 @@ final class LlvmExceptionCodegen {
     LlvmValue emitThrowStatement(ThrowStatement stmt, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         runtime.requireExceptionRuntime();
-        LlvmValue exVal = cg.eval(stmt.expression(), ctx);
-        fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + exVal.operand() + ")");
-        fn.emitTerminator("unreachable");
+        cg.arcGen.runInTempScope(ctx, () -> {
+            LlvmValue exVal = cg.eval(stmt.expression(), ctx);
+            if (!fn.isTerminated()) {
+                fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + exVal.operand() + ")");
+                fn.emitTerminator("unreachable");
+            }
+        });
         return LlvmValue.VOID;
     }
 
@@ -398,7 +412,7 @@ final class LlvmExceptionCodegen {
             if (stmt.hasResources()) {
                 emitTryWithResourcesBody(stmt.resources(), stmt.tryBlock(), ctx);
             } else {
-                cg.emitStatementList(stmt.tryBlock().statements(), ctx);
+                cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(stmt.tryBlock().statements(), ctx));
             }
         } finally {
             ctx.popCleanup(); // ExFramePop
@@ -418,120 +432,146 @@ final class LlvmExceptionCodegen {
             }
         }
 
-        // 2. Catch dispatch (exception path; @__mar_throw already popped tryFrame)
+        // 2. Catch dispatch (exception path; @__mar_throw already popped tryFrame and transferred +1 in EX_CURRENT_GLOBAL)
         fn.startBlock(catchDispatchLbl);
+        String catchOuterMark = cg.arcGen.emitArcMark(fn);
         String caughtEx = fn.nextTemp("caught.ex");
         fn.emit(caughtEx + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+        fn.emit("store ptr null, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
         fn.emit("store ptr " + caughtEx + ", ptr " + pendingExSlot);
+        cg.arcGen.registerSlotCleanup(pendingExSlot, BuiltinTypes.THROWABLE, false, fn);
 
         boolean finExReachable = false;
-        for (int i = 0; i < stmt.catchClauses().size(); i++) {
-            TryStatement.CatchClause clause = stmt.catchClauses().get(i);
-            SemanticModel.CatchPlan plan = model.getCatchPlan(clause).orElseThrow(
-                    () -> new IllegalStateException("Missing CatchPlan at " + clause.pos())
-            );
-            String matchedLbl = fn.nextLabel("catch.body." + i);
-            String nextCheckLbl = fn.nextLabel("catch.next." + i);
+        ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(catchOuterMark));
+        try {
+            for (int i = 0; i < stmt.catchClauses().size(); i++) {
+                TryStatement.CatchClause clause = stmt.catchClauses().get(i);
+                SemanticModel.CatchPlan plan = model.getCatchPlan(clause).orElseThrow(
+                        () -> new IllegalStateException("Missing CatchPlan at " + clause.pos())
+                );
+                String matchedLbl = fn.nextLabel("catch.body." + i);
+                String nextCheckLbl = fn.nextLabel("catch.next." + i);
 
-            runtime.requireOoIsClass();
-            String matchAcc = null;
-            for (CompositeSemanticType exType : plan.exceptionTypes()) {
-                cg.ooMeta.ensureTypeInfoDeclared(exType);
-                String isMatch = fn.nextTemp("cm");
-                fn.emit(isMatch + " = call i1 @" + LlvmRuntimeEmitter.OO_IS_CLASS_FN
-                        + "(ptr " + caughtEx + ", ptr @" + NameMangler.mangleTypeInfo(exType) + ")");
+                runtime.requireOoIsClass();
+                String matchAcc = null;
+                for (CompositeSemanticType exType : plan.exceptionTypes()) {
+                    cg.ooMeta.ensureTypeInfoDeclared(exType);
+                    String isMatch = fn.nextTemp("cm");
+                    fn.emit(isMatch + " = call i1 @" + LlvmRuntimeEmitter.OO_IS_CLASS_FN
+                            + "(ptr " + caughtEx + ", ptr @" + NameMangler.mangleTypeInfo(exType) + ")");
+                    if (matchAcc == null) {
+                        matchAcc = isMatch;
+                    } else {
+                        String combined = fn.nextTemp("cm.or");
+                        fn.emit(combined + " = or i1 " + matchAcc + ", " + isMatch);
+                        matchAcc = combined;
+                    }
+                }
                 if (matchAcc == null) {
-                    matchAcc = isMatch;
+                    matchAcc = "false";
+                }
+                fn.emitTerminator("br i1 " + matchAcc + ", label %" + matchedLbl + ", label %" + nextCheckLbl);
+
+                fn.startBlock(matchedLbl);
+                VariableSymbol catchVar = plan.variableSymbol();
+                String varSlot = fn.emitEntryAlloca("ptr", cg.sanitizeHint(catchVar.name()));
+                ctx.localAddresses.put(catchVar, varSlot);
+
+                if (stmt.hasFinally()) {
+                    String catchFrame = fn.emitEntryAlloca(LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE, "catch.frame");
+                    String cBodyLbl = fn.nextLabel("catch.run." + i);
+                    String cThrowLbl = fn.nextLabel("catch.rethrow." + i);
+
+                    fn.emit("call void @" + LlvmRuntimeEmitter.EX_PUSH_FN + "(ptr " + catchFrame + ")");
+                    String csj = fn.nextTemp("csj");
+                    runtime.emitSetjmpCall(csj, catchFrame, fn);
+                    String cisEx = fn.nextTemp("csj.ex");
+                    fn.emit(cisEx + " = icmp ne i32 " + csj + ", 0");
+                    fn.emitTerminator("br i1 " + cisEx + ", label %" + cThrowLbl + ", label %" + cBodyLbl);
+
+                    fn.startBlock(cBodyLbl);
+                    String catchBodyMark = cg.arcGen.emitArcMark(fn);
+                    // Transfer ownership of caughtEx from pendingExSlot into varSlot inside catchFrame
+                    fn.emit("store ptr " + caughtEx + ", ptr " + varSlot);
+                    fn.emit("store ptr null, ptr " + pendingExSlot);
+                    cg.arcGen.registerSlotCleanup(varSlot, BuiltinTypes.THROWABLE, false, fn);
+                    ctx.pushCleanup(new CodegenContext.FinallyCleanup(stmt.finallyBlock()));
+                    ctx.pushCleanup(new CodegenContext.ExFramePop(catchFrame));
+                    ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(catchBodyMark));
+                    try {
+                        cg.emitStatementList(clause.body().statements(), ctx);
+                    } finally {
+                        ctx.popCleanup(); // ArcScopeCleanup(catchBodyMark)
+                        ctx.popCleanup(); // ExFramePop(catchFrame)
+                        ctx.popCleanup(); // FinallyCleanup
+                    }
+                    if (!fn.isTerminated()) {
+                        cg.arcGen.emitArcUnwindTo(catchBodyMark, fn);
+                        fn.emit("call void @" + LlvmRuntimeEmitter.EX_POP_FN + "(ptr " + catchFrame + ")");
+                        cg.arcGen.emitArcUnwindTo(catchOuterMark, fn);
+                        fn.emitTerminator("br label %" + finallyNormLbl);
+                        finNormReachable = true;
+                    }
+
+                    fn.startBlock(cThrowLbl);
+                    String newEx = fn.nextTemp("catch.newex");
+                    fn.emit(newEx + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+                    fn.emit("store ptr null, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+                    fn.emit("store ptr " + newEx + ", ptr " + pendingExSlot);
+                    fn.emitTerminator("br label %" + finallyExLbl);
+                    finExReachable = true;
                 } else {
-                    String combined = fn.nextTemp("cm.or");
-                    fn.emit(combined + " = or i1 " + matchAcc + ", " + isMatch);
-                    matchAcc = combined;
+                    String catchBodyMark = cg.arcGen.emitArcMark(fn);
+                    fn.emit("store ptr " + caughtEx + ", ptr " + varSlot);
+                    fn.emit("store ptr null, ptr " + pendingExSlot);
+                    cg.arcGen.registerSlotCleanup(varSlot, BuiltinTypes.THROWABLE, false, fn);
+                    ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(catchBodyMark));
+                    try {
+                        cg.emitStatementList(clause.body().statements(), ctx);
+                    } finally {
+                        ctx.popCleanup();
+                    }
+                    if (!fn.isTerminated()) {
+                        cg.arcGen.emitArcUnwindTo(catchOuterMark, fn);
+                        fn.emitTerminator("br label %" + afterTryLbl);
+                        afterReachable = true;
+                    }
                 }
-            }
-            if (matchAcc == null) {
-                matchAcc = "false";
-            }
-            fn.emitTerminator("br i1 " + matchAcc + ", label %" + matchedLbl + ", label %" + nextCheckLbl);
 
-            fn.startBlock(matchedLbl);
-            VariableSymbol catchVar = plan.variableSymbol();
-            String varSlot = fn.emitEntryAlloca("ptr", cg.sanitizeHint(catchVar.name()));
-            fn.emit("store ptr " + caughtEx + ", ptr " + varSlot);
-            ctx.localAddresses.put(catchVar, varSlot);
-            fn.emit("store ptr null, ptr " + pendingExSlot);
+                fn.startBlock(nextCheckLbl);
+            }
 
+            // No catch clause matched -> rethrow (running finally first if present)
             if (stmt.hasFinally()) {
-                String catchFrame = fn.emitEntryAlloca(LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE, "catch.frame");
-                String cBodyLbl = fn.nextLabel("catch.run." + i);
-                String cThrowLbl = fn.nextLabel("catch.rethrow." + i);
-
-                fn.emit("call void @" + LlvmRuntimeEmitter.EX_PUSH_FN + "(ptr " + catchFrame + ")");
-                String csj = fn.nextTemp("csj");
-                runtime.emitSetjmpCall(csj, catchFrame, fn);
-                String cisEx = fn.nextTemp("csj.ex");
-                fn.emit(cisEx + " = icmp ne i32 " + csj + ", 0");
-                fn.emitTerminator("br i1 " + cisEx + ", label %" + cThrowLbl + ", label %" + cBodyLbl);
-
-                fn.startBlock(cBodyLbl);
-                ctx.pushCleanup(new CodegenContext.FinallyCleanup(stmt.finallyBlock()));
-                ctx.pushCleanup(new CodegenContext.ExFramePop(catchFrame));
-                try {
-                    cg.emitStatementList(clause.body().statements(), ctx);
-                } finally {
-                    ctx.popCleanup();
-                    ctx.popCleanup();
-                }
-                if (!fn.isTerminated()) {
-                    fn.emit("call void @" + LlvmRuntimeEmitter.EX_POP_FN + "(ptr " + catchFrame + ")");
-                    fn.emitTerminator("br label %" + finallyNormLbl);
-                    finNormReachable = true;
-                }
-
-                fn.startBlock(cThrowLbl);
-                String newEx = fn.nextTemp("catch.newex");
-                fn.emit(newEx + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
-                fn.emit("store ptr " + newEx + ", ptr " + pendingExSlot);
                 fn.emitTerminator("br label %" + finallyExLbl);
                 finExReachable = true;
             } else {
-                cg.emitStatementList(clause.body().statements(), ctx);
-                if (!fn.isTerminated()) {
-                    fn.emitTerminator("br label %" + afterTryLbl);
-                    afterReachable = true;
-                }
+                fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + caughtEx + ")");
+                fn.emitTerminator("unreachable");
             }
 
-            fn.startBlock(nextCheckLbl);
-        }
-
-        // No catch clause matched -> rethrow (running finally first if present)
-        if (stmt.hasFinally()) {
-            fn.emitTerminator("br label %" + finallyExLbl);
-            finExReachable = true;
-        } else {
-            fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + caughtEx + ")");
-            fn.emitTerminator("unreachable");
-        }
-
-        // 3. Finally block (normal path and exception path)
-        if (stmt.hasFinally()) {
-            if (finNormReachable) {
-                fn.startBlock(finallyNormLbl);
-                cg.emitStatementList(stmt.finallyBlock().statements(), ctx);
-                if (!fn.isTerminated()) {
-                    fn.emitTerminator("br label %" + afterTryLbl);
-                    afterReachable = true;
-                }
-            }
-            if (finExReachable) {
+            // 3. Finally block on exception path (pendingExSlot stays protected by catchOuterMark)
+            if (stmt.hasFinally() && finExReachable) {
                 fn.startBlock(finallyExLbl);
-                cg.emitStatementList(stmt.finallyBlock().statements(), ctx);
+                cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(stmt.finallyBlock().statements(), ctx));
                 if (!fn.isTerminated()) {
                     String reEx = fn.nextTemp("fin.rethrow");
                     fn.emit(reEx + " = load ptr, ptr " + pendingExSlot);
                     fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + reEx + ")");
                     fn.emitTerminator("unreachable");
                 }
+            }
+        } finally {
+            ctx.popCleanup(); // ArcScopeCleanup(catchOuterMark)
+        }
+
+        // 3b. Finally block on normal path
+        if (stmt.hasFinally() && finNormReachable) {
+            fn.startBlock(finallyNormLbl);
+            cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(stmt.finallyBlock().statements(), ctx));
+            if (!fn.isTerminated()) {
+                fn.emitTerminator("br label %" + afterTryLbl);
+                afterReachable = true;
             }
         }
 
@@ -549,7 +589,10 @@ final class LlvmExceptionCodegen {
         FunctionBuilder fn = ctx.fn();
         runtime.requireExceptionRuntime();
 
-        // Pre-allocate resource slots & init flags in entry block
+        String twrArcMark = cg.arcGen.emitArcMark(fn);
+
+        // Pre-allocate resource slots & init flags and register their ARC slots BEFORE pushing resFrame
+        // so resources stay alive while close() runs on an exception!
         List<ResourceSlot> resSlots = new ArrayList<>(resources.size());
         for (VariableDeclarationStatement resDecl : resources) {
             VariableSymbol sym = model.getTryResource(resDecl).orElseThrow(
@@ -558,6 +601,7 @@ final class LlvmExceptionCodegen {
             String llvmTy = LlvmTypeMapper.map(sym.type());
             String valSlot = fn.emitEntryAlloca(llvmTy, cg.sanitizeHint(sym.name()));
             fn.emit("store " + llvmTy + " " + LlvmTypeMapper.zeroValue(sym.type()) + ", ptr " + valSlot);
+            cg.arcGen.registerSlotCleanup(valSlot, sym.type(), sym.modifiers().contains(TokenType.KW_WEAK), fn);
             String initFlag = fn.emitEntryAlloca("i1", "res.init." + cg.sanitizeHint(sym.name()));
             fn.emit("store i1 false, ptr " + initFlag);
             ctx.localAddresses.put(sym, valSlot);
@@ -567,6 +611,7 @@ final class LlvmExceptionCodegen {
         String resFrame = fn.emitEntryAlloca(LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE, "twr.frame");
         String primaryExSlot = fn.emitEntryAlloca("ptr", "twr.ex");
         fn.emit("store ptr null, ptr " + primaryExSlot);
+        cg.arcGen.registerSlotCleanup(primaryExSlot, BuiltinTypes.THROWABLE, false, fn);
 
         String runLbl = fn.nextLabel("twr.run");
         String exLbl = fn.nextLabel("twr.ex");
@@ -580,8 +625,9 @@ final class LlvmExceptionCodegen {
         fn.emit(isEx + " = icmp ne i32 " + sj + ", 0");
         fn.emitTerminator("br i1 " + isEx + ", label %" + exLbl + ", label %" + runLbl);
 
-        // Normal path: initialize resources sequentially, run tryBlock, then close in reverse order
+        // Normal path: initialize resources sequentially, run tryBlock, then close in reverse order and release ARC
         fn.startBlock(runLbl);
+        ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(twrArcMark));
         ctx.pushCleanup(new CodegenContext.ResourceCleanup(resSlots));
         ctx.pushCleanup(new CodegenContext.ExFramePop(resFrame));
         try {
@@ -592,15 +638,17 @@ final class LlvmExceptionCodegen {
                 cg.storeInitializedSlot(declarator.initializer(), slot.symbol().type(), slot.valueSlotPtr(), ctx);
                 fn.emit("store i1 true, ptr " + slot.initFlagPtr());
             }
-            cg.emitStatementList(tryBlock.statements(), ctx);
+            cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(tryBlock.statements(), ctx));
         } finally {
             ctx.popCleanup(); // ExFramePop
             ctx.popCleanup(); // ResourceCleanup
+            ctx.popCleanup(); // ArcScopeCleanup(twrArcMark)
         }
         if (!fn.isTerminated()) {
             fn.emit("call void @" + LlvmRuntimeEmitter.EX_POP_FN + "(ptr " + resFrame + ")");
             emitCloseResourcesReverse(resSlots, null, ctx);
             if (!fn.isTerminated()) {
+                cg.arcGen.emitArcUnwindTo(twrArcMark, fn);
                 fn.emitTerminator("br label %" + afterLbl);
                 afterReachable = true;
             }
@@ -610,6 +658,7 @@ final class LlvmExceptionCodegen {
         fn.startBlock(exLbl);
         String pEx = fn.nextTemp("twr.pex");
         fn.emit(pEx + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+        fn.emit("store ptr null, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
         fn.emit("store ptr " + pEx + ", ptr " + primaryExSlot);
         emitCloseResourcesReverse(resSlots, primaryExSlot, ctx);
         String rethrowEx = fn.nextTemp("twr.re");
@@ -630,6 +679,7 @@ final class LlvmExceptionCodegen {
         String closeExSlot = primaryExSlot != null ? primaryExSlot : fn.emitEntryAlloca("ptr", "twr.close.ex");
         if (primaryExSlot == null) {
             fn.emit("store ptr null, ptr " + closeExSlot);
+            cg.arcGen.registerSlotCleanup(closeExSlot, BuiltinTypes.THROWABLE, false, fn);
         }
 
         for (int i = slots.size() - 1; i >= 0; i--) {
@@ -661,6 +711,7 @@ final class LlvmExceptionCodegen {
             fn.startBlock(caughtCloseLbl);
             String newCloseEx = fn.nextTemp("rclose.ex");
             fn.emit(newCloseEx + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+            fn.emit("store ptr null, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
             String prevEx = fn.nextTemp("rclose.prev");
             fn.emit(prevEx + " = load ptr, ptr " + closeExSlot);
             String prevNull = fn.nextTemp("rclose.pnull");
@@ -682,6 +733,7 @@ final class LlvmExceptionCodegen {
                     null,
                     fn
             );
+            cg.arcGen.emitReleaseValue(newCloseEx, BuiltinTypes.THROWABLE, false, fn);
             fn.emitTerminator("br label %" + nextResLbl);
 
             fn.startBlock(nextResLbl);
@@ -801,7 +853,9 @@ final class LlvmExceptionCodegen {
                     case CodegenContext.ResourceCleanup(List<ResourceSlot> slots) ->
                             emitCloseResourcesReverse(slots, null, ctx);
                     case CodegenContext.FinallyCleanup(BlockStatement finallyBlock) ->
-                            cg.emitStatementList(finallyBlock.statements(), ctx);
+                            cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(finallyBlock.statements(), ctx));
+                    case CodegenContext.ArcScopeCleanup(String savedArcTop) ->
+                            cg.arcGen.emitArcUnwindTo(savedArcTop, fn);
                 }
             }
         } finally {

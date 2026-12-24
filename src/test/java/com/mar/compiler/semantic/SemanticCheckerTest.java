@@ -687,6 +687,150 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { var s = \"\\u12GZ\"; }"), "E3007");
             assertHasError(analyze("void f() { var s = \"\\q\"; }"), "E3009");
         }
+
+        @Test
+        @DisplayName("Empty multiline text blocks")
+        void emptyMultilineTextBlocks() throws Exception {
+            assertNoErrors(analyze("""
+            void f() {
+                var empty = \"""
+                \""";
+                var emptyIndented = \"""
+
+                    \""";
+            }
+            """));
+        }
+
+        @Test
+        @DisplayName("Multiline text block opening and closing barriers")
+        void multilineTextBlockBarriers() throws Exception {
+            assertHasError(analyze("""
+            void f() {
+                var s = \"""single line\""";
+            }
+            """), "E3011");
+
+            assertHasError(analyze("""
+            void f() {
+                var s = \"""
+                    content\""";
+            }
+            """), "E3011");
+
+            assertHasError(analyze("""
+            void f() {
+                var s = \"""content
+                    \""";
+            }
+            """), "E3011");
+        }
+
+        @Test
+        @DisplayName("Multiline text block insufficient indentation")
+        void multilineTextBlockInsufficientIndentation() throws Exception {
+            assertHasError(analyze("""
+            void f() {
+                var s = \"""
+                    valid
+                  invalid
+                    \""";
+            }
+            """), "E3011");
+        }
+
+        @Test
+        @DisplayName("Multiline text block indentation with tabs and spaces")
+        void multilineTextBlockMixedIndentation() throws Exception {
+            String valid = """
+                    void f() {
+                    var s = ""\"
+                    \t  content
+                    \t  ""\";
+                    }
+                    """;
+
+            String invalid = """
+                    void f() {
+                    var s = ""\"
+                        content
+                    \t  ""\";
+                    }
+                    """;
+
+            assertNoErrors(analyze(valid));
+            assertHasError(analyze(invalid), "E3011");
+        }
+
+        @Test
+        @DisplayName("Multiline text blocks with CRLF line endings")
+        void multilineTextBlocksWithCrLf() throws Exception {
+            String src = """
+                    void f() {
+                        var s = ""\"
+                            first
+                            second
+                            ""\";
+                    }
+                    """;
+
+            assertNoErrors(analyze(src));
+            assertNoErrors(analyze(src.replace("\n", "\r\n")));
+        }
+
+        @Test
+        @DisplayName("Multiline text blocks with raw and C prefixes")
+        void multilineTextBlockPrefixes() throws Exception {
+            assertNoErrors(analyze("""
+            void f() {
+                var raw = r\"""
+                    C:\\Users\\test
+                    \\{name}
+                    \""";
+
+                var cstr = c\"""
+                    hello
+                    world
+                    \""";
+
+                var rawCstr = cr\"""
+                    C:\\Users\\test
+                    \""";
+            }
+            """));
+        }
+
+        @Test
+        @DisplayName("Multiline interpolation across lines")
+        void multilineInterpolationAcrossLines() throws Exception {
+            assertNoErrors(analyze("""
+            void f() {
+                int a = 10;
+                int b = 20;
+
+                var s = \"""
+                    \\{a} and \\{b}
+                    \\{a}
+                    \\{b}
+                    \""";
+            }
+            """));
+        }
+
+        @Test
+        @DisplayName("Multiline text block line continuation")
+        void multilineTextBlockLineContinuation() throws Exception {
+            String src = """
+                    void f() {
+                        var s = ""\"
+                            first\\
+                            second
+                            ""\";
+                    }
+                    """;
+
+            assertNoErrors(analyze(src));
+        }
     }
 
     // =========================================================================
@@ -1045,7 +1189,7 @@ class SemanticCheckerTest {
                     """), "E3075");
             assertHasError(analyze("""
                     int inc(int x) { return x + 1; }
-                    void f() { int(int) fp = inc; fp(\"bad\"); }
+                    void f() { int(int) fp = inc; fp("bad"); }
                     """), "E3076");
         }
 

@@ -23,8 +23,9 @@ final class LlvmDummyRuntimeEmitter {
     }
 
     void emitDynamicDummyHelpers() {
+        runtime.requireArcDynVal();
         runtime.declareCalloc();
-        runtime.declareMalloc();
+        runtime.declareFree();
         runtime.declareMemcpy();
         runtime.declareMemcmp();
         runtime.declareStrlen();
@@ -32,16 +33,79 @@ final class LlvmDummyRuntimeEmitter {
         StringGlobal objectTypeName = module.internString("object");
         StringGlobal voidPtrTypeName = module.internString("void*");
 
-        // 1. __mar_dummy_new() -> ptr (32 bytes: { entries=null, len=0, cap=0, staticDesc=null })
+        // 0. __mar_dummy_drop(ptr %d) -> void (ARC destructor for dynamic dummy & static-view wrapper)
+        {
+            FunctionBuilder fn = new FunctionBuilder("define internal void @" + DUMMY_DROP_FN + "(ptr %d)");
+            String idxAddr = fn.emitEntryAlloca("i64", "idx");
+            String p0 = fn.nextTemp("p0"), p3 = fn.nextTemp("p3");
+            String entOrObj = fn.nextTemp("eo"), desc = fn.nextTemp("desc"), isSt = fn.nextTemp("isst");
+            String staticLbl = fn.nextLabel("dd.st"), dynLbl = fn.nextLabel("dd.dyn");
+            String condLbl = fn.nextLabel("dd.c"), bodyLbl = fn.nextLabel("dd.b");
+            String freeChkLbl = fn.nextLabel("dd.fc"), freeBufLbl = fn.nextLabel("dd.fb"), doneLbl = fn.nextLabel("dd.d");
+
+            fn.emit(p0 + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 0");
+            fn.emit(p3 + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 3");
+            fn.emit(entOrObj + " = load ptr, ptr " + p0);
+            fn.emit(desc + " = load ptr, ptr " + p3);
+            fn.emit(isSt + " = icmp ne ptr " + desc + ", null");
+            fn.emitTerminator("br i1 " + isSt + ", label %" + staticLbl + ", label %" + dynLbl);
+
+            fn.startBlock(staticLbl);
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + entOrObj + ")");
+            fn.emitTerminator("ret void");
+
+            fn.startBlock(dynLbl);
+            String lenP = fn.nextTemp("lp"), len = fn.nextTemp("len");
+            fn.emit(lenP + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 1");
+            fn.emit(len + " = load i64, ptr " + lenP);
+            fn.emit("store i64 0, ptr " + idxAddr);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(condLbl);
+            String i = fn.nextTemp("i"), more = fn.nextTemp("more");
+            fn.emit(i + " = load i64, ptr " + idxAddr);
+            fn.emit(more + " = icmp ult i64 " + i + ", " + len);
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + freeChkLbl);
+
+            fn.startBlock(bodyLbl);
+            String e = fn.nextTemp("e"), kp = fn.nextTemp("kp"), vp = fn.nextTemp("vp");
+            String kv = fn.nextTemp("kv"), kptr = fn.nextTemp("kptr"), vv = fn.nextTemp("vv"), ni = fn.nextTemp("ni");
+            fn.emit(e + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + entOrObj + ", i64 " + i);
+            fn.emit(kp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 0");
+            fn.emit(vp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 1");
+            fn.emit(kv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + kp);
+            fn.emit(kptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + kv + ", 0");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + kptr + ")");
+            fn.emit(vv + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + vv + ")");
+            fn.emit(ni + " = add i64 " + i + ", 1");
+            fn.emit("store i64 " + ni + ", ptr " + idxAddr);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(freeChkLbl);
+            String hasBuf = fn.nextTemp("hbuf");
+            fn.emit(hasBuf + " = icmp ne ptr " + entOrObj + ", null");
+            fn.emitTerminator("br i1 " + hasBuf + ", label %" + freeBufLbl + ", label %" + doneLbl);
+
+            fn.startBlock(freeBufLbl);
+            fn.emit("call void @free(ptr " + entOrObj + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+
+        // 1. __mar_dummy_new() -> ptr (32 bytes ARC-managed: { entries=null, len=0, cap=0, staticDesc=null })
         {
             FunctionBuilder fn = new FunctionBuilder("define internal ptr @" + DUMMY_NEW_FN + "()");
             String d = fn.nextTemp("d");
-            fn.emit(d + " = call ptr @calloc(i64 1, i64 " + DYN_DUMMY_SIZE_BYTES + ")");
+            fn.emit(d + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + DYN_DUMMY_SIZE_BYTES + ", ptr @" + DUMMY_DROP_FN + ")");
             fn.emitTerminator("ret ptr " + d);
             module.addFunction(fn);
         }
 
-        // 2. __mar_dummy_wrap_static(ptr %obj, ptr %desc) -> ptr (zero-copy view: { obj, 0, 0, desc })
+        // 2. __mar_dummy_wrap_static(ptr %obj, ptr %desc) -> ptr (zero-copy ARC-managed view: { obj, 0, 0, desc })
         {
             FunctionBuilder fn = new FunctionBuilder("define internal ptr @" + DUMMY_WRAP_STATIC_FN + "(ptr %obj, ptr %desc)");
             String isNull = fn.nextTemp("isnull");
@@ -55,7 +119,8 @@ final class LlvmDummyRuntimeEmitter {
             String d = fn.nextTemp("d");
             String p0 = fn.nextTemp("p0");
             String p3 = fn.nextTemp("p3");
-            fn.emit(d + " = call ptr @calloc(i64 1, i64 " + DYN_DUMMY_SIZE_BYTES + ")");
+            fn.emit(d + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + DYN_DUMMY_SIZE_BYTES + ", ptr @" + DUMMY_DROP_FN + ")");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr %obj)");
             fn.emit(p0 + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr " + d + ", i32 0, i32 0");
             fn.emit("store ptr %obj, ptr " + p0);
             fn.emit(p3 + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr " + d + ", i32 0, i32 3");
@@ -148,9 +213,12 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + eq + ", label %" + hitLbl + ", label %" + stepLbl);
 
             fn.startBlock(hitLbl);
-            String vp = fn.nextTemp("vp");
+            String vp = fn.nextTemp("vp"), prevV = fn.nextTemp("pv");
             fn.emit(vp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 1");
+            fn.emit(prevV + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val)");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val, ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + prevV + ")");
             fn.emitTerminator("ret void");
 
             fn.startBlock(stepLbl);
@@ -265,6 +333,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.startBlock(h0);
             String h0Ch = fn.nextTemp("h0ch");
             fn.emit(h0Ch + " = icmp ne i32 " + newTag + ", 0");
+            fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val)");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val, ptr " + vp);
             fn.emitTerminator("ret i1 " + h0Ch);
 
@@ -399,7 +468,9 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(sSame + " = call i1 @" + STR_EQ_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + oStr
                     + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + nStr + ")");
             fn.emit(sCh + " = xor i1 " + sSame + ", true");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + nsp + ")");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 7, oldTn, newLo, newHi, "null") + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + osp + ")");
             fn.emitTerminator("ret i1 " + sCh);
 
             // oldTag == 8 (ptr / class / managed ref / dummy / fn ptr)
@@ -410,9 +481,11 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + hpIsNull + ", label %" + hpSetNull + ", label %" + hpChk8);
 
             fn.startBlock(hpSetNull);
-            String hpNch = fn.nextTemp("hpnch");
+            String hpNch = fn.nextTemp("hpnch"), oldPnP = fn.nextTemp("opnp");
             fn.emit(hpNch + " = icmp ne i64 " + oldLo + ", 0");
+            fn.emit(oldPnP + " = inttoptr i64 " + oldLo + " to ptr");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 8, oldTn, "0", "0", oldTi) + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + oldPnP + ")");
             fn.emitTerminator("ret i1 " + hpNch);
 
             fn.startBlock(hpChk8);
@@ -444,9 +517,13 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + isSub + ", label %" + hpStore + ", label %" + castErrLbl);
 
             fn.startBlock(hpStore);
-            String hpCh = fn.nextTemp("hpch");
+            String hpCh = fn.nextTemp("hpch"), hpNewP = fn.nextTemp("hpnp"), hpOldP = fn.nextTemp("hpop");
             fn.emit(hpCh + " = icmp ne i64 " + oldLo + ", " + newLo);
+            fn.emit(hpNewP + " = inttoptr i64 " + newLo + " to ptr");
+            fn.emit(hpOldP + " = inttoptr i64 " + oldLo + " to ptr");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + hpNewP + ")");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 8, oldTn, newLo, "0", oldTi) + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + hpOldP + ")");
             fn.emitTerminator("ret i1 " + hpCh);
 
             // oldTag == 9 (fat16: slice / interface / delegate)
@@ -460,6 +537,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(hfn1 + " = icmp ne i64 " + oldHi + ", 0");
             fn.emit(hfnCh + " = or i1 " + hfn0 + ", " + hfn1);
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 9, oldTn, "0", "0", "null") + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + oldVal + ")");
             fn.emitTerminator("ret i1 " + hfnCh);
             fn.startBlock(hfChk9);
             String hfIs9 = fn.nextTemp("hf9"), hfSame = fn.nextTemp("hfsame"), hfOk = fn.nextTemp("hfok");
@@ -472,7 +550,10 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(hfs0 + " = icmp ne i64 " + oldLo + ", " + newLo);
             fn.emit(hfs1 + " = icmp ne i64 " + oldHi + ", " + newHi);
             fn.emit(hfCh + " = or i1 " + hfs0 + ", " + hfs1);
-            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 9, oldTn, newLo, newHi, "null") + ", ptr " + vp);
+            String hfPacked = packDynVal(fn, 9, oldTn, newLo, newHi, "null");
+            fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + hfPacked + ")");
+            fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + hfPacked + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + oldVal + ")");
             fn.emitTerminator("ret i1 " + hfCh);
 
             // oldTag == 10 (composite value)
@@ -488,7 +569,9 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(ncp + " = inttoptr i64 " + newLo + " to ptr");
             fn.emit(cmpRes + " = call i32 @memcmp(ptr " + ocp + ", ptr " + ncp + ", i64 " + oldHi + ")");
             fn.emit(coCh + " = icmp ne i32 " + cmpRes + ", 0");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + ncp + ")");
             fn.emit("store " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 10, oldTn, newLo, newHi, "null") + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + ocp + ")");
             fn.emitTerminator("ret i1 " + coCh);
 
             fn.startBlock(castErrLbl);
@@ -682,6 +765,7 @@ final class LlvmDummyRuntimeEmitter {
             String vp = fn.nextTemp("vp"), val = fn.nextTemp("val");
             fn.emit(vp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 1");
             fn.emit(val + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + vp);
+            fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + val + ")");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + val);
 
             fn.startBlock(stepLbl);
@@ -757,6 +841,12 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + eq + ", label %" + hitLbl + ", label %" + stepLbl);
 
             fn.startBlock(hitLbl);
+            String remKptr = fn.nextTemp("rkp"), remVp = fn.nextTemp("rvp"), remVv = fn.nextTemp("rvv");
+            fn.emit(remKptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + kv + ", 0");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + remKptr + ")");
+            fn.emit(remVp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 1");
+            fn.emit(remVv + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + remVp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + remVv + ")");
             String lm1 = fn.nextTemp("lm1");
             fn.emit(lm1 + " = sub i64 " + len + ", 1");
             fn.emit("store i64 " + i + ", ptr " + jAddr);
@@ -814,9 +904,39 @@ final class LlvmDummyRuntimeEmitter {
             fn.startBlock(staticErrLbl);
             runtime.emitThrowBuiltin(BuiltinTypes.UNSUPPORTED_OPERATION_EXCEPTION, "Cannot call clear on static dummy", fn);
             fn.startBlock(clearLbl);
-            String lp = fn.nextTemp("lp");
-            fn.emit(lp + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 1");
-            fn.emit("store i64 0, ptr " + lp);
+            String cIdxAddr = fn.emitEntryAlloca("i64", "cidx");
+            String cEntPP = fn.nextTemp("cepp"), cLp = fn.nextTemp("clp"), cEntP = fn.nextTemp("cep"), cLen = fn.nextTemp("clen");
+            String cCond = fn.nextLabel("dcl.c"), cBody = fn.nextLabel("dcl.b"), cDone = fn.nextLabel("dcl.d");
+            fn.emit(cEntPP + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 0");
+            fn.emit(cLp + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr %d, i32 0, i32 1");
+            fn.emit(cEntP + " = load ptr, ptr " + cEntPP);
+            fn.emit(cLen + " = load i64, ptr " + cLp);
+            fn.emit("store i64 0, ptr " + cLp);
+            fn.emit("store i64 0, ptr " + cIdxAddr);
+            fn.emitTerminator("br label %" + cCond);
+
+            fn.startBlock(cCond);
+            String ci = fn.nextTemp("ci"), cMore = fn.nextTemp("cm");
+            fn.emit(ci + " = load i64, ptr " + cIdxAddr);
+            fn.emit(cMore + " = icmp ult i64 " + ci + ", " + cLen);
+            fn.emitTerminator("br i1 " + cMore + ", label %" + cBody + ", label %" + cDone);
+
+            fn.startBlock(cBody);
+            String ce = fn.nextTemp("ce"), ckp = fn.nextTemp("ckp"), cvp = fn.nextTemp("cvp");
+            String ckv = fn.nextTemp("ckv"), ckptr = fn.nextTemp("ckptr"), cvv = fn.nextTemp("cvv"), cni = fn.nextTemp("cni");
+            fn.emit(ce + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + cEntP + ", i64 " + ci);
+            fn.emit(ckp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + ce + ", i32 0, i32 0");
+            fn.emit(cvp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + ce + ", i32 0, i32 1");
+            fn.emit(ckv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + ckp);
+            fn.emit(ckptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + ckv + ", 0");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + ckptr + ")");
+            fn.emit(cvv + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + cvp);
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + cvv + ")");
+            fn.emit(cni + " = add i64 " + ci + ", 1");
+            fn.emit("store i64 " + cni + ", ptr " + cIdxAddr);
+            fn.emitTerminator("br label %" + cCond);
+
+            fn.startBlock(cDone);
             fn.emitTerminator("ret void");
             module.addFunction(fn);
         }
@@ -860,6 +980,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(tnNull + " = icmp eq ptr " + tn + ", null");
             fn.emit(safeTn + " = select i1 " + tnNull + ", ptr " + nullTypeName.globalName() + ", ptr " + tn);
             fn.emit(slen + " = call i64 @strlen(ptr " + safeTn + ")");
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + val + ")");
             String packed = packSlice(fn, safeTn, slen, "ts");
             fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
             module.addFunction(fn);
@@ -1011,6 +1132,7 @@ final class LlvmDummyRuntimeEmitter {
                     + "(ptr %desc, ptr %obj, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + nv + ")");
             fn.emit("call void @" + DUMMY_FORCE_SET_FN + "(ptr " + d + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + nv
                     + ", " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
+            fn.emit("call void @" + ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
             fn.emit(ni + " = add i64 " + i + ", 1");
             fn.emit("store i64 " + ni + ", ptr " + idxAddr);
             fn.emitTerminator("br label %" + condLbl);
@@ -1042,6 +1164,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(res + " = call ptr @" + STATIC_DUMMY_TO_DYNAMIC_FN + "(ptr " + desc + ", ptr " + objP + ")");
             fn.emitTerminator("ret ptr " + res);
             fn.startBlock(retSelf);
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr %d)");
             fn.emitTerminator("ret ptr %d");
             module.addFunction(fn);
         }
@@ -1077,12 +1200,25 @@ final class LlvmDummyRuntimeEmitter {
         fn.emitTerminator("br label %" + doneGrowLbl);
 
         fn.startBlock(doneGrowLbl);
+        String hadEntP = fn.nextTemp("hep"), freeOldLbl = fn.nextLabel("da.fo"), afterFreeLbl = fn.nextLabel("da.af");
         fn.emit("store ptr " + newBuf + ", ptr " + entPP);
         fn.emit("store i64 " + newCap + ", ptr " + capP);
+        fn.emit(hadEntP + " = icmp ne ptr " + entP + ", null");
+        fn.emitTerminator("br i1 " + hadEntP + ", label %" + freeOldLbl + ", label %" + afterFreeLbl);
+
+        fn.startBlock(freeOldLbl);
+        fn.emit("call void @free(ptr " + entP + ")");
+        fn.emitTerminator("br label %" + afterFreeLbl);
+
+        fn.startBlock(afterFreeLbl);
         fn.emitTerminator("br label %" + storeNewLbl);
 
         fn.startBlock(storeNewLbl);
         String curEnts = fn.nextTemp("cents"), slot = fn.nextTemp("slot"), skp = fn.nextTemp("skp"), svp = fn.nextTemp("svp"), nlen = fn.nextTemp("nlen");
+        String nkPtr = fn.nextTemp("nkp");
+        fn.emit(nkPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %name, 0");
+        fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + nkPtr + ")");
+        fn.emit("call void @" + ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val)");
         fn.emit(curEnts + " = load ptr, ptr " + entPP);
         fn.emit(slot + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + curEnts + ", i64 " + len);
         fn.emit(skp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + slot + ", i32 0, i32 0");
@@ -1289,25 +1425,32 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(sv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + fptr + ", align 1");
             fn.emit(sp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + sv + ", 0");
             fn.emit(sl + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + sv + ", 1");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + sp + ")");
             fn.emit(spi + " = ptrtoint ptr " + sp + " to i64");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 7, tn, spi, sl, "null"));
 
             fn.startBlock(l8);
             String pv = fn.nextTemp("pv"), pvi = fn.nextTemp("pvi");
             fn.emit(pv + " = load ptr, ptr " + fptr + ", align 1");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + pv + ")");
             fn.emit(pvi + " = ptrtoint ptr " + pv + " to i64");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 8, tn, pvi, "0", fti));
 
             fn.startBlock(l9);
             String f1p = fn.nextTemp("f1p"), w0 = fn.nextTemp("w0"), w1 = fn.nextTemp("w1");
+            String w0p = fn.nextTemp("w0p"), w1p = fn.nextTemp("w1p");
             fn.emit(w0 + " = load i64, ptr " + fptr + ", align 1");
             fn.emit(f1p + " = getelementptr i8, ptr " + fptr + ", i64 8");
             fn.emit(w1 + " = load i64, ptr " + f1p + ", align 1");
+            fn.emit(w0p + " = inttoptr i64 " + w0 + " to ptr");
+            fn.emit(w1p + " = inttoptr i64 " + w1 + " to ptr");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + w0p + ")");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + w1p + ")");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 9, tn, w0, w1, "null"));
 
             fn.startBlock(l10);
             String cbuf = fn.nextTemp("cbuf"), cbi = fn.nextTemp("cbi");
-            fn.emit(cbuf + " = call ptr @malloc(i64 " + fsz + ")");
+            fn.emit(cbuf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + fsz + ", ptr null)");
             fn.emit("call ptr @memcpy(ptr " + cbuf + ", ptr " + fptr + ", i64 " + fsz + ")");
             fn.emit(cbi + " = ptrtoint ptr " + cbuf + " to i64");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 10, tn, cbi, fsz, "null"));
@@ -1456,8 +1599,12 @@ final class LlvmDummyRuntimeEmitter {
             String newS = packSlice(fn, nsp, vHi, "ns");
             fn.emit(eqS + " = call i1 @" + STR_EQ_FN + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + oldS
                     + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + newS + ")");
+            String oldSp = fn.nextTemp("osp");
+            fn.emit(oldSp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + oldS + ", 0");
             fn.emit(chS + " = xor i1 " + eqS + ", true");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + nsp + ")");
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + newS + ", ptr " + fptr + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + oldSp + ")");
             fn.emitTerminator("ret i1 " + chS);
 
             // Ptr / Class (8)
@@ -1472,6 +1619,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(oldPn + " = load ptr, ptr " + fptr + ", align 1");
             fn.emit(chPn + " = icmp ne ptr " + oldPn + ", null");
             fn.emit("store ptr null, ptr " + fptr + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + oldPn + ")");
             fn.emitTerminator("ret i1 " + chPn);
 
             fn.startBlock(wpChk8);
@@ -1507,7 +1655,9 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(oldP + " = load ptr, ptr " + fptr + ", align 1");
             fn.emit(newP + " = inttoptr i64 " + vLo + " to ptr");
             fn.emit(chP + " = icmp ne ptr " + oldP + ", " + newP);
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + newP + ")");
             fn.emit("store ptr " + newP + ", ptr " + fptr + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + oldP + ")");
             fn.emitTerminator("ret i1 " + chP);
 
             // Fat16 (9)
@@ -1523,8 +1673,13 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(wn0c + " = icmp ne i64 " + wo0 + ", 0");
             fn.emit(wn1c + " = icmp ne i64 " + wo1 + ", 0");
             fn.emit(wnCh + " = or i1 " + wn0c + ", " + wn1c);
+            String wno0p = fn.nextTemp("wno0p"), wno1p = fn.nextTemp("wno1p");
+            fn.emit(wno0p + " = inttoptr i64 " + wo0 + " to ptr");
+            fn.emit(wno1p + " = inttoptr i64 " + wo1 + " to ptr");
             fn.emit("store i64 0, ptr " + fptr + ", align 1");
             fn.emit("store i64 0, ptr " + wn1p + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wno0p + ")");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wno1p + ")");
             fn.emitTerminator("ret i1 " + wnCh);
             fn.startBlock(wfChk9);
             String wfIs9 = fn.nextTemp("wf9"), wfSame = fn.nextTemp("wfs"), wfOk = fn.nextTemp("wfok");
@@ -1541,8 +1696,18 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(wf0c + " = icmp ne i64 " + wfo0 + ", " + vLo);
             fn.emit(wf1c + " = icmp ne i64 " + wfo1 + ", " + vHi);
             fn.emit(wfCh + " = or i1 " + wf0c + ", " + wf1c);
+            String wfn0p = fn.nextTemp("wfn0p"), wfn1p = fn.nextTemp("wfn1p");
+            String wfo0p = fn.nextTemp("wfo0p"), wfo1p = fn.nextTemp("wfo1p");
+            fn.emit(wfn0p + " = inttoptr i64 " + vLo + " to ptr");
+            fn.emit(wfn1p + " = inttoptr i64 " + vHi + " to ptr");
+            fn.emit(wfo0p + " = inttoptr i64 " + wfo0 + " to ptr");
+            fn.emit(wfo1p + " = inttoptr i64 " + wfo1 + " to ptr");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + wfn0p + ")");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + wfn1p + ")");
             fn.emit("store i64 " + vLo + ", ptr " + fptr + ", align 1");
             fn.emit("store i64 " + vHi + ", ptr " + wf1p + ", align 1");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wfo0p + ")");
+            fn.emit("call void @" + ARC_RELEASE_FN + "(ptr " + wfo1p + ")");
             fn.emitTerminator("ret i1 " + wfCh);
 
             // Composite value (10)
@@ -1848,6 +2013,7 @@ final class LlvmDummyRuntimeEmitter {
         fn.startBlock(l7);
         String sp = fn.nextTemp("sp");
         fn.emit(sp + " = inttoptr i64 " + lo + " to ptr");
+        fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + sp + ")");
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packSlice(fn, sp, hi, "ss"));
 
         fn.startBlock(l8);

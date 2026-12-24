@@ -84,9 +84,14 @@ final class LlvmOperatorCodegen {
             FunctionBuilder fn
     ) {
         if (op == TokenType.PLUS && resultType == StringSemanticType.INSTANCE) {
+            boolean leftOwned = cg.isRuntimeToStringType(left.semanticType());
+            boolean rightOwned = cg.isRuntimeToStringType(right.semanticType());
             LlvmValue leftStr = left.semanticType() == StringSemanticType.INSTANCE ? left : cg.builtInGen.emitToString(left, fn);
             LlvmValue rightStr = right.semanticType() == StringSemanticType.INSTANCE ? right : cg.builtInGen.emitToString(right, fn);
-            return cg.concatStringValues(leftStr, rightStr, fn);
+            LlvmValue res = cg.concatStringValues(leftStr, rightStr, fn);
+            if (leftOwned) cg.arcGen.emitReleaseValue(leftStr, fn);
+            if (rightOwned) cg.arcGen.emitReleaseValue(rightStr, fn);
+            return res;
         }
 
         if (op == TokenType.PLUS && left.semanticType() instanceof PointerSemanticType ptr) {
@@ -221,12 +226,18 @@ final class LlvmOperatorCodegen {
                 String rf = fn.nextTemp("rf");
                 fn.emit(lf + " = extractvalue " + comp.llvmTypeName() + " " + left.operand() + ", " + field.fieldIndex());
                 fn.emit(rf + " = extractvalue " + comp.llvmTypeName() + " " + right.operand() + ", " + field.fieldIndex());
-                LlvmValue feq = emitEqualityComparison(
-                        new LlvmValue(fLlvm, lf, field.type()),
-                        new LlvmValue(fLlvm, rf, field.type()),
-                        false,
-                        fn
-                );
+                boolean isWeakF = field.modifiers().contains(TokenType.KW_WEAK);
+                LlvmValue lVal = new LlvmValue(fLlvm, lf, field.type());
+                LlvmValue rVal = new LlvmValue(fLlvm, rf, field.type());
+                if (isWeakF) {
+                    lVal = cg.arcGen.emitWeakLockValue(lVal, false, fn);
+                    rVal = cg.arcGen.emitWeakLockValue(rVal, false, fn);
+                }
+                LlvmValue feq = emitEqualityComparison(lVal, rVal, false, fn);
+                if (isWeakF) {
+                    cg.arcGen.emitReleaseValue(lVal, fn);
+                    cg.arcGen.emitReleaseValue(rVal, fn);
+                }
                 if (acc == null) {
                     acc = feq.operand();
                 } else {
@@ -656,15 +667,19 @@ final class LlvmOperatorCodegen {
                 return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
                         LlvmRuntimeEmitter.packInterface(fn, dataPtr, "@" + NameMangler.mangleItable(sc, tc), "iface"), tc);
             }
-            // Value Struct/Union -> Interface (box on heap)
+            // Value Struct/Union -> Interface (box on ARC heap)
             if (srcType instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc)) {
-                runtime.declareMalloc();
+                runtime.requireArcRuntime();
                 cg.ooMeta.ensureItableDeclared(sc, tc);
+                String dropOp = cg.arcGen.getDropFnOperand(sc);
                 String box = fn.nextTemp("box");
-                fn.emit(box + " = call ptr @malloc(i64 " + sc.sizeBytes() + ")");
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                        + "(i64 " + sc.sizeBytes() + ", ptr " + dropOp + ")");
+                cg.arcGen.emitRetainValue(val, fn);
                 fn.emit("store " + val.typed() + ", ptr " + box);
-                return new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
+                LlvmValue ifaceVal = new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE,
                         LlvmRuntimeEmitter.packInterface(fn, box, "@" + NameMangler.mangleItable(sc, tc), "iface"), tc);
+                return cg.arcGen.trackOwnedTemp(ifaceVal, fn);
             }
             // ManagedRef(Enum) -> Interface (null-safe lookup into static @__mar_enum_data_<E>[ord])
             if (srcType instanceof ManagedRefSemanticType(SemanticType refTarget)

@@ -45,6 +45,7 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType ILLEGAL_ARGUMENT_EXCEPTION;
     public static final CompositeSemanticType UNSUPPORTED_OPERATION_EXCEPTION;
     public static final CompositeSemanticType ARITHMETIC_EXCEPTION;
+    public static final CompositeSemanticType ALLOCATION_EXCEPTION;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
 
@@ -165,6 +166,7 @@ public final class BuiltinTypes {
         ILLEGAL_ARGUMENT_EXCEPTION = buildExceptionSubclass("IllegalArgumentException", EXCEPTION);
         UNSUPPORTED_OPERATION_EXCEPTION = buildExceptionSubclass("UnsupportedOperationException", EXCEPTION);
         ARITHMETIC_EXCEPTION = buildExceptionSubclass("ArithmeticException", EXCEPTION);
+        ALLOCATION_EXCEPTION = buildExceptionSubclass("AllocationException", EXCEPTION);
 
         ALL_BUILTIN_TYPES = List.of(
                 CLOSEABLE,
@@ -175,7 +177,8 @@ public final class BuiltinTypes {
                 CAST_EXCEPTION,
                 ILLEGAL_ARGUMENT_EXCEPTION,
                 UNSUPPORTED_OPERATION_EXCEPTION,
-                ARITHMETIC_EXCEPTION
+                ARITHMETIC_EXCEPTION,
+                ALLOCATION_EXCEPTION
         );
     }
 

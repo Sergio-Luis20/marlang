@@ -36,8 +36,8 @@ final class LlvmExceptionRuntimeEmitter {
         }
         emittedFrameType = true;
         // 20 x <2 x i64> = 320 bytes with natural 16-byte alignment (required by Windows x64 _setjmp movdqa),
-        // followed by prev frame pointer.
-        module.addTypeDefinition(LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + " = type { [20 x <2 x i64>], ptr }");
+        // followed by prev frame pointer and saved ARC cleanup stack top pointer.
+        module.addTypeDefinition(LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + " = type { [20 x <2 x i64>], ptr, ptr }");
     }
 
     void declareSetjmpAndLongjmp() {
@@ -76,6 +76,7 @@ final class LlvmExceptionRuntimeEmitter {
     void emitExceptionRuntimeHelpers() {
         declareExceptionFrameType();
         declareSetjmpAndLongjmp();
+        runtime.requireArcRuntime();
         runtime.declareCalloc();
         runtime.declareStrlen();
         runtime.declarePrintf();
@@ -101,9 +102,14 @@ final class LlvmExceptionRuntimeEmitter {
         );
         String prev = fn.nextTemp("prev");
         String prevSlot = fn.nextTemp("prev.slot");
+        String arcTop = fn.nextTemp("arc.top");
+        String arcSlot = fn.nextTemp("arc.slot");
         fn.emit(prev + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_TOP_GLOBAL);
         fn.emit(prevSlot + " = getelementptr " + LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + ", ptr %frame, i32 0, i32 1");
         fn.emit("store ptr " + prev + ", ptr " + prevSlot);
+        fn.emit(arcTop + " = load ptr, ptr @" + LlvmRuntimeEmitter.ARC_TOP_GLOBAL);
+        fn.emit(arcSlot + " = getelementptr " + LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + ", ptr %frame, i32 0, i32 2");
+        fn.emit("store ptr " + arcTop + ", ptr " + arcSlot);
         fn.emit("store ptr %frame, ptr @" + LlvmRuntimeEmitter.EX_TOP_GLOBAL);
         fn.emitTerminator("ret void");
         module.addFunction(fn);
@@ -186,9 +192,15 @@ final class LlvmExceptionRuntimeEmitter {
         fn.startBlock(unwindLbl);
         String prevSlot = fn.nextTemp("prev.slot");
         String prev = fn.nextTemp("prev");
+        String arcSlot = fn.nextTemp("arc.slot");
+        String savedArcTop = fn.nextTemp("arc.saved");
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr %ex)");
         fn.emit(prevSlot + " = getelementptr " + LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + ", ptr " + top + ", i32 0, i32 1");
         fn.emit(prev + " = load ptr, ptr " + prevSlot);
+        fn.emit(arcSlot + " = getelementptr " + LlvmRuntimeEmitter.EX_FRAME_LLVM_TYPE + ", ptr " + top + ", i32 0, i32 2");
+        fn.emit(savedArcTop + " = load ptr, ptr " + arcSlot);
         fn.emit("store ptr " + prev + ", ptr @" + LlvmRuntimeEmitter.EX_TOP_GLOBAL);
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_UNWIND_TO_FN + "(ptr " + savedArcTop + ")");
         fn.emit("store ptr %ex, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
         fn.emit("call void @longjmp(ptr " + top + ", i32 1)");
         fn.emitTerminator("unreachable");
@@ -206,13 +218,31 @@ final class LlvmExceptionRuntimeEmitter {
         String msgLen = fn.nextTemp("ex.mlen");
         String msgFieldPtr = fn.nextTemp("ex.mptr");
 
-        fn.emit(obj + " = call ptr @calloc(i64 1, i64 " + throwableSize + ")");
+        String oomLbl = fn.nextLabel("ex.oom");
+        String initLbl = fn.nextLabel("ex.init");
+        String isNull = fn.nextTemp("ex.null");
+        String dropOp = cg.arcGen.getDropFnOperand(BuiltinTypes.THROWABLE);
+        fn.emit(obj + " = call ptr @" + LlvmRuntimeEmitter.ARC_TRY_ALLOC_FN + "(i64 " + throwableSize + ", ptr " + dropOp + ")");
+        fn.emit(isNull + " = icmp eq ptr " + obj + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + oomLbl + ", label %" + initLbl);
+
+        fn.startBlock(oomLbl);
+        fn.emit("call void @exit(i32 1)");
+        fn.emitTerminator("unreachable");
+
+        fn.startBlock(initLbl);
         fn.emit("store ptr %vtable, ptr " + obj);
         fn.emit(msgLen + " = call i64 @strlen(ptr %cstrMsg)");
         String packedMsg = LlvmRuntimeEmitter.packSlice(fn, "%cstrMsg", msgLen, "ex.msg");
         fn.emit(msgFieldPtr + " = getelementptr " + throwableLlvm + ", ptr " + obj + ", i32 0, i32 "
                 + BuiltinTypes.THROWABLE_MESSAGE_FIELD.fieldIndex());
         fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packedMsg + ", ptr " + msgFieldPtr);
+        // Track the +1 allocation on the ARC scope chain so __mar_throw's retain+unwind hands off exactly +1
+        String exSlot = fn.emitEntryAlloca("ptr", "ex.slot");
+        String exNode = fn.emitEntryAlloca(LlvmRuntimeEmitter.ARC_NODE_LLVM_TYPE, "ex.node");
+        fn.emit("store ptr " + obj + ", ptr " + exSlot);
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_SCOPE_PUSH_FN
+                + "(ptr " + exNode + ", ptr " + exSlot + ", ptr @" + LlvmRuntimeEmitter.ARC_SLOT_RELEASE_PTR_FN + ")");
         fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + obj + ")");
         fn.emitTerminator("unreachable");
         module.addFunction(fn);

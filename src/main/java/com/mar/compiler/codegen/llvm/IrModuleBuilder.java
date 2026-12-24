@@ -40,6 +40,10 @@ public final class IrModuleBuilder {
     }
 
     public void addFunction(FunctionBuilder fn) {
+        String definedName = fn.extractDefinedSymbolName();
+        if (definedName != null) {
+            externDeclarations.remove(definedName);
+        }
         functionDefinitions.add(fn.build());
     }
 
@@ -89,6 +93,8 @@ public final class IrModuleBuilder {
     public static final class FunctionBuilder {
         private final String header;
         private final List<String> entryAllocas = new ArrayList<>();
+        private String entryArcMarkLine = null;
+        private final List<String> entryArcInits = new ArrayList<>();
         private final List<String> bodyLines = new ArrayList<>();
         private int tempCounter = 0;
         private int labelCounter = 0;
@@ -146,12 +152,34 @@ public final class IrModuleBuilder {
             terminated = false;
         }
 
+        public void setEntryArcMarkLine(String instruction) {
+            this.entryArcMarkLine = "  " + instruction;
+        }
+
+        public void emitEntryArcInit(String instruction) {
+            entryArcInits.add("  " + instruction);
+        }
+
+        String extractDefinedSymbolName() {
+            int at = header.indexOf('@');
+            if (at < 0) return null;
+            int lp = header.indexOf('(', at + 1);
+            if (lp < 0) return null;
+            return header.substring(at + 1, lp).trim();
+        }
+
         public String build() {
             StringBuilder sb = new StringBuilder();
             sb.append(header).append(" {\n");
             sb.append("entry:\n");
             for (String alloca : entryAllocas) {
                 sb.append(alloca).append('\n');
+            }
+            if (entryArcMarkLine != null) {
+                sb.append(entryArcMarkLine).append('\n');
+            }
+            for (String init : entryArcInits) {
+                sb.append(init).append('\n');
             }
             for (String line : bodyLines) {
                 sb.append(line).append('\n');

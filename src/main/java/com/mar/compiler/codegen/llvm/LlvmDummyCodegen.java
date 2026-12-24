@@ -46,22 +46,27 @@ final class LlvmDummyCodegen {
             FieldSymbol field = entry.getKey();
             Expression valExpr = entry.getValue();
             String fieldPtr = cg.emitFieldPtr(slot, target, field, fn);
-            cg.storeInitializedSlot(valExpr, field.type(), fieldPtr, target.isPacked(), ctx);
+            cg.storeInitializedSlot(valExpr, field.type(), fieldPtr, target.isPacked(), field.modifiers().contains(TokenType.KW_WEAK), ctx);
         }
-        return cg.loadSlot(slot, target, target.name(), fn);
+        LlvmValue res = cg.loadSlot(slot, target, target.name(), fn);
+        cg.arcGen.trackOwnedSlotTemp(slot, target, fn);
+        return res;
     }
 
     LlvmValue emitNewBraceExpression(NewBraceExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
-        runtime.declareCalloc();
+        runtime.requireArcRuntime();
         CompositeSemanticType target = model.getNewBraceTarget(expr).orElseThrow(
                 () -> new IllegalStateException("Missing new-brace target at " + expr.pos())
         );
         LlvmValue initVal = cg.eval(expr.initializer(), ctx);
+        String dropOp = cg.arcGen.getDropFnOperand(target);
         String heapPtr = fn.nextTemp("new.pod");
-        fn.emit(heapPtr + " = call ptr @calloc(i64 1, i64 " + target.sizeBytes() + ")");
+        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                + "(i64 " + target.sizeBytes() + ", ptr " + dropOp + ")");
+        cg.arcGen.emitRetainValue(initVal, fn);
         fn.emit("store " + initVal.typed() + ", ptr " + heapPtr);
-        return new LlvmValue("ptr", heapPtr, new ManagedRefSemanticType(target));
+        return cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", heapPtr, new ManagedRefSemanticType(target)), fn);
     }
 
     LlvmValue emitWrapStaticDummy(
@@ -75,7 +80,7 @@ final class LlvmDummyCodegen {
         String res = fn.nextTemp("dwrap");
         fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.DUMMY_WRAP_STATIC_FN
                 + "(ptr " + ptrVal.operand() + ", ptr @" + NameMangler.mangleDummyDesc(sc) + ")");
-        return new LlvmValue("ptr", res, targetType);
+        return cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", res, targetType), fn);
     }
 
     LlvmValue emitDummyLiteralExpression(DummyLiteralExpression expr, CodegenContext ctx) {
@@ -99,7 +104,9 @@ final class LlvmDummyCodegen {
                     cg.storeInitializedSlot(fp.value(), fp.staticField().type(), fPtr, comp.isPacked(), ctx);
                 }
             }
-            return cg.loadSlot(slot, comp, comp.name(), fn);
+            LlvmValue sRes = cg.loadSlot(slot, comp, comp.name(), fn);
+            cg.arcGen.trackOwnedSlotTemp(slot, comp, fn);
+            return sRes;
         }
 
         // 2. Structural dummy literal
@@ -120,13 +127,16 @@ final class LlvmDummyCodegen {
                     cg.storeInitializedSlot(fp.value(), spec.type(), fPtr, false, ctx);
                 }
             }
-            return cg.loadSlot(slot, sd, "sd", fn);
+            LlvmValue sdRes = cg.loadSlot(slot, sd, "sd", fn);
+            cg.arcGen.trackOwnedSlotTemp(slot, sd, fn);
+            return sdRes;
         }
 
         // 3. Dynamic dummy literal
         runtime.requireDummyRuntime();
         String d = fn.nextTemp("dnew");
         fn.emit(d + " = call ptr @" + LlvmRuntimeEmitter.DUMMY_NEW_FN + "()");
+        LlvmValue dVal = cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", d, DummySemanticType.INSTANCE), fn);
         for (SemanticModel.DummyLiteralPlan.DummyFieldPlan fp : plan.fields()) {
             LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(fp.name()), fn);
             LlvmValue boxed;
@@ -143,7 +153,7 @@ final class LlvmDummyCodegen {
             }
             fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_FORCE_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
         }
-        return new LlvmValue("ptr", d, DummySemanticType.INSTANCE);
+        return dVal;
     }
 
     void emitDestructurePrologue(
@@ -160,9 +170,18 @@ final class LlvmDummyCodegen {
                 String locSlot = fn.emitEntryAlloca(locLlvm, cg.sanitizeHint(fb.fieldName()));
                 locals.put(fb.localSymbol(), locSlot);
                 String fPtr = cg.emitFieldPtr(paramSlotPtr, comp, fb.staticField(), fn);
-                LlvmValue loaded = cg.loadSlot(fPtr, fb.staticField().type(), fb.fieldName(), comp.isPacked(), fn);
+                boolean srcWeak = fb.staticField().modifiers().contains(TokenType.KW_WEAK);
+                boolean dstWeak = fb.localSymbol().modifiers().contains(TokenType.KW_WEAK);
+                LlvmValue loaded = cg.arcGen.emitLoadSlot(fPtr, fb.staticField().type(), fb.fieldName(), comp.isPacked(), srcWeak, false, fn);
                 LlvmValue conv = cg.opGen.convertValue(loaded, fb.fieldType(), fn);
+                if (!srcWeak || dstWeak || !fb.staticField().type().equals(fb.fieldType())) {
+                    cg.arcGen.emitRetainValue(conv.operand(), fb.fieldType(), dstWeak, fn);
+                }
                 fn.emit("store " + locLlvm + " " + conv.operand() + ", ptr " + locSlot);
+                if (srcWeak && (dstWeak || !fb.staticField().type().equals(fb.fieldType()))) {
+                    cg.arcGen.emitReleaseValue(loaded, fn);
+                }
+                cg.arcGen.registerSlotCleanup(locSlot, fb.fieldType(), dstWeak, fn);
             }
             return;
         }
@@ -175,7 +194,9 @@ final class LlvmDummyCodegen {
                 locals.put(fb.localSymbol(), locSlot);
                 String extracted = fn.nextTemp("ds." + cg.sanitizeHint(fb.fieldName()));
                 fn.emit(extracted + " = extractvalue " + sdLlvm + " " + paramArgOperand + ", " + i);
+                cg.arcGen.emitRetainValue(extracted, fb.fieldType(), false, fn);
                 fn.emit("store " + locLlvm + " " + extracted + ", ptr " + locSlot);
+                cg.arcGen.registerSlotCleanup(locSlot, fb.fieldType(), fb.localSymbol().modifiers().contains(TokenType.KW_WEAK), fn);
             }
             return;
         }
@@ -190,10 +211,15 @@ final class LlvmDummyCodegen {
             fn.emit(rawDyn + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_GET_FN
                     + "(ptr " + paramArgOperand + ", " + keyStr.typed() + ")");
             LlvmValue dynVal = new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, rawDyn, DynamicValueType.INSTANCE);
-            LlvmValue finalVal = fb.fieldType() == DynamicValueType.INSTANCE
-                    ? dynVal
-                    : emitUnboxDynamicValue(dynVal, fb.fieldType(), false, fn);
-            fn.emit("store " + locLlvm + " " + finalVal.operand() + ", ptr " + locSlot);
+            if (fb.fieldType() == DynamicValueType.INSTANCE) {
+                fn.emit("store " + locLlvm + " " + dynVal.operand() + ", ptr " + locSlot);
+            } else {
+                LlvmValue finalVal = emitUnboxDynamicValue(dynVal, fb.fieldType(), false, fn);
+                cg.arcGen.emitRetainValue(finalVal, fn);
+                fn.emit("store " + locLlvm + " " + finalVal.operand() + ", ptr " + locSlot);
+                cg.arcGen.emitReleaseValue(dynVal, fn);
+            }
+            cg.arcGen.registerSlotCleanup(locSlot, fb.fieldType(), fb.localSymbol().modifiers().contains(TokenType.KW_WEAK), fn);
         }
     }
 
@@ -402,7 +428,7 @@ final class LlvmDummyCodegen {
             LlvmValue keyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(field.name()), fn);
             fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_FORCE_SET_FN + "(ptr " + d + ", " + keyStr.typed() + ", " + boxed.typed() + ")");
         }
-        return new LlvmValue("ptr", d, DummySemanticType.INSTANCE);
+        return cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", d, DummySemanticType.INSTANCE), fn);
     }
 
     LlvmValue emitConvertToStructuralDummy(LlvmValue val, StructuralDummyType sd, FunctionBuilder fn) {
@@ -456,14 +482,17 @@ final class LlvmDummyCodegen {
             String raw = fn.nextTemp("sdd.g");
             fn.emit(raw + " = call " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " @" + LlvmRuntimeEmitter.DUMMY_GET_FN
                     + "(ptr " + val.operand() + ", " + keyStr.typed() + ")");
-            LlvmValue unboxed = emitUnboxDynamicValue(
-                    new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, raw, DynamicValueType.INSTANCE), req.type(), false, fn
-            );
+            LlvmValue dynRaw = new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, raw, DynamicValueType.INSTANCE);
+            LlvmValue unboxed = emitUnboxDynamicValue(dynRaw, req.type(), false, fn);
+            cg.arcGen.emitRetainValue(unboxed, fn);
             String dstPtr = fn.nextTemp("sdd.p");
             fn.emit(dstPtr + " = getelementptr " + sdLlvm + ", ptr " + slot + ", i32 0, i32 " + i);
             fn.emit("store " + unboxed.typed() + ", ptr " + dstPtr);
+            cg.arcGen.emitReleaseValue(dynRaw, fn);
         }
-        return cg.loadSlot(slot, sd, "sd", fn);
+        LlvmValue sdRes = cg.loadSlot(slot, sd, "sd", fn);
+        cg.arcGen.trackOwnedSlotTemp(slot, sd, fn);
+        return sdRes;
     }
 
     LlvmValue emitBoxDynamicValue(LlvmValue val, SemanticType type, FunctionBuilder fn) {
@@ -559,13 +588,16 @@ final class LlvmDummyCodegen {
         if (type instanceof CompositeSemanticType comp && comp.isEnum()) {
             return emitBoxDynamicValue(new LlvmValue(val.llvmType(), val.operand(), comp.enumBackingType()), comp.enumBackingType(), fn);
         }
-        // Box arbitrary value composite (struct/union/static dummy) on heap
-        runtime.declareMalloc();
+        // Box arbitrary value composite (struct/union/static dummy) on ARC heap
+        runtime.requireArcRuntime();
         long sz = model.layout().sizeOf(type).orElse(8L);
+        String dropOp = (type instanceof CompositeSemanticType comp) ? cg.arcGen.getDropFnOperand(comp) : "null";
         String heapPtr = fn.nextTemp("bcomp");
         String pi = fn.nextTemp("bcpi");
-        fn.emit(heapPtr + " = call ptr @malloc(i64 " + sz + ")");
+        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 " + sz + ", ptr " + dropOp + ")");
+        cg.arcGen.emitRetainValue(val, fn);
         fn.emit("store " + val.typed() + ", ptr " + heapPtr);
+        cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", heapPtr, ObjectSemanticType.INSTANCE), fn);
         fn.emit(pi + " = ptrtoint ptr " + heapPtr + " to i64");
         return new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE,
                 packDynValIr(fn, 10, typeName.globalName(), pi, Long.toString(sz)), DynamicValueType.INSTANCE);

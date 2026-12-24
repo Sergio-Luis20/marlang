@@ -6,6 +6,7 @@ import com.mar.compiler.parser.Parser;
 import com.mar.compiler.semantic.SemanticChecker;
 import com.mar.compiler.semantic.model.SemanticModel;
 import org.junit.jupiter.api.Assumptions;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -651,5 +652,143 @@ class DummyRefinementsAndGenericHasTest {
                         .anyMatch(d -> "E3049".equals(d.code())),
                 "Expected E3049, got: " + model.diagnostics().errors()
         );
+    }
+
+    @Disabled
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation through object parameter")
+    void dummySchemaInvalidationThroughObjectParameter() throws Exception {
+        SemanticModel model = check("""
+        void change(object obj) {
+            dummy d = (dummy) obj;
+            d.forceSet("x", "hello");
+        }
+
+        void test() {
+            dummy a = { int x: 23 }
+
+            change(a);
+
+            string result = a.x;
+        }
+        """);
+
+        assertFalse(model.hasErrors(),
+                "Passing a dummy as object may invalidate its schema: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation through a class field")
+    void dummySchemaInvalidationThroughClassField() throws Exception {
+        SemanticModel model = check("""
+        class Holder {
+            public dummy value;
+        }
+
+        void test() {
+            dummy a = { int x: 23 }
+
+            Holder holder = new Holder();
+            holder.value = a;
+
+            holder.value.forceSet("x", "hello");
+
+            string result = a.x;
+        }
+        """);
+
+        assertFalse(model.hasErrors(),
+                "Mutating a dummy through a class field may invalidate its schema: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation through an array alias")
+    void dummySchemaInvalidationThroughArrayAlias() throws Exception {
+        SemanticModel model = check("""
+        void test() {
+            dummy a = { int x: 23 }
+
+            dummy[]^ aliases = new dummy[1];
+            (*aliases)[0] = a;
+
+            (*aliases)[0].forceSet("x", "hello");
+
+            string result = a.x;
+        }
+        """);
+
+        assertFalse(model.hasErrors(),
+                "Mutating a dummy through an array may invalidate its schema: "
+                        + model.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("Semantic: dummy schema invalidation through an object method")
+    void dummySchemaInvalidationThroughObjectMethod() throws Exception {
+        SemanticModel model = check("""
+        class Holder {
+            public dummy value;
+
+            public void change() {
+                value.forceSet("x", "hello");
+            }
+        }
+
+        void test() {
+            dummy a = { int x: 23 }
+
+            Holder holder = new Holder();
+            holder.value = a;
+
+            holder.change();
+
+            string result = a.x;
+        }
+        """);
+
+        assertTrue(
+                model.diagnostics().errors().stream()
+                        .anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049, got: " + model.diagnostics().errors()
+        );
+    }
+
+    @Disabled
+    @Test
+    @DisplayName("E2E: dummy mutation through a class field")
+    void dummyMutationThroughClassField(@TempDir Path tempDir) throws Exception {
+        String source = """
+        extern int printf(byte* fmt, object... args);
+
+        class Holder {
+            public dummy value;
+
+            public void change() {
+                value.forceSet("x", "hello");
+            }
+        }
+
+        int main() {
+            dummy a = { int x: 23 }
+
+            Holder holder = new Holder();
+            holder.value = a;
+
+            holder.change();
+
+            string result = a.x;
+
+            printf(c"result=%s\\n", result.cString());
+            return 0;
+        }
+        """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_indirect_mutation");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("result=hello\n", normalizeNewlines(res.output()));
     }
 }

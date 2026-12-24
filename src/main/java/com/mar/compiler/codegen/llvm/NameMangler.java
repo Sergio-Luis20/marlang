@@ -240,6 +240,24 @@ public final class NameMangler {
         return "__mar_dummy_names_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
     }
 
+    // ==================== ARC Drop Function Symbols ====================
+
+    public static String mangleDropFunction(CompositeSemanticType owner) {
+        return "__mar_drop_" + owner.ownerModule().manglePrefix() + MangleCodec.encodeIdent(owner.name());
+    }
+
+    public static String mangleArrayDropFunction(SemanticType elemType) {
+        return "__mar_drop_arr_" + encodeType(elemType);
+    }
+
+    public static String mangleStackArrayDropFunction(SemanticType elemType) {
+        return "__mar_drop_sarr_" + encodeType(elemType);
+    }
+
+    public static String mangleStructuralDropFunction(StructuralDummyType sd) {
+        return "__mar_drop_sd_" + encodeType(sd);
+    }
+
     // ==================== Dynamic 'has' & Delegate Symbols ====================
 
     public static String mangleAttrEntries(CompositeSemanticType type) {

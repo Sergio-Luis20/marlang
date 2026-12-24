@@ -85,6 +85,43 @@ final class LlvmRuntimeEmitter {
     static final String EX_THROW_BUILTIN_FN = "__mar_throw_builtin";
     static final String EX_UNCAUGHT_FN = "__mar_uncaught_exception";
 
+    static final String DUMMY_DROP_FN = "__mar_dummy_drop";
+
+    static final String ARC_HEADER_LLVM_TYPE = "%__mar_arc_header";
+    static final String ARC_ENTRY_LLVM_TYPE = "%__mar_arc_entry";
+    static final String ARC_NODE_LLVM_TYPE = "%__mar_arc_node";
+    static final String ARC_ENTRIES_GLOBAL = "__mar_arc_entries";
+    static final String ARC_CAP_GLOBAL = "__mar_arc_cap";
+    static final String ARC_USED_GLOBAL = "__mar_arc_used";
+    static final String ARC_LIVE_GLOBAL = "__mar_arc_live";
+    static final String ARC_HEADERS_GLOBAL = "__mar_arc_headers";
+    static final String ARC_TOP_GLOBAL = "__mar_arc_top";
+    static final String ARC_TABLE_FIND_FN = "__mar_arc_table_find_slot";
+    static final String ARC_TABLE_REHASH_FN = "__mar_arc_table_rehash";
+    static final String ARC_TABLE_INSERT_FN = "__mar_arc_table_insert";
+    static final String ARC_TABLE_REMOVE_FN = "__mar_arc_table_remove";
+    static final String ARC_TRY_ALLOC_FN = "__mar_arc_try_alloc";
+    static final String ARC_ALLOC_FN = "__mar_arc_alloc";
+    static final String ARC_RETAIN_FN = "__mar_arc_retain";
+    static final String ARC_RELEASE_FN = "__mar_arc_release";
+    static final String ARC_WEAK_RETAIN_FN = "__mar_arc_weak_retain";
+    static final String ARC_WEAK_RELEASE_FN = "__mar_arc_weak_release";
+    static final String ARC_WEAK_LOCK_FN = "__mar_arc_weak_lock";
+    static final String ARC_IS_MANAGED_FN = "__mar_arc_is_managed";
+    static final String ARC_LIVE_COUNT_FN = "__mar_arc_live_count";
+    static final String ARC_HEADER_COUNT_FN = "__mar_arc_header_count";
+    static final String ARC_SCOPE_PUSH_FN = "__mar_arc_scope_push";
+    static final String ARC_UNWIND_TO_FN = "__mar_arc_unwind_to";
+    static final String ARC_SLOT_RELEASE_PTR_FN = "__mar_arc_slot_release_ptr";
+    static final String ARC_SLOT_RELEASE_FAT0_FN = "__mar_arc_slot_release_fat0";
+    static final String ARC_SLOT_RELEASE_FAT1_FN = "__mar_arc_slot_release_fat1";
+    static final String ARC_SLOT_RELEASE_WEAK_PTR_FN = "__mar_arc_slot_release_weak_ptr";
+    static final String ARC_SLOT_RELEASE_WEAK_FAT0_FN = "__mar_arc_slot_release_weak_fat0";
+    static final String ARC_SLOT_RELEASE_WEAK_FAT1_FN = "__mar_arc_slot_release_weak_fat1";
+    static final String ARC_RETAIN_DYNVAL_FN = "__mar_arc_retain_dynval";
+    static final String ARC_RELEASE_DYNVAL_FN = "__mar_arc_release_dynval";
+    static final String ARC_SLOT_RELEASE_DYNVAL_FN = "__mar_arc_slot_release_dynval";
+
     private final IrModuleBuilder module;
     private final LlvmOoRuntimeEmitter ooEmitter;
     private final LlvmStringRuntimeEmitter stringEmitter;
@@ -92,6 +129,7 @@ final class LlvmRuntimeEmitter {
     private final LlvmIeeeDecimalRuntimeEmitter ieeeDecEmitter;
     private final LlvmDummyRuntimeEmitter dummyEmitter;
     private final LlvmExceptionRuntimeEmitter exceptionEmitter;
+    private final LlvmArcRuntimeEmitter arcEmitter;
 
     private boolean emittedOoTypes = false;
     private boolean emittedDummyTypes = false;
@@ -144,6 +182,8 @@ final class LlvmRuntimeEmitter {
     private boolean needHasLookup = false;
     private boolean needExceptionRuntime = false;
     private boolean emittedExceptionRuntime = false;
+    private boolean needArcRuntime = false;
+    private boolean needArcDynVal = false;
 
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
@@ -153,6 +193,7 @@ final class LlvmRuntimeEmitter {
         this.ieeeDecEmitter = new LlvmIeeeDecimalRuntimeEmitter(module, this);
         this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this);
         this.exceptionEmitter = new LlvmExceptionRuntimeEmitter(module, this, cg);
+        this.arcEmitter = new LlvmArcRuntimeEmitter(module, this, cg);
     }
 
     // ==================== Shared Slice, Interface & String IR Helpers ====================
@@ -241,6 +282,7 @@ final class LlvmRuntimeEmitter {
     void requireParseIeeeBits() { needStrEq = true; needParseIeeeBits = true; }
     void requireDummyRuntime() {
         declareDummyTypes();
+        requireArcDynVal();
         needStrEq = true;
         needCstrEq = true;
         requireOoIsClass();
@@ -254,6 +296,7 @@ final class LlvmRuntimeEmitter {
     }
     void requireStaticDummyRuntime() {
         declareDummyTypes();
+        requireArcRuntime();
         needStrEq = true;
         needCstrEq = true;
         requireOoIsClass();
@@ -360,6 +403,19 @@ final class LlvmRuntimeEmitter {
 
     void declareMalloc() { module.declareExtern("malloc", "declare ptr @malloc(i64)"); }
     void declareCalloc() { module.declareExtern("calloc", "declare ptr @calloc(i64, i64)"); }
+    void declareRealloc() { module.declareExtern("realloc", "declare ptr @realloc(ptr, i64)"); }
+    void declareFree() { module.declareExtern("free", "declare void @free(ptr)"); }
+
+    void requireArcRuntime() {
+        arcEmitter.declareArcTypes();
+        needArcRuntime = true;
+    }
+
+    void requireArcDynVal() {
+        declareDummyTypes();
+        requireArcRuntime();
+        needArcDynVal = true;
+    }
     void declareMemcpy() { module.declareExtern("memcpy", "declare ptr @memcpy(ptr, ptr, i64)"); }
     void declareMemcmp() { module.declareExtern("memcmp", "declare i32 @memcmp(ptr, ptr, i64)"); }
     void declareStrlen() { module.declareExtern("strlen", "declare i64 @strlen(ptr)"); }
@@ -452,6 +508,14 @@ final class LlvmRuntimeEmitter {
         if (needExceptionRuntime && !emittedExceptionRuntime) {
             emittedExceptionRuntime = true;
             exceptionEmitter.emitExceptionRuntimeHelpers();
+            any = true;
+        }
+        if (needArcRuntime && markOnce("arcRuntime")) {
+            arcEmitter.emitArcRuntimeHelpers();
+            any = true;
+        }
+        if (needArcDynVal && markOnce("arcDynVal")) {
+            arcEmitter.emitArcDynValHelpers();
             any = true;
         }
         return any;

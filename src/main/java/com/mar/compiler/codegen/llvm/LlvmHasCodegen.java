@@ -327,7 +327,13 @@ final class LlvmHasCodegen {
                 "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
         );
         String fieldPtr = cg.emitFieldPtr("%obj", owner, field, fn);
-        LlvmValue val = cg.loadSlot(fieldPtr, field.type(), field.name(), owner.isPacked(), fn);
+        LlvmValue val;
+        if (field.modifiers().contains(TokenType.KW_WEAK)) {
+            val = cg.arcGen.emitLoadSlot(fieldPtr, field.type(), field.name(), owner.isPacked(), true, false, fn);
+        } else {
+            val = cg.loadSlot(fieldPtr, field.type(), field.name(), owner.isPacked(), fn);
+            cg.arcGen.emitRetainValue(val, fn);
+        }
         emitAttrGetterStoreConverted(val, "%outBuf", "%convMode", "%targetIfaceId", fn);
         module.addFunction(fn);
         return thunkName;
@@ -377,6 +383,8 @@ final class LlvmHasCodegen {
         FunctionBuilder fn = new FunctionBuilder(
                 "define internal void @" + thunkName + "(ptr %obj, ptr %outBuf, i32 %convMode, ptr %targetIfaceId)"
         );
+        runtime.requireArcRuntime();
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr %obj)");
         String packed = LlvmRuntimeEmitter.packDelegate(fn, "@" + tramp, "%obj", "del");
         fn.emit("store " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + packed + ", ptr %outBuf");
         fn.emitTerminator("ret void");
@@ -462,9 +470,11 @@ final class LlvmHasCodegen {
             if (comp.isEnum()) {
                 dataPtr = cg.enumGen.emitEnumDataEntryPtr(comp, val.operand(), fn);
             } else {
-                runtime.declareMalloc();
+                runtime.requireArcRuntime();
+                String dropOp = cg.arcGen.getDropFnOperand(comp);
                 dataPtr = fn.nextTemp("hg.box");
-                fn.emit(dataPtr + " = call ptr @malloc(i64 " + comp.sizeBytes() + ")");
+                fn.emit(dataPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                        + "(i64 " + comp.sizeBytes() + ", ptr " + dropOp + ")");
                 fn.emit("store " + val.typed() + ", ptr " + dataPtr);
             }
             String itable = fn.nextTemp("hg.it");
@@ -552,7 +562,10 @@ final class LlvmHasCodegen {
         );
         LlvmValue val = emitAttrSetterLoadChecked(field.type(), "%inBuf", "%srcKind", fn);
         String fieldPtr = cg.emitFieldPtr("%obj", owner, field, fn);
-        cg.emitStore(val.llvmType(), val.operand(), fieldPtr, owner.isPacked(), fn);
+        cg.arcGen.emitStoreManagedSlot(
+                fieldPtr, field.type(), val,
+                field.modifiers().contains(TokenType.KW_WEAK), owner.isPacked(), true, fn
+        );
         fn.emitTerminator("ret void");
         module.addFunction(fn);
         return thunkName;
@@ -924,7 +937,10 @@ final class LlvmHasCodegen {
             LlvmValue rawVal = switch (res.kind()) {
                 case STATIC_FIELD -> {
                     String fPtr = cg.emitFieldPtr(effectiveRecvPtr, owner, res.field(), fn);
-                    yield cg.loadSlot(fPtr, res.field().type(), res.field().name(), fn);
+                    yield cg.arcGen.emitLoadSlot(
+                            fPtr, res.field().type(), res.field().name(),
+                            owner.isPacked(), res.field().modifiers().contains(TokenType.KW_WEAK), true, fn
+                    );
                 }
                 case STATIC_PROPERTY -> {
                     PropertyReceiver propRecv = new PropertyReceiver(owner, false, false, null, effectiveRecvPtr);
@@ -937,11 +953,15 @@ final class LlvmHasCodegen {
                     String tramp = emitMethodDelegateTrampoline(owner, res.method());
                     String boundPtr = effectiveRecvPtr;
                     if (owner.isValueType() && !owner.isEnum() && !(rawRecvType instanceof ManagedRefSemanticType)) {
-                        runtime.declareMalloc();
+                        runtime.requireArcRuntime();
+                        String dropOp = cg.arcGen.getDropFnOperand(owner);
                         LlvmValue copy = cg.loadSlot(effectiveRecvPtr, owner, "del.copy", fn);
                         boundPtr = fn.nextTemp("del.box");
-                        fn.emit(boundPtr + " = call ptr @malloc(i64 " + owner.sizeBytes() + ")");
+                        fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                                + "(i64 " + owner.sizeBytes() + ", ptr " + dropOp + ")");
+                        cg.arcGen.emitRetainValue(copy, fn);
                         fn.emit("store " + copy.typed() + ", ptr " + boundPtr);
+                        cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", boundPtr, ObjectSemanticType.INSTANCE), fn);
                     }
                     yield new LlvmValue(
                             LlvmTypeMapper.DELEGATE_LLVM_TYPE,
@@ -952,7 +972,7 @@ final class LlvmHasCodegen {
                 default -> throw new IllegalStateException("Unexpected static HasResolution kind: " + res.kind());
             };
             LlvmValue conv = cg.opGen.convertValue(rawVal, attrType, fn);
-            fn.emit("store " + conv.typed() + ", ptr " + bindingSlot);
+            cg.arcGen.emitStoreManagedSlot(bindingSlot, attrType, conv, false, false, true, fn);
         }
 
         if (doneLbl != null) {
@@ -1083,6 +1103,11 @@ final class LlvmHasCodegen {
                 fn.emit("store ptr " + actualObj + ", ptr " + recvSlot);
             }
             if (bindingSlot != null) {
+                if (cg.arcGen.needsArc(attrType)) {
+                    LlvmValue prevBind = cg.loadSlot(bindingSlot, attrType, "dh.prev", fn);
+                    cg.arcGen.emitStoreZeroManagedSlot(bindingSlot, attrType, false, false, false, fn);
+                    cg.arcGen.emitReleaseValue(prevBind, fn);
+                }
                 emitInvokeDynamicHasGetter(entryPtr, actualObj, bindingSlot, attrType, q, fn);
             }
             fn.emitTerminator("br label %" + doneLbl);
@@ -1141,7 +1166,10 @@ final class LlvmHasCodegen {
 
         if (res.kind() == HasResolution.Kind.STATIC_FIELD) {
             String fPtr = cg.emitFieldPtr(recvPtr, res.resolvedOwner(), res.field(), fn);
-            LlvmValue raw = cg.loadSlot(fPtr, res.field().type(), res.field().name(), fn);
+            LlvmValue raw = cg.arcGen.emitLoadSlot(
+                    fPtr, res.field().type(), res.field().name(),
+                    res.resolvedOwner().isPacked(), res.field().modifiers().contains(TokenType.KW_WEAK), true, fn
+            );
             return cg.opGen.convertValue(raw, attrType, fn);
         }
         if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
@@ -1155,7 +1183,8 @@ final class LlvmHasCodegen {
         String outBuf = fn.emitEntryAlloca(LlvmTypeMapper.map(attrType), "hs.get");
         HasQuerySpec q = buildHasQuerySpec(attrType);
         emitInvokeDynamicHasGetter(entryPtr, recvPtr, outBuf, attrType, q, fn);
-        return cg.loadSlot(outBuf, attrType, "hs.val", fn);
+        LlvmValue loaded = cg.loadSlot(outBuf, attrType, "hs.val", fn);
+        return cg.arcGen.trackOwnedTemp(loaded, fn);
     }
 
     void emitHasSetSet(HasSetBinding hs, LlvmValue val, CodegenContext ctx) {
@@ -1171,7 +1200,10 @@ final class LlvmHasCodegen {
                     ? typedVal
                     : cg.opGen.emitPolymorphicOrRefCast(typedVal, res.field().type(), fn);
             String fPtr = cg.emitFieldPtr(recvPtr, res.resolvedOwner(), res.field(), fn);
-            fn.emit("store " + checked.typed() + ", ptr " + fPtr);
+            cg.arcGen.emitStoreManagedSlot(
+                    fPtr, res.field().type(), checked,
+                    res.field().modifiers().contains(TokenType.KW_WEAK), res.resolvedOwner().isPacked(), true, fn
+            );
             return;
         }
         if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
@@ -1330,7 +1362,10 @@ final class LlvmHasCodegen {
         LlvmValue rawVal = switch (res.kind()) {
             case STATIC_FIELD -> {
                 String fPtr = cg.emitFieldPtr(recvPtr, owner, res.field(), fn);
-                yield cg.loadSlot(fPtr, res.field().type(), res.field().name(), owner.isPacked(), fn);
+                yield cg.arcGen.emitLoadSlot(
+                        fPtr, res.field().type(), res.field().name(),
+                        owner.isPacked(), res.field().modifiers().contains(TokenType.KW_WEAK), true, fn
+                );
             }
             case STATIC_PROPERTY -> {
                 PropertyReceiver propRecv = new PropertyReceiver(owner, false, false, null, recvPtr);
@@ -1344,11 +1379,15 @@ final class LlvmHasCodegen {
                 String boundPtr = recvPtr;
                 SemanticType rawRecvType = cg.exprType(expr.object());
                 if (owner.isValueType() && !owner.isEnum() && !(rawRecvType instanceof ManagedRefSemanticType)) {
-                    runtime.declareMalloc();
+                    runtime.requireArcRuntime();
+                    String dropOp = cg.arcGen.getDropFnOperand(owner);
                     LlvmValue copy = cg.loadSlot(recvPtr, owner, "del.copy", fn);
                     boundPtr = fn.nextTemp("del.box");
-                    fn.emit(boundPtr + " = call ptr @malloc(i64 " + owner.sizeBytes() + ")");
+                    fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                            + "(i64 " + owner.sizeBytes() + ", ptr " + dropOp + ")");
+                    cg.arcGen.emitRetainValue(copy, fn);
                     fn.emit("store " + copy.typed() + ", ptr " + boundPtr);
+                    cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", boundPtr, ObjectSemanticType.INSTANCE), fn);
                 }
                 yield new LlvmValue(
                         LlvmTypeMapper.DELEGATE_LLVM_TYPE,
@@ -1384,7 +1423,10 @@ final class LlvmHasCodegen {
                     ? val
                     : cg.opGen.emitPolymorphicOrRefCast(val, res.field().type(), fn);
             String fPtr = cg.emitFieldPtr(recvPtr, owner, res.field(), fn);
-            cg.emitStore(checked.llvmType(), checked.operand(), fPtr, owner.isPacked(), fn);
+            cg.arcGen.emitStoreManagedSlot(
+                    fPtr, res.field().type(), checked,
+                    res.field().modifiers().contains(TokenType.KW_WEAK), owner.isPacked(), true, fn
+            );
             return val;
         }
         if (res.kind() == HasResolution.Kind.STATIC_PROPERTY) {
