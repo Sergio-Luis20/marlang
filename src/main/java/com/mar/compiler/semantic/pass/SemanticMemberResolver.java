@@ -1069,21 +1069,121 @@ final class SemanticMemberResolver {
                 case "length" -> new ResolvedMember(
                         MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
                 );
+                case "size" -> new ResolvedMember(
+                        MemberKind.SLICE_SIZE, "size",
+                        new FunctionSemanticType(PrimitiveType.ULONG, List.of()), true, true, autoDeref
+                );
                 case "intLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_INT,
-                        "intLength",
-                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
-                        true,
-                        true,
-                        autoDeref
+                        MemberKind.LENGTH_INT, "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()), true, true, autoDeref
                 );
                 case "uintLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_UINT,
-                        "uintLength",
-                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
-                        true,
-                        true,
-                        autoDeref
+                        MemberKind.LENGTH_UINT, "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()), true, true, autoDeref
+                );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.SLICE_CLONE, "clone",
+                        new FunctionSemanticType(baseType, List.of()), true, true, autoDeref
+                );
+                case "toArray" -> new ResolvedMember(
+                        MemberKind.SLICE_TO_ARRAY, "toArray",
+                        new FunctionSemanticType(new SliceSemanticType(elementType), List.of()), true, true, autoDeref
+                );
+                case "get" -> new ResolvedMember(
+                        MemberKind.SLICE_GET, "get",
+                        new FunctionSemanticType(elementType, List.of(PrimitiveType.ULONG)), true, true, autoDeref
+                );
+                case "set" -> new ResolvedMember(
+                        MemberKind.SLICE_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(PrimitiveType.ULONG, elementType)), true, true, autoDeref
+                );
+                case "slice" -> new ResolvedMember(
+                        MemberKind.SLICE_SLICE, "slice",
+                        new FunctionSemanticType(new SliceViewSemanticType(elementType), List.of(PrimitiveType.ULONG, PrimitiveType.ULONG)),
+                        true, true, autoDeref
+                );
+                default -> null;
+            };
+        } else if (baseType instanceof SliceViewSemanticType(SemanticType elementType)) {
+            specific = switch (memberName) {
+                case "buffer" -> new ResolvedMember(
+                        MemberKind.SLICE_BUFFER, "buffer", new PointerSemanticType(elementType), false, true, autoDeref
+                );
+                case "length" -> new ResolvedMember(
+                        MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "size" -> new ResolvedMember(
+                        MemberKind.SLICE_SIZE, "size",
+                        new FunctionSemanticType(PrimitiveType.ULONG, List.of()), true, true, autoDeref
+                );
+                case "intLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_INT, "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()), true, true, autoDeref
+                );
+                case "uintLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_UINT, "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()), true, true, autoDeref
+                );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.SLICE_CLONE, "clone",
+                        new FunctionSemanticType(baseType, List.of()), true, true, autoDeref
+                );
+                case "toArray" -> new ResolvedMember(
+                        MemberKind.SLICE_TO_ARRAY, "toArray",
+                        new FunctionSemanticType(new SliceSemanticType(elementType), List.of()), true, true, autoDeref
+                );
+                case "get" -> new ResolvedMember(
+                        MemberKind.SLICE_GET, "get",
+                        new FunctionSemanticType(elementType, List.of(PrimitiveType.ULONG)), true, true, autoDeref
+                );
+                case "set" -> new ResolvedMember(
+                        MemberKind.SLICE_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(PrimitiveType.ULONG, elementType)), true, true, autoDeref
+                );
+                case "slice" -> new ResolvedMember(
+                        MemberKind.SLICE_SLICE, "slice",
+                        new FunctionSemanticType(baseType, List.of(PrimitiveType.ULONG, PrimitiveType.ULONG)),
+                        true, true, autoDeref
+                );
+                default -> null;
+            };
+        } else if (baseType instanceof FixedArraySemanticType(SemanticType elementType, long _)) {
+            specific = switch (memberName) {
+                case "length" -> new ResolvedMember(
+                        MemberKind.SLICE_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "size" -> new ResolvedMember(
+                        MemberKind.SLICE_SIZE, "size",
+                        new FunctionSemanticType(PrimitiveType.ULONG, List.of()), true, true, autoDeref
+                );
+                case "intLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_INT, "intLength",
+                        new FunctionSemanticType(PrimitiveType.INT, List.of()), true, true, autoDeref
+                );
+                case "uintLength" -> new ResolvedMember(
+                        MemberKind.LENGTH_UINT, "uintLength",
+                        new FunctionSemanticType(PrimitiveType.UINT, List.of()), true, true, autoDeref
+                );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.SLICE_CLONE, "clone",
+                        new FunctionSemanticType(baseType, List.of()), true, true, autoDeref
+                );
+                case "toArray" -> new ResolvedMember(
+                        MemberKind.SLICE_TO_ARRAY, "toArray",
+                        new FunctionSemanticType(new SliceSemanticType(elementType), List.of()), true, true, autoDeref
+                );
+                case "get" -> new ResolvedMember(
+                        MemberKind.SLICE_GET, "get",
+                        new FunctionSemanticType(elementType, List.of(PrimitiveType.ULONG)), true, true, autoDeref
+                );
+                case "set" -> new ResolvedMember(
+                        MemberKind.SLICE_SET, "set",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(PrimitiveType.ULONG, elementType)), true, true, autoDeref
+                );
+                case "slice" -> new ResolvedMember(
+                        MemberKind.SLICE_SLICE, "slice",
+                        new FunctionSemanticType(new SliceViewSemanticType(elementType), List.of(PrimitiveType.ULONG, PrimitiveType.ULONG)),
+                        true, true, autoDeref
                 );
                 default -> null;
             };

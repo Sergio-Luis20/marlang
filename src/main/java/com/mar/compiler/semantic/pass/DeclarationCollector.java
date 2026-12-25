@@ -683,6 +683,10 @@ public final class DeclarationCollector {
                     );
                 } else {
                     model.recordFieldDeclaration(declarator, field);
+                    Optional<AnnotationUse> exposeAnno = findAnnotation(fieldDecl.annotations(), "Expose");
+                    if (exposeAnno.isPresent()) {
+                        owner.markExposedField(field);
+                    }
                     if (declarator.initializer() != null) {
                         model.markFieldHasDefault(field);
                         owner.markHasInstanceFieldInitializers();
@@ -1797,6 +1801,7 @@ public final class DeclarationCollector {
                 yield false;
             }
             case NewBraceExpression nb -> exprUsesContextualField(nb.initializer());
+            case NewValueExpression nv -> exprUsesContextualField(nv.value());
             case NewArrayExpression na -> exprUsesContextualField(na.size());
             case StackArrayAllocationExpression sa -> exprUsesContextualField(sa.size());
             case StringInterpolationExpression si -> {
@@ -2538,7 +2543,11 @@ public final class DeclarationCollector {
         }
 
         for (FieldSymbol field : composite.instanceFields()) {
-            if (field.type() instanceof CompositeSemanticType nested && nested.isValueType() && !nested.isEnum()) {
+            SemanticType unwrappedFieldType = field.type();
+            while (unwrappedFieldType instanceof FixedArraySemanticType fa) {
+                unwrappedFieldType = fa.elementType();
+            }
+            if (unwrappedFieldType instanceof CompositeSemanticType nested && nested.isValueType() && !nested.isEnum()) {
                 if (state.getOrDefault(nested, 0) == 1) {
                     model.diagnostics().error(
                             "E2033",
@@ -3087,7 +3096,7 @@ public final class DeclarationCollector {
             case PointerSemanticType _, ManagedRefSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, DummySemanticType _ -> true;
             case StringSemanticType _ -> true;
-            case SliceSemanticType _ -> true;
+            case SliceSemanticType _, SliceViewSemanticType _ -> true;
             case CompositeSemanticType comp -> comp.isClass() || comp.isInterface() || comp.isDummy();
             default -> false;
         };

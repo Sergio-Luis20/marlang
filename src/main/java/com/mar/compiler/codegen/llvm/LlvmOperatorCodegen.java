@@ -284,6 +284,72 @@ final class LlvmOperatorCodegen {
             return cg.negateBooleanIfNeeded(both, negate, "sne", fn);
         }
 
+        if (left.semanticType() instanceof SliceViewSemanticType && right.semanticType() instanceof SliceViewSemanticType) {
+            String lp = fn.nextTemp("lp"), ll = fn.nextTemp("ll");
+            String rp = fn.nextTemp("rp"), rl = fn.nextTemp("rl");
+            String peq = fn.nextTemp("peq"), leq = fn.nextTemp("leq"), both = fn.nextTemp("sveq");
+            fn.emit(lp + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + left.operand() + ", 0");
+            fn.emit(ll + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + left.operand() + ", 1");
+            fn.emit(rp + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + right.operand() + ", 0");
+            fn.emit(rl + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + right.operand() + ", 1");
+            fn.emit(peq + " = icmp eq ptr " + lp + ", " + rp);
+            fn.emit(leq + " = icmp eq i64 " + ll + ", " + rl);
+            fn.emit(both + " = and i1 " + peq + ", " + leq);
+            return cg.negateBooleanIfNeeded(both, negate, "svne", fn);
+        }
+
+        if (left.semanticType() instanceof FixedArraySemanticType fa && right.semanticType().equals(fa)) {
+            if (fa.length() == 0) {
+                return new LlvmValue("i1", negate ? "false" : "true", PrimitiveType.BOOLEAN);
+            }
+            String arrLlvm = LlvmTypeMapper.map(fa);
+            String elemLlvm = LlvmTypeMapper.map(fa.elementType());
+            String lSlot = fn.emitEntryAlloca(arrLlvm, "fa.l");
+            String rSlot = fn.emitEntryAlloca(arrLlvm, "fa.r");
+            String idxSlot = fn.emitEntryAlloca("i64", "fa.i");
+            fn.emit("store " + arrLlvm + " " + left.operand() + ", ptr " + lSlot);
+            fn.emit("store " + arrLlvm + " " + right.operand() + ", ptr " + rSlot);
+            fn.emit("store i64 0, ptr " + idxSlot);
+
+            String condLbl = fn.nextLabel("faeq.c");
+            String bodyLbl = fn.nextLabel("faeq.b");
+            String stepLbl = fn.nextLabel("faeq.s");
+            String diffLbl = fn.nextLabel("faeq.f");
+            String doneLbl = fn.nextLabel("faeq.d");
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(condLbl);
+            String i = fn.nextTemp("i");
+            String more = fn.nextTemp("m");
+            fn.emit(i + " = load i64, ptr " + idxSlot);
+            fn.emit(more + " = icmp ult i64 " + i + ", " + fa.length());
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
+
+            fn.startBlock(bodyLbl);
+            String lp = fn.nextTemp("lp");
+            String rp = fn.nextTemp("rp");
+            fn.emit(lp + " = getelementptr " + elemLlvm + ", ptr " + lSlot + ", i64 " + i);
+            fn.emit(rp + " = getelementptr " + elemLlvm + ", ptr " + rSlot + ", i64 " + i);
+            LlvmValue lv = cg.loadSlot(lp, fa.elementType(), "lv", fn);
+            LlvmValue rv = cg.loadSlot(rp, fa.elementType(), "rv", fn);
+            LlvmValue eq = emitEqualityComparison(lv, rv, false, fn);
+            fn.emitTerminator("br i1 " + eq.operand() + ", label %" + stepLbl + ", label %" + diffLbl);
+
+            fn.startBlock(stepLbl);
+            String ni = fn.nextTemp("ni");
+            fn.emit(ni + " = add i64 " + i + ", 1");
+            fn.emit("store i64 " + ni + ", ptr " + idxSlot);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(diffLbl);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("faeq");
+            fn.emit(phi + " = phi i1 [ true, %" + condLbl + " ], [ false, %" + diffLbl + " ]");
+            return cg.negateBooleanIfNeeded(phi, negate, "fane", fn);
+        }
+
         if (TypeCompatibility.isDelegateType(left.semanticType())
                 && TypeCompatibility.isDelegateType(right.semanticType())) {
             String lf = fn.nextTemp("dlf"), le = fn.nextTemp("dle");
@@ -666,8 +732,121 @@ final class LlvmOperatorCodegen {
             return new LlvmValue(dstLlvm, LlvmTypeMapper.zeroValue(targetType), targetType);
         }
 
-        // OO conversions involving Interface / Class / Object / Implementing Struct
+        // FixedArray T[N] -> Slice T[]
+        if (targetType instanceof SliceSemanticType && srcType instanceof FixedArraySemanticType fa) {
+            String slot = cg.spillToTempSlot(val, fn);
+            String packed = LlvmRuntimeEmitter.packSlice(fn, slot, Long.toString(fa.length()), "fa2sl");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, targetType);
+        }
+
+        // FixedArray T[N] -> Slice<T>
+        if (targetType instanceof SliceViewSemanticType && srcType instanceof FixedArraySemanticType fa) {
+            String slot = cg.spillToTempSlot(val, fn);
+            String packed = LlvmRuntimeEmitter.packSliceView(fn, slot, Long.toString(fa.length()), "null", "fa2sv");
+            return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, targetType);
+        }
+
+        // Slice T[] -> Slice<T> (zero-copy: owner = buffer)
+        if (targetType instanceof SliceViewSemanticType && srcType instanceof SliceSemanticType) {
+            String buf = fn.nextTemp("sl.buf");
+            String len = fn.nextTemp("sl.len");
+            fn.emit(buf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 0");
+            fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 1");
+            String packed = LlvmRuntimeEmitter.packSliceView(fn, buf, len, buf, "sl2sv");
+            return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, targetType);
+        }
+
+        // Slice T[] or Slice<T> -> FixedArray T[N] (runtime length check + element-wise copy by value)
+        if (targetType instanceof FixedArraySemanticType fa
+                && (srcType instanceof SliceSemanticType || srcType instanceof SliceViewSemanticType)) {
+            String srcLlvm = (srcType instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                    : LlvmTypeMapper.SLICE_LLVM_TYPE;
+            String srcBuf = fn.nextTemp("s2f.buf");
+            String srcLen = fn.nextTemp("s2f.len");
+            String lenOk = fn.nextTemp("s2f.ok");
+            String errLbl = fn.nextLabel("s2f.err");
+            String copyLbl = fn.nextLabel("s2f.copy");
+            fn.emit(srcBuf + " = extractvalue " + srcLlvm + " " + val.operand() + ", 0");
+            fn.emit(srcLen + " = extractvalue " + srcLlvm + " " + val.operand() + ", 1");
+            fn.emit(lenOk + " = icmp eq i64 " + srcLen + ", " + fa.length());
+            fn.emitTerminator("br i1 " + lenOk + ", label %" + copyLbl + ", label %" + errLbl);
+
+            fn.startBlock(errLbl);
+            runtime.emitThrowBuiltin(
+                    BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION,
+                    "Slice length does not match fixed array length " + fa.length(),
+                    fn
+            );
+
+            fn.startBlock(copyLbl);
+            if (fa.length() == 0) {
+                return new LlvmValue(dstLlvm, "zeroinitializer", fa);
+            }
+            String resSlot = fn.emitEntryAlloca(dstLlvm, "s2f.res");
+            String elemLlvm = LlvmTypeMapper.map(fa.elementType());
+            if (!cg.arcGen.needsArc(fa.elementType())) {
+                runtime.declareMemcpy();
+                long totalBytes = model.layout().sizeOf(fa).orElseThrow();
+                fn.emit("call ptr @memcpy(ptr " + resSlot + ", ptr " + srcBuf + ", i64 " + totalBytes + ")");
+                return cg.loadSlot(resSlot, fa, "s2f.val", fn);
+            }
+            fn.emit("store " + dstLlvm + " zeroinitializer, ptr " + resSlot);
+            String idxSlot = fn.emitEntryAlloca("i64", "s2f.i");
+            String condLbl = fn.nextLabel("s2f.c");
+            String bodyLbl = fn.nextLabel("s2f.b");
+            String doneLbl = fn.nextLabel("s2f.d");
+            fn.emit("store i64 0, ptr " + idxSlot);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(condLbl);
+            String i = fn.nextTemp("i");
+            String more = fn.nextTemp("m");
+            fn.emit(i + " = load i64, ptr " + idxSlot);
+            fn.emit(more + " = icmp ult i64 " + i + ", " + fa.length());
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
+
+            fn.startBlock(bodyLbl);
+            String sp = fn.nextTemp("sp");
+            String dp = fn.nextTemp("dp");
+            fn.emit(sp + " = getelementptr " + elemLlvm + ", ptr " + srcBuf + ", i64 " + i);
+            fn.emit(dp + " = getelementptr " + elemLlvm + ", ptr " + resSlot + ", i64 " + i);
+            LlvmValue ev = cg.loadSlot(sp, fa.elementType(), "ev", fn);
+            cg.arcGen.emitRetainValue(ev.operand(), fa.elementType(), false, fn);
+            cg.emitStore(ev.llvmType(), ev.operand(), dp, false, fn);
+            String ni = fn.nextTemp("ni");
+            fn.emit(ni + " = add i64 " + i + ", 1");
+            fn.emit("store i64 " + ni + ", ptr " + idxSlot);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(doneLbl);
+            LlvmValue resVal = cg.loadSlot(resSlot, fa, "s2f.val", fn);
+            cg.arcGen.trackOwnedSlotTemp(resSlot, fa, fn);
+            return resVal;
+        }
+
+        // OO conversions involving Interface / Class / Object / Implementing Struct / Built-in Arrays & Slices
         if (targetType instanceof CompositeSemanticType tc && tc.isInterface()) {
+            // Built-in T[], Slice<T>, T[N] -> Indexable / WritableIndexable / Sliceable / WritableSliceable
+            if (BuiltinTypes.satisfiesBuiltInArrayProtocol(srcType, tc)) {
+                runtime.requireArcRuntime();
+                long boxSize = model.layout().sizeOf(srcType).orElseThrow();
+                String dropOp = cg.arcGen.needsArc(srcType)
+                        ? cg.arcGen.getSlotReleaseFnOperand(srcType, false)
+                        : "null";
+                String itable = cg.ooMeta.ensureBuiltInArrayProtocolItable(srcType, tc);
+                String box = fn.nextTemp("arrbox");
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                        + "(i64 " + boxSize + ", ptr " + dropOp + ")");
+                cg.arcGen.emitRetainValue(val, fn);
+                fn.emit("store " + val.typed() + ", ptr " + box);
+                LlvmValue ifaceVal = new LlvmValue(
+                        LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, box, itable, "arrif"),
+                        tc
+                );
+                return cg.arcGen.trackOwnedTemp(ifaceVal, fn);
+            }
             // Class -> Interface (consulta dinâmica via TypeInfo para preservar overrides e tipo real de subclasses)
             if (srcType instanceof CompositeSemanticType sc && sc.isClass() && sc.isSubtypeOf(tc)) {
                 runtime.requireOoDynToIface();

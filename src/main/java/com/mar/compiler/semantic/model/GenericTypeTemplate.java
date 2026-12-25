@@ -23,6 +23,7 @@ public final class GenericTypeTemplate {
     private final Statement declarationAst;
     private final ModuleId ownerModule;
     private final SemanticModel declaringModel;
+    private final boolean builtin;
 
     public GenericTypeTemplate(
             String name,
@@ -34,6 +35,21 @@ public final class GenericTypeTemplate {
             ModuleId ownerModule,
             SemanticModel declaringModel
     ) {
+        this(name, kind, modifiers, declarationPos, typeParameters, declarationAst,
+                ownerModule, Objects.requireNonNull(declaringModel, "declaringModel cannot be null"), false);
+    }
+
+    private GenericTypeTemplate(
+            String name,
+            CompositeSemanticType.Kind kind,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            List<TypeParameter> typeParameters,
+            Statement declarationAst,
+            ModuleId ownerModule,
+            SemanticModel declaringModel,
+            boolean builtin
+    ) {
         this.name = Objects.requireNonNull(name, "name cannot be null");
         this.kind = Objects.requireNonNull(kind, "kind cannot be null");
         this.modifiers = Set.copyOf(modifiers);
@@ -41,7 +57,22 @@ public final class GenericTypeTemplate {
         this.typeParameters = List.copyOf(typeParameters);
         this.declarationAst = Objects.requireNonNull(declarationAst, "declarationAst cannot be null");
         this.ownerModule = Objects.requireNonNull(ownerModule, "ownerModule cannot be null");
-        this.declaringModel = Objects.requireNonNull(declaringModel, "declaringModel cannot be null");
+        this.declaringModel = declaringModel;
+        this.builtin = builtin;
+    }
+
+    public static GenericTypeTemplate builtin(
+            String name,
+            CompositeSemanticType.Kind kind,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            List<TypeParameter> typeParameters,
+            Statement declarationAst
+    ) {
+        return new GenericTypeTemplate(
+                name, kind, modifiers, declarationPos, typeParameters, declarationAst,
+                ModuleId.ANONYMOUS, null, true
+        );
     }
 
     public String name() { return name; }
@@ -53,6 +84,7 @@ public final class GenericTypeTemplate {
     public Statement declarationAst() { return declarationAst; }
     public ModuleId ownerModule() { return ownerModule; }
     public SemanticModel declaringModel() { return declaringModel; }
+    public boolean isBuiltin() { return builtin; }
 
     public boolean isVisibleTo(ModuleId consumerModule) {
         if (modifiers.contains(TokenType.KW_PRIVATE)) {

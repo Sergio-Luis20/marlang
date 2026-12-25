@@ -57,12 +57,14 @@ final class SemanticExceptionAnalyzer {
         suppressedWarnings.pop();
     }
 
-    private boolean isWarningSuppressed(String warningCode) {
+    boolean isWarningSuppressed(String warningCode) {
         for (Set<String> frame : suppressedWarnings) {
             if (frame.contains("all")
                     || frame.contains(warningCode)
                     || ("W3010".equals(warningCode)
-                    && (frame.contains("throws") || frame.contains("unhandled-exception") || frame.contains("unchecked")))) {
+                    && (frame.contains("throws") || frame.contains("unhandled-exception") || frame.contains("unchecked")))
+                    || ("W2010".equals(warningCode)
+                    && (frame.contains("writable-sliceable") || frame.contains("sliceable")))) {
                 return true;
             }
         }

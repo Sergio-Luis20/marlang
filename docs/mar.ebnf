@@ -84,12 +84,14 @@ TopLevelDecl
 (*                                                                            *)
 (* Built-in compiler annotations (when not shadowed by a user annotation):    *)
 (*   @Override         : validates method or property override                *)
-(*   @Expose           : disambiguates an instance field, property, or method *)
-(*                       for 'has' / 'has set' (at most one per attribute     *)
-(*                       type within the same type declaration)               *)
+(*   @Expose           : disambiguates an instance field (including static    *)
+(*                       dummy fields), property, or method for 'has' /       *)
+(*                       'has set' (at most one per attribute type within the *)
+(*                       same type declaration)                               *)
 (*   @Deprecated       : marks a declaration as deprecated (optional message/ *)
 (*                       since string arguments)                              *)
-(*   @SuppressWarnings : suppresses compiler warnings by string key           *)
+(*   @SuppressWarnings : suppresses compiler warnings by key (e.g. "all",     *)
+(*                       "throws"/"W3010", "writable-sliceable"/"W2010")      *)
 (*                                                                            *)
 (* Access modifier scopes:                                                    *)
 (*   public    : unrestricted access (default at top level)                   *)
@@ -125,6 +127,7 @@ Modifier
     | 'default'                    (* interface instance methods only *)
     | 'record'                     (* 'struct' and 'class' declarations only *)
     | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
+    | 'unsafe'                     (* [PLANNED] functions/methods executing in an unsafe context *)
     | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
     | 'synchronized'               (* [PLANNED] *)
     ;
@@ -304,10 +307,10 @@ PropertyAccessor
 (*     'object', instantiated directly with '{ ... }' without 'new').         *)
 (*   - Supports single inheritance from another static dummy ('extends')      *)
 (*     without field shadowing; cannot implement interfaces.                  *)
-(*   - All fields are implicitly public and mutable; no user methods or       *)
-(*     constructors, though function-typed fields are allowed (cannot share   *)
-(*     names with built-in dummy methods; no field may be named 'fieldCount'  *)
-(*     or 'fields').                                                          *)
+(*   - All fields are implicitly public and mutable (supporting 'weak' and    *)
+(*     '@Expose'); no user methods or constructors, though function-typed     *)
+(*     fields are allowed (cannot share names with built-in dummy methods;    *)
+(*     no field may be named 'fieldCount' or 'fields').                       *)
 DummyDecl
     = { Annotation } { Modifier } 'dummy' IDENTIFIER
       [ 'extends' Type ]
@@ -345,8 +348,24 @@ TypeList
 (*                    per-variant data table)                                 *)
 (*   T*               raw pointer (8 bytes), nullable, non-ARC                *)
 (*   T^               managed heap reference for value types (8 bytes,        *)
-(*                    nullable; forbidden on implicit reference types)        *)
-(*   T[]              fat pointer / slice (16 bytes: { T* buffer, ulong len })*)
+(*                    nullable; forbidden on implicit reference types;        *)
+(*                    explicit boxing via 'new (expr)')                       *)
+(*   T[]              fat pointer (16 bytes: { T* buffer, ulong length }),    *)
+(*                    ARC-managed when backed by 'new T[n]' / '.toArray()' /  *)
+(*                    '.clone()' (element count stored in ARC table aux);     *)
+(*                    no-op ARC for stack, .rodata, or raw malloc buffers     *)
+(*   Slice<T>         ARC-safe view value type (24 bytes:                     *)
+(*                    { T* buffer, ulong length, ptr owner }), returned by    *)
+(*                    slicing 'T[]', 'Slice<T>', or 'T[N]' ('arr[a..b]');     *)
+(*                    implicit zero-copy 'T[] -> Slice<T>' and 'T[N] ->       *)
+(*                    Slice<T>'; use '.toArray()' to materialize a 'T[]'      *)
+(*   T[N]             fixed-size value array ('[N x T]', copied by value;     *)
+(*                    consecutive dims 'int[2][3]' fold right-to-left;        *)
+(*                    positional '{ ... }' init; implicit zero-copy           *)
+(*                    'T[N] -> T[]' on lvalues; implicit checked              *)
+(*                    'T[]'/'Slice<T> -> T[N]' throwing                       *)
+(*                    IndexOutOfBoundsException on length mismatch;           *)
+(*                    structural '==', '!=', hashCode(), toString())          *)
 (*   Ret(P1, P2)      raw function pointer (8 bytes), nullable                *)
 (*   Ret(P1, P2)^     managed delegate / bound method (16 bytes:              *)
 (*                    { ptr fnPtr, ptr envPtr }, nullable; accepts implicit   *)
@@ -354,12 +373,31 @@ TypeList
 (*   '= null'         zero-initializes any non-void type on init/assignment   *)
 (*                    (except enum types)                                     *)
 (*                                                                            *)
-(* Built-in slice & string members:                                           *)
-(*   slice.buffer     : read-only T*                                          *)
-(*   slice.length     : read-only ulong                                       *)
-(*   slice.intLength()/uintLength()  : checked narrow length (throws on ovf)  *)
-(*   string.length / intLength() / uintLength() / cString() /                 *)
-(*          isNullTerminated() / toCReady()                                   *)
+(* Built-in generic ISP protocols (available implicitly in all modules):      *)
+(*   interface Indexable<K, V>         { V get(K index); ulong size(); }      *)
+(*   interface WritableIndexable<K, V> extends Indexable<K, V>                *)
+(*                                     { void set(K index, V value); }        *)
+(*   interface Sliceable<T>            extends Indexable<ulong, T>            *)
+(*                                     { Sliceable<T> slice(ulong s, ulong e);}*)
+(*   interface WritableSliceable<T>    extends Sliceable<T>,                  *)
+(*                                             WritableIndexable<ulong, T>    *)
+(*                                     { WritableSliceable<T> slice(ulong s, ulong e); } *)
+(*   Note: T[], Slice<T>, and T[N] satisfy all four protocols in both         *)
+(*         monomorphized generics (zero overhead) and polymorphic interface   *)
+(*         dispatch (on-demand boxed itables). Implementing Sliceable<T> and  *)
+(*         WritableIndexable<ulong, T> separately without WritableSliceable<T>*)
+(*         emits warning W2010 (suppressible via @SuppressWarnings).          *)
+(*                                                                            *)
+(* Built-in array, slice, view & string members:                              *)
+(*   T[] / Slice<T>   : .buffer (T*), .length (ulong), .size() (ulong),       *)
+(*                      .intLength(), .uintLength(), .clone() (same type),    *)
+(*                      .toArray() (T[]), .get(ulong), .set(ulong, T),        *)
+(*                      .slice(ulong, ulong) (Slice<T>)                       *)
+(*   T[N]             : .length (const ulong), .size(), .intLength(),         *)
+(*                      .uintLength(), .clone() (T[N]), .toArray() (T[]),     *)
+(*                      .get(ulong), .set(ulong, T), .slice(ulong, ulong)     *)
+(*   string           : .length, .intLength(), .uintLength(), .cString(),     *)
+(*                      .isNullTerminated(), .toCReady()                      *)
 (*                                                                            *)
 (* Built-in dummy properties & methods (static and dynamic):                  *)
 (*   Properties: fieldCount (ulong), fields (string[])                        *)
@@ -395,8 +433,8 @@ TypeArg
     | '?' [ ( 'extends' | 'super' ) Type ]
     ;
 
-(* Supports module-qualified types (e.g., v.Point) and '>>' splitting in      *)
-(* nested generics (e.g., List<List<int>>).                                   *)
+(* Supports module-qualified types (e.g., v.Point), built-in 'Slice<T>' /     *)
+(* protocol interfaces, and '>>' splitting in nested generics.                *)
 SimpleType
     = PrimitiveType
     | BuiltInType
@@ -427,7 +465,8 @@ BuiltInType
 NonFunctionSuffix
     = '*'                          (* PointerType: raw pointer *)
     | '^'                          (* ManagedReferenceType: ARC ref or managed delegate *)
-    | '[]'                         (* ArrayType: slice / fat pointer *)
+    | '[]'                         (* ArrayType: 16-byte slice / fat pointer *)
+    | '[' IntegerLiteral ']'       (* ArrayType (fixed-size): value array T[N] *)
     ;
 
 TypeSuffix
@@ -447,6 +486,7 @@ FunctionParamTypeList
 
 Statement
     = BlockStmt
+    | UnsafeStmt                   (* [PLANNED] *)
     | IfStmt
     | WhileStmt
     | DoWhileStmt
@@ -466,6 +506,13 @@ Statement
 
 BlockStmt
     = '{' { Statement } '}'
+    ;
+
+(* Disables runtime safety checks (such as array bounds checking) lexically   *)
+(* and propagates dynamic unsafe context down the call stack (queryable via   *)
+(* 'is_unsafe()' in marstdlib), with deterministic unwinding on exits/throws. *)
+UnsafeStmt                         (* [PLANNED] *)
+    = 'unsafe' BlockStmt
     ;
 
 IfStmt
@@ -695,8 +742,8 @@ PostfixOp
     | '<' TypeArgList '>' '.' IDENTIFIER             (* static member access on generic type *)
     | '(' [ ArgumentList ] ')'                       (* call *)
     | '!!'                                           (* non-null assertion *)
-    | '[' Expression ']'                             (* indexing *)
-    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing; omitted start=0, omitted end=slice.length *)
+    | '[' Expression ']'                             (* indexing: T[], Slice<T>, T[N], T*, or Indexable/WritableIndexable *)
+    | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing: T[]/Slice<T>/T[N] -> Slice<T>, T* -> T[], or Sliceable/WritableSliceable *)
     | '++'
     | '--'
     ;
@@ -730,9 +777,12 @@ BlockExpr
     = '{' { Statement } '}'
     ;
 
-(* 'new [Type] { ... }' allocates a POD struct or union on the ARC heap (T^). *)
+(* - 'new (expr)' explicitly boxes any sized value type T into T^ on ARC heap.*)
+(* - 'new T[n]' allocates an ARC buffer on the heap and returns T[] directly. *)
+(* - 'new [Type] { ... }' allocates a POD struct or union on ARC heap (T^).   *)
 NewExpr
-    = 'new' NonFunctionType '[' Expression ']'
+    = 'new' '(' Expression ')'
+    | 'new' NonFunctionType '[' Expression ']'
     | 'new' NonFunctionType '(' [ ArgumentList ] ')'
     | 'new' [ NonFunctionType ] ( InitializerExpr | '{' '}' )
     ;
@@ -742,9 +792,10 @@ SizeofExpr
     = 'sizeof' '(' ( Type | Expression ) ')'
     ;
 
-(* Syntactically emitted for primitive or unambiguous compound types          *)
-(* (e.g., int[10], MyType^[5], List<int>[5]). 'MyType[5]' and 'T[5]' are      *)
-(* parsed as IndexExpression and disambiguated during semantic analysis.      *)
+(* Syntactically emitted for primitive or unambiguous compound element types  *)
+(* (e.g., int[10], MyType^[5], List<int>[5]); does not consume '[N]' before   *)
+(* '[size]' or slice ranges '[a..b]'. 'MyType[5]' and 'T[5]' are parsed as    *)
+(* IndexExpression and disambiguated during semantic analysis.                *)
 StackArrayAllocExpr
     = NonFunctionType '[' Expression ']'
     ;
@@ -759,7 +810,8 @@ StringInterpolationExpr
       STRING_INTERP_END
     ;
 
-(* Struct/union named or positional inline initializer.                       *)
+(* Positional initializer for structs, unions, and fixed-size arrays T[N],    *)
+(* or designated '.field = expr' initializer for structs and unions.          *)
 InitializerExpr
     = '{' Expression { ',' Expression } [ ',' ] '}'
     | '{' '.' IDENTIFIER '=' Expression { ',' '.' IDENTIFIER '=' Expression } [ ',' ] '}'
@@ -777,11 +829,15 @@ DummyFieldInit
     | Type IDENTIFIER [ ':' Expression ]
     ;
 
-Literal
+IntegerLiteral
     = INT_LIT
     | INT_HEX_LIT
     | INT_BIN_LIT
     | INT_OCTAL_LIT
+    ;
+
+Literal
+    = IntegerLiteral
     | FLOAT_LIT
     | FLOAT_HEX_LIT
     | CHAR_LIT
@@ -921,9 +977,9 @@ OCT_DIGIT        = '0'..'7' ;
 (*    - If T is a primitive or compound type (T*, T^, T[], T<...>, Ret(P)),   *)
 (*      it parses as a cast when followed by a unary operator (except         *)
 (*      'defer') or a primary expression.                                     *)
-(*    - If T is a bare identifier '(Foo)', it does NOT parse as a cast        *)
-(*      before '+', '-', '*', '&', '++', or '--' (preserving '(a) - b',       *)
-(*      '(a) * b', etc.).                                                     *)
+(*    - If T is a bare identifier '(Foo)' or looks like identifier indexing   *)
+(*      '(arr[0])', it does NOT parse as a cast before '+', '-', '*', '&',    *)
+(*      '++', or '--' (preserving '(a) - b', '(arr[0]) + 1', etc.).           *)
 (*                                                                            *)
 (* 3. Nested generics '>>' and generic postfix '<...>':                       *)
 (*    TypeParser splits a BIT_RSHIFT ('>>') token into two logical '>'        *)
@@ -957,4 +1013,18 @@ OCT_DIGIT        = '0'..'7' ;
 (*    non-raw, non-C strings and tracks nested '{' / '}' pairs so that inner  *)
 (*    blocks, string literals, and nested interpolations resume the enclosing *)
 (*    string only when the frame's brace depth returns to 0.                  *)
+(*                                                                            *)
+(* 9. Fixed-size array types 'T[N]' vs. allocation/indexing/sizeof:           *)
+(*    - Consecutive fixed dimensions ('int[2][3]') fold right-to-left so      *)
+(*      'int[2][3]' represents 2 rows of 'int[3]', while 'int[3][]' is a      *)
+(*      slice of 'int[3]'.                                                    *)
+(*    - Inside 'new T[n]', '[N]' is consumed as part of 'T' only when another *)
+(*      type suffix ('*', '^', '{') or non-slice '[...]' immediately follows  *)
+(*      (so 'new int[10]' allocates 10 ints, 'new int[3][2]' allocates 2      *)
+(*      elements of 'int[3]', and 'new int[5][1..3]' slices the new array).   *)
+(*    - Stack array allocation 'T[n]' never consumes '[N]' in its element     *)
+(*      type and rejects slice ranges '[a..b]' (preserving 'mat[1][2]' and    *)
+(*      'int[5][1..3]').                                                      *)
+(*    - 'sizeof(arr[0])' disambiguates 'arr' as a value variable in scope     *)
+(*      before treating 'arr[0]' as a fixed-size array type.                  *)
 (* ========================================================================== *)

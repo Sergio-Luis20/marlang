@@ -315,12 +315,12 @@ class ArcMemoryManagementTest {
 
                 int main() {
                     {
-                        Dog[]^ dogs = new Dog[3];
-                        Dog[] view = *dogs;
+                        Dog[] dogs = new Dog[3];
+                        Dog[] view = dogs;
                         view[0] = new Dog(1);
                         view[1] = new Dog(2);
                         view[2] = new Dog(3);
-                        // 1 sliceBox + 3 Dogs = 4
+                        // 1 heap array buffer + 3 Dogs = 4
                         if (__mar_arc_live_count() != 4) return 1;
 
                         // Overwrite element 1 releases Dog(2)

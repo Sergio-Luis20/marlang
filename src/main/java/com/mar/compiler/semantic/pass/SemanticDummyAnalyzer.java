@@ -126,6 +126,9 @@ final class SemanticDummyAnalyzer {
 
     SemanticType analyzeInitializer(InitializerExpression expr, AnalysisContext context) {
         SemanticType expected = context.expectedType();
+        if (expected instanceof FixedArraySemanticType fixedArr) {
+            return analyzeFixedArrayInitializer(expr, fixedArr, context);
+        }
         if (!(expected instanceof CompositeSemanticType target)
                 || (!target.isStruct() && !target.isUnion() && !target.isDummy())) {
             for (InitializerExpression.FieldInit fi : expr.fields()) {
@@ -231,6 +234,60 @@ final class SemanticDummyAnalyzer {
         }
 
         model.recordInitializerPlan(expr, new SemanticModel.InitializerPlan(target, fieldMap));
+        return target;
+    }
+
+    private SemanticType analyzeFixedArrayInitializer(
+            InitializerExpression expr,
+            FixedArraySemanticType target,
+            AnalysisContext context
+    ) {
+        if (expr.designated()) {
+            for (InitializerExpression.FieldInit fi : expr.fields()) {
+                sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
+            }
+            model.diagnostics().error(
+                    "E3048",
+                    expr.pos(),
+                    "Fixed-size array '" + target.displayName() + "' requires a positional initializer '{ e0, e1, ... }'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (expr.fields().size() > target.length()) {
+            model.diagnostics().error(
+                    "E3048",
+                    expr.pos(),
+                    "Too many initializer elements for '" + target.displayName()
+                            + "' (expected at most " + target.length() + ", got " + expr.fields().size() + ")."
+            );
+        }
+        SemanticType elemType = target.elementType();
+        List<Expression> elemExprs = new ArrayList<>(Math.min(expr.fields().size(), (int) target.length()));
+        for (int i = 0; i < expr.fields().size(); i++) {
+            Expression valExpr = expr.fields().get(i).value();
+            if (i >= target.length()) {
+                sa.visitExpression(valExpr, context.withoutCalleeAndExpectedType());
+                continue;
+            }
+            SemanticType valType = sa.visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(elemType));
+            BigInteger intLit = sa.extractIntLiteralValue(valExpr);
+            DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
+            if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
+                model.markZeroInitialized(valExpr);
+            } else if (!TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
+                model.diagnostics().error(
+                        "E3048",
+                        valExpr.pos(),
+                        "Cannot initialize element " + i + " of '" + target.displayName()
+                                + "' with value of type '" + valType.displayName() + "'."
+                );
+            } else {
+                sa.adaptFloatLiteralIfUntyped(valExpr, elemType);
+                checkDynamicUnboxing(elemType, valExpr, false, valExpr.pos());
+            }
+            elemExprs.add(valExpr);
+        }
+        model.recordFixedArrayInitPlan(expr, new SemanticModel.FixedArrayInitPlan(target, elemExprs));
         return target;
     }
 

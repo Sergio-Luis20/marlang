@@ -118,7 +118,7 @@ public final class GenericInstantiator {
             return cached;
         }
 
-        if (template.declaringModel() != model) {
+        if (template.declaringModel() != null && template.declaringModel() != model) {
             Optional<CompositeSemanticType> fromDeclaring =
                     template.declaringModel().genericInstantiator().findCachedType(template, typeArgs);
             if (fromDeclaring.isPresent()) {
@@ -148,6 +148,9 @@ public final class GenericInstantiator {
                 template.declarationPos()
         );
         concrete.setOwnerModule(template.ownerModule());
+        if (template.isBuiltin()) {
+            concrete.markBuiltin();
+        }
         concrete.setGenericOrigin(template, typeArgs);
 
         // Insert into cache BEFORE bound validation & member population to support self-referential & F-bounded types.
@@ -784,6 +787,10 @@ public final class GenericInstantiator {
                 && target instanceof CompositeSemanticType ac && ac.isValueType()) {
             return ac.isSubtypeOf(bc);
         }
+        if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInArrayProtocol(arg, bc)) {
+            return true;
+        }
         return false;
     }
 
@@ -924,11 +931,38 @@ public final class GenericInstantiator {
                 if (!(pt.baseType() instanceof SimpleType baseSimple)) {
                     yield false;
                 }
+                // Built-in Slice<T> unification
+                if (!baseSimple.isQualified() && "Slice".equals(baseSimple.type().lexeme())
+                        && pt.parameterTypes().size() == 1) {
+                    if (actual instanceof SliceViewSemanticType(SemanticType elem)) {
+                        yield unifyType(pt.parameterTypes().getFirst(), elem, inferParams, inferred, resolver);
+                    }
+                    if (actual instanceof SliceSemanticType(SemanticType elem)) {
+                        yield unifyType(pt.parameterTypes().getFirst(), elem, inferParams, inferred, resolver);
+                    }
+                    if (actual instanceof FixedArraySemanticType(SemanticType elem, long _)) {
+                        yield unifyType(pt.parameterTypes().getFirst(), elem, inferParams, inferred, resolver);
+                    }
+                }
                 Optional<GenericTypeTemplate> tplOpt = resolver.resolveGenericTypeTemplate(baseSimple);
                 if (tplOpt.isEmpty()) {
                     yield false;
                 }
                 GenericTypeTemplate targetTpl = tplOpt.get();
+                // Built-in arrays/slices/views unifying with Indexable/WritableIndexable/Sliceable/WritableSliceable
+                Optional<SemanticType> builtInElem = BuiltinTypes.builtInArrayElementType(actual);
+                if (builtInElem.isPresent() && BuiltinTypes.isProtocolTemplate(targetTpl)) {
+                    if ((targetTpl == BuiltinTypes.INDEXABLE_TEMPLATE || targetTpl == BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE)
+                            && pt.parameterTypes().size() == 2) {
+                        yield unifyType(pt.parameterTypes().get(0), PrimitiveType.ULONG, inferParams, inferred, resolver)
+                                && unifyType(pt.parameterTypes().get(1), builtInElem.get(), inferParams, inferred, resolver);
+                    }
+                    if ((targetTpl == BuiltinTypes.SLICEABLE_TEMPLATE || targetTpl == BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE)
+                            && pt.parameterTypes().size() == 1) {
+                        yield unifyType(pt.parameterTypes().get(0), builtInElem.get(), inferParams, inferred, resolver);
+                    }
+                    yield false;
+                }
                 CompositeSemanticType actualComp = switch (actual) {
                     case CompositeSemanticType c -> c;
                     case ManagedRefSemanticType(SemanticType inner) when inner instanceof CompositeSemanticType c -> c;

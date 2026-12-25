@@ -11,6 +11,7 @@ import java.util.Locale;
 public final class LlvmTypeMapper {
 
     public static final String SLICE_LLVM_TYPE = "{ ptr, i64 }";
+    public static final String SLICE_VIEW_LLVM_TYPE = "{ ptr, i64, ptr }";
     public static final String IFACE_LLVM_TYPE = "{ ptr, ptr }";
     public static final String DELEGATE_LLVM_TYPE = "{ ptr, ptr }";
     public static final String TYPEINFO_LLVM_TYPE = "%__mar_typeinfo";
@@ -46,6 +47,8 @@ public final class LlvmTypeMapper {
             case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
+            case SliceViewSemanticType _ -> SLICE_VIEW_LLVM_TYPE;
+            case FixedArraySemanticType fa -> "[" + fa.length() + " x " + map(fa.elementType()) + "]";
             case CompositeSemanticType c -> switch (c.kind()) {
                 case CLASS, DUMMY -> "ptr";
                 case INTERFACE -> IFACE_LLVM_TYPE;
@@ -87,7 +90,8 @@ public final class LlvmTypeMapper {
                     ref.target() instanceof FunctionSemanticType ? "zeroinitializer" : "null";
             case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "null";
-            case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
+            case SliceSemanticType _, StringSemanticType _,
+                 SliceViewSemanticType _, FixedArraySemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> (c.isClass() || c.isDummy()) ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
             case DummySemanticType _ -> "null";
             case DynamicValueType _, StructuralDummyType _ -> "zeroinitializer";

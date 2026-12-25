@@ -22,6 +22,8 @@ final class LlvmOoMetadataEmitter {
     private final SemanticModel model;
     private final IrModuleBuilder module;
     private final LlvmRuntimeEmitter runtime;
+    private final Set<String> emittedBuiltInArrayTypeInfos = new HashSet<>();
+    private final Set<String> emittedBuiltInArrayItables = new HashSet<>();
 
     LlvmOoMetadataEmitter(LlvmCodeGenerator cg) {
         this.cg = cg;
@@ -221,7 +223,9 @@ final class LlvmOoMetadataEmitter {
         cg.ensureMemberFunctionDeclared(implOwner, implMethod, false, false);
         String implMangled = NameMangler.mangleMemberFunction(implOwner, implMethod, false, false);
 
-        if (!LlvmTypeMapper.map(implRet).equals(LlvmTypeMapper.map(slotRet))) {
+        boolean needsIfaceRewrap = slotRet instanceof CompositeSemanticType sr && sr.isInterface()
+                && !implRet.equals(slotRet);
+        if (needsIfaceRewrap || !LlvmTypeMapper.map(implRet).equals(LlvmTypeMapper.map(slotRet))) {
             return "@" + emitCovariantReturnThunk(concreteOwner, implOwner, implMethod, slotRet);
         }
         return "@" + implMangled;
@@ -375,5 +379,266 @@ final class LlvmOoMetadataEmitter {
         String name = "@" + NameMangler.mangleItable(concrete, iface);
         int len = 1 + OoLayoutBuilder.computeInterfaceSlots(iface).size();
         module.declareExtern(name, name + " = external constant [" + len + " x ptr]");
+    }
+
+    // ==================== Built-in Array/Slice/FixedArray ISP Protocol Itables ====================
+
+    String ensureBuiltInArrayProtocolItable(SemanticType arrayType, CompositeSemanticType targetIface) {
+        runtime.declareOoTypes();
+        SemanticType elemType = BuiltinTypes.builtInArrayElementType(arrayType).orElseThrow();
+        String tiRaw = NameMangler.mangleBuiltInArrayTypeInfo(arrayType);
+        String tiName = "@" + tiRaw;
+
+        // Collect all protocol interfaces instantiated for elemType (plus targetIface & its superinterfaces)
+        Set<CompositeSemanticType> protocolIfaces = new LinkedHashSet<>();
+        protocolIfaces.add(targetIface);
+        protocolIfaces.addAll(targetIface.allSuperInterfaces());
+        model.genericInstantiator().findCachedType(BuiltinTypes.INDEXABLE_TEMPLATE, List.of(PrimitiveType.ULONG, elemType))
+                .ifPresent(protocolIfaces::add);
+        model.genericInstantiator().findCachedType(BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE, List.of(PrimitiveType.ULONG, elemType))
+                .ifPresent(protocolIfaces::add);
+        model.genericInstantiator().findCachedType(BuiltinTypes.SLICEABLE_TEMPLATE, List.of(elemType))
+                .ifPresent(protocolIfaces::add);
+        model.genericInstantiator().findCachedType(BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE, List.of(elemType))
+                .ifPresent(protocolIfaces::add);
+
+        List<String> ifaceEntries = new ArrayList<>(protocolIfaces.size());
+        for (CompositeSemanticType iface : protocolIfaces) {
+            ensureIfaceIdDeclared(iface);
+            String itRaw = emitSingleBuiltInArrayItable(arrayType, elemType, iface, tiName);
+            ifaceEntries.add(LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE
+                    + " { ptr @" + NameMangler.mangleIfaceId(iface) + ", ptr @" + itRaw + " }");
+        }
+
+        if (emittedBuiltInArrayTypeInfos.add(tiRaw)) {
+            String entriesPtr = "null";
+            if (!ifaceEntries.isEmpty()) {
+                String entriesRaw = NameMangler.mangleBuiltInArrayIfaceEntries(arrayType);
+                cg.addGlobalDef(entriesRaw, true, false,
+                        "constant [" + ifaceEntries.size() + " x " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + "] [ "
+                                + String.join(", ", ifaceEntries) + " ]");
+                entriesPtr = "@" + entriesRaw;
+            }
+            StringGlobal nameStr = module.internString(arrayType.displayName());
+            cg.addGlobalDef(
+                    tiRaw, true, false,
+                    "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr null"
+                            + ", i64 " + ifaceEntries.size()
+                            + ", ptr " + entriesPtr
+                            + ", i64 0, ptr null }"
+            );
+        }
+
+        return "@" + NameMangler.mangleBuiltInArrayItable(arrayType, targetIface);
+    }
+
+    private String emitSingleBuiltInArrayItable(
+            SemanticType arrayType,
+            SemanticType elemType,
+            CompositeSemanticType iface,
+            String tiName
+    ) {
+        String itRaw = NameMangler.mangleBuiltInArrayItable(arrayType, iface);
+        if (!emittedBuiltInArrayItables.add(itRaw)) {
+            return itRaw;
+        }
+        List<FunctionSymbol> slots = OoLayoutBuilder.computeInterfaceSlots(iface);
+        StringBuilder elems = new StringBuilder();
+        elems.append("ptr ").append(tiName);
+        for (FunctionSymbol req : slots) {
+            elems.append(", ptr @");
+            switch (req.name()) {
+                case "get" -> elems.append(emitBuiltInArrayGetThunk(arrayType, elemType));
+                case "size" -> elems.append(emitBuiltInArraySizeThunk(arrayType));
+                case "set" -> elems.append(emitBuiltInArraySetThunk(arrayType, elemType));
+                case "slice" -> elems.append(emitBuiltInArraySliceThunk(
+                        arrayType, elemType, (CompositeSemanticType) req.signature().returnType()
+                ));
+                default -> throw new IllegalStateException("Unexpected protocol method on built-in array: " + req.name());
+            }
+        }
+        cg.addGlobalDef(itRaw, true, false, "constant [" + (1 + slots.size()) + " x ptr] [ " + elems + " ]");
+        return itRaw;
+    }
+
+    private String emitBuiltInArrayGetThunk(SemanticType arrayType, SemanticType elemType) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "get", null);
+        if (!cg.emittedThunks.add(fnName)) {
+            return fnName;
+        }
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader(elemLlvm, fnName, "ptr %box, i64 %idx", false, true, false)
+        );
+        String basePtr;
+        String lenOp;
+        if (arrayType instanceof FixedArraySemanticType fa) {
+            basePtr = "%box";
+            lenOp = Long.toString(fa.length());
+        } else {
+            String srcLlvm = (arrayType instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                    : LlvmTypeMapper.SLICE_LLVM_TYPE;
+            String raw = fn.nextTemp("raw");
+            basePtr = fn.nextTemp("buf");
+            lenOp = fn.nextTemp("len");
+            fn.emit(raw + " = load " + srcLlvm + ", ptr %box");
+            fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + raw + ", 0");
+            fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + raw + ", 1");
+        }
+        String oob = fn.nextTemp("oob");
+        String oobLbl = fn.nextLabel("ag.oob");
+        String okLbl = fn.nextLabel("ag.ok");
+        fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+
+        fn.startBlock(okLbl);
+        String ep = fn.nextTemp("ep");
+        fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %idx");
+        LlvmValue val = cg.loadSlot(ep, elemType, "ev", fn);
+        cg.arcGen.emitRetainValue(val, fn);
+        fn.emitTerminator("ret " + val.typed());
+        module.addFunction(fn);
+        return fnName;
+    }
+
+    private String emitBuiltInArraySizeThunk(SemanticType arrayType) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "size", null);
+        if (!cg.emittedThunks.add(fnName)) {
+            return fnName;
+        }
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i64", fnName, "ptr %box", false, true, false)
+        );
+        if (arrayType instanceof FixedArraySemanticType fa) {
+            fn.emitTerminator("ret i64 " + fa.length());
+        } else {
+            String lp = fn.nextTemp("lp");
+            String len = fn.nextTemp("len");
+            fn.emit(lp + " = getelementptr i8, ptr %box, i64 8");
+            fn.emit(len + " = load i64, ptr " + lp);
+            fn.emitTerminator("ret i64 " + len);
+        }
+        module.addFunction(fn);
+        return fnName;
+    }
+
+    private String emitBuiltInArraySetThunk(SemanticType arrayType, SemanticType elemType) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "set", null);
+        if (!cg.emittedThunks.add(fnName)) {
+            return fnName;
+        }
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("void", fnName, "ptr %box, i64 %idx, " + elemLlvm + " %val", false, true, false)
+        );
+        String basePtr;
+        String lenOp;
+        if (arrayType instanceof FixedArraySemanticType fa) {
+            basePtr = "%box";
+            lenOp = Long.toString(fa.length());
+        } else {
+            String srcLlvm = (arrayType instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                    : LlvmTypeMapper.SLICE_LLVM_TYPE;
+            String raw = fn.nextTemp("raw");
+            basePtr = fn.nextTemp("buf");
+            lenOp = fn.nextTemp("len");
+            fn.emit(raw + " = load " + srcLlvm + ", ptr %box");
+            fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + raw + ", 0");
+            fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + raw + ", 1");
+        }
+        String oob = fn.nextTemp("oob");
+        String oobLbl = fn.nextLabel("as.oob");
+        String okLbl = fn.nextLabel("as.ok");
+        fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+
+        fn.startBlock(okLbl);
+        String ep = fn.nextTemp("ep");
+        fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %idx");
+        cg.arcGen.emitStoreManagedSlot(ep, elemType, new LlvmValue(elemLlvm, "%val", elemType), false, false, true, fn);
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+        return fnName;
+    }
+
+    private String emitBuiltInArraySliceThunk(
+            SemanticType arrayType,
+            SemanticType elemType,
+            CompositeSemanticType retIface
+    ) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "slice", retIface);
+        if (!cg.emittedThunks.add(fnName)) {
+            return fnName;
+        }
+        runtime.requireArcRuntime();
+        SliceViewSemanticType viewType = new SliceViewSemanticType(elemType);
+        String viewItable = ensureBuiltInArrayProtocolItable(viewType, retIface);
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader(LlvmTypeMapper.IFACE_LLVM_TYPE, fnName, "ptr %box, i64 %start, i64 %end", false, true, false)
+        );
+        String basePtr;
+        String lenOp;
+        String ownerPtr;
+        if (arrayType instanceof FixedArraySemanticType fa) {
+            basePtr = "%box";
+            lenOp = Long.toString(fa.length());
+            ownerPtr = "%box";
+        } else if (arrayType instanceof SliceViewSemanticType) {
+            String raw = fn.nextTemp("raw");
+            basePtr = fn.nextTemp("buf");
+            lenOp = fn.nextTemp("len");
+            ownerPtr = fn.nextTemp("own");
+            fn.emit(raw + " = load " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + ", ptr %box");
+            fn.emit(basePtr + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + raw + ", 0");
+            fn.emit(lenOp + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + raw + ", 1");
+            fn.emit(ownerPtr + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + raw + ", 2");
+        } else {
+            String raw = fn.nextTemp("raw");
+            basePtr = fn.nextTemp("buf");
+            lenOp = fn.nextTemp("len");
+            fn.emit(raw + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr %box");
+            fn.emit(basePtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + raw + ", 0");
+            fn.emit(lenOp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + raw + ", 1");
+            ownerPtr = basePtr;
+        }
+
+        String bs = fn.nextTemp("bs"), be = fn.nextTemp("be"), oob = fn.nextTemp("oob");
+        String oobLbl = fn.nextLabel("asl.oob");
+        String okLbl = fn.nextLabel("asl.ok");
+        fn.emit(bs + " = icmp ugt i64 %start, %end");
+        fn.emit(be + " = icmp ugt i64 %end, " + lenOp);
+        fn.emit(oob + " = or i1 " + bs + ", " + be);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
+
+        fn.startBlock(okLbl);
+        String subPtr = fn.nextTemp("subp");
+        String subLen = fn.nextTemp("subl");
+        String viewBox = fn.nextTemp("vbox");
+        fn.emit(subPtr + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %start");
+        fn.emit(subLen + " = sub i64 %end, %start");
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr " + ownerPtr + ")");
+        fn.emit(viewBox + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                + "(i64 24, ptr @" + LlvmRuntimeEmitter.ARC_SLOT_RELEASE_SLICE_VIEW_FN + ")");
+        String packedView = LlvmRuntimeEmitter.packSliceView(fn, subPtr, subLen, ownerPtr, "sv");
+        fn.emit("store " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + packedView + ", ptr " + viewBox);
+        String packedIface = LlvmRuntimeEmitter.packInterface(fn, viewBox, viewItable, "svif");
+        fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packedIface);
+        module.addFunction(fn);
+        return fnName;
     }
 }

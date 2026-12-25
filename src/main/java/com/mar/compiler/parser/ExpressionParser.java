@@ -522,6 +522,12 @@ public class ExpressionParser {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'new'
 
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            Expression value = parseExpression();
+            Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after value in 'new (expr)'.");
+            return new NewValueExpression(keyword, value, closeParen);
+        }
+
         if (tokens.check(TokenType.OPEN_BRACE)) {
             Expression init = parseBraceExpression();
             return new NewBraceExpression(keyword, null, init);
@@ -563,7 +569,7 @@ public class ExpressionParser {
 
     private StackArrayAllocationExpression parseStackArrayAllocation() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        MarType elementType = parser.parseNonFunctionType();
+        MarType elementType = parser.getTypeParser().parseStackAllocElementType();
         tokens.consume(TokenType.OPEN_BRACKET, "Expected '[' for stack array allocation.");
         Expression size = parseExpression();
         Token closeBracket = tokens.consume(TokenType.CLOSE_BRACKET, "Expected ']' after array size.");
@@ -592,8 +598,12 @@ public class ExpressionParser {
             return false;
         }
 
-        int typeLen = parser.getTypeParser().skipNonFunctionType(0);
+        int typeLen = parser.getTypeParser().skipStackAllocElementType(0);
         if (typeLen == 0 || tokens.peek(typeLen).type() != TokenType.OPEN_BRACKET) {
+            return false;
+        }
+        if (tokens.peek(typeLen + 1).type() == TokenType.CLOSE_BRACKET
+                || parser.getTypeParser().isBracketSliceRange(typeLen)) {
             return false;
         }
 
@@ -619,7 +629,10 @@ public class ExpressionParser {
         }
 
         Token firstInside = tokens.peek(1);
-        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || typeLen > 1;
+        boolean looksLikeIdentIndexing = firstInside.type() == TokenType.IDENTIFIER
+                && tokens.peek(2).type() == TokenType.OPEN_BRACKET
+                && tokens.peek(3).type() != TokenType.CLOSE_BRACKET;
+        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || (typeLen > 1 && !looksLikeIdentIndexing);
         TokenType after = tokens.peek(closeParenOffset + 1).type();
 
         if (unambiguouslyType) {

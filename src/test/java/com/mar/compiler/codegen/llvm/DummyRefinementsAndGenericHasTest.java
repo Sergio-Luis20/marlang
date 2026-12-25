@@ -735,10 +735,10 @@ class DummyRefinementsAndGenericHasTest {
         void test() {
             dummy a = { int x: 23 }
 
-            dummy[]^ aliases = new dummy[1];
-            (*aliases)[0] = a;
+            dummy[] aliases = new dummy[1];
+            aliases[0] = a;
 
-            (*aliases)[0].forceSet("x", "hello");
+            aliases[0].forceSet("x", "hello");
 
             string result = a.x;
         }

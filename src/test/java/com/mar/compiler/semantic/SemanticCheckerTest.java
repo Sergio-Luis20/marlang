@@ -1079,8 +1079,8 @@ class SemanticCheckerTest {
                         int* p = &a;
                         boolean id1 = p === p;
                         boolean id2 = p !== null;
-                        int[]^ r1 = new int[2];
-                        int[]^ r2 = new int[2];
+                        int[]^ r1 = new (new int[2]);
+                        int[]^ r2 = new (new int[2]);
                         boolean refEq = r1 == r2;
                         boolean refId = r1 === r2;
                     }
@@ -1117,7 +1117,7 @@ class SemanticCheckerTest {
                         string* sp = &s;
                         var spl = sp.length;
                         var spcs = sp?.cString();
-                        int[]^ hr = new int[3];
+                        int[]^ hr = new (new int[3]);
                         var hrl = hr.length;
                         int[]** pp = null;
                         var ppl = (*pp).length;
@@ -1288,6 +1288,7 @@ class SemanticCheckerTest {
                         var sliceSz = sizeof(int[]);
                         var strSz = sizeof(string);
                         var charSz = sizeof(char);
+                        var boxedInt = new (42);
                     }
                     """;
             List<Statement> stmts = parseProgram(src);
@@ -1295,8 +1296,9 @@ class SemanticCheckerTest {
             assertNoErrors(model);
 
             assertEquals(new SliceSemanticType(PrimitiveType.INT), model.getExpressionType(bodyVarInit(stmts, 0, 0)).orElseThrow());
-            assertEquals(new ManagedRefSemanticType(new SliceSemanticType(PrimitiveType.INT)), model.getExpressionType(bodyVarInit(stmts, 0, 1)).orElseThrow());
+            assertEquals(new SliceSemanticType(PrimitiveType.INT), model.getExpressionType(bodyVarInit(stmts, 0, 1)).orElseThrow());
             assertEquals(PrimitiveType.ULONG, model.getExpressionType(bodyVarInit(stmts, 0, 2)).orElseThrow());
+            assertEquals(new ManagedRefSemanticType(PrimitiveType.INT), model.getExpressionType(bodyVarInit(stmts, 0, 6)).orElseThrow());
 
             assertHasError(analyze("void f() { var a = new int[-1]; }"), "E3056");
             assertHasError(analyze("void f() { var a = int[1.5]; }"), "E3056");

@@ -40,6 +40,9 @@ public final class SemanticModel {
     private final Map<SizeofExpression, SemanticType> sizeofTypes = new IdentityHashMap<>();
     private final Map<MemberAccessExpression, PrimitiveStaticMember> primitiveStaticMembers = new IdentityHashMap<>();
     private final Map<InitializerExpression, InitializerPlan> initializerPlans = new IdentityHashMap<>();
+    private final Map<InitializerExpression, FixedArrayInitPlan> fixedArrayInitPlans = new IdentityHashMap<>();
+    private final Map<IndexExpression, IndexProtocolPlan> indexProtocolPlans = new IdentityHashMap<>();
+    private final Map<SliceExpression, SliceProtocolPlan> sliceProtocolPlans = new IdentityHashMap<>();
     private final Map<DummyLiteralExpression, DummyLiteralPlan> dummyLiteralPlans = new IdentityHashMap<>();
     private final Map<BlockExpression, SemanticType> emptyBraceTargets = new IdentityHashMap<>();
     private final Map<Parameter, DestructureBinding> destructureBindings = new IdentityHashMap<>();
@@ -72,6 +75,33 @@ public final class SemanticModel {
         public InitializerPlan {
             fieldValues = Collections.unmodifiableMap(new LinkedHashMap<>(fieldValues));
         }
+    }
+
+    public record FixedArrayInitPlan(FixedArraySemanticType targetType, List<Expression> elements) {
+        public FixedArrayInitPlan {
+            elements = List.copyOf(elements);
+        }
+    }
+
+    public record IndexProtocolPlan(
+            CompositeSemanticType receiverType,
+            boolean autoDereferenced,
+            SemanticType keyType,
+            SemanticType valueType,
+            FunctionSymbol getter,
+            FunctionSymbol setter
+    ) {
+        public boolean isWritable() {
+            return setter != null;
+        }
+    }
+
+    public record SliceProtocolPlan(
+            CompositeSemanticType receiverType,
+            boolean autoDereferenced,
+            FunctionSymbol sliceMethod,
+            FunctionSymbol sizeMethod
+    ) {
     }
 
     public record DummyLiteralPlan(SemanticType targetType, List<DummyFieldPlan> fields) {
@@ -131,6 +161,7 @@ public final class SemanticModel {
     private final Map<HasCheckExpression, HasSetBinding> hasSetBindingsByCheck = new IdentityHashMap<>();
     private final Map<MemberAccessExpression, HasSetBinding> resolvedHasSetTargets = new IdentityHashMap<>();
     private final Map<IndexExpression, SemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
+    private final Map<String, GenericTypeTemplate> builtinGenericTypes = new LinkedHashMap<>();
     private final Map<String, GenericTypeTemplate> genericTypes = new LinkedHashMap<>();
     private final Map<String, List<GenericFunctionTemplate>> genericFunctions = new LinkedHashMap<>();
     private final Map<String, List<GenericTypeTemplate>> explicitImportedGenericTypes = new LinkedHashMap<>();
@@ -286,6 +317,30 @@ public final class SemanticModel {
 
     public Optional<InitializerPlan> getInitializerPlan(InitializerExpression expr) {
         return Optional.ofNullable(initializerPlans.get(expr));
+    }
+
+    public void recordFixedArrayInitPlan(InitializerExpression expr, FixedArrayInitPlan plan) {
+        fixedArrayInitPlans.put(expr, plan);
+    }
+
+    public Optional<FixedArrayInitPlan> getFixedArrayInitPlan(InitializerExpression expr) {
+        return Optional.ofNullable(fixedArrayInitPlans.get(expr));
+    }
+
+    public void recordIndexProtocolPlan(IndexExpression expr, IndexProtocolPlan plan) {
+        indexProtocolPlans.put(expr, plan);
+    }
+
+    public Optional<IndexProtocolPlan> getIndexProtocolPlan(IndexExpression expr) {
+        return Optional.ofNullable(indexProtocolPlans.get(expr));
+    }
+
+    public void recordSliceProtocolPlan(SliceExpression expr, SliceProtocolPlan plan) {
+        sliceProtocolPlans.put(expr, plan);
+    }
+
+    public Optional<SliceProtocolPlan> getSliceProtocolPlan(SliceExpression expr) {
+        return Optional.ofNullable(sliceProtocolPlans.get(expr));
     }
 
     public void recordDummyLiteralPlan(DummyLiteralExpression expr, DummyLiteralPlan plan) {
@@ -595,6 +650,14 @@ public final class SemanticModel {
         return genericInstantiator;
     }
 
+    public void registerBuiltinGenericType(GenericTypeTemplate template) {
+        builtinGenericTypes.put(template.name(), template);
+    }
+
+    public Optional<GenericTypeTemplate> resolveBuiltinGenericType(String name) {
+        return Optional.ofNullable(builtinGenericTypes.get(name));
+    }
+
     public boolean declareGenericType(GenericTypeTemplate template) {
         return genericTypes.putIfAbsent(template.name(), template) == null;
     }
@@ -803,6 +866,8 @@ public final class SemanticModel {
             case PointerSemanticType p -> registerNestedComposites(p.pointee(), sourceModel);
             case ManagedRefSemanticType r -> registerNestedComposites(r.target(), sourceModel);
             case SliceSemanticType s -> registerNestedComposites(s.elementType(), sourceModel);
+            case SliceViewSemanticType sv -> registerNestedComposites(sv.elementType(), sourceModel);
+            case FixedArraySemanticType fa -> registerNestedComposites(fa.elementType(), sourceModel);
             case FunctionSemanticType f -> {
                 registerNestedComposites(f.returnType(), sourceModel);
                 for (SemanticType p : f.parameterTypes()) {

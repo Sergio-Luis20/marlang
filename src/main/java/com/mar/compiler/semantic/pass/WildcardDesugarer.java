@@ -93,7 +93,7 @@ public final class WildcardDesugarer {
             }
             case ArrayType arr -> {
                 MarType r = rewriteWildcards(arr.baseType(), sink, counter);
-                yield r != arr.baseType() ? new ArrayType(r) : arr;
+                yield r != arr.baseType() ? new ArrayType(r, arr.sizeToken(), arr.closeBracketToken()) : arr;
             }
             case FunctionType fn -> {
                 MarType newRet = rewriteWildcards(fn.returnType(), sink, counter);

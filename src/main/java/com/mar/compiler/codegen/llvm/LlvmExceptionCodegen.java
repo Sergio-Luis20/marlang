@@ -62,7 +62,7 @@ final class LlvmExceptionCodegen {
     }
 
     private void emitSingleBuiltinType(CompositeSemanticType type, Set<String> emittedTypeNames) {
-        if (type == BuiltinTypes.CLOSEABLE) {
+        if (type == BuiltinTypes.CLOSEABLE || type.isInterface()) {
             cg.ooMeta.emitOoMetadataForType(type);
             return;
         }
@@ -926,6 +926,7 @@ final class LlvmExceptionCodegen {
             case HasCheckExpression hc -> containsTryExpression(hc.expression());
             case NewObjectExpression no -> no.arguments().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case NewBraceExpression nb -> containsTryExpression(nb.initializer());
+            case NewValueExpression nv -> containsTryExpression(nv.value());
             case NewArrayExpression na -> containsTryExpression(na.size());
             case StackArrayAllocationExpression sa -> containsTryExpression(sa.size());
             case StringInterpolationExpression si -> si.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);

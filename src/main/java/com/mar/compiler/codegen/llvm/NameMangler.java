@@ -254,12 +254,45 @@ public final class NameMangler {
         return "__mar_drop_arr_" + encodeType(elemType);
     }
 
+    public static String mangleArrayBufferDropFunction(SemanticType elemType) {
+        return "__mar_drop_arrbuf_" + encodeType(elemType);
+    }
+
     public static String mangleStackArrayDropFunction(SemanticType elemType) {
         return "__mar_drop_sarr_" + encodeType(elemType);
     }
 
+    public static String mangleFixedArrayDropFunction(FixedArraySemanticType fa) {
+        return "__mar_drop_farr_" + encodeType(fa);
+    }
+
+    public static String mangleSliceCloneFunction(SemanticType elemType) {
+        return "__mar_clone_slice_" + encodeType(elemType);
+    }
+
     public static String mangleStructuralDropFunction(StructuralDummyType sd) {
         return "__mar_drop_sd_" + encodeType(sd);
+    }
+
+    public static String mangleBuiltInArrayTypeInfo(SemanticType arrayType) {
+        return "__mar_ti_arr_" + encodeType(arrayType);
+    }
+
+    public static String mangleBuiltInArrayIfaceEntries(SemanticType arrayType) {
+        return "__mar_ifentries_arr_" + encodeType(arrayType);
+    }
+
+    public static String mangleBuiltInArrayItable(SemanticType arrayType, CompositeSemanticType iface) {
+        return "__mar_itable_arr_" + encodeType(arrayType) + "_" + encodeType(iface);
+    }
+
+    public static String mangleBuiltInArrayProtocolThunk(
+            SemanticType arrayType,
+            String opName,
+            CompositeSemanticType retIface
+    ) {
+        return "__mar_arrp_" + opName + "_" + encodeType(arrayType)
+                + (retIface != null ? "_" + encodeType(retIface) : "");
     }
 
     // ==================== Dynamic 'has' & Delegate Symbols ====================
@@ -318,6 +351,8 @@ public final class NameMangler {
             case PointerSemanticType ptr -> "P" + encodeType(ptr.pointee());
             case ManagedRefSemanticType ref -> "R" + encodeType(ref.target());
             case SliceSemanticType slice -> "A" + encodeType(slice.elementType());
+            case SliceViewSemanticType view -> "V" + encodeType(view.elementType());
+            case FixedArraySemanticType fa -> "X" + fa.length() + "_" + encodeType(fa.elementType());
             case FunctionSemanticType fn -> {
                 StringBuilder sb = new StringBuilder("F")
                         .append(fn.parameterTypes().size())

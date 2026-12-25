@@ -3,6 +3,12 @@ package com.mar.compiler.semantic.model;
 public enum MemberKind {
     SLICE_BUFFER,
     SLICE_LENGTH,
+    SLICE_SIZE,
+    SLICE_CLONE,
+    SLICE_TO_ARRAY,
+    SLICE_GET,
+    SLICE_SET,
+    SLICE_SLICE,
     STRING_LENGTH,
     STRING_C_STRING,
     LENGTH_INT,

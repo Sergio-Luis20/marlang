@@ -5,9 +5,12 @@ import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
+import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.ImportBinder;
+import com.mar.compiler.semantic.pass.LiteralDecoder;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 
 import java.util.ArrayList;
@@ -134,8 +137,9 @@ public final class TypeResolver {
                     token.pos(),
                     "Ambiguous generic type '" + token.lexeme() + "' imported from multiple modules."
             );
+            return Optional.empty();
         }
-        return Optional.empty();
+        return model.resolveBuiltinGenericType(token.lexeme());
     }
 
     private SemanticType resolveParameterized(ParameterizedType param) {
@@ -158,6 +162,33 @@ public final class TypeResolver {
         }
 
         Optional<GenericTypeTemplate> tplOpt = resolveGenericTypeTemplate(baseSimple);
+        if (tplOpt.isEmpty()
+                && !baseSimple.isQualified()
+                && "Slice".equals(baseSimple.type().lexeme())
+                && !isNonGenericKnownType(baseSimple)) {
+            if (param.parameterTypes().size() != 1) {
+                model.diagnostics().error(
+                        "E1010",
+                        param.pos(),
+                        "Built-in generic type 'Slice<T>' requires exactly 1 type argument (got "
+                                + param.parameterTypes().size() + ")."
+                );
+                return ErrorType.INSTANCE;
+            }
+            SemanticType elem = resolve(param.parameterTypes().getFirst());
+            if (elem.isError()) {
+                return ErrorType.INSTANCE;
+            }
+            if (elem.isVoid()) {
+                model.diagnostics().error(
+                        "E1006",
+                        param.parameterTypes().getFirst().pos(),
+                        "Cannot create 'Slice<void>'; use 'Slice<byte>' or 'void*'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            return new SliceViewSemanticType(elem);
+        }
         if (tplOpt.isEmpty()) {
             // Avoid duplicate error if resolveGenericTypeTemplate already diagnosed ambiguity/visibility/qualifier.
             boolean alreadyReported = model.diagnostics().errors().stream()
@@ -314,6 +345,15 @@ public final class TypeResolver {
                 );
                 return ErrorType.INSTANCE;
             }
+            Optional<GenericTypeTemplate> builtinGen = model.resolveBuiltinGenericType(token.lexeme());
+            if (builtinGen.isPresent()) {
+                model.diagnostics().error(
+                        "E1010",
+                        token.pos(),
+                        "Generic type '" + token.lexeme() + "' requires " + builtinGen.get().arity() + " type argument(s)."
+                );
+                return ErrorType.INSTANCE;
+            }
             List<GenericTypeTemplate> importedGen = model.resolveImportedGenericTypes(token.lexeme());
             if (!importedGen.isEmpty()) {
                 model.diagnostics().error(
@@ -389,9 +429,31 @@ public final class TypeResolver {
             model.diagnostics().error(
                     "E1006",
                     arr.pos(),
-                    "Cannot create a slice of 'void'; use 'byte[]' or 'void*'."
+                    "Cannot create an array or slice of 'void'; use 'byte[]' or 'void*'."
             );
             return ErrorType.INSTANCE;
+        }
+        if (arr.isFixedSize()) {
+            DiagnosticBag tmpBag = new DiagnosticBag();
+            LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(arr.sizeToken(), tmpBag);
+            if (tmpBag.hasErrors() || !(dec.decoded() instanceof DecodedLiteral.IntLiteral intLit)) {
+                model.diagnostics().error(
+                        "E1006",
+                        arr.sizeToken().pos(),
+                        "Fixed-size array length must be a valid non-negative integer constant."
+                );
+                return ErrorType.INSTANCE;
+            }
+            java.math.BigInteger lenVal = intLit.value();
+            if (lenVal.signum() < 0 || lenVal.compareTo(java.math.BigInteger.valueOf(Integer.MAX_VALUE)) > 0) {
+                model.diagnostics().error(
+                        "E1006",
+                        arr.sizeToken().pos(),
+                        "Fixed-size array length " + lenVal + " is out of supported range [0, " + Integer.MAX_VALUE + "]."
+                );
+                return ErrorType.INSTANCE;
+            }
+            return new FixedArraySemanticType(element, lenVal.longValue());
         }
         return new SliceSemanticType(element);
     }

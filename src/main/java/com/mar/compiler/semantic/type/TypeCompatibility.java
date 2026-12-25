@@ -1,5 +1,6 @@
 package com.mar.compiler.semantic.type;
 
+import com.mar.compiler.semantic.model.BuiltinTypes;
 import com.mar.compiler.semantic.model.DecodedLiteral;
 
 import java.math.BigInteger;
@@ -73,6 +74,11 @@ public final class TypeCompatibility {
                 && refTarget instanceof CompositeSemanticType sc && sc.isValueType() && sc.isSubtypeOf(tc)) {
             return true;
         }
+        // Built-in arrays/slices/views (T[], Slice<T>, T[N]) implement Indexable/WritableIndexable/Sliceable/WritableSliceable
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInArrayProtocol(source, tc)) {
+            return true;
+        }
 
         // Raw function pointer Ret(P...) implicitly promotes to managed delegate Ret(P...)^
         if (target instanceof ManagedRefSemanticType(SemanticType tgtTarget)
@@ -94,6 +100,29 @@ public final class TypeCompatibility {
         }
         if (target instanceof StructuralDummyType sd) {
             return satisfiesStructuralDummy(sd, source);
+        }
+
+        // Fixed array T[N] <-> Slice T[] / Slice<T> implicit conversions (Slice<T> -> T[] is intentionally NOT implicit).
+        if (target instanceof SliceSemanticType(SemanticType tgtElem)
+                && source instanceof FixedArraySemanticType(SemanticType srcElem, long _)
+                && tgtElem.equals(srcElem)) {
+            return true;
+        }
+        if (target instanceof SliceViewSemanticType(SemanticType tgtElem)) {
+            if (source instanceof SliceSemanticType(SemanticType srcElem) && tgtElem.equals(srcElem)) {
+                return true;
+            }
+            if (source instanceof FixedArraySemanticType(SemanticType srcElem, long _) && tgtElem.equals(srcElem)) {
+                return true;
+            }
+        }
+        if (target instanceof FixedArraySemanticType(SemanticType tgtElem, long _)) {
+            if (source instanceof SliceSemanticType(SemanticType srcElem) && tgtElem.equals(srcElem)) {
+                return true;
+            }
+            if (source instanceof SliceViewSemanticType(SemanticType srcElem) && tgtElem.equals(srcElem)) {
+                return true;
+            }
         }
 
         return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
@@ -281,6 +310,13 @@ public final class TypeCompatibility {
         if (target instanceof SliceSemanticType && source instanceof SliceSemanticType) {
             return Optional.of(CastKind.SLICE_REINTERPRET);
         }
+        if (target instanceof SliceViewSemanticType && source instanceof SliceViewSemanticType) {
+            return Optional.of(CastKind.SLICE_REINTERPRET);
+        }
+        if ((target instanceof FixedArraySemanticType || target instanceof SliceViewSemanticType || target instanceof SliceSemanticType)
+                && isAssignable(target, source, null, null, false)) {
+            return Optional.of(CastKind.MANAGED_REF_CAST);
+        }
         // OO polymorphic casts (upcast / downcast between class, interface, object, and implementing value types)
         if (isValidPolymorphicCast(target, source)) {
             return Optional.of(CastKind.MANAGED_REF_CAST);
@@ -289,6 +325,10 @@ public final class TypeCompatibility {
     }
 
     private static boolean isValidPolymorphicCast(SemanticType target, SemanticType source) {
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInArrayProtocol(source, tc)) {
+            return true;
+        }
         if (target == ObjectSemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isReferenceType()) {
             return true;
         }
@@ -355,7 +395,8 @@ public final class TypeCompatibility {
             case PrimitiveType p -> !p.isVoid() || allowVoid;
             case PointerSemanticType _, FunctionSemanticType _ -> true;
             case ObjectSemanticType _ -> allowObjectVararg;
-            case SliceSemanticType _, ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
+            case SliceSemanticType _, SliceViewSemanticType _, FixedArraySemanticType _,
+                 ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
             case CompositeSemanticType composite -> composite.isCApiCompatible();
             case DummySemanticType _, DynamicValueType _, StructuralDummyType _ -> false;
         };

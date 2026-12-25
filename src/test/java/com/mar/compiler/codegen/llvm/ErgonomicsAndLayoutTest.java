@@ -152,11 +152,11 @@ class ErgonomicsAndLayoutTest {
                     for (int i = 0; i < 5; i++) {
                         arr[i] = (i + 1) * 10; // 10, 20, 30, 40, 50
                     }
-                    int[] head = arr[..3];  // 10, 20, 30
-                    int[] tail = arr[2..];  // 30, 40, 50
-                    int[] all = arr[..];    // len 5
+                    Slice<int> head = arr[..3];  // 10, 20, 30
+                    Slice<int> tail = arr[2..];  // 30, 40, 50
+                    Slice<int> all = arr[..];    // len 5
                     int* rawPtr = arr.buffer;
-                    int[] fromPtr = rawPtr[..2]; // 10, 20
+                    Slice<int> fromPtr = rawPtr[..2]; // 10, 20
                     int sliceSum = head[0] + head[2] + tail[0] + tail[2] + fromPtr[1]; // 10+30+30+50+20 = 140
 
                     // 4. const parameter

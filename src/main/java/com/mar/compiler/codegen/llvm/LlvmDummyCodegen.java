@@ -32,6 +32,22 @@ final class LlvmDummyCodegen {
 
     LlvmValue emitInitializerExpression(InitializerExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
+        Optional<SemanticModel.FixedArrayInitPlan> faPlanOpt = model.getFixedArrayInitPlan(expr);
+        if (faPlanOpt.isPresent()) {
+            SemanticModel.FixedArrayInitPlan faPlan = faPlanOpt.get();
+            FixedArraySemanticType target = faPlan.targetType();
+            String arrLlvm = LlvmTypeMapper.map(target);
+            String slot = fn.emitEntryAlloca(arrLlvm, "farr.init");
+            fn.emit("store " + arrLlvm + " zeroinitializer, ptr " + slot);
+            for (int i = 0; i < faPlan.elements().size(); i++) {
+                String elemPtr = fn.nextTemp("fi." + i);
+                fn.emit(elemPtr + " = getelementptr " + arrLlvm + ", ptr " + slot + ", i32 0, i64 " + i);
+                cg.storeInitializedSlot(faPlan.elements().get(i), target.elementType(), elemPtr, false, false, ctx);
+            }
+            LlvmValue res = cg.loadSlot(slot, target, "farr", fn);
+            cg.arcGen.trackOwnedSlotTemp(slot, target, fn);
+            return res;
+        }
         SemanticModel.InitializerPlan plan = model.getInitializerPlan(expr).orElseThrow(
                 () -> new IllegalStateException("Missing InitializerPlan at " + expr.pos())
         );
@@ -479,6 +495,7 @@ final class LlvmDummyCodegen {
             case PointerSemanticType _, FunctionSemanticType _, DummySemanticType _, ObjectSemanticType _ -> 8;
             case ManagedRefSemanticType r -> r.target() instanceof FunctionSemanticType ? 9 : 8;
             case SliceSemanticType _ -> 9;
+            case SliceViewSemanticType _, FixedArraySemanticType _ -> 10;
             case CompositeSemanticType c -> switch (c.kind()) {
                 case CLASS, DUMMY -> 8;
                 case INTERFACE -> 9;
@@ -713,7 +730,7 @@ final class LlvmDummyCodegen {
         // Box arbitrary value composite (struct/union/static dummy) on ARC heap
         runtime.requireArcRuntime();
         long sz = model.layout().sizeOf(type).orElse(8L);
-        String dropOp = (type instanceof CompositeSemanticType comp) ? cg.arcGen.getDropFnOperand(comp) : "null";
+        String dropOp = cg.arcGen.needsArc(type) ? cg.arcGen.getSlotReleaseFnOperand(type, false) : "null";
         String heapPtr = fn.nextTemp("bcomp");
         String pi = fn.nextTemp("bcpi");
         fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 " + sz + ", ptr " + dropOp + ")");

@@ -253,12 +253,21 @@ final class LlvmBuiltInCodegen {
         return switch (member.kind()) {
             case SLICE_BUFFER -> {
                 String p = fn.nextTemp("slice.buf");
-                fn.emit(p + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + base.operand() + ", 0");
+                String srcLlvm = (base.semanticType() instanceof SliceViewSemanticType)
+                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
+                fn.emit(p + " = extractvalue " + srcLlvm + " " + base.operand() + ", 0");
                 yield new LlvmValue("ptr", p, member.type());
             }
             case SLICE_LENGTH, STRING_LENGTH -> {
+                if (base.semanticType() instanceof FixedArraySemanticType fa) {
+                    yield new LlvmValue("i64", Long.toString(fa.length()), PrimitiveType.ULONG);
+                }
+                String srcLlvm = (base.semanticType() instanceof SliceViewSemanticType)
+                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
                 String len = fn.nextTemp("len");
-                fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + base.operand() + ", 1");
+                fn.emit(len + " = extractvalue " + srcLlvm + " " + base.operand() + ", 1");
                 yield new LlvmValue("i64", len, PrimitiveType.ULONG);
             }
             default -> throw new IllegalStateException("Unexpected field MemberKind: " + member.kind());
@@ -273,6 +282,27 @@ final class LlvmBuiltInCodegen {
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
+        // FixedArray.set(i, v) and FixedArray.slice(s, e) need the lvalue address when addressable
+        if (!mem.safe() && (member.kind() == MemberKind.SLICE_SET || member.kind() == MemberKind.SLICE_SLICE)) {
+            SemanticType rawObjType = cg.exprType(mem.object());
+            SemanticType baseObjType = member.autoDereferenced()
+                    ? (rawObjType instanceof PointerSemanticType p ? p.pointee()
+                       : (rawObjType instanceof ManagedRefSemanticType r ? r.target() : rawObjType))
+                    : rawObjType;
+            if (baseObjType instanceof FixedArraySemanticType fa) {
+                String basePtr = member.autoDereferenced()
+                        ? cg.eval(mem.object(), ctx).operand()
+                        : (cg.isAddressableForCodegen(mem.object())
+                           ? cg.emitLValueAddress(mem.object(), ctx)
+                           : cg.spillToTempSlot(cg.eval(mem.object(), ctx), fn));
+                if (member.kind() == MemberKind.SLICE_SET) {
+                    emitArraySetOnPtr(basePtr, Long.toString(fa.length()), fa.elementType(), arguments, ctx);
+                    return LlvmValue.VOID;
+                }
+                return emitArraySliceOnPtr(basePtr, Long.toString(fa.length()), "null", fa.elementType(), arguments, ctx);
+            }
+        }
+
         LlvmValue obj = cg.eval(mem.object(), ctx);
 
         if (mem.safe()) {
@@ -322,11 +352,29 @@ final class LlvmBuiltInCodegen {
             }
             case BUILTIN_HASH_CODE -> emitHashCode(recv, fn);
             case BUILTIN_TO_STRING -> emitToString(recv, fn);
+            case SLICE_SIZE -> {
+                if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+                    yield new LlvmValue("i64", Long.toString(fa.length()), PrimitiveType.ULONG);
+                }
+                String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
+                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
+                String len = fn.nextTemp("len");
+                fn.emit(len + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
+                yield new LlvmValue("i64", len, PrimitiveType.ULONG);
+            }
+            case SLICE_CLONE -> emitSliceClone(recv, fn);
+            case SLICE_TO_ARRAY -> emitSliceToArray(recv, fn);
+            case SLICE_GET -> emitArrayGetMethod(recv, arguments, ctx);
+            case SLICE_SET -> {
+                emitArraySetMethod(recv, arguments, ctx);
+                yield LlvmValue.VOID;
+            }
+            case SLICE_SLICE -> emitArraySliceMethod(recv, arguments, ctx);
             case LENGTH_INT -> {
                 runtime.requireLenToInt();
-                String len = fn.nextTemp("len");
+                String len = extractLengthOperand(recv, fn);
                 String res = fn.nextTemp("ilen");
-                fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
                 fn.emit(res + " = call i32 @" + LlvmRuntimeEmitter.LEN_TO_INT_FN + "(i64 " + len + ")");
                 yield new LlvmValue("i32", res, PrimitiveType.INT);
             }
@@ -444,14 +492,218 @@ final class LlvmBuiltInCodegen {
             }
             case LENGTH_UINT -> {
                 runtime.requireLenToUint();
-                String len = fn.nextTemp("len");
+                String len = extractLengthOperand(recv, fn);
                 String res = fn.nextTemp("ulen");
-                fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
                 fn.emit(res + " = call i32 @" + LlvmRuntimeEmitter.LEN_TO_UINT_FN + "(i64 " + len + ")");
                 yield new LlvmValue("i32", res, PrimitiveType.UINT);
             }
             default -> throw new IllegalStateException("Unexpected built-in method: " + kind);
         };
+    }
+
+    private String extractLengthOperand(LlvmValue recv, FunctionBuilder fn) {
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            return Long.toString(fa.length());
+        }
+        String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
+                ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                : LlvmTypeMapper.SLICE_LLVM_TYPE;
+        String len = fn.nextTemp("len");
+        fn.emit(len + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
+        return len;
+    }
+
+    private LlvmValue emitSliceToArray(LlvmValue recv, FunctionBuilder fn) {
+        SemanticType elemType;
+        String srcBuf;
+        String len;
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            elemType = fa.elementType();
+            srcBuf = cg.spillToTempSlot(recv, fn);
+            len = Long.toString(fa.length());
+        } else if (recv.semanticType() instanceof SliceViewSemanticType sv) {
+            elemType = sv.elementType();
+            srcBuf = fn.nextTemp("ta.buf");
+            len = fn.nextTemp("ta.len");
+            fn.emit(srcBuf + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 0");
+            fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 1");
+        } else {
+            SliceSemanticType sl = (SliceSemanticType) recv.semanticType();
+            elemType = sl.elementType();
+            srcBuf = fn.nextTemp("ta.buf");
+            len = fn.nextTemp("ta.len");
+            fn.emit(srcBuf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 0");
+            fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
+        }
+        String cloneFn = cg.arcGen.getSliceCloneFnOperand(elemType);
+        String res = fn.nextTemp("toarr");
+        fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cloneFn + "(ptr " + srcBuf + ", i64 " + len + ")");
+        return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, new SliceSemanticType(elemType));
+    }
+
+    private LlvmValue emitSliceClone(LlvmValue recv, FunctionBuilder fn) {
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            // Fixed-size array value copy preserving exact type T[N]
+            if (cg.arcGen.needsArc(fa.elementType())) {
+                cg.arcGen.emitRetainValue(recv, fn);
+            }
+            return recv;
+        }
+        if (recv.semanticType() instanceof SliceViewSemanticType sv) {
+            // Slice<T>.clone() returns a fresh independent Slice<T> owning its own new ARC buffer
+            LlvmValue freshArr = emitSliceToArray(recv, fn);
+            String newBuf = fn.nextTemp("svc.buf");
+            String newLen = fn.nextTemp("svc.len");
+            fn.emit(newBuf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + freshArr.operand() + ", 0");
+            fn.emit(newLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + freshArr.operand() + ", 1");
+            String packed = LlvmRuntimeEmitter.packSliceView(fn, newBuf, newLen, newBuf, "svcln");
+            return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, sv);
+        }
+        // T[].clone() returns a fresh independent T[] on ARC heap
+        return emitSliceToArray(recv, fn);
+    }
+
+    private LlvmValue emitArrayGetMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        String basePtr;
+        String lenOp;
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            basePtr = cg.spillToTempSlot(recv, fn);
+            lenOp = Long.toString(fa.length());
+        } else {
+            String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE : LlvmTypeMapper.SLICE_LLVM_TYPE;
+            basePtr = fn.nextTemp("ag.buf");
+            lenOp = fn.nextTemp("ag.len");
+            fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 0");
+            fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
+        }
+        LlvmValue idx = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), PrimitiveType.ULONG, fn);
+        String oob = fn.nextTemp("ag.oob");
+        String oobLbl = fn.nextLabel("ag.oob");
+        String okLbl = fn.nextLabel("ag.ok");
+        fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+
+        fn.startBlock(okLbl);
+        String ep = fn.nextTemp("ag.ep");
+        fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + idx.operand());
+        LlvmValue val = cg.loadSlot(ep, elemType, "ag.v", fn);
+        cg.arcGen.emitRetainValue(val, fn);
+        return val;
+    }
+
+    private void emitArraySetMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
+        String basePtr;
+        String lenOp;
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            basePtr = cg.spillToTempSlot(recv, fn);
+            lenOp = Long.toString(fa.length());
+        } else {
+            String srcLlvm = (recv.semanticType() instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE : LlvmTypeMapper.SLICE_LLVM_TYPE;
+            basePtr = fn.nextTemp("as.buf");
+            lenOp = fn.nextTemp("as.len");
+            fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 0");
+            fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
+        }
+        emitArraySetOnPtr(basePtr, lenOp, elemType, arguments, ctx);
+    }
+
+    private void emitArraySetOnPtr(
+            String basePtr,
+            String lenOp,
+            SemanticType elemType,
+            List<Expression> arguments,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        LlvmValue idx = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), PrimitiveType.ULONG, fn);
+        LlvmValue val = cg.evalConverted(arguments.get(1), elemType, ctx);
+        String oob = fn.nextTemp("as.oob");
+        String oobLbl = fn.nextLabel("as.oob");
+        String okLbl = fn.nextLabel("as.ok");
+        fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+
+        fn.startBlock(okLbl);
+        String ep = fn.nextTemp("as.ep");
+        fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + idx.operand());
+        cg.arcGen.emitStoreManagedSlot(ep, elemType, val, false, false, true, fn);
+    }
+
+    private LlvmValue emitArraySliceMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
+        String basePtr;
+        String lenOp;
+        String ownerPtr;
+        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
+            basePtr = cg.spillToTempSlot(recv, fn);
+            lenOp = Long.toString(fa.length());
+            ownerPtr = "null";
+        } else if (recv.semanticType() instanceof SliceViewSemanticType) {
+            basePtr = fn.nextTemp("asl.buf");
+            lenOp = fn.nextTemp("asl.len");
+            ownerPtr = fn.nextTemp("asl.own");
+            fn.emit(basePtr + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 0");
+            fn.emit(lenOp + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 1");
+            fn.emit(ownerPtr + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 2");
+        } else {
+            basePtr = fn.nextTemp("asl.buf");
+            lenOp = fn.nextTemp("asl.len");
+            fn.emit(basePtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 0");
+            fn.emit(lenOp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
+            ownerPtr = basePtr;
+        }
+        return emitArraySliceOnPtr(basePtr, lenOp, ownerPtr, elemType, arguments, ctx);
+    }
+
+    private LlvmValue emitArraySliceOnPtr(
+            String basePtr,
+            String lenOp,
+            String ownerPtr,
+            SemanticType elemType,
+            List<Expression> arguments,
+            CodegenContext ctx
+    ) {
+        FunctionBuilder fn = ctx.fn();
+        String elemLlvm = LlvmTypeMapper.map(elemType);
+        LlvmValue start = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), PrimitiveType.ULONG, fn);
+        LlvmValue end = cg.opGen.convertValue(cg.eval(arguments.get(1), ctx), PrimitiveType.ULONG, fn);
+        String bs = fn.nextTemp("asl.bs"), be = fn.nextTemp("asl.be"), oob = fn.nextTemp("asl.oob");
+        String oobLbl = fn.nextLabel("asl.oob");
+        String okLbl = fn.nextLabel("asl.ok");
+        fn.emit(bs + " = icmp ugt i64 " + start.operand() + ", " + end.operand());
+        fn.emit(be + " = icmp ugt i64 " + end.operand() + ", " + lenOp);
+        fn.emit(oob + " = or i1 " + bs + ", " + be);
+        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+
+        fn.startBlock(oobLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
+
+        fn.startBlock(okLbl);
+        String subPtr = fn.nextTemp("asl.sp");
+        String subLen = fn.nextTemp("asl.sl");
+        fn.emit(subPtr + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + start.operand());
+        fn.emit(subLen + " = sub i64 " + end.operand() + ", " + start.operand());
+        if (!"null".equals(ownerPtr)) {
+            runtime.requireArcRuntime();
+            fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr " + ownerPtr + ")");
+        }
+        String packed = LlvmRuntimeEmitter.packSliceView(fn, subPtr, subLen, ownerPtr, "asl.v");
+        return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, new SliceViewSemanticType(elemType));
     }
 
     LlvmValue emitHashCode(LlvmValue val, FunctionBuilder fn) {
@@ -603,16 +855,63 @@ final class LlvmBuiltInCodegen {
                 return new LlvmValue("i64", emitMix64(raw64, fn), PrimitiveType.LONG);
             }
         }
-        if (type instanceof SliceSemanticType) {
+        if (type instanceof SliceSemanticType || type instanceof SliceViewSemanticType) {
+            String srcLlvm = (type instanceof SliceViewSemanticType)
+                    ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                    : LlvmTypeMapper.SLICE_LLVM_TYPE;
             String p = fn.nextTemp("sp");
             String len = fn.nextTemp("slen");
             String pi = fn.nextTemp("spi");
             String mixed = fn.nextTemp("shash");
-            fn.emit(p + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 0");
-            fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + val.operand() + ", 1");
+            fn.emit(p + " = extractvalue " + srcLlvm + " " + val.operand() + ", 0");
+            fn.emit(len + " = extractvalue " + srcLlvm + " " + val.operand() + ", 1");
             fn.emit(pi + " = ptrtoint ptr " + p + " to i64");
             fn.emit(mixed + " = xor i64 " + emitMix64(pi, fn) + ", " + emitMix64(len, fn));
             return new LlvmValue("i64", mixed, PrimitiveType.LONG);
+        }
+        if (type instanceof FixedArraySemanticType fa) {
+            if (fa.length() == 0) {
+                return new LlvmValue("i64", "1", PrimitiveType.LONG);
+            }
+            String arrLlvm = LlvmTypeMapper.map(fa);
+            String elemLlvm = LlvmTypeMapper.map(fa.elementType());
+            String slot = fn.emitEntryAlloca(arrLlvm, "fah.s");
+            String idxSlot = fn.emitEntryAlloca("i64", "fah.i");
+            String accSlot = fn.emitEntryAlloca("i64", "fah.a");
+            fn.emit("store " + arrLlvm + " " + val.operand() + ", ptr " + slot);
+            fn.emit("store i64 0, ptr " + idxSlot);
+            fn.emit("store i64 17, ptr " + accSlot);
+
+            String condLbl = fn.nextLabel("fah.c");
+            String bodyLbl = fn.nextLabel("fah.b");
+            String doneLbl = fn.nextLabel("fah.d");
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(condLbl);
+            String i = fn.nextTemp("i");
+            String more = fn.nextTemp("m");
+            fn.emit(i + " = load i64, ptr " + idxSlot);
+            fn.emit(more + " = icmp ult i64 " + i + ", " + fa.length());
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
+
+            fn.startBlock(bodyLbl);
+            String ep = fn.nextTemp("ep");
+            fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + slot + ", i64 " + i);
+            LlvmValue ev = cg.loadSlot(ep, fa.elementType(), "ev", fn);
+            LlvmValue eh = emitHashCode(ev, fn);
+            String cur = fn.nextTemp("cur"), mul = fn.nextTemp("hm"), add = fn.nextTemp("ha"), ni = fn.nextTemp("ni");
+            fn.emit(cur + " = load i64, ptr " + accSlot);
+            fn.emit(mul + " = mul i64 " + cur + ", 31");
+            fn.emit(add + " = add i64 " + mul + ", " + eh.operand());
+            fn.emit("store i64 " + add + ", ptr " + accSlot);
+            fn.emit(ni + " = add i64 " + i + ", 1");
+            fn.emit("store i64 " + ni + ", ptr " + idxSlot);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(doneLbl);
+            String fin = fn.nextTemp("fah");
+            fn.emit(fin + " = load i64, ptr " + accSlot);
+            return new LlvmValue("i64", fin, PrimitiveType.LONG);
         }
         if (TypeCompatibility.isDelegateType(type)) {
             String f = fn.nextTemp("df");
@@ -868,6 +1167,87 @@ final class LlvmBuiltInCodegen {
             String res = fn.nextTemp("slstr");
             fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.SLICE_TO_STR_FN + "(" + val.typed() + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        if (type instanceof SliceViewSemanticType) {
+            runtime.requireSliceToStr();
+            String bp = fn.nextTemp("sv.p"), bl = fn.nextTemp("sv.l");
+            fn.emit(bp + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + val.operand() + ", 0");
+            fn.emit(bl + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + val.operand() + ", 1");
+            String sl = LlvmRuntimeEmitter.packSlice(fn, bp, bl, "sv.sl");
+            String res = fn.nextTemp("svstr");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.SLICE_TO_STR_FN
+                    + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + sl + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        if (type instanceof FixedArraySemanticType fa) {
+            if (fa.length() == 0) {
+                return LlvmRuntimeEmitter.buildConstantStringValue(module.internString("[]"), fn);
+            }
+            runtime.requireStrConcat();
+            String arrLlvm = LlvmTypeMapper.map(fa);
+            String elemLlvm = LlvmTypeMapper.map(fa.elementType());
+            String slot = fn.emitEntryAlloca(arrLlvm, "fas.s");
+            String idxSlot = fn.emitEntryAlloca("i64", "fas.i");
+            String accSlot = fn.emitEntryAlloca(LlvmTypeMapper.SLICE_LLVM_TYPE, "fas.a");
+            fn.emit("store " + arrLlvm + " " + val.operand() + ", ptr " + slot);
+            fn.emit("store i64 0, ptr " + idxSlot);
+            LlvmValue openB = LlvmRuntimeEmitter.buildConstantStringValue(module.internString("["), fn);
+            LlvmValue comma = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(", "), fn);
+            LlvmValue closeB = LlvmRuntimeEmitter.buildConstantStringValue(module.internString("]"), fn);
+            fn.emit("store " + openB.typed() + ", ptr " + accSlot);
+
+            String condLbl = fn.nextLabel("fas.c");
+            String bodyLbl = fn.nextLabel("fas.b");
+            String sepLbl = fn.nextLabel("fas.sep");
+            String elemLbl = fn.nextLabel("fas.el");
+            String doneLbl = fn.nextLabel("fas.d");
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(condLbl);
+            String i = fn.nextTemp("i"), more = fn.nextTemp("m");
+            fn.emit(i + " = load i64, ptr " + idxSlot);
+            fn.emit(more + " = icmp ult i64 " + i + ", " + fa.length());
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
+
+            fn.startBlock(bodyLbl);
+            String needSep = fn.nextTemp("nsep");
+            fn.emit(needSep + " = icmp ne i64 " + i + ", 0");
+            fn.emitTerminator("br i1 " + needSep + ", label %" + sepLbl + ", label %" + elemLbl);
+
+            fn.startBlock(sepLbl);
+            String a0 = fn.nextTemp("a0"), a0n = fn.nextTemp("a0n");
+            fn.emit(a0 + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + accSlot);
+            fn.emit(a0n + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                    + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + a0 + ", " + comma.typed() + ")");
+            cg.arcGen.emitReleaseValue(a0, StringSemanticType.INSTANCE, false, fn);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + a0n + ", ptr " + accSlot);
+            fn.emitTerminator("br label %" + elemLbl);
+
+            fn.startBlock(elemLbl);
+            String ep = fn.nextTemp("ep");
+            fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + slot + ", i64 " + i);
+            LlvmValue ev = cg.loadSlot(ep, fa.elementType(), "ev", fn);
+            LlvmValue eStr = emitToString(ev, fn);
+            String a1 = fn.nextTemp("a1"), a2 = fn.nextTemp("a2"), ni = fn.nextTemp("ni");
+            fn.emit(a1 + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + accSlot);
+            fn.emit(a2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                    + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + a1 + ", " + eStr.typed() + ")");
+            cg.arcGen.emitReleaseValue(a1, StringSemanticType.INSTANCE, false, fn);
+            if (cg.isRuntimeToStringType(fa.elementType())) {
+                cg.arcGen.emitReleaseValue(eStr, fn);
+            }
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + a2 + ", ptr " + accSlot);
+            fn.emit(ni + " = add i64 " + i + ", 1");
+            fn.emit("store i64 " + ni + ", ptr " + idxSlot);
+            fn.emitTerminator("br label %" + condLbl);
+
+            fn.startBlock(doneLbl);
+            String af = fn.nextTemp("af"), fin = fn.nextTemp("fin");
+            fn.emit(af + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + accSlot);
+            fn.emit(fin + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                    + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + af + ", " + closeB.typed() + ")");
+            cg.arcGen.emitReleaseValue(af, StringSemanticType.INSTANCE, false, fn);
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, fin, StringSemanticType.INSTANCE);
         }
         if (TypeCompatibility.isDelegateType(type)) {
             runtime.requirePtrToStr();

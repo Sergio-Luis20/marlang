@@ -2,6 +2,10 @@ package com.mar.compiler.semantic.model;
 
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.statement.InterfaceDeclarationStatement;
+import com.mar.compiler.lexer.Lexer;
+import com.mar.compiler.parser.Parser;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.Scope;
@@ -9,8 +13,10 @@ import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.type.*;
 
 import java.lang.reflect.Constructor;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -46,8 +52,15 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType UNSUPPORTED_OPERATION_EXCEPTION;
     public static final CompositeSemanticType ARITHMETIC_EXCEPTION;
     public static final CompositeSemanticType ALLOCATION_EXCEPTION;
+    public static final CompositeSemanticType INDEX_OUT_OF_BOUNDS_EXCEPTION;
+
+    public static final GenericTypeTemplate INDEXABLE_TEMPLATE;
+    public static final GenericTypeTemplate WRITABLE_INDEXABLE_TEMPLATE;
+    public static final GenericTypeTemplate SLICEABLE_TEMPLATE;
+    public static final GenericTypeTemplate WRITABLE_SLICEABLE_TEMPLATE;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
+    private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
 
     static {
         Set<TokenType> pubMod = EnumSet.of(TokenType.KW_PUBLIC);
@@ -167,6 +180,7 @@ public final class BuiltinTypes {
         UNSUPPORTED_OPERATION_EXCEPTION = buildExceptionSubclass("UnsupportedOperationException", EXCEPTION);
         ARITHMETIC_EXCEPTION = buildExceptionSubclass("ArithmeticException", EXCEPTION);
         ALLOCATION_EXCEPTION = buildExceptionSubclass("AllocationException", EXCEPTION);
+        INDEX_OUT_OF_BOUNDS_EXCEPTION = buildExceptionSubclass("IndexOutOfBoundsException", EXCEPTION);
 
         ALL_BUILTIN_TYPES = List.of(
                 CLOSEABLE,
@@ -178,8 +192,53 @@ public final class BuiltinTypes {
                 ILLEGAL_ARGUMENT_EXCEPTION,
                 UNSUPPORTED_OPERATION_EXCEPTION,
                 ARITHMETIC_EXCEPTION,
-                ALLOCATION_EXCEPTION
+                ALLOCATION_EXCEPTION,
+                INDEX_OUT_OF_BOUNDS_EXCEPTION
         );
+
+        // 4. Built-in generic ISP protocols: Indexable, WritableIndexable, Sliceable, WritableSliceable
+        List<GenericTypeTemplate> protocolTemplates = parseBuiltinProtocolTemplates();
+        INDEXABLE_TEMPLATE = protocolTemplates.get(0);
+        WRITABLE_INDEXABLE_TEMPLATE = protocolTemplates.get(1);
+        SLICEABLE_TEMPLATE = protocolTemplates.get(2);
+        WRITABLE_SLICEABLE_TEMPLATE = protocolTemplates.get(3);
+        ALL_BUILTIN_GENERIC_TYPES = List.copyOf(protocolTemplates);
+    }
+
+    private static List<GenericTypeTemplate> parseBuiltinProtocolTemplates() {
+        String source = """
+                public interface Indexable<K, V> {
+                    public V get(K index);
+                    public ulong size();
+                }
+                public interface WritableIndexable<K, V> extends Indexable<K, V> {
+                    public void set(K index, V value);
+                }
+                public interface Sliceable<T> extends Indexable<ulong, T> {
+                    public Sliceable<T> slice(ulong start, ulong end);
+                }
+                public interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T> {
+                    public WritableSliceable<T> slice(ulong start, ulong end);
+                }
+                """;
+        try (Lexer lexer = new Lexer(source)) {
+            List<Statement> stmts = new Parser(lexer.getTokens()).parseStatements(t -> !t.isAtEnd());
+            List<GenericTypeTemplate> templates = new ArrayList<>(stmts.size());
+            for (Statement stmt : stmts) {
+                InterfaceDeclarationStatement iface = (InterfaceDeclarationStatement) stmt;
+                templates.add(GenericTypeTemplate.builtin(
+                        iface.name().lexeme(),
+                        CompositeSemanticType.Kind.INTERFACE,
+                        iface.modifiers(),
+                        SYNTHETIC_POS,
+                        iface.typeParameters(),
+                        iface
+                ));
+            }
+            return templates;
+        } catch (Exception e) {
+            throw new IllegalStateException("Failed to initialize built-in generic protocol interfaces", e);
+        }
     }
 
     private BuiltinTypes() {
@@ -223,6 +282,65 @@ public final class BuiltinTypes {
         return ALL_BUILTIN_TYPES;
     }
 
+    public static List<GenericTypeTemplate> allBuiltinGenericTypes() {
+        return ALL_BUILTIN_GENERIC_TYPES;
+    }
+
+    public static boolean isProtocolTemplate(GenericTypeTemplate tpl) {
+        return tpl == INDEXABLE_TEMPLATE
+                || tpl == WRITABLE_INDEXABLE_TEMPLATE
+                || tpl == SLICEABLE_TEMPLATE
+                || tpl == WRITABLE_SLICEABLE_TEMPLATE;
+    }
+
+    public static List<CompositeSemanticType> findProtocolSpecializations(
+            CompositeSemanticType type,
+            GenericTypeTemplate protocolTemplate
+    ) {
+        List<CompositeSemanticType> matches = new ArrayList<>();
+        if (type.genericTemplate().map(t -> t == protocolTemplate).orElse(false)) {
+            matches.add(type);
+        }
+        for (CompositeSemanticType iface : type.allSuperInterfaces()) {
+            if (iface.genericTemplate().map(t -> t == protocolTemplate).orElse(false)) {
+                if (!matches.contains(iface)) {
+                    matches.add(iface);
+                }
+            }
+        }
+        return matches;
+    }
+
+    public static Optional<SemanticType> builtInArrayElementType(SemanticType type) {
+        return switch (type) {
+            case SliceSemanticType(SemanticType e) -> Optional.of(e);
+            case SliceViewSemanticType(SemanticType e) -> Optional.of(e);
+            case FixedArraySemanticType(SemanticType e, long _) -> Optional.of(e);
+            default -> Optional.empty();
+        };
+    }
+
+    public static boolean satisfiesBuiltInArrayProtocol(SemanticType source, CompositeSemanticType targetIface) {
+        Optional<SemanticType> elemOpt = builtInArrayElementType(source);
+        if (elemOpt.isEmpty() || !targetIface.isInterface()) {
+            return false;
+        }
+        Optional<GenericTypeTemplate> tplOpt = targetIface.genericTemplate();
+        if (tplOpt.isEmpty()) {
+            return false;
+        }
+        GenericTypeTemplate tpl = tplOpt.get();
+        List<SemanticType> args = targetIface.genericTypeArguments();
+        SemanticType elem = elemOpt.get();
+        if ((tpl == INDEXABLE_TEMPLATE || tpl == WRITABLE_INDEXABLE_TEMPLATE) && args.size() == 2) {
+            return args.get(0) == PrimitiveType.ULONG && args.get(1).equals(elem);
+        }
+        if ((tpl == SLICEABLE_TEMPLATE || tpl == WRITABLE_SLICEABLE_TEMPLATE) && args.size() == 1) {
+            return args.get(0).equals(elem);
+        }
+        return false;
+    }
+
     public static boolean isThrowable(SemanticType type) {
         return type instanceof CompositeSemanticType comp
                 && comp.isClass()
@@ -245,6 +363,9 @@ public final class BuiltinTypes {
     }
 
     public static void populateBuiltins(Scope builtinScope, SemanticModel model) {
+        for (GenericTypeTemplate tpl : ALL_BUILTIN_GENERIC_TYPES) {
+            model.registerBuiltinGenericType(tpl);
+        }
         for (CompositeSemanticType type : ALL_BUILTIN_TYPES) {
             builtinScope.declareType(new TypeSymbol(type));
             for (FunctionSymbol ctor : type.constructors()) {

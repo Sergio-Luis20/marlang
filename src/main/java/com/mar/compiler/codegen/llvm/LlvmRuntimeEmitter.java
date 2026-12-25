@@ -116,7 +116,10 @@ final class LlvmRuntimeEmitter {
     static final String ARC_TABLE_INSERT_FN = "__mar_arc_table_insert";
     static final String ARC_TABLE_REMOVE_FN = "__mar_arc_table_remove";
     static final String ARC_TRY_ALLOC_FN = "__mar_arc_try_alloc";
+    static final String ARC_TRY_ALLOC_AUX_FN = "__mar_arc_try_alloc_aux";
     static final String ARC_ALLOC_FN = "__mar_arc_alloc";
+    static final String ARC_ALLOC_AUX_FN = "__mar_arc_alloc_aux";
+    static final String ARC_GET_AUX_FN = "__mar_arc_get_aux";
     static final String ARC_RETAIN_FN = "__mar_arc_retain";
     static final String ARC_RELEASE_FN = "__mar_arc_release";
     static final String ARC_WEAK_RETAIN_FN = "__mar_arc_weak_retain";
@@ -133,6 +136,8 @@ final class LlvmRuntimeEmitter {
     static final String ARC_SLOT_RELEASE_WEAK_PTR_FN = "__mar_arc_slot_release_weak_ptr";
     static final String ARC_SLOT_RELEASE_WEAK_FAT0_FN = "__mar_arc_slot_release_weak_fat0";
     static final String ARC_SLOT_RELEASE_WEAK_FAT1_FN = "__mar_arc_slot_release_weak_fat1";
+    static final String ARC_SLOT_RELEASE_SLICE_VIEW_FN = "__mar_arc_slot_release_slice_view";
+    static final String ARC_SLOT_RELEASE_WEAK_SLICE_VIEW_FN = "__mar_arc_slot_release_weak_slice_view";
     static final String ARC_RETAIN_DYNVAL_FN = "__mar_arc_retain_dynval";
     static final String ARC_RELEASE_DYNVAL_FN = "__mar_arc_release_dynval";
     static final String ARC_SLOT_RELEASE_DYNVAL_FN = "__mar_arc_slot_release_dynval";
@@ -225,6 +230,16 @@ final class LlvmRuntimeEmitter {
         fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " undef, ptr " + ptrOperand + ", 0");
         fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + s0 + ", i64 " + lenOperand + ", 1");
         return s1;
+    }
+
+    static String packSliceView(FunctionBuilder fn, String ptrOperand, String lenOperand, String ownerOperand, String hint) {
+        String s0 = fn.nextTemp(hint + ".0");
+        String s1 = fn.nextTemp(hint + ".1");
+        String s2 = fn.nextTemp(hint);
+        fn.emit(s0 + " = insertvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " undef, ptr " + ptrOperand + ", 0");
+        fn.emit(s1 + " = insertvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + s0 + ", i64 " + lenOperand + ", 1");
+        fn.emit(s2 + " = insertvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + s1 + ", ptr " + ownerOperand + ", 2");
+        return s2;
     }
 
     static String packInterface(FunctionBuilder fn, String objPtr, String itablePtr, String hint) {

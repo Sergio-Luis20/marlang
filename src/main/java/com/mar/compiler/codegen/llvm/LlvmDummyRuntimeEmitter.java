@@ -1035,8 +1035,11 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + isZero + ", label %" + emptyLbl + ", label %" + allocLbl);
 
             fn.startBlock(allocLbl);
+            String bytes = fn.nextTemp("fbytes");
             String outBuf = fn.nextTemp("obuf");
-            fn.emit(outBuf + " = call ptr @calloc(i64 " + len + ", i64 16)");
+            String strArrDrop = cg.arcGen.getArrayBufferDropFnOperand(com.mar.compiler.semantic.type.StringSemanticType.INSTANCE);
+            fn.emit(bytes + " = mul i64 " + len + ", 16");
+            fn.emit(outBuf + " = call ptr @" + ARC_ALLOC_AUX_FN + "(i64 " + bytes + ", ptr " + strArrDrop + ", i64 " + len + ")");
             fn.emit("store i64 0, ptr " + idxAddr);
             fn.emitTerminator("br label %" + condLbl);
 
@@ -1047,10 +1050,12 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + doneLbl);
 
             fn.startBlock(bodyLbl);
-            String e = fn.nextTemp("e"), kp = fn.nextTemp("kp"), kv = fn.nextTemp("kv"), dst = fn.nextTemp("dst"), ni = fn.nextTemp("ni");
+            String e = fn.nextTemp("e"), kp = fn.nextTemp("kp"), kv = fn.nextTemp("kv"), kptr = fn.nextTemp("kptr"), dst = fn.nextTemp("dst"), ni = fn.nextTemp("ni");
             fn.emit(e + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + entP + ", i64 " + i);
             fn.emit(kp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + e + ", i32 0, i32 0");
             fn.emit(kv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + kp);
+            fn.emit(kptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + kv + ", 0");
+            fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + kptr + ")");
             fn.emit(dst + " = getelementptr " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + outBuf + ", i64 " + i);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + kv + ", ptr " + dst);
             fn.emit(ni + " = add i64 " + i + ", 1");

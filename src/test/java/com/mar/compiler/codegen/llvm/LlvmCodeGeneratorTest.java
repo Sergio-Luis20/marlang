@@ -225,13 +225,13 @@ class LlvmCodeGeneratorTest {
                 extern int printf(byte* fmt, object... args);
 
                 int main() {
-                    int[]^ heapArr = new int[3];
-                    (*heapArr)[0] = 10;
-                    (*heapArr)[1] = 20;
-                    (*heapArr)[2] = 30;
-                    var sub = (*heapArr)[1..3];
+                    int[] heapArr = new int[3];
+                    heapArr[0] = 10;
+                    heapArr[1] = 20;
+                    heapArr[2] = 30;
+                    var sub = heapArr[1..3];
 
-                    byte[] bytes = (byte[]) sub;
+                    Slice<byte> bytes = (Slice<byte>) sub;
                     int* pNull = null;
                     int fallback = 77;
                     int* chosen = pNull ?? &fallback;
@@ -268,8 +268,8 @@ class LlvmCodeGeneratorTest {
                     string s2 = "M" + "ar";
                     boolean sameStrHash = s1.hashCode() == s2.hashCode();
 
-                    int[]^ r1 = new int[1];
-                    int[]^ r2 = new int[1];
+                    int[]^ r1 = new (new int[1]);
+                    int[]^ r2 = new (new int[1]);
                     boolean sameRef = r1 === r2;
                     boolean nullRefEq = (r1 == null);
 

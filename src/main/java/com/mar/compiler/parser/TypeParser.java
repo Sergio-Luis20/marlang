@@ -28,7 +28,17 @@ public class TypeParser {
 
     public MarType parseNonFunctionType() throws SyntaxException {
         try {
-            MarType type = parseTypeInternal(false);
+            MarType type = parseTypeInternal(false, true);
+            ensureNoPendingClosingAngles();
+            return type;
+        } finally {
+            pendingClosingAngles = 0;
+        }
+    }
+
+    public MarType parseStackAllocElementType() throws SyntaxException {
+        try {
+            MarType type = parseTypeInternal(false, false);
             ensureNoPendingClosingAngles();
             return type;
         } finally {
@@ -127,6 +137,10 @@ public class TypeParser {
     }
 
     private MarType parseTypeInternal(boolean allowFunctionType) throws SyntaxException {
+        return parseTypeInternal(allowFunctionType, true);
+    }
+
+    private MarType parseTypeInternal(boolean allowFunctionType, boolean allowFixedArray) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token typeToken = tokens.peek();
 
@@ -165,6 +179,18 @@ public class TypeParser {
                 tokens.advance(); // consume '['
                 tokens.advance(); // consume ']'
                 type = new ArrayType(type);
+            } else if (allowFixedArray && isFixedArraySuffixAt(tokens, 0, allowFunctionType)) {
+                List<Token> sizeTokens = new ArrayList<>();
+                List<Token> closeBrackets = new ArrayList<>();
+                while (isFixedArraySuffixAt(tokens, 0, allowFunctionType)) {
+                    tokens.advance(); // consume '['
+                    sizeTokens.add(tokens.advance()); // consume integer size literal
+                    closeBrackets.add(tokens.advance()); // consume ']'
+                }
+                // Consecutive fixed dimensions fold right-to-left so 'int[2][3]' means 2 rows of 'int[3]'.
+                for (int i = sizeTokens.size() - 1; i >= 0; i--) {
+                    type = new ArrayType(type, sizeTokens.get(i), closeBrackets.get(i));
+                }
             } else if (allowFunctionType && tokens.match(TokenType.OPEN_PAREN)) {
                 List<MarType> paramTypes = new ArrayList<>();
                 if (!tokens.check(TokenType.CLOSE_PAREN)) {
@@ -241,8 +267,18 @@ public class TypeParser {
 
     public int skipNonFunctionType(int baseOffset) {
         int[] pendingGt = {0};
-        int len = skipTypeInternal(baseOffset, false, pendingGt);
+        int len = skipTypeInternal(baseOffset, false, true, pendingGt);
         return pendingGt[0] == 0 ? len : 0;
+    }
+
+    public int skipStackAllocElementType(int baseOffset) {
+        int[] pendingGt = {0};
+        int len = skipTypeInternal(baseOffset, false, false, pendingGt);
+        return pendingGt[0] == 0 ? len : 0;
+    }
+
+    public boolean isBracketSliceRange(int openBracketOffset) {
+        return isBracketSliceRangeAt(parser.getTokens(), openBracketOffset);
     }
 
     public int skipTypeParameterList(int baseOffset) {
@@ -375,6 +411,10 @@ public class TypeParser {
     }
 
     private int skipTypeInternal(int baseOffset, boolean allowFunctionType, int[] pendingGt) {
+        return skipTypeInternal(baseOffset, allowFunctionType, true, pendingGt);
+    }
+
+    private int skipTypeInternal(int baseOffset, boolean allowFunctionType, boolean allowFixedArray, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
         int offset = baseOffset;
         Token current = tokens.peek(offset);
@@ -418,6 +458,8 @@ public class TypeParser {
                 offset++;
             } else if (pt == TokenType.OPEN_BRACKET && tokens.peek(offset + 1).type() == TokenType.CLOSE_BRACKET) {
                 offset += 2;
+            } else if (allowFixedArray && isFixedArraySuffixAt(tokens, offset, allowFunctionType)) {
+                offset += 3;
             } else if (allowFunctionType && pt == TokenType.OPEN_PAREN) {
                 int paramsLen = skipFunctionParams(offset);
                 if (paramsLen == 0) {
@@ -505,5 +547,55 @@ public class TypeParser {
             return 0;
         }
         return (offset + 1) - start;
+    }
+
+    private static boolean isIntLiteralToken(TokenType type) {
+        return type == TokenType.INT_LIT
+                || type == TokenType.INT_HEX_LIT
+                || type == TokenType.INT_BIN_LIT
+                || type == TokenType.INT_OCTAL_LIT;
+    }
+
+    private static boolean isFixedArraySuffixAt(TokenStream tokens, int offset, boolean allowFunctionType) {
+        if (tokens.peek(offset).type() != TokenType.OPEN_BRACKET
+                || !isIntLiteralToken(tokens.peek(offset + 1).type())
+                || tokens.peek(offset + 2).type() != TokenType.CLOSE_BRACKET) {
+            return false;
+        }
+        if (allowFunctionType) {
+            return true;
+        }
+        TokenType after = tokens.peek(offset + 3).type();
+        if (after == TokenType.OPEN_BRACKET) {
+            return !isBracketSliceRangeAt(tokens, offset + 3);
+        }
+        return after == TokenType.STAR
+                || after == TokenType.XOR
+                || after == TokenType.OPEN_BRACE;
+    }
+
+    private static boolean isBracketSliceRangeAt(TokenStream tokens, int openBracketOffset) {
+        if (tokens.peek(openBracketOffset).type() != TokenType.OPEN_BRACKET) {
+            return false;
+        }
+        int depth = 0;
+        int off = openBracketOffset + 1;
+        while (true) {
+            TokenType t = tokens.peek(off).type();
+            if (t == TokenType.EOF) {
+                return false;
+            }
+            if (t == TokenType.OPEN_BRACKET || t == TokenType.OPEN_PAREN || t == TokenType.OPEN_BRACE) {
+                depth++;
+            } else if (t == TokenType.CLOSE_BRACKET || t == TokenType.CLOSE_PAREN || t == TokenType.CLOSE_BRACE) {
+                if (depth == 0) {
+                    return false;
+                }
+                depth--;
+            } else if (t == TokenType.DOT_DOT && depth == 0) {
+                return true;
+            }
+            off++;
+        }
     }
 }

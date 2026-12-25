@@ -512,6 +512,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return;
         }
 
+        checkRedundantSliceableWritableIndexable(owner, declNode.pos());
+
         AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
         int unionInstanceInits = 0;
 
@@ -1614,6 +1616,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     }
                 } else if (operand instanceof MemberAccessExpression mem && model.getHasSetTarget(mem).isPresent()) {
                     // Valid writable 'has set' binding
+                } else if (operand instanceof IndexExpression idx && model.getIndexProtocolPlan(idx).isPresent()) {
+                    if (!model.getIndexProtocolPlan(idx).get().isWritable()) {
+                        model.diagnostics().error(
+                                "E3030",
+                                operand.pos(),
+                                "Type '" + model.getIndexProtocolPlan(idx).get().receiverType().displayName()
+                                        + "' implements read-only 'Indexable' and does not implement 'WritableIndexable'."
+                        );
+                        yield ErrorType.INSTANCE;
+                    }
                 } else if (!isModifiableLValue(operand, context)) {
                     model.diagnostics().error("E3030", operand.pos(), "Operand of '" + expression.operator().lexeme() + "' must be a modifiable lvalue.");
                     yield ErrorType.INSTANCE;
@@ -1805,12 +1817,23 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Optional<CompositeSemanticType.PropertyInfo> targetPropOpt = model.getResolvedProperty(expr.target());
         Optional<HasSetBinding> hasSetOpt = (expr.target() instanceof MemberAccessExpression mem)
                 ? model.getHasSetTarget(mem) : Optional.empty();
+        Optional<SemanticModel.IndexProtocolPlan> idxProtoOpt = (expr.target() instanceof IndexExpression idx)
+                ? model.getIndexProtocolPlan(idx) : Optional.empty();
         if (targetPropOpt.isPresent()) {
             if (op != TokenType.ASSIGN) {
                 validatePropertyWriteForCompound(targetPropOpt.get(), expr.target(), expr.operator().pos(), context);
             }
         } else if (hasSetOpt.isPresent()) {
             // Writable 'has set' binding target
+        } else if (idxProtoOpt.isPresent()) {
+            if (!idxProtoOpt.get().isWritable()) {
+                model.diagnostics().error(
+                        "E3030",
+                        expr.target().pos(),
+                        "Type '" + idxProtoOpt.get().receiverType().displayName()
+                                + "' implements read-only 'Indexable' and does not implement 'WritableIndexable'."
+                );
+            }
         } else if (!isModifiableLValue(expr.target(), context) && !targetType.isError()) {
             model.diagnostics().error("E3030", expr.target().pos(), "Left-hand side of assignment is not a modifiable lvalue.");
         }
@@ -2032,6 +2055,27 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         SemanticType targetType = visitExpression(expr.target(), context.withoutCalleeAndExpectedType());
+        if (targetType.isError()) {
+            visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
+            return ErrorType.INSTANCE;
+        }
+
+        // Protocol-based indexing: Indexable<K, V> / WritableIndexable<K, V> on class, interface, struct, union, enum (with 1-level auto-deref)
+        boolean autoDeref = false;
+        SemanticType protoBase = targetType;
+        if (targetType instanceof ManagedRefSemanticType(SemanticType refTarget) && refTarget instanceof CompositeSemanticType) {
+            protoBase = refTarget;
+            autoDeref = true;
+        }
+        if (protoBase instanceof CompositeSemanticType comp) {
+            List<CompositeSemanticType> indexables = BuiltinTypes.findProtocolSpecializations(comp, BuiltinTypes.INDEXABLE_TEMPLATE);
+            if (!indexables.isEmpty()) {
+                return resolveIndexProtocol(expr, comp, autoDeref, indexables, context);
+            }
+        }
+        // Also allow 1-level auto-deref on raw pointer to CompositeSemanticType ONLY if the pointee implements Indexable
+        // (preserving raw pointer arithmetic indexing ptr[i] for non-Indexable pointees!)
+
         SemanticType indexType = visitExpression(expr.index(), context.withoutCalleeAndExpectedType());
         BigInteger indexLit = extractIntLiteralValue(expr.index());
 
@@ -2043,12 +2087,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
-        if (targetType.isError()) {
-            return ErrorType.INSTANCE;
-        }
-
         return switch (targetType) {
             case SliceSemanticType slice -> slice.elementType();
+            case SliceViewSemanticType view -> view.elementType();
+            case FixedArraySemanticType fa -> {
+                if (indexLit != null && indexLit.compareTo(BigInteger.valueOf(fa.length())) >= 0) {
+                    model.diagnostics().error(
+                            "E3051",
+                            expr.index().pos(),
+                            "Index " + indexLit + " is out of bounds for fixed array '" + fa.displayName() + "'."
+                    );
+                }
+                yield fa.elementType();
+            }
             case PointerSemanticType ptr -> {
                 if (ptr.pointee().isVoid()) {
                     model.diagnostics().error("E3016", expr.pos(), "Cannot index 'void*'; cast to a typed pointer first.");
@@ -2089,7 +2140,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         return switch (targetType) {
-            case SliceSemanticType slice -> slice;
+            case SliceSemanticType slice -> new SliceViewSemanticType(slice.elementType());
+            case SliceViewSemanticType view -> view;
+            case FixedArraySemanticType fa -> {
+                if (startLit != null && startLit.compareTo(BigInteger.valueOf(fa.length())) > 0) {
+                    model.diagnostics().error("E3052", expr.start().pos(), "Slice start index " + startLit + " exceeds length of '" + fa.displayName() + "'.");
+                }
+                if (endLit != null && endLit.compareTo(BigInteger.valueOf(fa.length())) > 0) {
+                    model.diagnostics().error("E3052", expr.end().pos(), "Slice end index " + endLit + " exceeds length of '" + fa.displayName() + "'.");
+                }
+                yield new SliceViewSemanticType(fa.elementType());
+            }
             case PointerSemanticType ptr -> {
                 if (ptr.pointee().isVoid()) {
                     model.diagnostics().error("E3016", expr.pos(), "Cannot slice 'void*'; cast to a typed pointer first.");
@@ -2106,10 +2167,177 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 yield new SliceSemanticType(ptr.pointee());
             }
             default -> {
+                boolean sliceAutoDeref = false;
+                SemanticType sliceBase = targetType;
+                if (targetType instanceof ManagedRefSemanticType(SemanticType refTarget) && refTarget instanceof CompositeSemanticType) {
+                    sliceBase = refTarget;
+                    sliceAutoDeref = true;
+                }
+                if (sliceBase instanceof CompositeSemanticType comp) {
+                    List<CompositeSemanticType> sliceables = BuiltinTypes.findProtocolSpecializations(comp, BuiltinTypes.SLICEABLE_TEMPLATE);
+                    if (!sliceables.isEmpty()) {
+                        yield resolveSliceProtocol(expr, comp, sliceAutoDeref, context);
+                    }
+                }
                 model.diagnostics().error("E3054", expr.pos(), "Type '" + targetType.displayName() + "' cannot be sliced.");
                 yield ErrorType.INSTANCE;
             }
         };
+    }
+
+    private SemanticType resolveIndexProtocol(
+            IndexExpression expr,
+            CompositeSemanticType comp,
+            boolean autoDeref,
+            List<CompositeSemanticType> indexables,
+            AnalysisContext context
+    ) {
+        SemanticType singleKeyHint = (indexables.size() == 1 && indexables.getFirst().genericTypeArguments().size() == 2)
+                ? indexables.getFirst().genericTypeArguments().get(0)
+                : null;
+        AnalysisContext idxCtx = singleKeyHint != null
+                ? context.withoutCalleeAndExpectedType().withExpectedType(singleKeyHint)
+                : context.withoutCalleeAndExpectedType();
+        SemanticType indexType = visitExpression(expr.index(), idxCtx);
+        if (indexType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        BigInteger indexLit = extractIntLiteralValue(expr.index());
+        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(expr.index());
+
+        CompositeSemanticType matchedIface = null;
+        int bestCost = Integer.MAX_VALUE;
+        boolean ambiguous = false;
+        for (CompositeSemanticType iface : indexables) {
+            if (iface.genericTypeArguments().size() != 2) continue;
+            SemanticType k = iface.genericTypeArguments().get(0);
+            int cost = -1;
+            if (k.equals(indexType)) {
+                cost = 0;
+            } else if (TypeCompatibility.isAssignable(k, indexType, indexLit, floatLit, false)) {
+                cost = 1;
+            } else if (k == PrimitiveType.ULONG && indexType.isInteger()) {
+                cost = 2;
+            }
+            if (cost >= 0) {
+                if (cost < bestCost) {
+                    bestCost = cost;
+                    matchedIface = iface;
+                    ambiguous = false;
+                } else if (cost == bestCost) {
+                    ambiguous = true;
+                }
+            }
+        }
+
+        if (matchedIface == null) {
+            String expectedKeys = String.join(", ", indexables.stream()
+                    .filter(i -> i.genericTypeArguments().size() == 2)
+                    .map(i -> "'" + i.genericTypeArguments().get(0).displayName() + "'")
+                    .toList());
+            model.diagnostics().error(
+                    "E3050",
+                    expr.index().pos(),
+                    "Incompatible index type '" + indexType.displayName() + "' for '" + comp.displayName()
+                            + "' (expected " + expectedKeys + ")."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (ambiguous) {
+            model.diagnostics().error(
+                    "E3071",
+                    expr.index().pos(),
+                    "Ambiguous index operation on '" + comp.displayName() + "' with index of type '" + indexType.displayName() + "'."
+            );
+            return ErrorType.INSTANCE;
+        }
+
+        SemanticType keyType = matchedIface.genericTypeArguments().get(0);
+        SemanticType valType = matchedIface.genericTypeArguments().get(1);
+        if (keyType == PrimitiveType.ULONG && indexLit != null && indexLit.signum() < 0) {
+            model.diagnostics().error("E3051", expr.index().pos(), "Index expression cannot be negative.");
+        }
+        adaptFloatLiteralIfUntyped(expr.index(), keyType);
+
+        FunctionSymbol getter = comp.findExactInstanceMethod("get", List.of(keyType)).orElse(null);
+        if (getter == null) {
+            model.diagnostics().error("E3053", expr.pos(), "Type '" + comp.displayName() + "' has no accessible 'get(" + keyType.displayName() + ")' method.");
+            return ErrorType.INSTANCE;
+        }
+
+        boolean isWritable = BuiltinTypes.findProtocolSpecializations(comp, BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE).stream()
+                .anyMatch(wi -> wi.genericTypeArguments().size() == 2
+                        && wi.genericTypeArguments().get(0).equals(keyType)
+                        && wi.genericTypeArguments().get(1).equals(valType));
+        FunctionSymbol setter = isWritable
+                ? comp.findExactInstanceMethod("set", List.of(keyType, valType)).orElse(null)
+                : null;
+
+        SemanticType effectiveValueType = getter.signature().returnType();
+        model.recordIndexProtocolPlan(expr, new SemanticModel.IndexProtocolPlan(
+                comp, autoDeref, keyType, effectiveValueType, getter, setter
+        ));
+        return effectiveValueType;
+    }
+
+    private SemanticType resolveSliceProtocol(
+            SliceExpression expr,
+            CompositeSemanticType comp,
+            boolean autoDeref,
+            AnalysisContext context
+    ) {
+        FunctionSymbol sliceMethod = comp.findExactInstanceMethod("slice", List.of(PrimitiveType.ULONG, PrimitiveType.ULONG)).orElse(null);
+        FunctionSymbol sizeMethod = comp.findExactInstanceMethod("size", List.of()).orElse(null);
+        if (sliceMethod == null || sizeMethod == null) {
+            model.diagnostics().error("E3054", expr.pos(), "Type '" + comp.displayName() + "' does not provide 'slice(ulong, ulong)' and 'size()'.");
+            return ErrorType.INSTANCE;
+        }
+        model.recordSliceProtocolPlan(expr, new SemanticModel.SliceProtocolPlan(comp, autoDeref, sliceMethod, sizeMethod));
+        return sliceMethod.signature().returnType();
+    }
+
+    private void checkRedundantSliceableWritableIndexable(CompositeSemanticType owner, Position pos) {
+        if (owner.isAnnotation() || owner.isDummy()) {
+            return;
+        }
+        if (owner.genericTemplate().map(t -> t == BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE).orElse(false)) {
+            return;
+        }
+        if (excPass.isWarningSuppressed("W2010")) {
+            return;
+        }
+        List<CompositeSemanticType> sliceables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.SLICEABLE_TEMPLATE);
+        if (sliceables.isEmpty()) {
+            return;
+        }
+        List<CompositeSemanticType> writables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_INDEXABLE_TEMPLATE);
+        if (writables.isEmpty()) {
+            return;
+        }
+        List<CompositeSemanticType> writableSliceables = BuiltinTypes.findProtocolSpecializations(owner, BuiltinTypes.WRITABLE_SLICEABLE_TEMPLATE);
+
+        for (CompositeSemanticType s : sliceables) {
+            if (s.genericTypeArguments().size() != 1) continue;
+            SemanticType elemType = s.genericTypeArguments().getFirst();
+            boolean hasMatchingWritable = writables.stream().anyMatch(w ->
+                    w.genericTypeArguments().size() == 2
+                            && w.genericTypeArguments().get(0) == PrimitiveType.ULONG
+                            && w.genericTypeArguments().get(1).equals(elemType));
+            if (!hasMatchingWritable) continue;
+            boolean alreadyWritableSliceable = writableSliceables.stream().anyMatch(ws ->
+                    ws.genericTypeArguments().size() == 1
+                            && ws.genericTypeArguments().getFirst().equals(elemType));
+            if (!alreadyWritableSliceable) {
+                model.diagnostics().warning(
+                        "W2010",
+                        pos,
+                        "Type '" + owner.name() + "' implements both 'Sliceable<" + elemType.displayName()
+                                + ">' and 'WritableIndexable<ulong, " + elemType.displayName()
+                                + ">' separately; consider implementing 'WritableSliceable<" + elemType.displayName()
+                                + ">' instead (or suppress with @SuppressWarnings(\"writable-sliceable\"))."
+                );
+            }
+        }
     }
 
     @Override
@@ -2144,6 +2372,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (exp instanceof CompositeSemanticType comp && (comp.isStruct() || comp.isUnion() || comp.isDummy())) {
                 model.recordEmptyBraceTarget(expr, comp);
                 return comp;
+            }
+            if (exp instanceof FixedArraySemanticType fa) {
+                model.recordEmptyBraceTarget(expr, fa);
+                return fa;
             }
         }
         Scope blockScope = new Scope(ScopeKind.BLOCK_EXPRESSION, context.scope());
@@ -2262,6 +2494,37 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitNewValueExpression(NewValueExpression expr, AnalysisContext context) {
+        SemanticType valType = visitExpression(expr.value(), context.withoutCalleeAndExpectedType());
+        if (valType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        if (valType.isVoid()) {
+            model.diagnostics().error("E3057", expr.value().pos(), "Cannot box 'void' with 'new (...)'.");
+            return ErrorType.INSTANCE;
+        }
+        if (valType == NullType.INSTANCE) {
+            model.diagnostics().error("E3058", expr.value().pos(), "Cannot box untyped 'null' with 'new (...)'; cast to a concrete value type first.");
+            return ErrorType.INSTANCE;
+        }
+        if (valType == ObjectSemanticType.INSTANCE
+                || valType instanceof DummySemanticType
+                || (valType instanceof CompositeSemanticType comp && comp.isReferenceType())) {
+            model.diagnostics().error(
+                    "E3058",
+                    expr.value().pos(),
+                    "Type '" + valType.displayName() + "' is already an implicit managed reference; 'new (...)' is only for value types."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (!model.layout().isSized(valType)) {
+            model.diagnostics().error("E3055", expr.value().pos(), "Cannot box unsized type '" + valType.displayName() + "' with 'new (...)'.");
+            return ErrorType.INSTANCE;
+        }
+        return new ManagedRefSemanticType(valType);
+    }
+
+    @Override
     public SemanticType visitNewArrayExpression(NewArrayExpression expr, AnalysisContext context) {
         SemanticType elemType = resolver(context).resolve(expr.elementType());
         SemanticType sizeType = visitExpression(expr.size(), context.withoutCalleeAndExpectedType());
@@ -2274,7 +2537,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             model.diagnostics().error("E3055", expr.elementType().pos(), "Cannot allocate array of unsized type '" + elemType.displayName() + "'.");
             return ErrorType.INSTANCE;
         }
-        return new ManagedRefSemanticType(new SliceSemanticType(elemType));
+        return new SliceSemanticType(elemType);
     }
 
     @Override
@@ -2321,12 +2584,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         CastKind kind = kindOpt.get();
         if (kind == CastKind.SLICE_REINTERPRET) {
-            SliceSemanticType targetSlice = (SliceSemanticType) targetType;
-            SliceSemanticType sourceSlice = (SliceSemanticType) sourceType;
-            OptionalLong targetSize = model.layout().sizeOf(targetSlice.elementType());
-            OptionalLong sourceSize = model.layout().sizeOf(sourceSlice.elementType());
-            OptionalLong targetAlign = model.layout().alignOf(targetSlice.elementType());
-            OptionalLong sourceAlign = model.layout().alignOf(sourceSlice.elementType());
+            SemanticType targetElem = (targetType instanceof SliceViewSemanticType tv)
+                    ? tv.elementType() : ((SliceSemanticType) targetType).elementType();
+            SemanticType sourceElem = (sourceType instanceof SliceViewSemanticType sv)
+                    ? sv.elementType() : ((SliceSemanticType) sourceType).elementType();
+            OptionalLong targetSize = model.layout().sizeOf(targetElem);
+            OptionalLong sourceSize = model.layout().sizeOf(sourceElem);
+            OptionalLong targetAlign = model.layout().alignOf(targetElem);
+            OptionalLong sourceAlign = model.layout().alignOf(sourceElem);
 
             if (targetSize.isEmpty() || sourceSize.isEmpty() || targetSize.getAsLong() == 0) {
                 model.diagnostics().error(
@@ -2375,6 +2640,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         new IdentifierExpression(st.qualifier()), st.type(), false
                 );
                 targetType = visitExpression(memAccess, context.withoutCalleeAndExpectedType());
+            } else if (expr.targetType() instanceof ArrayType arr
+                    && arr.isFixedSize()
+                    && arr.baseType() instanceof SimpleType st
+                    && !st.isQualified()
+                    && st.type().type() == TokenType.IDENTIFIER
+                    && isValueIdentifierInScope(st.type().lexeme(), context)) {
+                IndexExpression idxExpr = new IndexExpression(
+                        new IdentifierExpression(st.type()),
+                        new LiteralExpression(arr.sizeToken()),
+                        arr.closeBracketToken()
+                );
+                targetType = visitExpression(idxExpr, context.withoutCalleeAndExpectedType());
             } else {
                 targetType = resolver(context).resolve(expr.targetType());
             }
@@ -3134,6 +3411,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
                     && model.getExpressionType(idx.target())
                     .map(t -> t instanceof SliceSemanticType
+                            || t instanceof SliceViewSemanticType
+                            || (t instanceof FixedArraySemanticType && isModifiableLValue(idx.target(), context))
                             || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
                     .orElse(false);
             case UnaryExpression unary when unary.operator().type() == TokenType.STAR ->
@@ -3175,8 +3454,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     })
                     .orElse(false);
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
+                    && model.getIndexProtocolPlan(idx).isEmpty()
                     && model.getExpressionType(idx.target())
                     .map(t -> t instanceof SliceSemanticType
+                            || t instanceof SliceViewSemanticType
+                            || (t instanceof FixedArraySemanticType && isAddressableLValue(idx.target(), context, forbidConst))
                             || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
                     .orElse(false);
             case UnaryExpression unary when unary.operator().type() == TokenType.STAR ->
