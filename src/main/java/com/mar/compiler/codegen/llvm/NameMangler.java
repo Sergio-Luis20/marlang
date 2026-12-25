@@ -240,6 +240,10 @@ public final class NameMangler {
         return "__mar_dummy_names_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
     }
 
+    public static String mangleDummyCloneFunction(CompositeSemanticType dummyType) {
+        return "__mar_clone_" + dummyType.ownerModule().manglePrefix() + MangleCodec.encodeIdent(dummyType.name());
+    }
+
     // ==================== ARC Drop Function Symbols ====================
 
     public static String mangleDropFunction(CompositeSemanticType owner) {
@@ -324,7 +328,7 @@ public final class NameMangler {
                 }
                 yield sb.toString();
             }
-            case DummySemanticType d -> "D" + (d.isSealed() ? "s" : "") + (d.isConstFields() ? "c" : "");
+            case DummySemanticType _ -> "D";
             case DynamicValueType _ -> "Y";
             case StructuralDummyType sd -> {
                 StringBuilder sb = new StringBuilder("K").append(sd.fields().size()).append('_');

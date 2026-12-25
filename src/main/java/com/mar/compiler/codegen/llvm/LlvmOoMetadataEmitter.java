@@ -39,7 +39,37 @@ final class LlvmOoMetadataEmitter {
             return;
         }
         if (owner.isDummy()) {
+            boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+            boolean isLinkonce = cg.isLinkonceType(owner);
+            runtime.declareOoTypes();
+            runtime.requireDummyTypeInfo();
+
+            cg.dummyGen.emitStaticDummyCloneFunction(owner);
             cg.dummyGen.emitStaticDummyDescriptor(owner);
+
+            AttrTableRef attrTable = cg.hasGen.emitAttrEntriesForType(owner);
+            String typeInfoRaw = NameMangler.mangleTypeInfo(owner);
+            StringGlobal nameStr = module.internString(owner.name());
+            String superTiPtr = "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL;
+            if (owner.superClass().isPresent()) {
+                CompositeSemanticType superDum = owner.superClass().get();
+                ensureTypeInfoDeclared(superDum);
+                superTiPtr = "@" + NameMangler.mangleTypeInfo(superDum);
+            }
+            cg.addGlobalDef(
+                    typeInfoRaw, isLinkonce, isPrivate,
+                    "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr " + superTiPtr
+                            + ", i64 0, ptr null"
+                            + ", i64 " + attrTable.count()
+                            + ", ptr " + attrTable.ptrOperand() + " }"
+            );
+            String vtRaw = NameMangler.mangleVtable(owner);
+            cg.addGlobalDef(
+                    vtRaw, isLinkonce, isPrivate,
+                    "constant [2 x ptr] [ ptr @" + typeInfoRaw + ", ptr @" + NameMangler.mangleDummyDesc(owner) + " ]"
+            );
             return;
         }
         boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
@@ -302,7 +332,7 @@ final class LlvmOoMetadataEmitter {
             return;
         }
         String name = "@" + NameMangler.mangleVtable(cls);
-        int len = 1 + OoLayoutBuilder.computeClassVtable(cls).size();
+        int len = cls.isDummy() ? 2 : (1 + OoLayoutBuilder.computeClassVtable(cls).size());
         module.declareExtern(name, name + " = external constant [" + len + " x ptr]");
     }
 

@@ -39,10 +39,25 @@ final class LlvmRuntimeEmitter {
     static final String PARSE_U128_FN = "__mar_parse_u128";
     static final String PARSE_IEEE_BITS_FN = "__mar_parse_ieee_bits";
     static final String PARSE_BOOL_FN = "__mar_parse_bool";
+    static final String DUMMY_TYPEINFO_GLOBAL = "__mar_typeinfo_dummy";
+    static final String DUMMY_VTABLE_GLOBAL = "__mar_vtable_dummy";
     static final String DUMMY_NEW_FN = "__mar_dummy_new";
-    static final String DUMMY_WRAP_STATIC_FN = "__mar_dummy_wrap_static";
     static final String DUMMY_IS_DYNAMIC_FN = "__mar_dummy_is_dynamic";
     static final String DUMMY_TO_DYNAMIC_FN = "__mar_dummy_to_dynamic";
+    static final String DUMMY_DYNAMIC_COPY_FN = "__mar_dummy_dynamic_copy";
+    static final String DUMMY_CLONE_FN = "__mar_dummy_clone";
+    static final String DUMMY_ADD_ALL_FN = "__mar_dummy_add_all";
+    static final String DUMMY_EQUALS_FN = "__mar_dummy_equals";
+    static final String DUMMY_EQUALS_REC_FN = "__mar_dummy_equals_rec";
+    static final String DYN_VAL_EQ_REC_FN = "__mar_dyn_val_eq_rec";
+    static final String DUMMY_HASH_FN = "__mar_dummy_hash";
+    static final String DUMMY_HASH_REC_FN = "__mar_dummy_hash_rec";
+    static final String DYN_VAL_HASH_REC_FN = "__mar_dyn_val_hash_rec";
+    static final String DUMMY_TO_STRING_FN = "__mar_dummy_to_string";
+    static final String DUMMY_TO_STRING_REC_FN = "__mar_dummy_to_string_rec";
+    static final String DYN_VAL_FORMAT_REC_FN = "__mar_dyn_val_format_rec";
+    static final String DUMMY_MATCHES_SCHEMA_FN = "__mar_dummy_matches_schema";
+    static final String DUMMY_HAS_LOOKUP_FN = "__mar_dummy_has_lookup";
     static final String DUMMY_SET_FN = "__mar_dummy_set";
     static final String DUMMY_FORCE_SET_FN = "__mar_dummy_force_set";
     static final String DUMMY_SET_IF_ABSENT_FN = "__mar_dummy_set_if_absent";
@@ -160,8 +175,14 @@ final class LlvmRuntimeEmitter {
     private boolean needParseI128 = false;
     private boolean needParseU128 = false;
     private boolean needParseIeeeBits = false;
+    private boolean needDummyTypeInfo = false;
     private boolean needDummyRuntime = false;
     private boolean needStaticDummyRuntime = false;
+    private boolean needDummyHasLookup = false;
+    private boolean needDummyEquals = false;
+    private boolean needDummyHash = false;
+    private boolean needDummyToString = false;
+    private boolean needDummySchemaCheck = false;
     private boolean needDynValToStr = false;
     private boolean needParseBool = false;
 
@@ -191,7 +212,7 @@ final class LlvmRuntimeEmitter {
         this.stringEmitter = new LlvmStringRuntimeEmitter(module, this);
         this.ieeeConvEmitter = new LlvmIeeeConvRuntimeEmitter(module, this);
         this.ieeeDecEmitter = new LlvmIeeeDecimalRuntimeEmitter(module, this);
-        this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this);
+        this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this, cg);
         this.exceptionEmitter = new LlvmExceptionRuntimeEmitter(module, this, cg);
         this.arcEmitter = new LlvmArcRuntimeEmitter(module, this, cg);
     }
@@ -235,10 +256,10 @@ final class LlvmRuntimeEmitter {
         module.addTypeDefinition(LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " = type { i32, ptr, i64, i64, ptr }");
         module.addTypeDefinition(LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + " = type { "
                 + LlvmTypeMapper.SLICE_LLVM_TYPE + ", " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " }");
-        module.addTypeDefinition(LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + " = type { ptr, i64, i64, ptr }");
+        module.addTypeDefinition(LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + " = type { ptr, ptr, i64, i64 }");
         module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_FIELD_LLVM_TYPE + " = type { "
                 + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr, i64, i32, ptr, i64 }");
-        module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_DESC_LLVM_TYPE + " = type { i64, ptr, ptr }");
+        module.addTypeDefinition(LlvmTypeMapper.STATIC_DUMMY_DESC_LLVM_TYPE + " = type { i64, ptr, ptr, ptr }");
     }
 
     void declareOoTypes() {
@@ -280,8 +301,14 @@ final class LlvmRuntimeEmitter {
     void requireParseI128() { needParseI128 = true; }
     void requireParseU128() { needParseU128 = true; }
     void requireParseIeeeBits() { needStrEq = true; needParseIeeeBits = true; }
+    void requireDummyTypeInfo() {
+        declareOoTypes();
+        needDummyTypeInfo = true;
+    }
+
     void requireDummyRuntime() {
         declareDummyTypes();
+        requireDummyTypeInfo();
         requireArcDynVal();
         needStrEq = true;
         needCstrEq = true;
@@ -293,6 +320,48 @@ final class LlvmRuntimeEmitter {
         needI128ToIeeeBits = true;
         needDummyRuntime = true;
         needStaticDummyRuntime = true;
+    }
+
+    void requireDummyHasLookup() {
+        requireDummyRuntime();
+        requireCstrEq();
+        requireOoIsSubtype();
+        requireOoFindItable();
+        needDummyHasLookup = true;
+    }
+
+    void requireDummyEquals() {
+        requireDummyRuntime();
+        requireStrEq();
+        requireCstrEq();
+        requireOoIsSubtype();
+        requireF128Cmp();
+        declareMemcmp();
+        needDummyEquals = true;
+    }
+
+    void requireDummyHash() {
+        requireDummyRuntime();
+        requireStrHash();
+        requireBytesHash();
+        requireOoIsSubtype();
+        needDummyHash = true;
+    }
+
+    void requireDummyToString() {
+        requireDummyRuntime();
+        requireDynValToStr();
+        requireStrConcat();
+        requireOoIsSubtype();
+        declareStrlen();
+        needDummyToString = true;
+    }
+
+    void requireDummySchemaCheck() {
+        requireDummyRuntime();
+        requireCstrEq();
+        requireOoIsSubtype();
+        needDummySchemaCheck = true;
     }
     void requireStaticDummyRuntime() {
         declareDummyTypes();
@@ -484,8 +553,14 @@ final class LlvmRuntimeEmitter {
         if (needParseI128 && markOnce("parseI128")) { stringEmitter.emitParseIntHelper(PARSE_I128_FN, true); any = true; }
         if (needParseU128 && markOnce("parseU128")) { stringEmitter.emitParseIntHelper(PARSE_U128_FN, false); any = true; }
         if (needParseIeeeBits && markOnce("parseIeeeBits")) { ieeeDecEmitter.emitParseIeeeBitsHelper(); any = true; }
+        if (needDummyTypeInfo && markOnce("dummyTypeInfo")) { dummyEmitter.emitDummyTypeInfoGlobals(); any = true; }
         if (needDummyRuntime && markOnce("dummyRuntime")) { dummyEmitter.emitDynamicDummyHelpers(); any = true; }
         if (needStaticDummyRuntime && markOnce("staticDummyRuntime")) { dummyEmitter.emitStaticDummyHelpers(); any = true; }
+        if (needDummyHasLookup && markOnce("dummyHasLookup")) { dummyEmitter.emitDummyHasLookupHelper(); any = true; }
+        if (needDummyEquals && markOnce("dummyEquals")) { dummyEmitter.emitDummyEqualsHelpers(); any = true; }
+        if (needDummyHash && markOnce("dummyHash")) { dummyEmitter.emitDummyHashHelpers(); any = true; }
+        if (needDummyToString && markOnce("dummyToString")) { dummyEmitter.emitDummyToStringHelpers(); any = true; }
+        if (needDummySchemaCheck && markOnce("dummySchemaCheck")) { dummyEmitter.emitDummySchemaCheckHelper(); any = true; }
         if (needDynValToStr && markOnce("dynValToStr")) { dummyEmitter.emitDynValToStrHelper(); any = true; }
         if (needParseBool && markOnce("parseBool")) { stringEmitter.emitParseBoolHelper(); any = true; }
 

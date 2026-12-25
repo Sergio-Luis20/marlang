@@ -292,6 +292,32 @@ final class SemanticMemberResolver {
             }
         }
 
+        // Caso 1.9: chamadas de métodos embutidos em dummy estático têm precedência sobre campos de mesmo nome (ex.: int get vs .get("x")).
+        if (baseType instanceof CompositeSemanticType staticDummy && staticDummy.isDummy() && context.isExpectingCallee()) {
+            if ("forceSet".equals(memberName) || "setIfAbsent".equals(memberName)
+                    || "remove".equals(memberName) || "clear".equals(memberName)
+                    || "addAll".equals(memberName) || "addAllIfAbsent".equals(memberName)) {
+                model.diagnostics().error(
+                        "E3030",
+                        expr.identifier().pos(),
+                        "Layout-mutating method '" + memberName + "' cannot be called on static dummy '" + staticDummy.name() + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            ResolvedMember staticDummyMethod = resolveStaticDummyReflectionMember(staticDummy, memberName, autoDeref);
+            if (staticDummyMethod != null && staticDummyMethod.isMethod()) {
+                model.recordMember(expr, staticDummyMethod);
+                return staticDummyMethod.type();
+            }
+            if ("toString".equals(memberName) || "hashCode".equals(memberName) || "equals".equals(memberName)) {
+                ResolvedMember builtInMethod = resolveBuiltInMember(staticDummy, memberName, autoDeref);
+                if (builtInMethod != null) {
+                    model.recordMember(expr, builtInMethod);
+                    return builtInMethod.type();
+                }
+            }
+        }
+
         // Caso 2: campo ou método definido pelo usuário em struct/union/class/interface/dummy estático.
         if (baseType instanceof CompositeSemanticType composite) {
             List<FunctionSymbol> userMethods = composite.resolveInstanceMethodsInHierarchy(memberName);
@@ -322,7 +348,7 @@ final class SemanticMemberResolver {
                 MemberKind kind = field.isStatic()
                         ? MemberKind.STATIC_FIELD
                         : switch (composite.kind()) {
-                    case CLASS -> MemberKind.CLASS_FIELD;
+                    case CLASS, DUMMY -> MemberKind.CLASS_FIELD;
                     case STRUCT -> MemberKind.STRUCT_FIELD;
                     case ENUM -> MemberKind.ENUM_FIELD;
                     default -> MemberKind.UNION_FIELD;
@@ -384,9 +410,19 @@ final class SemanticMemberResolver {
             }
         }
 
-        // Caso 2.5: reflexão em dummy estático (.fieldCount, .fields, .hasField, .get, .typeOf).
+        // Caso 2.5: reflexão em dummy estático (.fieldCount, .fields, .hasField, .get, .typeOf, .isDynamic, .toDynamic, .set, .clone).
         if (baseType instanceof CompositeSemanticType staticDummy && staticDummy.isDummy()) {
-            ResolvedMember staticDummyMem = resolveStaticDummyReflectionMember(memberName, autoDeref);
+            if ("forceSet".equals(memberName) || "setIfAbsent".equals(memberName)
+                    || "remove".equals(memberName) || "clear".equals(memberName)
+                    || "addAll".equals(memberName) || "addAllIfAbsent".equals(memberName)) {
+                model.diagnostics().error(
+                        "E3030",
+                        expr.identifier().pos(),
+                        "Layout-mutating method '" + memberName + "' cannot be called on static dummy '" + staticDummy.name() + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            ResolvedMember staticDummyMem = resolveStaticDummyReflectionMember(staticDummy, memberName, autoDeref);
             if (staticDummyMem != null) {
                 if (staticDummyMem.isMethod() && !context.isExpectingCallee()) {
                     model.diagnostics().error("E3067", expr.identifier().pos(), "Dummy method '" + memberName + "' must be called with '()'.");
@@ -474,8 +510,8 @@ final class SemanticMemberResolver {
             FieldSymbol field = res.field();
             CompositeSemanticType owner = res.resolvedOwner();
             MemberKind kind = switch (owner.kind()) {
-                case CLASS -> MemberKind.CLASS_FIELD;
-                case STRUCT, DUMMY -> MemberKind.STRUCT_FIELD;
+                case CLASS, DUMMY -> MemberKind.CLASS_FIELD;
+                case STRUCT -> MemberKind.STRUCT_FIELD;
                 case ENUM -> MemberKind.ENUM_FIELD;
                 default -> MemberKind.UNION_FIELD;
             };
@@ -503,7 +539,7 @@ final class SemanticMemberResolver {
         return ghb.attributeType();
     }
 
-    private ResolvedMember resolveStaticDummyReflectionMember(String memberName, boolean autoDeref) {
+    private ResolvedMember resolveStaticDummyReflectionMember(CompositeSemanticType owner, String memberName, boolean autoDeref) {
         return switch (memberName) {
             case "fieldCount" -> new ResolvedMember(
                     MemberKind.DUMMY_FIELD_COUNT, "fieldCount", PrimitiveType.ULONG, false, true, autoDeref
@@ -536,9 +572,34 @@ final class SemanticMemberResolver {
                     new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
                     true, true, autoDeref
             );
+            case "dynamicCopy" -> new ResolvedMember(
+                    MemberKind.DUMMY_DYNAMIC_COPY, "dynamicCopy",
+                    new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                    true, true, autoDeref
+            );
+            case "clone" -> new ResolvedMember(
+                    MemberKind.DUMMY_CLONE, "clone",
+                    new FunctionSemanticType(owner, List.of()),
+                    true, true, autoDeref
+            );
             case "set" -> new ResolvedMember(
                     MemberKind.DUMMY_SET, "set",
                     new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            case "matchesSchema" -> new ResolvedMember(
+                    MemberKind.DUMMY_MATCHES_SCHEMA, "matchesSchema",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            case "sameSchema" -> new ResolvedMember(
+                    MemberKind.DUMMY_SAME_SCHEMA, "sameSchema",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                    true, true, autoDeref
+            );
+            case "equals" -> new ResolvedMember(
+                    MemberKind.BUILTIN_EQUALS, "equals",
+                    new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
                     true, true, autoDeref
             );
             default -> null;
@@ -552,6 +613,14 @@ final class SemanticMemberResolver {
             boolean autoDeref,
             AnalysisContext context
     ) {
+        if (context.isWriteOnlyTarget() && DeclarationCollector.DUMMY_BUILTIN_PROPERTIES.contains(memberName)) {
+            model.diagnostics().error(
+                    "E3030",
+                    expr.identifier().pos(),
+                    "Built-in dummy property '" + memberName + "' is read-only."
+            );
+            return ErrorType.INSTANCE;
+        }
         if (!context.isWriteOnlyTarget()) {
             ResolvedMember refl = switch (memberName) {
                 case "fieldCount" -> new ResolvedMember(
@@ -585,6 +654,11 @@ final class SemanticMemberResolver {
                         new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
                         true, true, autoDeref
                 );
+                case "dynamicCopy" -> new ResolvedMember(
+                        MemberKind.DUMMY_DYNAMIC_COPY, "dynamicCopy",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
                 case "set" -> new ResolvedMember(
                         MemberKind.DUMMY_SET, "set",
                         new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(StringSemanticType.INSTANCE, DynamicValueType.INSTANCE)),
@@ -610,6 +684,31 @@ final class SemanticMemberResolver {
                         new FunctionSemanticType(PrimitiveType.VOID, List.of()),
                         true, true, autoDeref
                 );
+                case "clone" -> new ResolvedMember(
+                        MemberKind.DUMMY_CLONE, "clone",
+                        new FunctionSemanticType(DummySemanticType.INSTANCE, List.of()),
+                        true, true, autoDeref
+                );
+                case "addAll" -> new ResolvedMember(
+                        MemberKind.DUMMY_ADD_ALL, "addAll",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(DummySemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "addAllIfAbsent" -> new ResolvedMember(
+                        MemberKind.DUMMY_ADD_ALL_IF_ABSENT, "addAllIfAbsent",
+                        new FunctionSemanticType(PrimitiveType.VOID, List.of(DummySemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "matchesSchema" -> new ResolvedMember(
+                        MemberKind.DUMMY_MATCHES_SCHEMA, "matchesSchema",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
+                case "sameSchema" -> new ResolvedMember(
+                        MemberKind.DUMMY_SAME_SCHEMA, "sameSchema",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
+                        true, true, autoDeref
+                );
                 case "toString" -> new ResolvedMember(
                         MemberKind.BUILTIN_TO_STRING, "toString",
                         new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
@@ -622,7 +721,7 @@ final class SemanticMemberResolver {
                 );
                 case "equals" -> new ResolvedMember(
                         MemberKind.BUILTIN_EQUALS, "equals",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.SEALED_CONST)),
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(DummySemanticType.INSTANCE)),
                         true, true, autoDeref
                 );
                 default -> null;
@@ -633,22 +732,16 @@ final class SemanticMemberResolver {
                         boolean isLayoutMutator = refl.kind() == MemberKind.DUMMY_FORCE_SET
                                 || refl.kind() == MemberKind.DUMMY_SET_IF_ABSENT
                                 || refl.kind() == MemberKind.DUMMY_REMOVE
-                                || refl.kind() == MemberKind.DUMMY_CLEAR;
-                        boolean isValueMutator = isLayoutMutator || refl.kind() == MemberKind.DUMMY_SET;
-                        if (dummyType.isConstFields() && isValueMutator) {
+                                || refl.kind() == MemberKind.DUMMY_CLEAR
+                                || refl.kind() == MemberKind.DUMMY_ADD_ALL
+                                || refl.kind() == MemberKind.DUMMY_ADD_ALL_IF_ABSENT;
+                        CompositeSemanticType knownStatic = sa.dummyPass.knownStaticDummyTypeOf(expr.object());
+                        if (isLayoutMutator && knownStatic != null) {
                             model.diagnostics().error(
                                     "E3030",
                                     expr.identifier().pos(),
-                                    "Cannot call mutating method '" + memberName + "' on '" + dummyType.displayName() + "'."
-                            );
-                            return ErrorType.INSTANCE;
-                        }
-                        if (dummyType.isSealed() && isLayoutMutator) {
-                            model.diagnostics().error(
-                                    "E3030",
-                                    expr.identifier().pos(),
-                                    "Method '" + memberName + "' cannot be called on '" + dummyType.displayName()
-                                            + "' because its layout is sealed."
+                                    "Layout-mutating method '" + memberName + "' cannot be called on static dummy '"
+                                            + knownStatic.name() + "'."
                             );
                             return ErrorType.INSTANCE;
                         }
@@ -667,17 +760,19 @@ final class SemanticMemberResolver {
             }
         }
 
-        if (dummyType.isConstFields() && context.isWriteOnlyTarget()) {
+        // Aggressive static typing when the dummy expression is statically inferred to hold an exact static dummy!
+        CompositeSemanticType exactStatic = sa.dummyPass.exactStaticDummyTypeOf(expr.object());
+        if (exactStatic != null && exactStatic.resolveFieldInHierarchy(memberName).isEmpty()) {
             model.diagnostics().error(
-                    "E3030",
+                    "E3066",
                     expr.identifier().pos(),
-                    "Cannot modify field '" + memberName + "' of '" + dummyType.displayName() + "'."
+                    "Static dummy '" + exactStatic.name() + "' has no field named '" + memberName + "'."
             );
             return ErrorType.INSTANCE;
         }
 
         ResolvedMember dynField = new ResolvedMember(
-                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, dummyType.isConstFields(), autoDeref
+                MemberKind.DUMMY_DYNAMIC_FIELD, memberName, DynamicValueType.INSTANCE, false, false, autoDeref
         );
         model.recordMember(expr, dynField);
         if (!context.isWriteOnlyTarget()) {

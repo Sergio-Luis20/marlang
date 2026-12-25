@@ -840,7 +840,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     FieldSymbol staticField = null;
                     SemanticType fType;
                     if (localType instanceof CompositeSemanticType comp && (comp.isDummy() || comp.isStruct())) {
-                        Optional<FieldSymbol> sf = comp.resolveField(fName);
+                        Optional<FieldSymbol> sf = comp.resolveFieldInHierarchy(fName);
                         staticField = sf.orElse(null);
                         if (df.hasExplicitType()) {
                             fType = model.getResolvedType(df.explicitType()).orElseGet(() -> resolver(context).resolve(df.explicitType()));
@@ -906,6 +906,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 if (modifiers.contains(TokenType.KW_DEFAULT)) {
                     model.diagnostics().error("E2068", stmt.pos(), "'default' modifier is only allowed on instance methods of an interface.");
+                }
+                if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
+                    model.diagnostics().error("E2030", stmt.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
                 }
             }
 
@@ -1628,36 +1631,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 );
                 yield ErrorType.INSTANCE;
             }
-            case KW_NONSEALED -> {
-                if (operandType instanceof DummySemanticType dt) {
-                    yield DummySemanticType.of(false, dt.isConstFields());
-                }
-                if (operandType instanceof PointerSemanticType(SemanticType pointee)
-                        && pointee instanceof CompositeSemanticType comp && comp.isDummy()) {
-                    yield DummySemanticType.INSTANCE;
-                }
-                if (operandType instanceof ManagedRefSemanticType(SemanticType refTarget)
-                        && refTarget instanceof CompositeSemanticType comp && comp.isDummy()) {
-                    yield DummySemanticType.INSTANCE;
-                }
-                if (operandType instanceof CompositeSemanticType comp && comp.isDummy()) {
-                    model.diagnostics().error(
-                            "E3019",
-                            expression.pos(),
-                            "Operator 'nonsealed' requires a static dummy reference/pointer ('" + comp.name()
-                                    + "^' or '" + comp.name() + "*') or 'sealed dummy'; use 'nonsealed &expr' for stack value '"
-                                    + comp.name() + "'."
-                    );
-                    yield ErrorType.INSTANCE;
-                }
-                model.diagnostics().error(
-                        "E3019",
-                        expression.pos(),
-                        "Operator 'nonsealed' requires a static dummy reference/pointer or 'sealed dummy' (got '"
-                                + operandType.displayName() + "')."
-                );
-                yield ErrorType.INSTANCE;
-            }
+
             case KW_DEFER -> {
                 model.diagnostics().error("E3021", expression.pos(), "'defer' is not supported yet.");
                 yield ErrorType.INSTANCE;
@@ -1812,8 +1786,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private boolean areOoReferenceComparable(SemanticType left, SemanticType right) {
         boolean leftOo = left == ObjectSemanticType.INSTANCE
+                || left instanceof DummySemanticType
                 || (left instanceof CompositeSemanticType lc && lc.isReferenceType());
         boolean rightOo = right == ObjectSemanticType.INSTANCE
+                || right instanceof DummySemanticType
                 || (right instanceof CompositeSemanticType rc && rc.isReferenceType());
         return leftOo && rightOo && TypeCompatibility.classifyCast(left, right).isPresent();
     }
@@ -2249,6 +2225,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (composite.isEnum()) {
                 if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
                 model.diagnostics().error("E3058", expr.pos(), "Enum type '" + composite.name() + "' cannot be instantiated with 'new'.");
+                return ErrorType.INSTANCE;
+            }
+            if (composite.isDummy()) {
+                if (preEvalArgs == null) callPass.visitArguments(expr.arguments(), context);
+                model.diagnostics().error("E3058", expr.pos(), "Static dummy '" + composite.name() + "' is always heap-allocated implicitly; use a brace literal '{ ... }' without 'new'.");
                 return ErrorType.INSTANCE;
             }
             if (!model.layout().isSized(composite)) {
@@ -3078,8 +3059,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private Optional<SemanticType> findCommonReferenceSupertype(SemanticType left, SemanticType right) {
         boolean leftRef = left == ObjectSemanticType.INSTANCE
+                || left instanceof DummySemanticType
                 || (left instanceof CompositeSemanticType lc && lc.isReferenceType());
         boolean rightRef = right == ObjectSemanticType.INSTANCE
+                || right instanceof DummySemanticType
                 || (right instanceof CompositeSemanticType rc && rc.isReferenceType());
         if (!leftRef || !rightRef) {
             return Optional.empty();
@@ -3089,6 +3072,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         if (TypeCompatibility.isAssignable(left, right, null, false)) {
             return Optional.of(left);
+        }
+        if (left instanceof CompositeSemanticType lc && lc.isDummy()
+                && right instanceof CompositeSemanticType rc && rc.isDummy()) {
+            Set<CompositeSemanticType> ancestors = Collections.newSetFromMap(new IdentityHashMap<>());
+            CompositeSemanticType cur = lc;
+            while (cur != null && ancestors.add(cur)) {
+                cur = cur.superClass().orElse(null);
+            }
+            cur = rc;
+            Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            while (cur != null && visited.add(cur)) {
+                if (ancestors.contains(cur)) {
+                    return Optional.of(cur);
+                }
+                cur = cur.superClass().orElse(null);
+            }
+            return Optional.of(DummySemanticType.INSTANCE);
+        }
+        boolean leftDummy = left instanceof DummySemanticType || (left instanceof CompositeSemanticType lc && lc.isDummy());
+        boolean rightDummy = right instanceof DummySemanticType || (right instanceof CompositeSemanticType rc && rc.isDummy());
+        if (leftDummy && rightDummy) {
+            return Optional.of(DummySemanticType.INSTANCE);
         }
         if (left instanceof CompositeSemanticType lc && lc.isClass()
                 && right instanceof CompositeSemanticType rc && rc.isClass()) {

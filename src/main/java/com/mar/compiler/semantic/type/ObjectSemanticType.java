@@ -10,6 +10,6 @@ public enum ObjectSemanticType implements SemanticType {
 
     @Override
     public boolean isNullable() {
-        return false;
+        return true;
     }
 }

@@ -25,9 +25,11 @@ final class SemanticDummyAnalyzer {
     private final TypeResolver typeResolver;
 
     private final Map<VariableSymbol, Map<String, SemanticType>> varSchemas = new IdentityHashMap<>();
-    private final Set<VariableSymbol> staticViewVars = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<VariableSymbol, CompositeSemanticType> staticDummyVars = new IdentityHashMap<>();
+    private final Set<VariableSymbol> exactStaticDummyVars = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Expression, Map<String, SemanticType>> exprSchemas = new IdentityHashMap<>();
     private final Map<Expression, SemanticType> knownDynamicExprTypes = new IdentityHashMap<>();
+    private final Set<Expression> knownStaticDummyFieldExprs = Collections.newSetFromMap(new IdentityHashMap<>());
 
     SemanticDummyAnalyzer(SemanticAnalyzer sa) {
         this.sa = sa;
@@ -63,13 +65,23 @@ final class SemanticDummyAnalyzer {
             sa.visitExpression(expr.initializer(), context.withoutCalleeAndExpectedType());
             return ErrorType.INSTANCE;
         }
-        if (!(rawTarget instanceof CompositeSemanticType target)
-                || (!target.isDummy() && !target.isStruct() && !target.isUnion())) {
+        if (rawTarget instanceof CompositeSemanticType dummyTarget && dummyTarget.isDummy()) {
             sa.visitExpression(expr.initializer(), context.withoutCalleeAndExpectedType());
             model.diagnostics().error(
                     "E3048",
                     typeErrPos,
-                    "Heap brace initializer 'new { ... }' requires a static 'dummy', 'struct', or 'union' type (got '"
+                    "Static dummy '" + dummyTarget.name()
+                            + "' is always heap-allocated implicitly; omit 'new' and write '{ ... }'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (!(rawTarget instanceof CompositeSemanticType target)
+                || (!target.isStruct() && !target.isUnion())) {
+            sa.visitExpression(expr.initializer(), context.withoutCalleeAndExpectedType());
+            model.diagnostics().error(
+                    "E3048",
+                    typeErrPos,
+                    "Heap brace initializer 'new { ... }' requires a 'struct' or 'union' type (got '"
                             + rawTarget.displayName() + "')."
             );
             return ErrorType.INSTANCE;
@@ -139,7 +151,7 @@ final class SemanticDummyAnalyzer {
         }
 
         Map<FieldSymbol, Expression> fieldMap = new LinkedHashMap<>();
-        List<FieldSymbol> instanceFields = target.instanceFields();
+        List<FieldSymbol> instanceFields = target.allInstanceFields();
 
         if (expr.designated()) {
             if (target.isUnion() && expr.fields().size() > 1) {
@@ -147,7 +159,7 @@ final class SemanticDummyAnalyzer {
             }
             for (InitializerExpression.FieldInit fi : expr.fields()) {
                 String fname = fi.fieldName().lexeme();
-                Optional<FieldSymbol> fieldOpt = target.resolveField(fname);
+                Optional<FieldSymbol> fieldOpt = target.resolveFieldInHierarchy(fname);
                 if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
                     sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
                     model.diagnostics().error("E3066", fi.fieldName().pos(), "Type '" + target.name() + "' has no instance field named '" + fname + "'.");
@@ -234,7 +246,7 @@ final class SemanticDummyAnalyzer {
                 if (!seen.add(fname)) {
                     model.diagnostics().error("E3048", fi.name().pos(), "Duplicate field '" + fname + "' in dummy literal for '" + comp.name() + "'.");
                 }
-                Optional<FieldSymbol> fieldOpt = comp.resolveField(fname);
+                Optional<FieldSymbol> fieldOpt = comp.resolveFieldInHierarchy(fname);
                 if (fieldOpt.isEmpty()) {
                     if (fi.hasValue()) {
                         sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType());
@@ -390,6 +402,7 @@ final class SemanticDummyAnalyzer {
                     fieldType = valType;
                 }
             }
+            validateDynamicDummyFieldName(fname, fieldType, fi.name().pos());
             plans.add(new SemanticModel.DummyLiteralPlan.DummyFieldPlan(fname, fieldType, null, fi.value()));
             if (!fieldType.isError() && fieldType != NullType.INSTANCE && fieldType != DynamicValueType.INSTANCE) {
                 litSchema.put(fname, fieldType);
@@ -407,20 +420,42 @@ final class SemanticDummyAnalyzer {
     }
 
     void onVariableInitialized(VariableSymbol sym, Expression initExpr) {
-        if (sym == null || !(sym.type() instanceof DummySemanticType) || initExpr == null) {
+        if (sym == null || initExpr == null) {
             return;
         }
+        boolean isDynDummyVar = sym.type() instanceof DummySemanticType;
+        boolean isStaticDummyVar = sym.type() instanceof CompositeSemanticType sc && sc.isDummy();
+        if (!isDynDummyVar && !isStaticDummyVar) {
+            return;
+        }
+        CompositeSemanticType exactComp = exactStaticDummyTypeOf(initExpr);
+        if (exactComp != null) {
+            staticDummyVars.put(sym, exactComp);
+            exactStaticDummyVars.add(sym);
+            varSchemas.put(sym, new LinkedHashMap<>(staticDummySchema(exactComp)));
+            return;
+        }
+        CompositeSemanticType staticComp = knownStaticDummyTypeOf(initExpr);
+        if (staticComp != null) {
+            staticDummyVars.put(sym, staticComp);
+            exactStaticDummyVars.remove(sym);
+            varSchemas.put(sym, new LinkedHashMap<>(staticDummySchema(staticComp)));
+            return;
+        }
+        if (isStaticDummyVar) {
+            CompositeSemanticType declared = (CompositeSemanticType) sym.type();
+            staticDummyVars.put(sym, declared);
+            exactStaticDummyVars.remove(sym);
+            varSchemas.put(sym, new LinkedHashMap<>(staticDummySchema(declared)));
+            return;
+        }
+        staticDummyVars.remove(sym);
+        exactStaticDummyVars.remove(sym);
         Map<String, SemanticType> freshSchema = extractFreshOrStaticSchema(initExpr);
         if (freshSchema != null) {
             varSchemas.put(sym, new LinkedHashMap<>(freshSchema));
-            if (isStaticDummyViewExpr(initExpr)) {
-                staticViewVars.add(sym);
-            } else {
-                staticViewVars.remove(sym);
-            }
         } else {
             varSchemas.remove(sym);
-            staticViewVars.remove(sym);
         }
     }
 
@@ -429,13 +464,24 @@ final class SemanticDummyAnalyzer {
             return;
         }
         varSchemas.remove(sym);
-        staticViewVars.remove(sym);
-        if (sym.type() instanceof DummySemanticType && rhsExpr != null) {
+        staticDummyVars.remove(sym);
+        exactStaticDummyVars.remove(sym);
+        boolean isAnyDummy = sym.type() instanceof DummySemanticType
+                || (sym.type() instanceof CompositeSemanticType sc && sc.isDummy());
+        if (isAnyDummy && rhsExpr != null) {
             onVariableInitialized(sym, rhsExpr);
         }
     }
 
     void onDynamicFieldRead(MemberAccessExpression mem, Expression objExpr, String fieldName) {
+        CompositeSemanticType knownStatic = knownStaticDummyTypeOf(objExpr);
+        if (knownStatic != null) {
+            knownStatic.resolveFieldInHierarchy(fieldName).ifPresent(f -> {
+                knownDynamicExprTypes.put(mem, f.type());
+                knownStaticDummyFieldExprs.add(mem);
+            });
+            return;
+        }
         Map<String, SemanticType> schema = extractSchemaOf(objExpr);
         if (schema != null && schema.containsKey(fieldName)) {
             knownDynamicExprTypes.put(mem, schema.get(fieldName));
@@ -452,6 +498,33 @@ final class SemanticDummyAnalyzer {
             Position errPos
     ) {
         if (valType == null || valType.isError()) {
+            return;
+        }
+        validateDynamicDummyFieldName(fieldName, valType, errPos);
+        CompositeSemanticType knownStatic = knownStaticDummyTypeOf(objExpr);
+        if (knownStatic != null) {
+            Optional<FieldSymbol> fOpt = knownStatic.resolveFieldInHierarchy(fieldName);
+            if (fOpt.isEmpty()) {
+                CompositeSemanticType exactStatic = exactStaticDummyTypeOf(objExpr);
+                if (exactStatic != null) {
+                    model.diagnostics().error(
+                            "E3066",
+                            errPos,
+                            "Static dummy '" + exactStatic.name() + "' has no field named '" + fieldName + "'."
+                    );
+                }
+                return;
+            }
+            SemanticType existing = fOpt.get().type();
+            if (valType != NullType.INSTANCE && !isDynamicAssignCompatible(existing, valType, intLit, floatLit)) {
+                model.diagnostics().error(
+                        "E3049",
+                        errPos,
+                        "Static CastException: field '" + fieldName + "' of static dummy '" + knownStatic.name()
+                                + "' has type '" + existing.displayName() + "', cannot assign value of type '"
+                                + valType.displayName() + "'."
+                );
+            }
             return;
         }
         Map<String, SemanticType> schema = extractSchemaOf(objExpr);
@@ -471,12 +544,13 @@ final class SemanticDummyAnalyzer {
             }
             return;
         }
-        // Field does not exist in schema yet: if objExpr is a tracked unsealed dummy variable, record the new field type!
+        // Field does not exist in schema yet: if objExpr is a tracked dynamic dummy variable, record the new field type!
         SemanticType objType = model.getExpressionType(objExpr).orElse(ErrorType.INSTANCE);
-        if (objType instanceof DummySemanticType dt && !dt.isSealed()
+        if (objType instanceof DummySemanticType
                 && objExpr instanceof IdentifierExpression id
                 && model.getSymbol(id).orElse(null) instanceof VariableSymbol v
-                && varSchemas.containsKey(v)) {
+                && varSchemas.containsKey(v)
+                && !staticDummyVars.containsKey(v)) {
             if (valType != NullType.INSTANCE && valType != DynamicValueType.INSTANCE) {
                 varSchemas.get(v).put(fieldName, valType);
             }
@@ -496,12 +570,26 @@ final class SemanticDummyAnalyzer {
         SemanticType baseObjType = unwrapRefOrPtr(rawObjType);
         Optional<String> constKey = !rawArgs.isEmpty() ? sa.getConstantString(rawArgs.getFirst()) : Optional.empty();
 
+        CompositeSemanticType knownStatic = knownStaticDummyTypeOf(objExpr);
         switch (kind) {
             case DUMMY_GET -> {
                 if (constKey.isPresent()) {
                     String k = constKey.get();
-                    if (baseObjType instanceof CompositeSemanticType comp && comp.isDummy()) {
-                        comp.resolveField(k).ifPresent(f -> knownDynamicExprTypes.put(call, f.type()));
+                    if (knownStatic != null) {
+                        Optional<FieldSymbol> fOpt = knownStatic.resolveFieldInHierarchy(k);
+                        if (fOpt.isEmpty()) {
+                            CompositeSemanticType exactStatic = exactStaticDummyTypeOf(objExpr);
+                            if (exactStatic != null) {
+                                model.diagnostics().error(
+                                        "E3066",
+                                        rawArgs.getFirst().pos(),
+                                        "Static dummy '" + exactStatic.name() + "' has no field named '" + k + "'."
+                                );
+                            }
+                        } else {
+                            knownDynamicExprTypes.put(call, fOpt.get().type());
+                            knownStaticDummyFieldExprs.add(call);
+                        }
                     } else {
                         Map<String, SemanticType> schema = extractSchemaOf(objExpr);
                         if (schema != null && schema.containsKey(k)) {
@@ -518,16 +606,25 @@ final class SemanticDummyAnalyzer {
                     BigInteger intLit = sa.extractIntLiteralValue(valExpr);
                     DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
 
-                    if (baseObjType instanceof CompositeSemanticType comp && comp.isDummy()) {
-                        Optional<FieldSymbol> fieldOpt = comp.resolveField(k);
-                        if (fieldOpt.isPresent()) {
+                    if (knownStatic != null) {
+                        Optional<FieldSymbol> fieldOpt = knownStatic.resolveFieldInHierarchy(k);
+                        if (fieldOpt.isEmpty()) {
+                            CompositeSemanticType exactStatic = exactStaticDummyTypeOf(objExpr);
+                            if (exactStatic != null) {
+                                model.diagnostics().error(
+                                        "E3066",
+                                        rawArgs.getFirst().pos(),
+                                        "Static dummy '" + exactStatic.name() + "' has no field named '" + k + "'."
+                                );
+                            }
+                        } else {
                             SemanticType fType = fieldOpt.get().type();
                             if (valType != NullType.INSTANCE && !valType.isError()
                                     && !isDynamicAssignCompatible(fType, valType, intLit, floatLit)) {
                                 model.diagnostics().error(
                                         "E3049",
                                         valExpr.pos(),
-                                        "Static CastException: field '" + k + "' of static dummy '" + comp.name()
+                                        "Static CastException: field '" + k + "' of static dummy '" + knownStatic.name()
                                                 + "' has type '" + fType.displayName()
                                                 + "', cannot set value of type '" + valType.displayName() + "'."
                                 );
@@ -539,8 +636,11 @@ final class SemanticDummyAnalyzer {
                 }
             }
             case DUMMY_FORCE_SET -> {
+                if (constKey.isPresent() && argTypes.size() >= 2) {
+                    validateDynamicDummyFieldName(constKey.get(), argTypes.get(1), rawArgs.getFirst().pos());
+                }
                 VariableSymbol v = trackedVarOf(objExpr);
-                if (v != null && !staticViewVars.contains(v)) {
+                if (v != null && !staticDummyVars.containsKey(v)) {
                     if (constKey.isPresent() && argTypes.size() >= 2) {
                         SemanticType vt = argTypes.get(1);
                         if (!vt.isError() && vt != NullType.INSTANCE && vt != DynamicValueType.INSTANCE) {
@@ -558,8 +658,11 @@ final class SemanticDummyAnalyzer {
                 }
             }
             case DUMMY_SET_IF_ABSENT -> {
+                if (constKey.isPresent() && argTypes.size() >= 2) {
+                    validateDynamicDummyFieldName(constKey.get(), argTypes.get(1), rawArgs.getFirst().pos());
+                }
                 VariableSymbol v = trackedVarOf(objExpr);
-                if (v != null && !staticViewVars.contains(v) && constKey.isPresent() && argTypes.size() >= 2) {
+                if (v != null && !staticDummyVars.containsKey(v) && constKey.isPresent() && argTypes.size() >= 2) {
                     Map<String, SemanticType> sc = varSchemas.get(v);
                     if (!sc.containsKey(constKey.get())) {
                         SemanticType vt = argTypes.get(1);
@@ -571,7 +674,7 @@ final class SemanticDummyAnalyzer {
             }
             case DUMMY_REMOVE -> {
                 VariableSymbol v = trackedVarOf(objExpr);
-                if (v != null && !staticViewVars.contains(v)) {
+                if (v != null && !staticDummyVars.containsKey(v)) {
                     if (constKey.isPresent()) {
                         varSchemas.get(v).remove(constKey.get());
                     } else {
@@ -583,10 +686,35 @@ final class SemanticDummyAnalyzer {
             }
             case DUMMY_CLEAR -> {
                 VariableSymbol v = trackedVarOf(objExpr);
-                if (v != null && !staticViewVars.contains(v)) {
+                if (v != null && !staticDummyVars.containsKey(v)) {
                     varSchemas.get(v).clear();
                 } else if (v == null) {
                     invalidateDynamicSchemas();
+                }
+            }
+            case DUMMY_ADD_ALL -> {
+                VariableSymbol v = trackedVarOf(objExpr);
+                if (v != null && !staticDummyVars.containsKey(v)) {
+                    Map<String, SemanticType> srcSchema = !rawArgs.isEmpty() ? extractSchemaOf(rawArgs.getFirst()) : null;
+                    if (srcSchema != null) {
+                        varSchemas.get(v).putAll(srcSchema);
+                    } else {
+                        varSchemas.remove(v);
+                    }
+                } else if (v == null) {
+                    invalidateDynamicSchemas();
+                }
+            }
+            case DUMMY_ADD_ALL_IF_ABSENT -> {
+                VariableSymbol v = trackedVarOf(objExpr);
+                if (v != null && !staticDummyVars.containsKey(v)) {
+                    Map<String, SemanticType> srcSchema = !rawArgs.isEmpty() ? extractSchemaOf(rawArgs.getFirst()) : null;
+                    if (srcSchema != null) {
+                        Map<String, SemanticType> dst = varSchemas.get(v);
+                        for (var entry : srcSchema.entrySet()) {
+                            dst.putIfAbsent(entry.getKey(), entry.getValue());
+                        }
+                    }
                 }
             }
             default -> {
@@ -602,11 +730,18 @@ final class SemanticDummyAnalyzer {
         if (knownType == null || knownType.isError() || knownType == DynamicValueType.INSTANCE) {
             return;
         }
+        boolean isFromStaticDummy = knownStaticDummyFieldExprs.contains(valueExpr);
+        // For dynamic dummies, an explicit cast '(T) d.x' explicitly opts into runtime validation;
+        // for static dummies (fixed layout), even explicit casts are strictly checked at compile time.
+        if (explicitCast && !isFromStaticDummy) {
+            return;
+        }
         if (!isDynamicUnboxCompatible(targetType, knownType, explicitCast)) {
             model.diagnostics().error(
                     "E3049",
                     errPos,
-                    "Static CastException: dynamic field has known type '" + knownType.displayName()
+                    "Static CastException: " + (isFromStaticDummy ? "static dummy" : "dynamic")
+                            + " field has known type '" + knownType.displayName()
                             + "', which cannot be converted to '" + targetType.displayName() + "'."
             );
         }
@@ -650,13 +785,13 @@ final class SemanticDummyAnalyzer {
     }
 
     void invalidateSchemaOnCallArg(Expression argExpr, SemanticType paramType) {
-        boolean mayMutateDummy = (paramType instanceof DummySemanticType dt && !dt.isSealed())
+        boolean mayMutateDummy = paramType instanceof DummySemanticType
                 || (paramType == ObjectSemanticType.INSTANCE
                 && model.getExpressionType(argExpr).orElse(ErrorType.INSTANCE) instanceof DummySemanticType);
         if (mayMutateDummy) {
             VariableSymbol v = trackedVarOf(argExpr);
             if (v != null) {
-                if (!staticViewVars.contains(v)) {
+                if (!staticDummyVars.containsKey(v)) {
                     varSchemas.remove(v);
                 }
             } else {
@@ -667,34 +802,44 @@ final class SemanticDummyAnalyzer {
     }
 
     void invalidateDynamicSchemas() {
-        varSchemas.keySet().retainAll(staticViewVars);
+        varSchemas.keySet().retainAll(staticDummyVars.keySet());
     }
 
     // ==================== Control-Flow Schema Snapshots & Merging ====================
 
-    Map<VariableSymbol, Map<String, SemanticType>> snapshotSchemas() {
+    record SchemaSnapshot(
+            Map<VariableSymbol, Map<String, SemanticType>> schemas,
+            Map<VariableSymbol, CompositeSemanticType> staticDummies,
+            Set<VariableSymbol> exactStaticDummies
+    ) {
+    }
+
+    SchemaSnapshot snapshotSchemas() {
         Map<VariableSymbol, Map<String, SemanticType>> snap = new IdentityHashMap<>();
         for (var entry : varSchemas.entrySet()) {
             snap.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
         }
-        return snap;
+        Set<VariableSymbol> exactCopy = Collections.newSetFromMap(new IdentityHashMap<>());
+        exactCopy.addAll(exactStaticDummyVars);
+        return new SchemaSnapshot(snap, new IdentityHashMap<>(staticDummyVars), exactCopy);
     }
 
-    void restoreSchemas(Map<VariableSymbol, Map<String, SemanticType>> snap) {
+    void restoreSchemas(SchemaSnapshot snap) {
         varSchemas.clear();
-        for (var entry : snap.entrySet()) {
+        for (var entry : snap.schemas().entrySet()) {
             varSchemas.put(entry.getKey(), new LinkedHashMap<>(entry.getValue()));
         }
+        staticDummyVars.clear();
+        staticDummyVars.putAll(snap.staticDummies());
+        exactStaticDummyVars.clear();
+        exactStaticDummyVars.addAll(snap.exactStaticDummies());
     }
 
-    void mergeSchemas(
-            Map<VariableSymbol, Map<String, SemanticType>> branchA,
-            Map<VariableSymbol, Map<String, SemanticType>> branchB
-    ) {
+    void mergeSchemas(SchemaSnapshot branchA, SchemaSnapshot branchB) {
         varSchemas.clear();
-        for (var entry : branchA.entrySet()) {
+        for (var entry : branchA.schemas().entrySet()) {
             VariableSymbol sym = entry.getKey();
-            Map<String, SemanticType> mapB = branchB.get(sym);
+            Map<String, SemanticType> mapB = branchB.schemas().get(sym);
             if (mapB == null) {
                 continue;
             }
@@ -707,13 +852,104 @@ final class SemanticDummyAnalyzer {
             }
             varSchemas.put(sym, intersected);
         }
+        staticDummyVars.clear();
+        exactStaticDummyVars.clear();
+        for (var entry : branchA.staticDummies().entrySet()) {
+            VariableSymbol sym = entry.getKey();
+            CompositeSemanticType other = branchB.staticDummies().get(sym);
+            if (other != null && other.equals(entry.getValue())) {
+                staticDummyVars.put(sym, entry.getValue());
+                if (branchA.exactStaticDummies().contains(sym) && branchB.exactStaticDummies().contains(sym)) {
+                    exactStaticDummyVars.add(sym);
+                }
+            }
+        }
     }
 
     void invalidateSchemasForLoop() {
         varSchemas.clear();
+        staticDummyVars.clear();
+        exactStaticDummyVars.clear();
     }
 
     // ==================== Compatibility & Extraction Helpers ====================
+
+    private void validateDynamicDummyFieldName(String fname, SemanticType fieldType, Position errPos) {
+        if (DeclarationCollector.DUMMY_BUILTIN_PROPERTIES.contains(fname)) {
+            model.diagnostics().error(
+                    "E3048",
+                    errPos,
+                    "Dummy field '" + fname + "' conflicts with built-in dummy property '" + fname + "'."
+            );
+            return;
+        }
+        boolean callable = fieldType instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(fieldType);
+        if (callable && DeclarationCollector.DUMMY_BUILTIN_METHODS.contains(fname)) {
+            model.diagnostics().error(
+                    "E3048",
+                    errPos,
+                    "Callable dummy field '" + fname + "' cannot have the same name as built-in dummy method '" + fname + "()'."
+            );
+        }
+    }
+
+    CompositeSemanticType knownStaticDummyTypeOf(Expression expr) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr instanceof IdentifierExpression id
+                && model.getSymbol(id).orElse(null) instanceof VariableSymbol v) {
+            CompositeSemanticType tracked = staticDummyVars.get(v);
+            if (tracked != null) {
+                return tracked;
+            }
+        }
+        if (expr instanceof CastExpression c) {
+            CompositeSemanticType inner = knownStaticDummyTypeOf(c.expression());
+            SemanticType castT = unwrapRefOrPtr(model.getExpressionType(c).orElse(ErrorType.INSTANCE));
+            if (castT instanceof CompositeSemanticType tc && tc.isDummy()) {
+                return (inner != null && inner.isSubtypeOf(tc)) ? inner : tc;
+            }
+            return inner;
+        }
+        if (expr instanceof CallExpression c
+                && c.callee() instanceof MemberAccessExpression mem
+                && model.getResolvedMember(mem).map(m -> m.kind() == MemberKind.DUMMY_CLONE).orElse(false)) {
+            return knownStaticDummyTypeOf(mem.object());
+        }
+        SemanticType t = model.getExpressionType(expr).orElse(ErrorType.INSTANCE);
+        SemanticType unwrapped = unwrapRefOrPtr(t);
+        if (unwrapped instanceof CompositeSemanticType comp && comp.isDummy()) {
+            return comp;
+        }
+        return null;
+    }
+
+    CompositeSemanticType exactStaticDummyTypeOf(Expression expr) {
+        if (expr == null) {
+            return null;
+        }
+        if (expr instanceof DummyLiteralExpression || expr instanceof InitializerExpression || expr instanceof BlockExpression) {
+            SemanticType t = unwrapRefOrPtr(model.getExpressionType(expr).orElse(ErrorType.INSTANCE));
+            if (t instanceof CompositeSemanticType comp && comp.isDummy()) {
+                return comp;
+            }
+            return null;
+        }
+        if (expr instanceof IdentifierExpression id
+                && model.getSymbol(id).orElse(null) instanceof VariableSymbol v) {
+            return exactStaticDummyVars.contains(v) ? staticDummyVars.get(v) : null;
+        }
+        if (expr instanceof CastExpression c) {
+            return exactStaticDummyTypeOf(c.expression());
+        }
+        if (expr instanceof CallExpression c
+                && c.callee() instanceof MemberAccessExpression mem
+                && model.getResolvedMember(mem).map(m -> m.kind() == MemberKind.DUMMY_CLONE).orElse(false)) {
+            return exactStaticDummyTypeOf(mem.object());
+        }
+        return null;
+    }
 
     private VariableSymbol trackedVarOf(Expression expr) {
         if (expr instanceof IdentifierExpression id
@@ -728,51 +964,27 @@ final class SemanticDummyAnalyzer {
         if (exprSchemas.containsKey(expr)) {
             return exprSchemas.get(expr);
         }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.KW_NONSEALED) {
-            return extractFreshOrStaticSchema(u.operand());
-        }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.AMPERSAND) {
-            SemanticType opType = model.getExpressionType(u.operand()).orElse(ErrorType.INSTANCE);
-            if (opType instanceof CompositeSemanticType comp && comp.isDummy()) {
-                return staticDummySchema(comp);
-            }
-        }
-        if (expr instanceof CallExpression c
-                && c.callee() instanceof MemberAccessExpression mem
-                && model.getResolvedMember(mem).map(m -> m.kind() == MemberKind.DUMMY_TO_DYNAMIC).orElse(false)) {
-            // Only static dummies produce a fresh independent copy on toDynamic(); on a dynamic dummy it returns self (alias).
-            if (isStaticDummyViewExpr(mem.object())) {
+        if (expr instanceof CallExpression c && c.callee() instanceof MemberAccessExpression mem) {
+            Optional<MemberKind> mk = model.getResolvedMember(mem).map(ResolvedMember::kind);
+            if (mk.map(k -> k == MemberKind.DUMMY_CLONE).orElse(false)) {
                 return extractSchemaOf(mem.object());
             }
-            return null;
+            if (mk.map(k -> k == MemberKind.DUMMY_DYNAMIC_COPY).orElse(false)) {
+                return extractSchemaOf(mem.object());
+            }
+            if (mk.map(k -> k == MemberKind.DUMMY_TO_DYNAMIC).orElse(false)) {
+                // Only static dummies produce a fresh independent copy on toDynamic(); on a dynamic dummy it returns self (alias).
+                if (knownStaticDummyTypeOf(mem.object()) != null) {
+                    return extractSchemaOf(mem.object());
+                }
+                return null;
+            }
         }
-        SemanticType t = model.getExpressionType(expr).orElse(ErrorType.INSTANCE);
-        SemanticType unwrapped = unwrapRefOrPtr(t);
-        if (unwrapped instanceof CompositeSemanticType comp && comp.isDummy()) {
-            return staticDummySchema(comp);
+        CompositeSemanticType knownStatic = knownStaticDummyTypeOf(expr);
+        if (knownStatic != null) {
+            return staticDummySchema(knownStatic);
         }
         return null;
-    }
-
-    private boolean isStaticDummyViewExpr(Expression expr) {
-        if (expr == null) {
-            return false;
-        }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.KW_NONSEALED) {
-            return isStaticDummyViewExpr(u.operand());
-        }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.AMPERSAND) {
-            SemanticType opType = model.getExpressionType(u.operand()).orElse(ErrorType.INSTANCE);
-            return opType instanceof CompositeSemanticType comp && comp.isDummy();
-        }
-        if (expr instanceof IdentifierExpression id
-                && model.getSymbol(id).orElse(null) instanceof VariableSymbol v
-                && staticViewVars.contains(v)) {
-            return true;
-        }
-        SemanticType t = model.getExpressionType(expr).orElse(ErrorType.INSTANCE);
-        SemanticType unwrapped = unwrapRefOrPtr(t);
-        return unwrapped instanceof CompositeSemanticType comp && comp.isDummy();
     }
 
     private Map<String, SemanticType> extractSchemaOf(Expression expr) {
@@ -788,29 +1000,19 @@ final class SemanticDummyAnalyzer {
                 return varSchemas.get(v);
             }
         }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.KW_NONSEALED) {
-            return extractSchemaOf(u.operand());
-        }
-        if (expr instanceof UnaryExpression u && u.operator().type() == TokenType.AMPERSAND) {
-            SemanticType opType = model.getExpressionType(u.operand()).orElse(ErrorType.INSTANCE);
-            if (opType instanceof CompositeSemanticType comp && comp.isDummy()) {
-                return staticDummySchema(comp);
-            }
-        }
         if (expr instanceof CastExpression c) {
             return extractSchemaOf(c.expression());
         }
-        SemanticType t = model.getExpressionType(expr).orElse(ErrorType.INSTANCE);
-        SemanticType unwrapped = unwrapRefOrPtr(t);
-        if (unwrapped instanceof CompositeSemanticType comp && comp.isDummy()) {
-            return staticDummySchema(comp);
+        CompositeSemanticType knownStatic = knownStaticDummyTypeOf(expr);
+        if (knownStatic != null) {
+            return staticDummySchema(knownStatic);
         }
         return null;
     }
 
     private static Map<String, SemanticType> staticDummySchema(CompositeSemanticType comp) {
         Map<String, SemanticType> map = new LinkedHashMap<>();
-        for (FieldSymbol f : comp.instanceFields()) {
+        for (FieldSymbol f : comp.allInstanceFields()) {
             map.put(f.name(), f.type());
         }
         return map;

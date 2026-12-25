@@ -128,11 +128,6 @@ public class TypeParser {
 
     private MarType parseTypeInternal(boolean allowFunctionType) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        boolean sealedDummy = false;
-        if (tokens.check(TokenType.KW_SEALED) && tokens.peek(1).type() == TokenType.KW_DUMMY) {
-            tokens.advance(); // consume 'sealed'
-            sealedDummy = true;
-        }
         Token typeToken = tokens.peek();
 
         boolean isPrimitive = typeToken.type().isTypeKeyword();
@@ -141,11 +136,6 @@ public class TypeParser {
         }
         tokens.advance();
 
-        boolean constFields = false;
-        if (typeToken.type() == TokenType.KW_DUMMY && tokens.match(TokenType.KW_CONST)) {
-            constFields = true;
-        }
-
         Token qualifier = null;
         if (!isPrimitive && tokens.check(TokenType.DOT) && tokens.peek(1).type() == TokenType.IDENTIFIER) {
             qualifier = typeToken;
@@ -153,7 +143,7 @@ public class TypeParser {
             typeToken = tokens.advance(); // consume type name
         }
 
-        MarType type = new SimpleType(qualifier, typeToken, isPrimitive, sealedDummy, constFields);
+        MarType type = new SimpleType(qualifier, typeToken, isPrimitive);
 
         if (tokens.match(TokenType.LT)) {
             List<MarType> genericParams = new ArrayList<>();
@@ -387,18 +377,11 @@ public class TypeParser {
     private int skipTypeInternal(int baseOffset, boolean allowFunctionType, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
         int offset = baseOffset;
-        if (tokens.peek(offset).type() == TokenType.KW_SEALED
-                && tokens.peek(offset + 1).type() == TokenType.KW_DUMMY) {
-            offset++;
-        }
         Token current = tokens.peek(offset);
         if (!current.type().isTypeKeyword() && current.type() != TokenType.IDENTIFIER) {
             return 0;
         }
         offset++;
-        if (current.type() == TokenType.KW_DUMMY && tokens.peek(offset).type() == TokenType.KW_CONST) {
-            offset++;
-        }
 
         if (current.type() == TokenType.IDENTIFIER
                 && tokens.peek(offset).type() == TokenType.DOT

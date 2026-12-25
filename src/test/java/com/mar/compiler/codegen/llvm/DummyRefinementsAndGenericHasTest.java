@@ -6,7 +6,6 @@ import com.mar.compiler.parser.Parser;
 import com.mar.compiler.semantic.SemanticChecker;
 import com.mar.compiler.semantic.model.SemanticModel;
 import org.junit.jupiter.api.Assumptions;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -53,60 +52,77 @@ class DummyRefinementsAndGenericHasTest {
     }
 
     @Test
-    @DisplayName("E2E: POD stack vs heap 'new { ... }' / 'new Type { ... }' / raw malloc + by-value copy vs pointer")
-    void staticDummyPodStackHeapAndPointers(@TempDir Path tempDir) throws Exception {
+    @DisplayName("E2E: struct POD stack vs heap 'new { ... }' / 'new Type { ... }' / malloc, and static dummy implicit heap ref")
+    void podStructHeapAndStaticDummyImplicitHeap(@TempDir Path tempDir) throws Exception {
         String source = """
                 extern int printf(byte* fmt, object... args);
                 extern void* malloc(ulong size);
+                extern void free(void* ptr);
+
+                struct Account {
+                    public string username = "anon";
+                    public int age = 18;
+                }
 
                 dummy User {
                     string username = "anon";
                     int age = 18;
                 }
 
-                void copyBump(User u) {
-                    u.age = 999;
+                void copyBump(Account a) {
+                    a.age = 999;
                 }
 
-                void ptrBump(User* u) {
-                    u.age += 10;
+                void ptrBump(Account* a) {
+                    a.age += 10;
                 }
 
-                void refBump(User^ u) {
-                    u.age += 5;
+                void refBump(Account^ a) {
+                    a.age += 5;
+                }
+
+                void dummyBump(User u) {
+                    u.age += 7;
                 }
 
                 int main() {
-                    User stackU = { username: "Ana", age: 20 }
-                    copyBump(stackU);
-                    int afterCopy = stackU.age;
-                    ptrBump(&stackU);
+                    Account stackA = { .username = "Ana", .age = 20 }
+                    copyBump(stackA);
+                    int afterCopy = stackA.age;
+                    ptrBump(&stackA);
 
-                    User^ heapU = new { username: "Bob", age: 40 }
-                    refBump(heapU);
+                    Account^ heapA = new { .username = "Bob", .age = 40 }
+                    refBump(heapA);
 
-                    var explicitHeap = new User { username: "Cid" }
+                    var explicitHeap = new Account { .username = "Cid" }
 
-                    User* rawU = (User*) malloc(sizeof(User));
-                    *rawU = { username: "Dan", age: 50 }
-                    rawU.age += 1;
+                    Account* rawA = (Account*) malloc(sizeof(Account));
+                    *rawA = { .username = "Dan", .age = 50 }
+                    rawA.age += 1;
 
-                    printf(c"copy=%d stack=%d heap=%s:%d exp=%s:%d raw=%s:%d\\n",
-                           afterCopy, stackU.age,
-                           heapU.username.cString(), heapU.age,
+                    // Static dummy is always heap-allocated implicitly (no 'new') with reference semantics
+                    User u = { username: "Eva", age: 30 }
+                    User cloneU = u.clone();
+                    dummyBump(u);
+
+                    printf(c"copy=%d stack=%d heap=%s:%d exp=%s:%d raw=%s:%d dummy=%s:%d/%d\\n",
+                           afterCopy, stackA.age,
+                           heapA.username.cString(), heapA.age,
                            explicitHeap.username.cString(), explicitHeap.age,
-                           rawU.username.cString(), rawU.age);
+                           rawA.username.cString(), rawA.age,
+                           u.username.cString(), u.age, cloneU.age);
+                    free(rawA);
                     return 0;
                 }
                 """;
         ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "dummy_pod_heap");
         assertEquals(0, res.exitCode(), res.output());
-        assertEquals("copy=20 stack=30 heap=Bob:45 exp=Cid:18 raw=Dan:51\n", normalizeNewlines(res.output()));
+        assertEquals("copy=20 stack=30 heap=Bob:45 exp=Cid:18 raw=Dan:51 dummy=Eva:37/30\n", normalizeNewlines(res.output()));
     }
 
     @Test
-    @DisplayName("E2E: sealed dummy zero-copy views, nonsealed opt-in, isDynamic/toDynamic/clear, unified set/forceSet")
-    void sealedDummyNonsealedAndUnifiedApi(@TempDir Path tempDir) throws Exception {
+    @DisplayName("E2E: unified dummy API (zero-copy User -> dummy, isDynamic/toDynamic/clear, set/forceSet, runtime static layout guards)")
+    void staticAndDynamicDummyUnifiedApi(@TempDir Path tempDir) throws Exception {
         String source = """
                 extern int printf(byte* fmt, object... args);
 
@@ -126,9 +142,20 @@ class DummyRefinementsAndGenericHasTest {
                     int score;
                 }
 
-                void bumpThroughSealed(sealed dummy s) {
-                    int cur = s.score;
-                    s.score = cur + 7;
+                void bumpThroughDummy(dummy d) {
+                    int cur = d.score;
+                    d.score = cur + 7;
+                }
+
+                int testOpaqueStaticGuards(dummy d) {
+                    int mask = 0;
+                    d.set("score", 33);
+                    try { d.set("missing", 1); } catch (UnsupportedOperationException e) { mask |= 2; }
+                    try { d.forceSet("score", "bad"); } catch (UnsupportedOperationException e) { mask |= 8; }
+                    try { d.setIfAbsent("k", 1); } catch (UnsupportedOperationException e) { mask |= 16; }
+                    try { d.remove("score"); } catch (UnsupportedOperationException e) { mask |= 32; }
+                    try { d.clear(); } catch (UnsupportedOperationException e) { mask |= 64; }
+                    return mask;
                 }
 
                 dummy makeOpaqueAnimalHolder() {
@@ -138,19 +165,18 @@ class DummyRefinementsAndGenericHasTest {
                 }
 
                 int main() {
-                    User^ u = new { name: "Leo", score: 10 }
-                    User su = { name: "Mia", score: 5 }
+                    User u1 = { name: "Leo", score: 10 }
+                    User u2 = { name: "Mia", score: 5 }
 
-                    // 1. Zero-copy sealed dummy over User^ and &su
-                    sealed dummy sHeap = u;
-                    sealed dummy sStack = &su;
-                    bumpThroughSealed(sHeap);
-                    bumpThroughSealed(sStack);
+                    // 1. Direct zero-copy upcast User -> dummy
+                    dummy d1 = u1;
+                    bumpThroughDummy(d1);
+                    bumpThroughDummy(u2);
 
                     // 2. isDynamic & toDynamic
-                    boolean stDyn1 = u.isDynamic();
-                    boolean stDyn2 = sHeap.isDynamic();
-                    dummy copyFromStatic = sHeap.toDynamic();
+                    boolean stDyn1 = u1.isDynamic();
+                    boolean stDyn2 = d1.isDynamic();
+                    dummy copyFromStatic = d1.toDynamic();
                     boolean copyIsDyn = copyFromStatic.isDynamic();
                     copyFromStatic.set("score", 999);
                     copyFromStatic.set("extra", "added");
@@ -164,8 +190,8 @@ class DummyRefinementsAndGenericHasTest {
                     boolean chSame = dyn.set("x", 10);
                     boolean chDiff = dyn.set("x", 25);
                     boolean chNew = dyn.set("z", 3.5);
-                    boolean stSame = u.set("score", 17);
-                    boolean stDiff = u.set("score", 21);
+                    boolean stSame = u1.set("score", 17);
+                    boolean stDiff = u1.set("score", 21);
 
                     dyn.forceSet("x", "now-string");
                     string newX = dyn.x;
@@ -184,31 +210,15 @@ class DummyRefinementsAndGenericHasTest {
                         caughtMask |= 1;
                     }
 
-                    // 6. Sealed dummy and nonsealed static dummy throw UnsupportedOperationException on layout changes
-                    try {
-                        sHeap.set("missing", 1);
-                    } catch (UnsupportedOperationException e) {
-                        caughtMask |= 2;
-                    }
-                    try {
-                        u.set("missing", 1);
-                    } catch (UnsupportedOperationException e) {
-                        caughtMask |= 4;
-                    }
-
-                    dummy ns = nonsealed u;
-                    ns.set("score", 33);
-                    try { ns.forceSet("score", "bad"); } catch (UnsupportedOperationException e) { caughtMask |= 8; }
-                    try { ns.setIfAbsent("k", 1); } catch (UnsupportedOperationException e) { caughtMask |= 16; }
-                    try { ns.remove("score"); } catch (UnsupportedOperationException e) { caughtMask |= 32; }
-                    try { ns.clear(); } catch (UnsupportedOperationException e) { caughtMask |= 64; }
+                    // 6. Opaque dummy holding static User throws UnsupportedOperationException on layout changes
+                    caughtMask |= testOpaqueStaticGuards(u1);
 
                     // 7. clear() works on real dynamic dummy
                     dyn.clear();
                     ulong afterClear = dyn.fieldCount;
 
                     printf(c"u=%d su=%d copy=%d/%s dyn=%d/%d/%d/%d ch=%d/%d/%d/%d/%d fs=%s(%s) pet=%s/%d/%s mask=%d clr=%llu\\n",
-                           u.score, su.score,
+                           u1.score, u2.score,
                            (int) copyFromStatic.score, ((string) copyFromStatic.extra).cString(),
                            stDyn1 ? 1 : 0, stDyn2 ? 1 : 0, copyIsDyn ? 1 : 0, (dynIsDyn && sameSelf) ? 1 : 0,
                            chSame ? 1 : 0, chDiff ? 1 : 0, chNew ? 1 : 0, stSame ? 1 : 0, stDiff ? 1 : 0,
@@ -218,17 +228,17 @@ class DummyRefinementsAndGenericHasTest {
                     return 0;
                 }
                 """;
-        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "dummy_sealed_unified");
+        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "dummy_unified_api");
         assertEquals(0, res.exitCode(), res.output());
         assertEquals(
-                "u=33 su=12 copy=999/added dyn=0/0/1/1 ch=0/1/1/0/1 fs=now-string(string) pet=Animal/1/Cat mask=127 clr=0\n",
+                "u=33 su=12 copy=999/added dyn=0/0/1/1 ch=0/1/1/0/1 fs=now-string(string) pet=Animal/1/Cat mask=123 clr=0\n",
                 normalizeNewlines(res.output())
         );
     }
 
     @Test
-    @DisplayName("Semantic: static CastException detection (E3049) & sealed/const/nonsealed restrictions")
-    void staticCastExceptionAndSealedRestrictions() throws Exception {
+    @DisplayName("Semantic: static CastException detection (E3049), aggressive static dummy checks, and relaxed explicit dynamic casts")
+    void staticCastExceptionAndStaticDummyRestrictions() throws Exception {
         // 1. Structural param type mismatch at call site
         SemanticModel m1 = check("""
                 void f({ float x }) {}
@@ -236,7 +246,7 @@ class DummyRefinementsAndGenericHasTest {
                 """);
         assertTrue(m1.hasErrors(), "Expected compile-time error for structural field type mismatch");
 
-        // 2. Reading tracked dynamic dummy field into incompatible type
+        // 2. Reading tracked dynamic dummy field into incompatible type without explicit cast
         SemanticModel m2 = check("""
                 void test() {
                     dummy a = { int x: 23 }
@@ -275,40 +285,56 @@ class DummyRefinementsAndGenericHasTest {
         assertTrue(m5.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
                 "Expected E3049, got: " + m5.diagnostics().errors());
 
-        // 5. Static dummy value cannot be passed directly to sealed dummy or nonsealed (must use &u or User^)
+        // 5. Static dummy rejects 'new User { ... }', 'new User()', and 'User^'
         SemanticModel m6 = check("""
                 dummy User { int age; }
-                void f(sealed dummy s) {}
                 void test() {
-                    User u = { age: 10 }
-                    f(u);
+                    User a = new User { age: 10 }
+                    User b = new User();
+                    User^ c = null;
                 }
                 """);
-        assertTrue(m6.hasErrors(), "Expected error passing stack value User to sealed dummy");
+        assertTrue(m6.diagnostics().errors().size() >= 3,
+                "Expected errors for 'new User {...}', 'new User()', and 'User^': " + m6.diagnostics().errors());
 
-        // 6. User^ cannot implicitly convert to unsealed dummy without nonsealed
+        // 6. Aggressive static dummy checks: layout mutators and unknown fields blocked on User and inferred dummy
         SemanticModel m7 = check("""
                 dummy User { int age; }
                 void test() {
-                    User^ u = new { age: 10 }
+                    User u = { age: 10 }
                     dummy d = u;
+                    d.forceSet("age", 1);
+                    d.setIfAbsent("x", 1);
+                    d.remove("age");
+                    d.clear();
+                    int bad1 = d.missing;
+                    u.set("missing", 1);
                 }
                 """);
-        assertTrue(m7.hasErrors(), "Expected error assigning User^ to unsealed dummy without nonsealed");
+        assertEquals(4, m7.diagnostics().errors().stream().filter(d -> "E3030".equals(d.code())).count(),
+                "Expected 4 E3030 errors, got: " + m7.diagnostics().errors());
+        assertEquals(2, m7.diagnostics().errors().stream().filter(d -> "E3066".equals(d.code())).count(),
+                "Expected 2 E3066 errors, got: " + m7.diagnostics().errors());
 
-        // 7. Layout-mutating methods blocked on sealed dummy; value mutations blocked on sealed dummy const
+        // 7. Explicit cast allowed on dynamic dummy (opts into runtime check), still blocked on static dummy
         SemanticModel m8 = check("""
-                void test(sealed dummy s, const sealed dummy const c) {
-                    s.forceSet("x", 1);
-                    s.setIfAbsent("x", 1);
-                    s.remove("x");
-                    s.clear();
-                    c.x = 2;
-                    c.set("x", 2);
+                void test() {
+                    dummy a = { int x: 23 }
+                    string ok = (string) a.x;
                 }
                 """);
-        assertEquals(6, m8.diagnostics().errors().size(),
-                "Expected 6 E3030 errors, got: " + m8.diagnostics().errors());
+        assertFalse(m8.hasErrors(), "Explicit cast on dynamic dummy should be allowed: " + m8.diagnostics().errors());
+
+        SemanticModel m9 = check("""
+                dummy User { int age; }
+                void test() {
+                    User u = { age: 10 }
+                    dummy d = u;
+                    string bad = (string) d.age;
+                }
+                """);
+        assertTrue(m9.diagnostics().errors().stream().anyMatch(d -> "E3049".equals(d.code())),
+                "Expected E3049 on explicit incompatible cast of static dummy field: " + m9.diagnostics().errors());
     }
 
     @Test
@@ -654,7 +680,6 @@ class DummyRefinementsAndGenericHasTest {
         );
     }
 
-    @Disabled
     @Test
     @DisplayName("Semantic: dummy schema invalidation through object parameter")
     void dummySchemaInvalidationThroughObjectParameter() throws Exception {
@@ -755,9 +780,8 @@ class DummyRefinementsAndGenericHasTest {
         );
     }
 
-    @Disabled
     @Test
-    @DisplayName("E2E: dummy mutation through a class field")
+    @DisplayName("E2E: dummy mutation through a class field with explicit cast")
     void dummyMutationThroughClassField(@TempDir Path tempDir) throws Exception {
         String source = """
         extern int printf(byte* fmt, object... args);
@@ -778,7 +802,7 @@ class DummyRefinementsAndGenericHasTest {
 
             holder.change();
 
-            string result = a.x;
+            string result = (string) a.x;
 
             printf(c"result=%s\\n", result.cString());
             return 0;

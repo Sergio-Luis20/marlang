@@ -180,7 +180,7 @@ class SemanticCheckerTest {
             assertEquals("string", StringSemanticType.INSTANCE.displayName());
             assertFalse(StringSemanticType.INSTANCE.isNullable());
             assertEquals("object", ObjectSemanticType.INSTANCE.displayName());
-            assertFalse(ObjectSemanticType.INSTANCE.isNullable());
+            assertTrue(ObjectSemanticType.INSTANCE.isNullable());
             assertTrue(NullType.INSTANCE.isNullable());
             assertTrue(ErrorType.INSTANCE.isError());
             assertFalse(ErrorType.INSTANCE.isNullable());

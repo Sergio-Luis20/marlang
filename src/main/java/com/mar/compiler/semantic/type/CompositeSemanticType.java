@@ -255,11 +255,11 @@ public final class CompositeSemanticType implements SemanticType {
     }
 
     public boolean isReferenceType() {
-        return kind == Kind.CLASS || kind == Kind.INTERFACE;
+        return kind == Kind.CLASS || kind == Kind.INTERFACE || kind == Kind.DUMMY;
     }
 
     public boolean isValueType() {
-        return kind == Kind.STRUCT || kind == Kind.UNION || kind == Kind.ENUM || kind == Kind.DUMMY;
+        return kind == Kind.STRUCT || kind == Kind.UNION || kind == Kind.ENUM;
     }
 
     public boolean isAbstract() {
@@ -547,7 +547,7 @@ public final class CompositeSemanticType implements SemanticType {
      * Returns all instance fields in layout order: ancestor class fields first, then own fields.
      */
     public List<FieldSymbol> allInstanceFields() {
-        if (!isClass() || superClass == null) {
+        if ((!isClass() && !isDummy()) || superClass == null) {
             return instanceFields();
         }
         List<CompositeSemanticType> chain = new ArrayList<>();

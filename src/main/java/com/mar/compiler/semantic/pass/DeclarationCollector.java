@@ -51,6 +51,15 @@ public final class DeclarationCollector {
             TokenType.KW_NONSEALED
     );
 
+    static final Set<String> DUMMY_BUILTIN_PROPERTIES = Set.of("fieldCount", "fields");
+
+    static final Set<String> DUMMY_BUILTIN_METHODS = Set.of(
+            "hasField", "get", "typeOf", "isDynamic", "toDynamic", "dynamicCopy",
+            "set", "forceSet", "setIfAbsent", "remove", "clear", "clone",
+            "addAll", "addAllIfAbsent", "matchesSchema", "sameSchema",
+            "toString", "hashCode", "equals"
+    );
+
     private final SemanticModel model;
     private final TypeResolver typeResolver;
     private final Map<FunctionSymbol, Position> overrideMarkedMethods = new IdentityHashMap<>();
@@ -424,6 +433,35 @@ public final class DeclarationCollector {
                 }
                 bindInterfaceList(owner, e.implementedInterfaces(), "implement");
             }
+            case DummyDeclarationStatement d -> {
+                if (d.superDummy() != null) {
+                    SemanticType resolved = typeResolver.resolve(d.superDummy());
+                    if (!resolved.isError()) {
+                        if (!(resolved instanceof CompositeSemanticType superDum) || !superDum.isDummy()) {
+                            model.diagnostics().error(
+                                    "E2041",
+                                    d.superDummy().pos(),
+                                    "Static dummy '" + owner.name() + "' can only extend another static dummy, not '" + resolved.displayName() + "'."
+                            );
+                        } else if (superDum == owner || superDum.isSubtypeOf(owner)) {
+                            model.diagnostics().error(
+                                    "E2040",
+                                    d.superDummy().pos(),
+                                    "Cyclic inheritance detected involving dummy '" + owner.name() + "' and '" + superDum.name() + "'."
+                            );
+                        } else if (owner.isPacked() != superDum.isPacked()) {
+                            model.diagnostics().error(
+                                    "E2030",
+                                    d.superDummy().pos(),
+                                    "Dummy '" + owner.name() + "' and its superclass dummy '" + superDum.name()
+                                            + "' must both be 'pack' or both non-packed."
+                            );
+                        } else {
+                            owner.setSuperClass(superDum);
+                        }
+                    }
+                }
+            }
             default -> {
             }
         }
@@ -603,8 +641,39 @@ public final class DeclarationCollector {
             if (mods.contains(TokenType.KW_WEAK)) {
                 effectiveMods.add(TokenType.KW_WEAK);
             }
+            boolean isCallableField = fieldType instanceof FunctionSemanticType
+                    || TypeCompatibility.isDelegateType(fieldType);
             for (VariableDeclarator declarator : fieldDecl.declarators()) {
                 Token name = declarator.name();
+                if (DUMMY_BUILTIN_PROPERTIES.contains(name.lexeme())) {
+                    model.diagnostics().error(
+                            "E2031",
+                            name.pos(),
+                            "Field '" + name.lexeme() + "' in dummy '" + owner.name()
+                                    + "' conflicts with built-in dummy property '" + name.lexeme() + "'."
+                    );
+                    continue;
+                }
+                if (isCallableField && DUMMY_BUILTIN_METHODS.contains(name.lexeme())) {
+                    model.diagnostics().error(
+                            "E2031",
+                            name.pos(),
+                            "Callable field '" + name.lexeme() + "' in dummy '" + owner.name()
+                                    + "' cannot have the same name as built-in dummy method '" + name.lexeme() + "()'."
+                    );
+                    continue;
+                }
+                if (owner.superClass().isPresent()
+                        && owner.superClass().get().resolveFieldInHierarchy(name.lexeme()).isPresent()) {
+                    model.diagnostics().error(
+                            "E2031",
+                            name.pos(),
+                            "Field '" + name.lexeme() + "' in dummy '" + owner.name()
+                                    + "' cannot shadow inherited field from superclass dummy '"
+                                    + owner.superClass().get().name() + "'."
+                    );
+                    continue;
+                }
                 FieldSymbol field = new FieldSymbol(name.lexeme(), fieldType, effectiveMods, name.pos(), owner, false);
                 if (!owner.addField(field)) {
                     model.diagnostics().error(
@@ -1755,6 +1824,9 @@ public final class DeclarationCollector {
                 || modifiers.contains(TokenType.KW_ABSTRACT)) {
             model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern', 'inline', or 'abstract'.");
         }
+        if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
+            model.diagnostics().error("E2030", decl.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
+        }
         if (modifiers.contains(TokenType.KW_DEFAULT)) {
             model.diagnostics().error("E2068", decl.pos(), "'default' modifier is only allowed on instance methods of an interface.");
         }
@@ -2455,7 +2527,7 @@ public final class DeclarationCollector {
 
         state.put(composite, 1);
 
-        if (composite.isClass() && composite.superClass().isPresent()) {
+        if ((composite.isClass() || composite.isDummy()) && composite.superClass().isPresent()) {
             CompositeSemanticType superCls = composite.superClass().get();
             if (superCls.ownerModule().equals(model.moduleId())) {
                 computeLayoutDfs(superCls, state);
@@ -2709,6 +2781,9 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_PACK)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
         }
+        if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
+            model.diagnostics().error("E2030", decl.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
+        }
 
         if (isInline) {
             model.diagnostics().error("E2014", decl.pos(), "Variables cannot be declared 'inline'.");
@@ -2820,7 +2895,7 @@ public final class DeclarationCollector {
                 }
                 for (Parameter.DestructureField f : info.fields()) {
                     String fName = f.name().lexeme();
-                    Optional<FieldSymbol> fieldOpt = comp.resolveField(fName);
+                    Optional<FieldSymbol> fieldOpt = comp.resolveFieldInHierarchy(fName);
                     if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
                         model.diagnostics().error(
                                 "E3066",
@@ -3013,7 +3088,7 @@ public final class DeclarationCollector {
                  ObjectSemanticType _, DummySemanticType _ -> true;
             case StringSemanticType _ -> true;
             case SliceSemanticType _ -> true;
-            case CompositeSemanticType comp -> comp.isClass() || comp.isInterface();
+            case CompositeSemanticType comp -> comp.isClass() || comp.isInterface() || comp.isDummy();
             default -> false;
         };
     }

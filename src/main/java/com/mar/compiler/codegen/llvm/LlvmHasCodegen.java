@@ -71,6 +71,7 @@ final class LlvmHasCodegen {
 
     private static boolean isAttrRefType(SemanticType type) {
         return type == ObjectSemanticType.INSTANCE
+                || type instanceof DummySemanticType
                 || (type instanceof CompositeSemanticType c && c.isReferenceType());
     }
 
@@ -299,6 +300,9 @@ final class LlvmHasCodegen {
                 cg.ooMeta.ensureIfaceIdDeclared(comp);
                 attrIfaceIdPtr = "@" + NameMangler.mangleIfaceId(comp);
             }
+        } else if (attrType instanceof DummySemanticType) {
+            runtime.requireDummyTypeInfo();
+            attrTiPtr = "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL;
         } else if (attrType instanceof ManagedRefSemanticType(SemanticType refTarget)
                 && refTarget instanceof CompositeSemanticType comp && comp.isValueType()) {
             cg.ooMeta.ensureTypeInfoDeclared(comp);
@@ -604,7 +608,36 @@ final class LlvmHasCodegen {
     ) {
         String mLlvm = LlvmTypeMapper.map(mType);
 
-        if (mType instanceof CompositeSemanticType comp && comp.isClass()) {
+        if (mType instanceof DummySemanticType) {
+            String exactLbl = fn.nextLabel("hs.dexact");
+            String ptrLbl = fn.nextLabel("hs.dptr");
+            String doneLbl = fn.nextLabel("hs.ddone");
+            String isPtr = fn.nextTemp("dsk");
+            fn.emit(isPtr + " = icmp eq i32 " + srcKind + ", 1");
+            fn.emitTerminator("br i1 " + isPtr + ", label %" + ptrLbl + ", label %" + exactLbl);
+
+            fn.startBlock(exactLbl);
+            String v0 = fn.nextTemp("dv0");
+            fn.emit(v0 + " = load ptr, ptr " + inBuf);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(ptrLbl);
+            runtime.requireOoCheckClassCast();
+            runtime.requireDummyTypeInfo();
+            String rawPtr = fn.nextTemp("drptr");
+            String v1 = fn.nextTemp("dv1");
+            fn.emit(rawPtr + " = load ptr, ptr " + inBuf);
+            fn.emit(v1 + " = call ptr @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                    + "(ptr " + rawPtr + ", ptr @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL + ")");
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("dval");
+            fn.emit(phi + " = phi ptr [ " + v0 + ", %" + exactLbl + " ], [ " + v1 + ", %" + ptrLbl + " ]");
+            return new LlvmValue("ptr", phi, DummySemanticType.INSTANCE);
+        }
+
+        if (mType instanceof CompositeSemanticType comp && (comp.isClass() || comp.isDummy())) {
             String exactLbl = fn.nextLabel("hs.exact");
             String ptrLbl = fn.nextLabel("hs.ptr");
             String ifaceLbl = fn.nextLabel("hs.iface");
@@ -852,8 +885,12 @@ final class LlvmHasCodegen {
         if (attrType == ObjectSemanticType.INSTANCE) {
             return new HasQuerySpec(tagStr.globalName(), 1, "null", "null");
         }
+        if (attrType instanceof DummySemanticType) {
+            runtime.requireDummyTypeInfo();
+            return new HasQuerySpec(tagStr.globalName(), 2, "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL, "null");
+        }
         if (attrType instanceof CompositeSemanticType comp) {
-            if (comp.isClass()) {
+            if (comp.isClass() || comp.isDummy()) {
                 cg.ooMeta.ensureTypeInfoDeclared(comp);
                 return new HasQuerySpec(tagStr.globalName(), 2, "@" + NameMangler.mangleTypeInfo(comp), "null");
             }
@@ -884,7 +921,7 @@ final class LlvmHasCodegen {
         SemanticType rawRecvType = cg.exprType(expr.expression());
         boolean isPtrOrRef = rawRecvType instanceof PointerSemanticType
                 || rawRecvType instanceof ManagedRefSemanticType
-                || (rawRecvType instanceof CompositeSemanticType c && c.isClass());
+                || (rawRecvType instanceof CompositeSemanticType c && (c.isClass() || c.isDummy()));
 
         String recvPtr;
         if (isPtrOrRef) {
@@ -1072,8 +1109,78 @@ final class LlvmHasCodegen {
         }
         StringGlobal callerDir = module.internString(directoryOf(model.moduleId()));
 
+        runtime.requireDummyHasLookup();
+        String isDynDummy = fn.nextTemp("dh.isdyn");
+        String dynBranchLbl = fn.nextLabel("dh.dyn");
+        String stdBranchLbl = fn.nextLabel("dh.std");
+        String mergeAllLbl = fn.nextLabel("dh.merge");
+
+        fn.emit(isDynDummy + " = icmp eq ptr " + actualTi + ", @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL);
+        fn.emitTerminator("br i1 " + isDynDummy + ", label %" + dynBranchLbl + ", label %" + stdBranchLbl);
+
+        // Path A: Dynamic dummy field lookup
+        fn.startBlock(dynBranchLbl);
+        StringGlobal qDispName = module.internString(attrType.displayName());
+        String dynQueryTarget = q.queryTargetOperand();
+        if (q.queryKind() == 4 && attrType instanceof ManagedRefSemanticType(SemanticType refTgt)
+                && refTgt instanceof FunctionSemanticType rawFnSig) {
+            dynQueryTarget = module.internString(rawFnSig.displayName()).globalName();
+        }
+        String dIdx = fn.nextTemp("dh.didx");
+        String dMatched = fn.nextTemp("dh.dok");
+        fn.emit(dIdx + " = call i64 @" + LlvmRuntimeEmitter.DUMMY_HAS_LOOKUP_FN
+                + "(ptr " + actualObj
+                + ", ptr " + qDispName.globalName()
+                + ", i32 " + q.queryKind()
+                + ", ptr " + dynQueryTarget
+                + ", i32 " + needFlags + ")");
+        fn.emit(dMatched + " = icmp sge i64 " + dIdx + ", 0");
+
+        if (bindingSlot != null || hsBinding != null) {
+            String dBindLbl = fn.nextLabel("dh.dbind");
+            String dDoneLbl = fn.nextLabel("dh.ddone");
+            fn.emitTerminator("br i1 " + dMatched + ", label %" + dBindLbl + ", label %" + dDoneLbl);
+
+            fn.startBlock(dBindLbl);
+            if (hsBinding != null) {
+                String entrySlot = ctx.localAddresses.computeIfAbsent(
+                        hsBinding.handleEntrySlot(),
+                        s -> fn.emitEntryAlloca("ptr", cg.sanitizeHint(s.name()))
+                );
+                String recvSlot = ctx.localAddresses.computeIfAbsent(
+                        hsBinding.handleReceiverSlot(),
+                        s -> fn.emitEntryAlloca("ptr", cg.sanitizeHint(s.name()))
+                );
+                String idxAsPtr = fn.nextTemp("dh.idxp");
+                fn.emit(idxAsPtr + " = inttoptr i64 " + dIdx + " to ptr");
+                fn.emit("store ptr " + idxAsPtr + ", ptr " + entrySlot);
+                fn.emit("store ptr " + actualObj + ", ptr " + recvSlot);
+            }
+            if (bindingSlot != null) {
+                String entPP = fn.nextTemp("dh.epp"), entP = fn.nextTemp("dh.ep");
+                String ent = fn.nextTemp("dh.e"), vp = fn.nextTemp("dh.vp"), dv = fn.nextTemp("dh.dv");
+                fn.emit(entPP + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr " + actualObj + ", i32 0, i32 1");
+                fn.emit(entP + " = load ptr, ptr " + entPP);
+                fn.emit(ent + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + entP + ", i64 " + dIdx);
+                fn.emit(vp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + ent + ", i32 0, i32 1");
+                fn.emit(dv + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + vp);
+                fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
+                LlvmValue dynVal = new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, dv, DynamicValueType.INSTANCE);
+                LlvmValue unboxed = cg.dummyGen.emitUnboxDynamicValue(dynVal, attrType, false, fn);
+                cg.arcGen.emitStoreManagedSlot(bindingSlot, attrType, unboxed, false, false, true, fn);
+                fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
+            }
+            fn.emitTerminator("br label %" + dDoneLbl);
+
+            fn.startBlock(dDoneLbl);
+        }
+        String dynEndBlk = fn.currentBlock();
+        fn.emitTerminator("br label %" + mergeAllLbl);
+
+        // Path B: Standard TypeInfo attrEntries lookup (classes, interfaces, static dummies)
+        fn.startBlock(stdBranchLbl);
         String entryPtr = fn.nextTemp("dh.ent");
-        String matched = fn.nextTemp("dh.ok");
+        String stdMatched = fn.nextTemp("dh.ok");
         fn.emit(entryPtr + " = call ptr @" + LlvmRuntimeEmitter.HAS_LOOKUP_FN
                 + "(ptr " + actualTi
                 + ", ptr " + q.queryTagGlobal()
@@ -1082,12 +1189,12 @@ final class LlvmHasCodegen {
                 + ", i32 " + needFlags
                 + ", ptr " + callerTi
                 + ", ptr " + callerDir.globalName() + ")");
-        fn.emit(matched + " = icmp ne ptr " + entryPtr + ", null");
+        fn.emit(stdMatched + " = icmp ne ptr " + entryPtr + ", null");
 
         if (bindingSlot != null || hsBinding != null) {
             String bindLbl = fn.nextLabel("dh.bind");
             String doneLbl = fn.nextLabel("dh.done");
-            fn.emitTerminator("br i1 " + matched + ", label %" + bindLbl + ", label %" + doneLbl);
+            fn.emitTerminator("br i1 " + stdMatched + ", label %" + bindLbl + ", label %" + doneLbl);
 
             fn.startBlock(bindLbl);
             if (hsBinding != null) {
@@ -1114,8 +1221,13 @@ final class LlvmHasCodegen {
 
             fn.startBlock(doneLbl);
         }
+        String stdEndBlk = fn.currentBlock();
+        fn.emitTerminator("br label %" + mergeAllLbl);
 
-        return new LlvmValue("i1", matched, PrimitiveType.BOOLEAN);
+        fn.startBlock(mergeAllLbl);
+        String finalMatched = fn.nextTemp("dh.matched");
+        fn.emit(finalMatched + " = phi i1 [ " + dMatched + ", %" + dynEndBlk + " ], [ " + stdMatched + ", %" + stdEndBlk + " ]");
+        return new LlvmValue("i1", finalMatched, PrimitiveType.BOOLEAN);
     }
 
     private void emitInvokeDynamicHasGetter(
@@ -1178,11 +1290,40 @@ final class LlvmHasCodegen {
             return cg.opGen.convertValue(raw, attrType, fn);
         }
 
+        runtime.requireDummyHasLookup();
         String entrySlot = ctx.localAddresses.get(hs.handleEntrySlot());
         String entryPtr = cg.loadPtr(entrySlot, fn);
         String outBuf = fn.emitEntryAlloca(LlvmTypeMapper.map(attrType), "hs.get");
+        String vt = fn.nextTemp("hsg.vt"), ti = fn.nextTemp("hsg.ti"), isDyn = fn.nextTemp("hsg.dyn");
+        String dynLbl = fn.nextLabel("hsg.dyn"), stdLbl = fn.nextLabel("hsg.std"), doneLbl = fn.nextLabel("hsg.done");
+        fn.emit(vt + " = load ptr, ptr " + recvPtr);
+        fn.emit(ti + " = load ptr, ptr " + vt);
+        fn.emit(isDyn + " = icmp eq ptr " + ti + ", @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL);
+        fn.emitTerminator("br i1 " + isDyn + ", label %" + dynLbl + ", label %" + stdLbl);
+
+        fn.startBlock(dynLbl);
+        String idx = fn.nextTemp("hsg.idx"), entPP = fn.nextTemp("hsg.epp"), entP = fn.nextTemp("hsg.ep");
+        String ent = fn.nextTemp("hsg.e"), vp = fn.nextTemp("hsg.vp"), dv = fn.nextTemp("hsg.dv");
+        fn.emit(idx + " = ptrtoint ptr " + entryPtr + " to i64");
+        fn.emit(entPP + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr " + recvPtr + ", i32 0, i32 1");
+        fn.emit(entP + " = load ptr, ptr " + entPP);
+        fn.emit(ent + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + entP + ", i64 " + idx);
+        fn.emit(vp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + ent + ", i32 0, i32 1");
+        fn.emit(dv + " = load " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + ", ptr " + vp);
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
+        LlvmValue dynVal = new LlvmValue(LlvmTypeMapper.DYN_VAL_LLVM_TYPE, dv, DynamicValueType.INSTANCE);
+        LlvmValue unboxed = cg.dummyGen.emitUnboxDynamicValue(dynVal, attrType, false, fn);
+        cg.arcGen.emitRetainValue(unboxed, fn);
+        fn.emit("store " + unboxed.typed() + ", ptr " + outBuf);
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RELEASE_DYNVAL_FN + "(" + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + dv + ")");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(stdLbl);
         HasQuerySpec q = buildHasQuerySpec(attrType);
         emitInvokeDynamicHasGetter(entryPtr, recvPtr, outBuf, attrType, q, fn);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
         LlvmValue loaded = cg.loadSlot(outBuf, attrType, "hs.val", fn);
         return cg.arcGen.trackOwnedTemp(loaded, fn);
     }
@@ -1216,8 +1357,34 @@ final class LlvmHasCodegen {
         }
 
         runtime.requireCstrEq();
+        runtime.requireDummyHasLookup();
         String entrySlot = ctx.localAddresses.get(hs.handleEntrySlot());
         String entryPtr = cg.loadPtr(entrySlot, fn);
+
+        String hvt = fn.nextTemp("hss.vt"), hti = fn.nextTemp("hss.ti"), hIsDyn = fn.nextTemp("hss.dyn");
+        String dynSetLbl = fn.nextLabel("hss.dyn"), stdSetLbl = fn.nextLabel("hss.std"), doneSetLbl = fn.nextLabel("hss.done");
+        fn.emit(hvt + " = load ptr, ptr " + recvPtr);
+        fn.emit(hti + " = load ptr, ptr " + hvt);
+        fn.emit(hIsDyn + " = icmp eq ptr " + hti + ", @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL);
+        fn.emitTerminator("br i1 " + hIsDyn + ", label %" + dynSetLbl + ", label %" + stdSetLbl);
+
+        fn.startBlock(dynSetLbl);
+        String didx = fn.nextTemp("hss.idx"), dentPP = fn.nextTemp("hss.epp"), dentP = fn.nextTemp("hss.ep");
+        String dent = fn.nextTemp("hss.e"), dkp = fn.nextTemp("hss.kp"), dkv = fn.nextTemp("hss.kv");
+        fn.emit(didx + " = ptrtoint ptr " + entryPtr + " to i64");
+        fn.emit(dentPP + " = getelementptr " + LlvmTypeMapper.DYN_DUMMY_LLVM_TYPE + ", ptr " + recvPtr + ", i32 0, i32 1");
+        fn.emit(dentP + " = load ptr, ptr " + dentPP);
+        fn.emit(dent + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + dentP + ", i64 " + didx);
+        fn.emit(dkp + " = getelementptr " + LlvmTypeMapper.DYN_ENTRY_LLVM_TYPE + ", ptr " + dent + ", i32 0, i32 0");
+        fn.emit(dkv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + dkp);
+        LlvmValue dBoxed = cg.dummyGen.emitBoxDynamicValue(typedVal, attrType, fn);
+        String dCh = fn.nextTemp("hss.ch");
+        fn.emit(dCh + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_SET_FN
+                + "(ptr " + recvPtr + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + dkv
+                + ", " + dBoxed.typed() + ", i1 false)");
+        fn.emitTerminator("br label %" + doneSetLbl);
+
+        fn.startBlock(stdSetLbl);
         String setterPtrAddr = fn.nextTemp("ds.sp");
         String setterFn = fn.nextTemp("ds.fn");
         fn.emit(setterPtrAddr + " = getelementptr " + LlvmTypeMapper.ATTR_ENTRY_LLVM_TYPE + ", ptr " + entryPtr + ", i32 0, i32 8");
@@ -1246,6 +1413,8 @@ final class LlvmHasCodegen {
         }
 
         fn.emit("call void " + setterFn + "(ptr " + recvPtr + ", ptr " + inBuf + ", i32 " + srcKindOperand + ")");
+        fn.emitTerminator("br label %" + doneSetLbl);
+        fn.startBlock(doneSetLbl);
     }
 
     LlvmValue emitHasSetAssignment(AssignmentExpression expr, HasSetBinding hs, CodegenContext ctx) {
@@ -1335,7 +1504,7 @@ final class LlvmHasCodegen {
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
-        if (owner.isClass()) {
+        if (owner.isClass() || owner.isDummy()) {
             return cg.emitClassReceiverPtr(objExpr, autoDeref, ctx);
         }
         if (owner.isEnum()) {

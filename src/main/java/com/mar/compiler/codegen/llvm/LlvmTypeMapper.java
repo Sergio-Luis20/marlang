@@ -47,9 +47,9 @@ public final class LlvmTypeMapper {
                  ObjectSemanticType _, NullType _ -> "ptr";
             case SliceSemanticType _, StringSemanticType _ -> SLICE_LLVM_TYPE;
             case CompositeSemanticType c -> switch (c.kind()) {
-                case CLASS -> "ptr";
+                case CLASS, DUMMY -> "ptr";
                 case INTERFACE -> IFACE_LLVM_TYPE;
-                case STRUCT, UNION, DUMMY -> c.llvmTypeName();
+                case STRUCT, UNION -> c.llvmTypeName();
                 case ENUM -> map(c.enumBackingType());
                 case ANNOTATION -> throw new IllegalStateException(
                         "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
@@ -88,7 +88,7 @@ public final class LlvmTypeMapper {
             case PointerSemanticType _, FunctionSemanticType _,
                  ObjectSemanticType _, NullType _ -> "null";
             case SliceSemanticType _, StringSemanticType _ -> "zeroinitializer";
-            case CompositeSemanticType c -> c.isClass() ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
+            case CompositeSemanticType c -> (c.isClass() || c.isDummy()) ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
             case DummySemanticType _ -> "null";
             case DynamicValueType _, StructuralDummyType _ -> "zeroinitializer";
             case ErrorType _ ->
@@ -194,7 +194,7 @@ public final class LlvmTypeMapper {
         String open = composite.isPacked() ? " = type <{ " : " = type { ";
         String close = composite.isPacked() ? " }>" : " }";
 
-        if (composite.isClass()) {
+        if (composite.isClass() || composite.isDummy()) {
             List<FieldSymbol> allFields = composite.allInstanceFields();
             StringBuilder sb = new StringBuilder(composite.llvmTypeName()).append(open).append("ptr");
             for (FieldSymbol field : allFields) {
@@ -204,7 +204,7 @@ public final class LlvmTypeMapper {
             return sb.toString();
         }
 
-        if (composite.isStruct() || composite.isDummy()) {
+        if (composite.isStruct()) {
             var fields = composite.instanceFields();
             if (fields.isEmpty()) {
                 return composite.llvmTypeName() + open + "i8" + close;

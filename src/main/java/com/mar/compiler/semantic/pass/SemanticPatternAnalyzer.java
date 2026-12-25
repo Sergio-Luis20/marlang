@@ -218,7 +218,7 @@ final class SemanticPatternAnalyzer {
             needsNullCheck = true;
         }
 
-        if (base == ObjectSemanticType.INSTANCE) {
+        if (base == ObjectSemanticType.INSTANCE || base instanceof DummySemanticType) {
             return HasResolution.dynamic(true);
         }
         if (!(base instanceof CompositeSemanticType comp) || comp.isAnnotation()) {
@@ -231,8 +231,8 @@ final class SemanticPatternAnalyzer {
             return HasResolution.alwaysFalse();
         }
 
-        // Non-record classes and interfaces are polymorphic -> dynamic lookup via TypeInfo at runtime.
-        if ((comp.isClass() && !comp.isRecord()) || comp.isInterface()) {
+        // Non-record classes, interfaces, and static dummies are polymorphic -> dynamic lookup via TypeInfo at runtime.
+        if ((comp.isClass() && !comp.isRecord()) || comp.isInterface() || comp.isDummy()) {
             return HasResolution.dynamic(true);
         }
 
@@ -268,6 +268,7 @@ final class SemanticPatternAnalyzer {
         }
         if (target == ObjectSemanticType.INSTANCE) {
             if (source == ObjectSemanticType.INSTANCE
+                    || source instanceof DummySemanticType
                     || (source instanceof CompositeSemanticType sc && sc.isReferenceType())) {
                 return TypeCheckKind.NON_NULL_ONLY;
             }
@@ -279,8 +280,11 @@ final class SemanticPatternAnalyzer {
             return TypeCheckKind.ALWAYS_FALSE;
         }
         if (source == ObjectSemanticType.INSTANCE) {
+            if (target instanceof DummySemanticType) {
+                return TypeCheckKind.CLASS_CHECK;
+            }
             if (target instanceof CompositeSemanticType tc) {
-                if (tc.isClass()) return TypeCheckKind.CLASS_CHECK;
+                if (tc.isClass() || tc.isDummy()) return TypeCheckKind.CLASS_CHECK;
                 if (tc.isInterface()) return TypeCheckKind.OBJ_TO_IFACE_CHECK;
             }
             model.diagnostics().error(
@@ -290,8 +294,40 @@ final class SemanticPatternAnalyzer {
             );
             return TypeCheckKind.ALWAYS_FALSE;
         }
+        if (source instanceof DummySemanticType) {
+            if (target instanceof CompositeSemanticType tc && tc.isDummy()) {
+                return TypeCheckKind.CLASS_CHECK;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: cannot test whether 'dummy' is '" + target.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+        if (target instanceof DummySemanticType) {
+            if (source instanceof CompositeSemanticType sc && sc.isDummy()) {
+                return TypeCheckKind.NON_NULL_ONLY;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: cannot test whether '" + source.displayName() + "' is 'dummy'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
         if (source instanceof CompositeSemanticType sc && target instanceof CompositeSemanticType tc) {
             if (sc.isClass() && tc.isClass()) {
+                if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
+                if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
+                model.diagnostics().error(
+                        "E3063",
+                        pos,
+                        "Inconvertible types: cannot test whether '" + sc.displayName() + "' is '" + tc.displayName() + "'."
+                );
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            if (sc.isDummy() && tc.isDummy()) {
                 if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
                 if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
                 model.diagnostics().error(

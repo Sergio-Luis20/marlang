@@ -206,7 +206,7 @@ public class ExpressionParser {
             Expression operand = parseUnary();
             return new CastExpression(openParen, targetType, operand);
         }
-        if (tokens.peek().type().isUnaryOperator() || tokens.check(TokenType.KW_NONSEALED)) {
+        if (tokens.peek().type().isUnaryOperator()) {
             Token operator = tokens.advance();
             Expression operand = parseUnary();
             return new UnaryExpression(operator, operand);
@@ -619,7 +619,7 @@ public class ExpressionParser {
         }
 
         Token firstInside = tokens.peek(1);
-        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || firstInside.type() == TokenType.KW_SEALED || typeLen > 1;
+        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || typeLen > 1;
         TokenType after = tokens.peek(closeParenOffset + 1).type();
 
         if (unambiguouslyType) {

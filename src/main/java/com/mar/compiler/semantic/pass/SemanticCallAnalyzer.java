@@ -295,6 +295,15 @@ final class SemanticCallAnalyzer {
             model.diagnostics().error("E3058", pos, "Enum type '" + composite.name() + "' cannot be instantiated directly.");
             return ErrorType.INSTANCE;
         }
+        if (composite.isDummy()) {
+            visitArguments(rawArgs, context);
+            model.diagnostics().error(
+                    "E3058",
+                    pos,
+                    "Static dummy '" + composite.name() + "' cannot be instantiated with '()'; use a brace literal '{ ... }'."
+            );
+            return ErrorType.INSTANCE;
+        }
         if (composite.isReferenceType()) {
             visitArguments(rawArgs, context);
             model.diagnostics().error(
@@ -479,17 +488,7 @@ final class SemanticCallAnalyzer {
             return sig.returnType();
         }
 
-        if (member.kind() == MemberKind.DUMMY_SET && !member.autoDereferenced()) {
-            SemanticType objType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
-            if (objType instanceof CompositeSemanticType comp && comp.isDummy()
-                    && !sa.isModifiableLValue(mem.object(), context)) {
-                model.diagnostics().error(
-                        "E3030",
-                        mem.identifier().pos(),
-                        "Cannot call 'set' on non-modifiable or 'const' static dummy value."
-                );
-            }
-        }
+
 
         List<SemanticType> evaluatedArgTypes = new ArrayList<>(rawArgs.size());
         for (int i = 0; i < rawArgs.size(); i++) {

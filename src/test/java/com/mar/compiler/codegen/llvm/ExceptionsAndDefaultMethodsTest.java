@@ -104,8 +104,6 @@ class ExceptionsAndDefaultMethodsTest {
                 .diagnostics().errors().stream().anyMatch(d -> "E2069".equals(d.code())));
         assertTrue(analyze("union U { int x; } interface I { default U make(); }")
                 .diagnostics().errors().stream().anyMatch(d -> "E2069".equals(d.code())));
-        assertTrue(analyze("dummy D { int x; } interface I { default D make(); }")
-                .diagnostics().errors().stream().anyMatch(d -> "E2069".equals(d.code())));
         assertTrue(analyze("enum E { A = 1 } interface I { default E make(); }")
                 .diagnostics().errors().stream().anyMatch(d -> "E2069".equals(d.code())));
         assertTrue(analyze("class C { default int f() { return 1; } }")

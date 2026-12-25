@@ -65,10 +65,10 @@ final class LlvmArcCodegen {
             case ObjectSemanticType _, DummySemanticType _, ManagedRefSemanticType _,
                  StringSemanticType _, DynamicValueType _ -> true;
             case CompositeSemanticType c -> {
-                if (c.isClass() || c.isInterface()) {
+                if (c.isClass() || c.isInterface() || c.isDummy()) {
                     yield true;
                 }
-                if (c.isStruct() || c.isDummy()) {
+                if (c.isStruct()) {
                     if (!visiting.add(c)) {
                         yield false;
                     }
@@ -102,7 +102,7 @@ final class LlvmArcCodegen {
         if (owner == BuiltinTypes.THROWABLE || owner.isSubtypeOf(BuiltinTypes.THROWABLE)) {
             return true;
         }
-        if (owner.isClass()) {
+        if (owner.isClass() || owner.isDummy()) {
             for (FieldSymbol f : owner.allInstanceFields()) {
                 if (needsArc(f.type())) {
                     return true;
@@ -110,7 +110,7 @@ final class LlvmArcCodegen {
             }
             return false;
         }
-        if (owner.isStruct() || owner.isDummy()) {
+        if (owner.isStruct()) {
             for (FieldSymbol f : owner.instanceFields()) {
                 if (needsArc(f.type())) {
                     return true;
@@ -178,7 +178,7 @@ final class LlvmArcCodegen {
                     ? LlvmRuntimeEmitter.ARC_SLOT_RELEASE_WEAK_FAT0_FN
                     : LlvmRuntimeEmitter.ARC_SLOT_RELEASE_FAT0_FN);
         }
-        if (type instanceof CompositeSemanticType c && (c.isStruct() || c.isDummy())) {
+        if (type instanceof CompositeSemanticType c && c.isStruct()) {
             return getDropFnOperand(c);
         }
         if (type instanceof StructuralDummyType sd) {
@@ -251,7 +251,7 @@ final class LlvmArcCodegen {
                 cg.buildFunctionHeader("void", mangled, "ptr %this", priv, linkonce, false)
         );
 
-        List<FieldSymbol> fields = owner.isClass() ? owner.allInstanceFields() : owner.instanceFields();
+        List<FieldSymbol> fields = (owner.isClass() || owner.isDummy()) ? owner.allInstanceFields() : owner.instanceFields();
         for (int i = fields.size() - 1; i >= 0; i--) {
             FieldSymbol field = fields.get(i);
             if (field == BuiltinTypes.THROWABLE_SUPPRESSED_FIELD) {
@@ -444,7 +444,7 @@ final class LlvmArcCodegen {
             fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
             return;
         }
-        if (type instanceof CompositeSemanticType c && (c.isStruct() || c.isDummy())) {
+        if (type instanceof CompositeSemanticType c && c.isStruct()) {
             for (FieldSymbol f : c.instanceFields()) {
                 if (!needsArc(f.type())) continue;
                 String fv = fn.nextTemp("arc.rf");
@@ -505,7 +505,7 @@ final class LlvmArcCodegen {
             fn.emit("call void @" + ptrOp + "(ptr " + p + ")");
             return;
         }
-        if (type instanceof CompositeSemanticType c && (c.isStruct() || c.isDummy())) {
+        if (type instanceof CompositeSemanticType c && c.isStruct()) {
             List<FieldSymbol> fields = c.instanceFields();
             for (int i = fields.size() - 1; i >= 0; i--) {
                 FieldSymbol f = fields.get(i);

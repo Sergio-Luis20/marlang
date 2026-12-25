@@ -172,7 +172,21 @@ final class LlvmOperatorCodegen {
         return new LlvmValue(lConv.llvmType(), res, resultType);
     }
 
+    private static boolean isDummyType(SemanticType type) {
+        return type instanceof DummySemanticType
+                || (type instanceof CompositeSemanticType c && c.isDummy());
+    }
+
     LlvmValue emitEqualityComparison(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
+        // Structural equality for static and dynamic dummies
+        if (isDummyType(left.semanticType()) && isDummyType(right.semanticType())) {
+            runtime.requireDummyEquals();
+            String eq = fn.nextTemp("deq");
+            fn.emit(eq + " = call i1 @" + LlvmRuntimeEmitter.DUMMY_EQUALS_FN
+                    + "(ptr " + left.operand() + ", ptr " + right.operand() + ")");
+            return cg.negateBooleanIfNeeded(eq, negate, "dne", fn);
+        }
+
         // OO reference types (class, interface, object)
         if (left.semanticType() instanceof CompositeSemanticType lc && lc.isClass()
                 && right.semanticType() instanceof CompositeSemanticType rc && rc.isClass()) {
@@ -538,8 +552,18 @@ final class LlvmOperatorCodegen {
             return convertValue(src, targetType, fn);
         }
 
-        // Downcast / cross-cast to Class
-        if (targetType instanceof CompositeSemanticType tc && tc.isClass()) {
+        // Downcast to dynamic dummy
+        if (targetType instanceof DummySemanticType) {
+            runtime.requireOoCheckClassCast();
+            runtime.requireDummyTypeInfo();
+            String checked = fn.nextTemp("dc");
+            fn.emit(checked + " = call ptr @" + LlvmRuntimeEmitter.OO_CHECK_CLASS_CAST_FN
+                    + "(ptr " + src.operand() + ", ptr @" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL + ")");
+            return new LlvmValue("ptr", checked, DummySemanticType.INSTANCE);
+        }
+
+        // Downcast / cross-cast to Class or Static Dummy
+        if (targetType instanceof CompositeSemanticType tc && (tc.isClass() || tc.isDummy())) {
             cg.ooMeta.ensureTypeInfoDeclared(tc);
             String targetTi = "@" + NameMangler.mangleTypeInfo(tc);
             if (srcType instanceof CompositeSemanticType sc && sc.isInterface()) {
@@ -630,16 +654,9 @@ final class LlvmOperatorCodegen {
             return cg.dummyGen.emitUnboxDynamicValue(val, targetType, false, fn);
         }
         if (targetType instanceof DummySemanticType dt) {
-            if (srcType instanceof DummySemanticType) {
+            if (srcType instanceof DummySemanticType
+                    || (srcType instanceof CompositeSemanticType sc && sc.isDummy())) {
                 return new LlvmValue("ptr", val.operand(), dt);
-            }
-            if (srcType instanceof ManagedRefSemanticType(SemanticType inner)
-                    && inner instanceof CompositeSemanticType sc && sc.isDummy()) {
-                return cg.dummyGen.emitWrapStaticDummy(val, sc, dt, fn);
-            }
-            if (srcType instanceof PointerSemanticType(SemanticType pointee)
-                    && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
-                return cg.dummyGen.emitWrapStaticDummy(val, sc, dt, fn);
             }
         }
         if (targetType instanceof StructuralDummyType sd) {

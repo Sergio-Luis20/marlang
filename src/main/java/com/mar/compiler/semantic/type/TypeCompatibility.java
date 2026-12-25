@@ -63,7 +63,9 @@ public final class TypeCompatibility {
             default -> {
             }
         }
-        if (target == ObjectSemanticType.INSTANCE && source instanceof CompositeSemanticType sc && sc.isReferenceType()) {
+        if (target == ObjectSemanticType.INSTANCE
+                && (source instanceof DummySemanticType
+                || (source instanceof CompositeSemanticType sc && sc.isReferenceType()))) {
             return true;
         }
         if (target instanceof CompositeSemanticType tc && tc.isInterface()
@@ -86,23 +88,9 @@ public final class TypeCompatibility {
         if (target == DynamicValueType.INSTANCE) {
             return !source.isVoid();
         }
-        if (target instanceof DummySemanticType dt) {
-            if (source instanceof DummySemanticType st) {
-                return (!st.isSealed() || dt.isSealed())
-                        && (!st.isConstFields() || dt.isConstFields());
-            }
-            // Static dummy references/pointers (User^, User*) implicitly convert zero-copy ONLY to 'sealed dummy' (not unsealed 'dummy').
-            if (dt.isSealed()) {
-                if (source instanceof ManagedRefSemanticType(SemanticType inner)
-                        && inner instanceof CompositeSemanticType sc && sc.isDummy()) {
-                    return true;
-                }
-                if (source instanceof PointerSemanticType(SemanticType pointee)
-                        && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
-                    return true;
-                }
-            }
-            return false;
+        if (target instanceof DummySemanticType) {
+            return source instanceof DummySemanticType
+                    || (source instanceof CompositeSemanticType sc && sc.isDummy());
         }
         if (target instanceof StructuralDummyType sd) {
             return satisfiesStructuralDummy(sd, source);
@@ -133,7 +121,7 @@ public final class TypeCompatibility {
         }
         if (source instanceof CompositeSemanticType comp && (comp.isDummy() || comp.isStruct())) {
             for (StructuralDummyType.FieldSpec req : target.fields()) {
-                var fieldOpt = comp.resolveField(req.name());
+                var fieldOpt = comp.resolveFieldInHierarchy(req.name());
                 if (fieldOpt.isEmpty() || fieldOpt.get().isStatic()) {
                     return false;
                 }
@@ -231,22 +219,19 @@ public final class TypeCompatibility {
         if (source == DynamicValueType.INSTANCE) {
             return Optional.of(CastKind.MANAGED_REF_CAST);
         }
-        if (target instanceof DummySemanticType dt) {
-            if (source instanceof DummySemanticType st) {
-                if ((!st.isSealed() || dt.isSealed()) && (!st.isConstFields() || dt.isConstFields())) {
-                    return Optional.of(CastKind.IDENTITY);
-                }
-                return Optional.empty();
+        if (target instanceof DummySemanticType) {
+            if (source instanceof DummySemanticType) {
+                return Optional.of(CastKind.IDENTITY);
             }
-            if (dt.isSealed()) {
-                if (source instanceof ManagedRefSemanticType(SemanticType inner)
-                        && inner instanceof CompositeSemanticType sc && sc.isDummy()) {
-                    return Optional.of(CastKind.MANAGED_REF_CAST);
-                }
-                if (source instanceof PointerSemanticType(SemanticType pointee)
-                        && pointee instanceof CompositeSemanticType sc && sc.isDummy()) {
-                    return Optional.of(CastKind.MANAGED_REF_CAST);
-                }
+            if (source == ObjectSemanticType.INSTANCE
+                    || (source instanceof CompositeSemanticType sc && sc.isDummy())) {
+                return Optional.of(CastKind.MANAGED_REF_CAST);
+            }
+        }
+        if (source instanceof DummySemanticType) {
+            if (target == ObjectSemanticType.INSTANCE
+                    || (target instanceof CompositeSemanticType tc && tc.isDummy())) {
+                return Optional.of(CastKind.MANAGED_REF_CAST);
             }
         }
         if (target instanceof PrimitiveType tp && source instanceof PrimitiveType sp) {
@@ -317,6 +302,9 @@ public final class TypeCompatibility {
             if (tc.isClass() && sc.isClass()) {
                 return tc.isSubtypeOf(sc) || sc.isSubtypeOf(tc);
             }
+            if (tc.isDummy() && sc.isDummy()) {
+                return tc.isSubtypeOf(sc) || sc.isSubtypeOf(tc);
+            }
             if (tc.isInterface() && sc.isInterface()) {
                 return true;
             }
@@ -340,8 +328,14 @@ public final class TypeCompatibility {
         if (overridingReturn.equals(baseReturn)) {
             return true;
         }
+        if (overridingReturn instanceof DummySemanticType) {
+            return baseReturn == ObjectSemanticType.INSTANCE || baseReturn instanceof DummySemanticType;
+        }
         if (overridingReturn instanceof CompositeSemanticType oc && oc.isReferenceType()) {
             if (baseReturn == ObjectSemanticType.INSTANCE) {
+                return true;
+            }
+            if (oc.isDummy() && baseReturn instanceof DummySemanticType) {
                 return true;
             }
             if (baseReturn instanceof CompositeSemanticType bc && bc.isReferenceType()) {

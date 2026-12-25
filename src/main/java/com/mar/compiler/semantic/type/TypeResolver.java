@@ -225,7 +225,7 @@ public final class TypeResolver {
             return ErrorType.INSTANCE;
         }
         if (tokenType == TokenType.KW_DUMMY) {
-            return DummySemanticType.of(simple.sealed(), simple.constFields());
+            return DummySemanticType.INSTANCE;
         }
         if (tokenType == TokenType.KW_TYPE) {
             model.diagnostics().error(

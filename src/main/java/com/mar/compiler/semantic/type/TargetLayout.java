@@ -46,11 +46,11 @@ public final class TargetLayout {
             case StringSemanticType _ ->
                     OptionalLong.of(stringSizeBytes);
             case CompositeSemanticType c -> switch (c.kind()) {
-                case CLASS -> OptionalLong.of(pointerSizeBytes);
+                case CLASS, DUMMY -> OptionalLong.of(pointerSizeBytes);
                 case INTERFACE -> OptionalLong.of(pointerSizeBytes * 2L);
                 case ANNOTATION -> OptionalLong.empty();
                 case ENUM -> OptionalLong.of(c.enumBackingType().sizeBytes());
-                case STRUCT, UNION, DUMMY -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.sizeBytes())
                         : OptionalLong.empty();
             };
@@ -72,10 +72,10 @@ public final class TargetLayout {
             case StringSemanticType _ ->
                     OptionalLong.of(stringAlignBytes);
             case CompositeSemanticType c -> switch (c.kind()) {
-                case CLASS, INTERFACE -> OptionalLong.of(pointerAlignBytes);
+                case CLASS, INTERFACE, DUMMY -> OptionalLong.of(pointerAlignBytes);
                 case ANNOTATION -> OptionalLong.empty();
                 case ENUM -> OptionalLong.of(c.enumBackingType().alignBytes());
-                case STRUCT, UNION, DUMMY -> c.isLayoutComputed() && !c.isLayoutInvalid()
+                case STRUCT, UNION -> c.isLayoutComputed() && !c.isLayoutInvalid()
                         ? OptionalLong.of(c.alignBytes())
                         : OptionalLong.empty();
             };
@@ -96,7 +96,7 @@ public final class TargetLayout {
             return;
         }
 
-        if (composite.isClass()) {
+        if (composite.isClass() || composite.isDummy()) {
             computeClassHeapLayout(composite);
             return;
         }
@@ -113,7 +113,7 @@ public final class TargetLayout {
         }
 
         boolean packed = composite.isPacked();
-        if (composite.isStruct() || composite.isDummy()) {
+        if (composite.isStruct()) {
             long offset = 0L;
             long maxAlign = 1L;
             int idx = 0;

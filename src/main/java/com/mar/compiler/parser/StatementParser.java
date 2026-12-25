@@ -82,14 +82,11 @@ public class StatementParser {
 
     private Statement parseVariableOrFunctionDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        Set<TokenType> rawMods = parser.parseModifiers();
+        Set<TokenType> modifiers = parser.parseModifiers();
         List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
                 ? parser.parseTypeParameterList()
                 : List.of();
-        MarType rawType = parser.parseType();
-        SealedSplit split = splitSealedDummyModifier(rawMods, rawType);
-        Set<TokenType> modifiers = split.modifiers();
-        MarType declaredType = split.type();
+        MarType declaredType = parser.parseType();
         Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
 
         if (!typeParameters.isEmpty()) {
@@ -142,7 +139,8 @@ public class StatementParser {
                 || kw == TokenType.KW_ENUM
                 || (kw == TokenType.KW_DUMMY
                 && tokens.peek(modOffset + 1).type() == TokenType.IDENTIFIER
-                && tokens.peek(modOffset + 2).type() == TokenType.OPEN_BRACE);
+                && (tokens.peek(modOffset + 2).type() == TokenType.OPEN_BRACE
+                || tokens.peek(modOffset + 2).type() == TokenType.KW_EXTENDS));
     }
 
     private Statement parseTypeDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
@@ -193,8 +191,9 @@ public class StatementParser {
             }
             case KW_ENUM -> parseEnumDeclarationRest(annotations, modifiers, keyword, name);
             case KW_DUMMY -> {
+                MarType superDummy = tokens.match(TokenType.KW_EXTENDS) ? parser.parseType() : null;
                 List<VariableDeclarationStatement> fields = parseDummyFields(name.lexeme());
-                yield new DummyDeclarationStatement(annotations, modifiers, keyword, name, fields);
+                yield new DummyDeclarationStatement(annotations, modifiers, keyword, name, superDummy, fields);
             }
             default -> throw new SyntaxException(keyword.pos(), "Unexpected type declaration keyword '" + keyword.lexeme() + "'.");
         };
@@ -218,11 +217,8 @@ public class StatementParser {
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
             List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
-            Set<TokenType> rawMods = parser.parseModifiers();
-            MarType rawFieldType = parser.parseType();
-            SealedSplit dSplit = splitSealedDummyModifier(rawMods, rawFieldType);
-            Set<TokenType> mods = dSplit.modifiers();
-            MarType fieldType = dSplit.type();
+            Set<TokenType> mods = parser.parseModifiers();
+            MarType fieldType = parser.parseType();
             if (tokens.check(TokenType.OPEN_PAREN)) {
                 throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare constructors.");
             }
@@ -289,14 +285,11 @@ public class StatementParser {
             BlockStatement body = (BlockStatement) parseBlock();
             return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, thrownTypes, body);
         }
-        Set<TokenType> rawMods = parser.parseModifiers();
+        Set<TokenType> mods = parser.parseModifiers();
         List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
                 ? parser.parseTypeParameterList()
                 : List.of();
-        MarType rawType = parser.parseType();
-        SealedSplit split = splitSealedDummyModifier(rawMods, rawType);
-        Set<TokenType> mods = split.modifiers();
-        MarType memberType = split.type();
+        MarType memberType = parser.parseType();
         Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
         if (!typeParameters.isEmpty()) {
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
@@ -556,11 +549,8 @@ public class StatementParser {
                     if (skipDestructureParam(0) > 0) {
                         parameters.add(parseDestructureParameter(paramAnnos, parameters.size()));
                     } else {
-                        Set<TokenType> rawParamMods = parser.parseModifiers();
-                        MarType rawParamType = parser.parseType();
-                        SealedSplit pSplit = splitSealedDummyModifier(rawParamMods, rawParamType);
-                        Set<TokenType> paramMods = pSplit.modifiers();
-                        MarType paramType = pSplit.type();
+                        Set<TokenType> paramMods = parser.parseModifiers();
+                        MarType paramType = parser.parseType();
                         boolean variadic = tokens.match(TokenType.ELLIPSIS);
                         Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
                         parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
@@ -763,11 +753,8 @@ public class StatementParser {
             }
             while (!tokens.check(TokenType.CLOSE_PAREN) && !tokens.isAtEnd()) {
                 List<AnnotationUse> resAnnos = parser.getModifierParser().parseAnnotations();
-                Set<TokenType> rawResMods = parser.parseModifiers();
-                MarType rawResType = parser.parseType();
-                SealedSplit rSplit = splitSealedDummyModifier(rawResMods, rawResType);
-                Set<TokenType> resMods = rSplit.modifiers();
-                MarType resType = rSplit.type();
+                Set<TokenType> resMods = parser.parseModifiers();
+                MarType resType = parser.parseType();
                 Token resName = tokens.consume(TokenType.IDENTIFIER, "Expected resource variable name in 'try (...)'.");
                 tokens.consume(TokenType.ASSIGN, "Expected '=' to initialize resource '" + resName.lexeme() + "' in 'try (...)'.");
                 Expression resInit = parser.parseExpression();
@@ -967,11 +954,8 @@ public class StatementParser {
         Statement initializer = null;
         if (!tokens.match(TokenType.SEMICOLON)) {
             if (isDeclarationStart()) {
-                Set<TokenType> rawMods = parser.parseModifiers();
-                MarType rawType = parser.parseType();
-                SealedSplit fSplit = splitSealedDummyModifier(rawMods, rawType);
-                Set<TokenType> modifiers = fSplit.modifiers();
-                MarType type = fSplit.type();
+                Set<TokenType> modifiers = parser.parseModifiers();
+                MarType type = parser.parseType();
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
                 initializer = parseVariableDeclarationRest(List.of(), modifiers, type, name, true);
             } else {
@@ -1018,46 +1002,6 @@ public class StatementParser {
         return new ExpressionStatement(expr);
     }
 
-
-    private record SealedSplit(Set<TokenType> modifiers, MarType type) {
-    }
-
-    private static SealedSplit splitSealedDummyModifier(Set<TokenType> modifiers, MarType type) {
-        if (!modifiers.contains(TokenType.KW_SEALED)) {
-            return new SealedSplit(modifiers, type);
-        }
-        MarType updated = applySealedToDummyRoot(type);
-        if (updated == type) {
-            return new SealedSplit(modifiers, type);
-        }
-        EnumSet<TokenType> stripped = EnumSet.copyOf(modifiers);
-        stripped.remove(TokenType.KW_SEALED);
-        return new SealedSplit(stripped, updated);
-    }
-
-    private static MarType applySealedToDummyRoot(MarType type) {
-        return switch (type) {
-            case SimpleType st when st.type().type() == TokenType.KW_DUMMY && !st.sealed() ->
-                    st.withSealed(true);
-            case PointerType ptr -> {
-                MarType inner = applySealedToDummyRoot(ptr.baseType());
-                yield inner == ptr.baseType() ? ptr : new PointerType(inner);
-            }
-            case ManagedReferenceType ref -> {
-                MarType inner = applySealedToDummyRoot(ref.baseType());
-                yield inner == ref.baseType() ? ref : new ManagedReferenceType(inner);
-            }
-            case ArrayType arr -> {
-                MarType inner = applySealedToDummyRoot(arr.baseType());
-                yield inner == arr.baseType() ? arr : new ArrayType(inner);
-            }
-            case FunctionType fn -> {
-                MarType inner = applySealedToDummyRoot(fn.returnType());
-                yield inner == fn.returnType() ? fn : new FunctionType(inner, fn.parameterTypes());
-            }
-            default -> type;
-        };
-    }
 
     private static boolean requiresSemicolon(Expression expr) {
         if (expr == null) {

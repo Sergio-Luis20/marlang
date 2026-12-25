@@ -58,7 +58,7 @@ TopLevelDecl
     | InterfaceDecl
     | AnnotationDecl
     | EnumDecl
-    | DummyDecl                    (* [PLANNED] *)
+    | DummyDecl
     ;
 (* Default union methods:                                                     *)
 (*   - hashCode() : hashes raw storage bytes (64-bit)                         *)
@@ -78,7 +78,9 @@ TopLevelDecl
 (*       'record' is restricted exclusively to 'struct' and 'class'           *)
 (*       declarations ('record struct', 'record class').                      *)
 (*       'pack' is restricted exclusively to type declarations                *)
-(*       (struct/union/class), never on fields, parameters, or variables.     *)
+(*       (struct/union/class/dummy), never on fields, parameters, or locals.  *)
+(*       'default' is restricted to instance methods of an interface (allows  *)
+(*       bodyless default methods returning void/primitives/nullable refs).   *)
 (*                                                                            *)
 (* Built-in compiler annotations (when not shadowed by a user annotation):    *)
 (*   @Override         : validates method or property override                *)
@@ -120,8 +122,9 @@ Modifier
     | 'abstract'
     | 'sealed'
     | 'nonsealed'
+    | 'default'                    (* interface instance methods only *)
     | 'record'                     (* 'struct' and 'class' declarations only *)
-    | 'pack'                       (* 'struct', 'union', and 'class' declarations only *)
+    | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
     | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
     | 'synchronized'               (* [PLANNED] *)
     ;
@@ -143,7 +146,11 @@ AccessModifier
 (*   public <T extends A, U super B> T doSomething(T t, List<U> list) { ... } *)
 FunctionDecl
     = { Annotation } { Modifier } [ TypeParamList ] Type IDENTIFIER
-      '(' [ ParameterList ] ')' ( BlockStmt | ';' )
+      '(' [ ParameterList ] ')' [ ThrowsClause ] ( BlockStmt | ';' )
+    ;
+
+ThrowsClause
+    = 'throws' Type { ',' Type }
     ;
 
 ParameterList
@@ -153,23 +160,24 @@ ParameterList
 
 (* Only the last parameter may use '...' (typed varargs in Mar functions, or  *)
 (* C variadic ABI when the function is declared 'extern').                    *)
-(* Destructuring parameters are used with static/dynamic 'dummy' values.      *)
+(* Destructuring parameters are used with static/dynamic 'dummy' and struct   *)
+(* values.                                                                    *)
 Parameter
     = { Annotation } { Modifier } Type [ '...' ] IDENTIFIER    (* allows 'const', 'weak' *)
-    | DummyDestructureParam                                    (* [PLANNED] *)
+    | DummyDestructureParam
     ;
 
-DummyDestructureParam              (* [PLANNED] *)
+DummyDestructureParam
     = [ SimpleType | 'dummy' ] '{' DestructureField { ',' DestructureField } [ ',' ] '}'
     ;
 
-DestructureField                   (* [PLANNED] *)
+DestructureField
     = [ Type ] IDENTIFIER
     ;
 
-(* The trailing ';' is optional only when the last initializer ends with a    *)
-(* block-terminated expression (BlockExpr, SwapExpr, AsmExpr) outside a       *)
-(* 'for' loop header.                                                         *)
+(* The trailing ';' is optional when the last initializer ends with a         *)
+(* brace-terminated expression (BlockExpr, InitializerExpr, DummyLiteralExpr, *)
+(* NewBraceExpr, SwapExpr, AsmExpr) outside a 'for' loop header.              *)
 VariableDecl
     = { Annotation } { Modifier } Type VariableDeclarator { ',' VariableDeclarator } [ ';' ]
     ;
@@ -181,17 +189,24 @@ VariableDeclarator
 (* ----------------- User-Defined Type Declarations ------------------------- *)
 
 (* Monomorphized generics with upper ('extends A & B'), lower ('super Sub'),  *)
-(* and F-bounded polymorphism (e.g., <T extends Enum<T>>).                    *)
+(* F-bounded polymorphism (<T extends Enum<T>>), and structural attribute     *)
+(* constraints ('has [set] Type [name]').                                     *)
 TypeParamList
     = '<' TypeParam { ',' TypeParam } '>'
     ;
 
 TypeParam
-    = IDENTIFIER [ 'extends' TypeBound | 'super' Type ]
+    = IDENTIFIER [ TypeParamConstraints ]
     ;
 
-TypeBound
-    = Type { '&' Type }
+TypeParamConstraints
+    = 'super' Type
+    | TypeParamConstraint { '&' TypeParamConstraint }
+    ;
+
+TypeParamConstraint
+    = 'extends' Type { '&' Type }
+    | 'has' [ 'set' ] Type [ IDENTIFIER ]      (* 'set' is contextual *)
     ;
 
 (* When declared with the 'record' modifier ('record struct' / 'record class'):*)
@@ -284,11 +299,18 @@ PropertyAccessor
       )
     ;
 
-(* Static dummy: struct-like value layout + immutable runtime field metadata  *)
-(* table in .rodata (name, TypeInfo*, offset). All fields are public/mutable; *)
-(* no methods or constructors, but function-typed fields are allowed.         *)
-DummyDecl                          (* [PLANNED] *)
+(* Static dummy:                                                              *)
+(*   - Implicitly heap-allocated ARC reference type (subtype of 'dummy' and   *)
+(*     'object', instantiated directly with '{ ... }' without 'new').         *)
+(*   - Supports single inheritance from another static dummy ('extends')      *)
+(*     without field shadowing; cannot implement interfaces.                  *)
+(*   - All fields are implicitly public and mutable; no user methods or       *)
+(*     constructors, though function-typed fields are allowed (cannot share   *)
+(*     names with built-in dummy methods; no field may be named 'fieldCount'  *)
+(*     or 'fields').                                                          *)
+DummyDecl
     = { Annotation } { Modifier } 'dummy' IDENTIFIER
+      [ 'extends' Type ]
       '{' { VariableDecl } '}'
     ;
 
@@ -301,7 +323,7 @@ TypeMember
     ;
 
 ConstructorDecl
-    = { Annotation } { Modifier } IDENTIFIER '(' [ ParameterList ] ')' BlockStmt
+    = { Annotation } { Modifier } IDENTIFIER '(' [ ParameterList ] ')' [ ThrowsClause ] BlockStmt
     ;
 
 TypeList
@@ -314,6 +336,8 @@ TypeList
 (* ========================================================================== *)
 (* Memory and nullability notes:                                              *)
 (*   class / object   implicit managed heap reference (8 bytes, nullable, ARC)*)
+(*   dummy / StaticD  implicit managed heap reference (8 bytes, nullable, ARC;*)
+(*                    StaticDummy <: dummy <: object; zero-copy upcast)       *)
 (*   interface        implicit managed fat pointer (16 bytes: { obj, itable })*)
 (*   struct / union   value type on stack; 'T^' allocates on managed heap     *)
 (*   enum             integer value type (size of backing type, non-nullable; *)
@@ -333,9 +357,21 @@ TypeList
 (* Built-in slice & string members:                                           *)
 (*   slice.buffer     : read-only T*                                          *)
 (*   slice.length     : read-only ulong                                       *)
-(*   slice.intLength()/uintLength()  : checked narrow length (traps on overflow) *)
+(*   slice.intLength()/uintLength()  : checked narrow length (throws on ovf)  *)
 (*   string.length / intLength() / uintLength() / cString() /                 *)
 (*          isNullTerminated() / toCReady()                                   *)
+(*                                                                            *)
+(* Built-in dummy properties & methods (static and dynamic):                  *)
+(*   Properties: fieldCount (ulong), fields (string[])                        *)
+(*   Common    : hasField(string), get(string), set(string, val),             *)
+(*               typeOf(string), isDynamic(), toDynamic(), dynamicCopy(),     *)
+(*               clone(), matchesSchema(dummy), sameSchema(dummy),            *)
+(*               equals(dummy), hashCode(), toString()                        *)
+(*   Dynamic   : forceSet(string, val), setIfAbsent(string, val),             *)
+(*               remove(string), clear(), addAll(dummy), addAllIfAbsent(dummy)*)
+(*               (blocked at compile time on known static dummies; throw      *)
+(*               UnsupportedOperationException at runtime if called via       *)
+(*               opaque 'dummy' holding a static dummy)                       *)
 
 Type
     = BaseType { TypeSuffix }
@@ -384,7 +420,7 @@ BuiltInType
     = 'string'                     (* non-nullable UTF-8 fat pointer *)
     | 'object'                     (* implicit managed reference root *)
     | 'var'                        (* only valid in variable declarations with initializer *)
-    | 'dummy'                      (* [PLANNED] dynamic JS-like runtime-typed object *)
+    | 'dummy'                      (* dynamic runtime-typed heap object, subtype of object *)
     | 'type'                       (* [PLANNED] runtime TypeInfo handle *)
     ;
 
@@ -420,8 +456,8 @@ Statement
     | ContinueStmt
     | YieldStmt
     | ReturnStmt
-    | TryStmt                      (* [PLANNED] *)
-    | ThrowStmt                    (* [PLANNED] *)
+    | TryStmt
+    | ThrowStmt
     | LabeledStmt
     | FunctionDecl                 (* accepted by parser; scope validated semantically *)
     | VariableDecl
@@ -478,29 +514,35 @@ ContinueStmt
     ;
 
 YieldStmt
-    = 'yield' Expression ';'
+    = 'yield' Expression [ ';' ]
     ;
 
 ReturnStmt
-    = 'return' [ Expression ] ';'
+    = 'return' [ Expression ] [ ';' ]
     ;
 
 LabeledStmt
     = IDENTIFIER ':' Statement
     ;
 
-TryStmt                            (* [PLANNED] *)
-    = 'try' BlockStmt
-      { 'catch' '(' Type IDENTIFIER ')' BlockStmt }
+(* Try-with-resources resources must implement 'Closeable'; closed in reverse *)
+(* order with suppressed exceptions attached via Throwable.addSuppressed().   *)
+TryStmt
+    = 'try' [ '(' ResourceDecl { ';' ResourceDecl } [ ';' ] ')' ] BlockStmt
+      { 'catch' '(' Type { '|' Type } IDENTIFIER ')' BlockStmt }
       [ 'finally' BlockStmt ]
     ;
 
-ThrowStmt                          (* [PLANNED] *)
-    = 'throw' Expression ';'
+ResourceDecl
+    = { Annotation } { Modifier } Type IDENTIFIER '=' Expression
     ;
 
-(* The trailing ';' is optional for BlockExpr, SwapExpr, AsmExpr, and         *)
-(* DummyExpr.                                                                 *)
+ThrowStmt
+    = 'throw' Expression [ ';' ]
+    ;
+
+(* The trailing ';' is optional for brace-terminated expressions (BlockExpr,  *)
+(* InitializerExpr, DummyLiteralExpr, NewBraceExpr, SwapExpr, AsmExpr).       *)
 ExpressionStmt
     = Expression [ ';' ]
     ;
@@ -589,13 +631,14 @@ EqualityExpr       = RelationalExpr   { ( '==' | '!=' | '===' | '!==' ) Relation
 (* Pattern matching & composition checks at relational precedence:            *)
 (*   - 'expr as name'             : inline binding (returns expr value)       *)
 (*   - 'expr is Type [name]'      : runtime/static reified type check         *)
-(*                                  (including 'is List<int> list') with      *)
+(*                                  (including 'is List<int> list', 'is dummy'*)
+(*                                  and static dummy hierarchies) with        *)
 (*                                  optional flow-scoped pattern variable     *)
 (*   - 'expr has [set] Type [name]':                                          *)
 (*       * Resolves an accessible instance field, property, record component, *)
-(*         or bound method delegate ('Ret(P...)^') of matching or subtype of  *)
-(*         'Type' (including reified generic types like 'Box<int>'),          *)
-(*         disambiguated by '@Expose' (ambiguous returns false).              *)
+(*         bound method delegate ('Ret(P...)^'), or static/dynamic dummy field*)
+(*         of matching or subtype of 'Type' (including reified generic types  *)
+(*         like 'Box<int>'), disambiguated by '@Expose' (ambiguous -> false). *)
 (*       * With contextual 'set', requires writability and exposes flow-scoped*)
 (*         write handle 'receiver.name = ...' (receiver must be a variable,   *)
 (*         'this', or 'expr as name'; use 'receiver.this.name' to bypass the  *)
@@ -673,8 +716,8 @@ PrimaryExpr
     | NewExpr
     | SizeofExpr
     | StackArrayAllocExpr
-    | InitializerExpr              (* [PLANNED] *)
-    | DummyLiteralExpr             (* [PLANNED] *)
+    | InitializerExpr
+    | DummyLiteralExpr
     | StringInterpolationExpr
     | Literal
     | PrimitiveType                (* when followed by '.' for static members, e.g. int.MAX_VALUE, int.parse("42") *)
@@ -687,9 +730,11 @@ BlockExpr
     = '{' { Statement } '}'
     ;
 
+(* 'new [Type] { ... }' allocates a POD struct or union on the ARC heap (T^). *)
 NewExpr
     = 'new' NonFunctionType '[' Expression ']'
     | 'new' NonFunctionType '(' [ ArgumentList ] ')'
+    | 'new' [ NonFunctionType ] ( InitializerExpr | '{' '}' )
     ;
 
 (* Evaluates size in bytes at compile time without executing 'Expression'.    *)
@@ -715,7 +760,7 @@ StringInterpolationExpr
     ;
 
 (* Struct/union named or positional inline initializer.                       *)
-InitializerExpr                    (* [PLANNED] *)
+InitializerExpr
     = '{' Expression { ',' Expression } [ ',' ] '}'
     | '{' '.' IDENTIFIER '=' Expression { ',' '.' IDENTIFIER '=' Expression } [ ',' ] '}'
     ;
@@ -723,11 +768,11 @@ InitializerExpr                    (* [PLANNED] *)
 (* Static/dynamic dummy literal (JS-style 'field: value' separated by ',').   *)
 (* Dynamic dummies allow optional explicit type before field name (including  *)
 (* function-typed fields, e.g. '{ float x: 1, int(int, int) sum: null }').    *)
-DummyLiteralExpr                   (* [PLANNED] *)
+DummyLiteralExpr
     = '{' DummyFieldInit { ',' DummyFieldInit } [ ',' ] '}'
     ;
 
-DummyFieldInit                     (* [PLANNED] *)
+DummyFieldInit
     = IDENTIFIER ':' Expression
     | Type IDENTIFIER [ ':' Expression ]
     ;
@@ -866,8 +911,9 @@ OCT_DIGIT        = '0'..'7' ;
 (* 1. Declaration vs. Expression:                                             *)
 (*    StatementParser uses lookahead after [Annotations] [Modifiers]          *)
 (*    [TypeParamList] Type IDENTIFIER, requiring '=', ',', ';', or a complete *)
-(*    function header followed by '{' or ';'. Inside types, '{' or '=>' after *)
-(*    '[Annotations] [Modifiers] Type IDENTIFIER' parses a PropertyDecl.      *)
+(*    function header followed by '{', ';', or 'throws'. Inside types, '{' or *)
+(*    '=>' after '[Annotations] [Modifiers] Type IDENTIFIER' parses a         *)
+(*    PropertyDecl.                                                           *)
 (*    Note: standalone 'a * b;' and 'a ^ b;' still collide with               *)
 (*    'T* id;' / 'T^ id;' without a symbol table in the parser.               *)
 (*                                                                            *)

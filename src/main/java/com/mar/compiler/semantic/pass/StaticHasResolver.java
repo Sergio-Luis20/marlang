@@ -265,10 +265,14 @@ final class StaticHasResolver {
             return 0;
         }
         if (queryType == ObjectSemanticType.INSTANCE) {
-            if (memberType instanceof CompositeSemanticType mc && mc.isReferenceType()) {
+            if (memberType instanceof DummySemanticType
+                    || (memberType instanceof CompositeSemanticType mc && mc.isReferenceType())) {
                 return 1;
             }
             return 0;
+        }
+        if (queryType instanceof DummySemanticType) {
+            return (memberType instanceof CompositeSemanticType mc && mc.isDummy()) ? 1 : 0;
         }
         if (queryType instanceof CompositeSemanticType qc && qc.isReferenceType()
                 && memberType instanceof CompositeSemanticType mc && !mc.isAnnotation()
