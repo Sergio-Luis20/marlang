@@ -1,0 +1,1266 @@
+package com.mar.compiler.lsp;
+
+import com.mar.compiler.Position;
+import com.mar.compiler.Token;
+import com.mar.compiler.TokenType;
+import com.mar.compiler.ast.ASTNode;
+import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.expression.CallExpression;
+import com.mar.compiler.ast.concrete.expression.IdentifierExpression;
+import com.mar.compiler.ast.concrete.expression.MemberAccessExpression;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
+import com.mar.compiler.ast.concrete.type.MemberType;
+import com.mar.compiler.ast.concrete.type.SimpleType;
+import com.mar.compiler.driver.MarProjectCompiler;
+import com.mar.compiler.driver.MarProjectCompiler.AnalyzedModule;
+import com.mar.compiler.driver.MarProjectCompiler.FrontendIssue;
+import com.mar.compiler.driver.MarProjectCompiler.ProjectAnalysisResult;
+import com.mar.compiler.semantic.model.*;
+import com.mar.compiler.semantic.symbol.*;
+import com.mar.compiler.semantic.type.*;
+
+import java.io.IOException;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+/**
+ * In-memory workspace analysis, caching, and semantic query engine backing {@link MarLspServer}.
+ * Keeps the last valid {@link ProjectAnalysisResult} per file so hover and completion continue
+ * working cleanly even while the user is mid-keystroke on syntactically incomplete code.
+ */
+public final class MarWorkspaceService {
+
+    private static final Pattern IMPORT_LINE_PATTERN = Pattern.compile(
+            "^\\s*(?:public\\s+)?import\\s+(?:(?:child|parent)\\s+)?([A-Za-z_][A-Za-z0-9_.]*)?$"
+    );
+    private static final Pattern MEMBER_PREFIX_PATTERN = Pattern.compile(
+            "([A-Za-z_][A-Za-z0-9_]*)\\s*(?:\\?\\.|\\.)\\s*([A-Za-z0-9_]*)$"
+    );
+
+    private static final List<String> MAR_KEYWORDS = List.of(
+            "public", "private", "protected", "internal", "static", "const", "weak", "volatile",
+            "final", "abstract", "override", "default", "inline", "extern", "synchronized", "packed",
+            "class", "struct", "union", "interface", "enum", "annotation", "dummy", "record", "sealed", "nonsealed",
+            "extends", "implements", "permits", "import", "as", "is", "has", "new", "this", "super", "null",
+            "true", "false", "if", "else", "while", "do", "for", "switch", "case", "break", "continue",
+            "return", "yield", "throw", "throws", "try", "catch", "finally", "defer", "unsafe", "safe",
+            "swap", "asm", "sizeof", "typeof", "void", "boolean", "byte", "ubyte", "short", "ushort",
+            "int", "uint", "long", "ulong", "float", "double", "decimal", "char", "string", "object", "type"
+    );
+
+    private final MarProjectCompiler compiler;
+    private volatile Path workspaceRoot;
+
+    private final Map<Path, String> openDocuments = new ConcurrentHashMap<>();
+    private final Map<Path, ProjectAnalysisResult> latestAnalyses = new ConcurrentHashMap<>();
+    private final Map<Path, ProjectAnalysisResult> lastValidAnalyses = new ConcurrentHashMap<>();
+
+    public MarWorkspaceService() {
+        this(new MarProjectCompiler(), null);
+    }
+
+    public MarWorkspaceService(MarProjectCompiler compiler, Path workspaceRoot) {
+        this.compiler = Objects.requireNonNull(compiler, "compiler cannot be null");
+        this.workspaceRoot = workspaceRoot != null ? workspaceRoot.toAbsolutePath().normalize() : null;
+    }
+
+    public void setWorkspaceRoot(Path root) {
+        this.workspaceRoot = root != null ? root.toAbsolutePath().normalize() : null;
+    }
+
+    public Path workspaceRoot() {
+        return workspaceRoot;
+    }
+
+    public Map<Path, List<FrontendIssue>> updateDocument(Path file, String text) {
+        Path norm = file.toAbsolutePath().normalize();
+        openDocuments.put(norm, text);
+        return analyzeFile(norm);
+    }
+
+    public Map<Path, List<FrontendIssue>> closeDocument(Path file) {
+        Path norm = file.toAbsolutePath().normalize();
+        openDocuments.remove(norm);
+        if (Files.isRegularFile(norm)) {
+            return analyzeFile(norm);
+        }
+        latestAnalyses.remove(norm);
+        lastValidAnalyses.remove(norm);
+        return Map.of(norm, List.of());
+    }
+
+    public Map<Path, List<FrontendIssue>> analyzeFile(Path file) {
+        Path norm = file.toAbsolutePath().normalize();
+        Path root = effectiveSourceRoot(norm);
+        ProjectAnalysisResult result = compiler.analyzeProject(norm, root, openDocuments);
+        latestAnalyses.put(norm, result);
+        if (!result.modules().isEmpty()) {
+            lastValidAnalyses.put(norm, result);
+            for (AnalyzedModule am : result.modules()) {
+                latestAnalyses.put(am.rootFile(), result);
+                lastValidAnalyses.put(am.rootFile(), result);
+                for (Path part : am.partFiles()) {
+                    latestAnalyses.put(part, result);
+                    lastValidAnalyses.put(part, result);
+                }
+            }
+        }
+        Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>();
+        diagnostics.put(norm, result.issuesByFile().getOrDefault(norm, List.of()));
+        for (var entry : result.issuesByFile().entrySet()) {
+            diagnostics.putIfAbsent(entry.getKey(), entry.getValue());
+        }
+        for (AnalyzedModule am : result.modules()) {
+            diagnostics.putIfAbsent(am.rootFile(), List.of());
+            for (Path part : am.partFiles()) {
+                diagnostics.putIfAbsent(part, List.of());
+            }
+        }
+        return diagnostics;
+    }
+
+    private Path effectiveSourceRoot(Path file) {
+        if (workspaceRoot != null) {
+            Path srcChild = workspaceRoot.resolve("src");
+            if (file.startsWith(srcChild) && Files.isDirectory(srcChild)) {
+                return srcChild;
+            }
+            if (file.startsWith(workspaceRoot)) {
+                return workspaceRoot;
+            }
+        }
+        return file.getParent();
+    }
+
+    // ==================== HOVER ====================
+
+    public Optional<String> hover(Path file, int lspLine, int lspChar) {
+        Path norm = file.toAbsolutePath().normalize();
+        int row = lspLine + 1;
+        int col = lspChar + 1;
+
+        ProjectAnalysisResult analysis = getBestAnalysis(norm);
+        if (analysis == null) {
+            return Optional.empty();
+        }
+        AnalyzedModule mod = findModuleForFile(analysis, norm);
+        if (mod == null) {
+            return Optional.empty();
+        }
+        SemanticModel model = mod.model();
+        List<Statement> fileStmts = mod.statementsByFile().getOrDefault(norm, mod.mergedStatements());
+
+        // 1. Check AST node directly under cursor (preferring innermost node on the exact line)
+        List<Object> hits = findNodesAt(fileStmts, row, col);
+        for (int i = hits.size() - 1; i >= 0; i--) {
+            Object node = hits.get(i);
+            String desc = describeNodeForHover(node, model);
+            if (desc != null) {
+                return Optional.of(desc);
+            }
+        }
+
+        // 2. Fallback: look up identifier word under cursor in module / imported symbols
+        String word = identifierAt(getDocumentText(norm), lspLine, lspChar);
+        if (word != null && !word.isEmpty()) {
+            return describeIdentifierInModule(word, model);
+        }
+        return Optional.empty();
+    }
+
+    private String describeNodeForHover(Object node, SemanticModel model) {
+        String desc = switch (node) {
+            case MemberAccessExpression mem -> {
+                Optional<ResolvedMember> rm = model.getResolvedMember(mem);
+                if (rm.isPresent()) {
+                    ResolvedMember m = rm.get();
+                    if (m.kind() == MemberKind.MODULE_FUNCTION
+                            || m.kind() == MemberKind.USER_METHOD
+                            || m.kind() == MemberKind.STATIC_METHOD) {
+                        Optional<Symbol> sym = model.getSymbol(mem);
+                        if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
+                            yield formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
+                        }
+                    }
+                    yield codeBlock(m.type().displayName() + " " + m.name());
+                }
+                Optional<FieldSymbol> fs = model.getResolvedField(mem);
+                if (fs.isPresent()) {
+                    FieldSymbol f = fs.get();
+                    yield codeBlock(f.owner().name() + "." + f.name() + ": " + f.type().displayName());
+                }
+                Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
+                if (prop.isPresent()) {
+                    CompositeSemanticType.PropertyInfo p = prop.get();
+                    yield codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName());
+                }
+                yield null;
+            }
+            case IdentifierExpression id -> {
+                Optional<Symbol> sym = model.getSymbol(id);
+                if (sym.isPresent()) {
+                    yield formatSymbolMarkdown(sym.get(), model);
+                }
+                Optional<SemanticModel> modAlias = model.getImportedModuleAlias(id.token().lexeme());
+                if (modAlias.isPresent()) {
+                    yield codeBlock("module " + modAlias.get().moduleId().qualifiedName());
+                }
+                Optional<SemanticType> et = model.getExpressionType(id);
+                yield et.filter(t -> !t.isError())
+                        .map(t -> codeBlock(id.token().lexeme() + ": " + t.displayName()))
+                        .orElse(null);
+            }
+            case CallExpression call -> {
+                Optional<Symbol> sym = model.getSymbol(call);
+                if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
+                    yield formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
+                }
+                yield model.getResolvedConstructor(call)
+                        .map(ctor -> formatFunctionMarkdown(ctor, model.getMemberOwner(ctor).orElse(null)))
+                        .orElse(null);
+            }
+            case MarType mt -> model.getResolvedType(mt)
+                    .filter(t -> !t.isError())
+                    .map(t -> codeBlock(t.displayName()))
+                    .orElse(null);
+            case FunctionDeclarationStatement fnDecl -> model.getSymbol(fnDecl)
+                    .filter(FunctionSymbol.class::isInstance)
+                    .map(FunctionSymbol.class::cast)
+                    .map(fn -> formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)))
+                    .orElse(null);
+            case VariableDeclarator decl -> model.getVariableDeclaration(decl)
+                    .map(v -> formatSymbolMarkdown(v, model))
+                    .or(() -> model.getFieldDeclaration(decl).map(f -> formatSymbolMarkdown(f, model)))
+                    .orElse(null);
+            case Parameter param -> model.getParameterDeclaration(param)
+                    .map(ps -> formatSymbolMarkdown(ps, model))
+                    .orElse(null);
+            default -> null;
+        };
+        if (desc != null) {
+            return desc;
+        }
+        if (node instanceof ASTNode ast) {
+            Optional<Symbol> sym = model.getSymbol(ast);
+            if (sym.isPresent()) {
+                return formatSymbolMarkdown(sym.get(), model);
+            }
+        }
+        if (node instanceof Expression expr) {
+            Optional<SemanticType> et = model.getExpressionType(expr);
+            if (et.isPresent() && !et.get().isError()) {
+                return codeBlock(et.get().displayName());
+            }
+        }
+        return null;
+    }
+
+    private Optional<String> describeIdentifierInModule(String name, SemanticModel model) {
+        Optional<SemanticModel> alias = model.getImportedModuleAlias(name);
+        if (alias.isPresent()) {
+            return Optional.of(codeBlock("module " + alias.get().moduleId().qualifiedName()));
+        }
+        Optional<VariableSymbol> lv = model.moduleScope().resolveLocalVariable(name);
+        if (lv.isPresent()) {
+            return Optional.of(formatSymbolMarkdown(lv.get(), model));
+        }
+        Optional<TypeSymbol> lt = model.moduleScope().resolveType(name);
+        if (lt.isPresent()) {
+            return Optional.of(formatSymbolMarkdown(lt.get(), model));
+        }
+        List<FunctionSymbol> lfs = model.moduleScope().resolveLocalFunctions(name);
+        if (!lfs.isEmpty()) {
+            return Optional.of(formatFunctionMarkdown(lfs.getFirst(), null));
+        }
+        List<VariableSymbol> iv = model.resolveImportedVariables(name);
+        if (!iv.isEmpty()) {
+            return Optional.of(formatSymbolMarkdown(iv.getFirst(), model));
+        }
+        List<TypeSymbol> it = model.resolveImportedTypes(name);
+        if (!it.isEmpty()) {
+            return Optional.of(formatSymbolMarkdown(it.getFirst(), model));
+        }
+        List<FunctionSymbol> ifs = model.resolveImportedFunctions(name);
+        if (!ifs.isEmpty()) {
+            return Optional.of(formatFunctionMarkdown(ifs.getFirst(), null));
+        }
+        return Optional.empty();
+    }
+
+    private static String formatSymbolMarkdown(Symbol sym, SemanticModel model) {
+        return switch (sym) {
+            case FunctionSymbol fn -> formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
+            case FieldSymbol f -> codeBlock(formatModifiers(f.modifiers()) + f.type().displayName()
+                    + " " + f.owner().name() + "." + f.name());
+            case VariableSymbol v -> codeBlock(formatModifiers(v.modifiers()) + v.type().displayName() + " " + v.name());
+            case TypeSymbol ts -> {
+                CompositeSemanticType c = ts.type();
+                String mod = c.ownerModule().isAnonymous() ? "" : " // " + c.ownerModule().qualifiedName();
+                yield codeBlock(c.kind().name().toLowerCase(Locale.ROOT) + " " + c.displayName() + mod);
+            }
+            default -> codeBlock(sym.name());
+        };
+    }
+
+    private static String formatFunctionMarkdown(FunctionSymbol fn, CompositeSemanticType owner) {
+        FunctionSemanticType sig = fn.signature();
+        StringBuilder sb = new StringBuilder();
+        sb.append(formatModifiers(fn.modifiers()));
+        sb.append(sig.returnType().displayName()).append(' ');
+        if (owner != null) {
+            sb.append(owner.name()).append('.');
+        }
+        sb.append(fn.name()).append('(');
+        List<SemanticType> pts = sig.parameterTypes();
+        for (int i = 0; i < pts.size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(pts.get(i).displayName());
+        }
+        if (sig.variadic()) {
+            sb.append("...");
+        }
+        sb.append(')');
+        return codeBlock(sb.toString());
+    }
+
+    private static String formatModifiers(Set<TokenType> mods) {
+        if (mods == null || mods.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (TokenType m : mods) {
+            String kw = m.name();
+            if (kw.startsWith("KW_")) {
+                sb.append(kw.substring(3).toLowerCase(Locale.ROOT)).append(' ');
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String codeBlock(String code) {
+        return "```mar\n" + code + "\n```";
+    }
+
+    // ==================== GO TO DEFINITION ====================
+
+    public record TargetLocation(Path file, Position pos, int length) {
+    }
+
+    public Optional<TargetLocation> definition(Path file, int lspLine, int lspChar) {
+        Path norm = file.toAbsolutePath().normalize();
+        int row = lspLine + 1;
+        int col = lspChar + 1;
+
+        ProjectAnalysisResult analysis = getBestAnalysis(norm);
+        if (analysis == null) {
+            return Optional.empty();
+        }
+        AnalyzedModule mod = findModuleForFile(analysis, norm);
+        if (mod == null) {
+            return Optional.empty();
+        }
+        SemanticModel model = mod.model();
+        List<Statement> fileStmts = mod.statementsByFile().getOrDefault(norm, mod.mergedStatements());
+
+        // 1. Check if cursor is on an ImportDeclarationStatement -> jump to imported module file
+        for (Statement stmt : fileStmts) {
+            if (stmt instanceof ImportDeclarationStatement imp && imp.pos() != null && imp.pos().row() == row) {
+                List<String> segs = imp.pathSegments().stream().map(Token::lexeme).toList();
+                Path root = effectiveSourceRoot(norm);
+                Path exact = MarProjectCompiler.resolveModuleFile(root, segs);
+                if (Files.isRegularFile(exact) || openDocuments.containsKey(exact)) {
+                    return Optional.of(new TargetLocation(exact, new Position(1, 1), 1));
+                }
+                if (segs.size() >= 2) {
+                    Path parent = MarProjectCompiler.resolveModuleFile(root, segs.subList(0, segs.size() - 1));
+                    if (Files.isRegularFile(parent) || openDocuments.containsKey(parent)) {
+                        return Optional.of(new TargetLocation(parent, new Position(1, 1), 1));
+                    }
+                }
+            }
+        }
+
+        // 2. Resolve AST node under cursor to its defining Symbol / CompositeSemanticType / Property
+        List<Object> hits = findNodesAt(fileStmts, row, col);
+        for (int i = hits.size() - 1; i >= 0; i--) {
+            Object node = hits.get(i);
+            Optional<TargetLocation> loc = resolveDefinitionOfNode(node, model, analysis, norm);
+            if (loc.isPresent()) {
+                return loc;
+            }
+        }
+
+        // 3. Fallback by word under cursor
+        String word = identifierAt(getDocumentText(norm), lspLine, lspChar);
+        if (word != null && !word.isEmpty()) {
+            Optional<SemanticModel> alias = model.getImportedModuleAlias(word);
+            if (alias.isPresent() && alias.get().moduleId().sourceFile() != null) {
+                return Optional.of(new TargetLocation(alias.get().moduleId().sourceFile(), new Position(1, 1), 1));
+            }
+            Optional<TypeSymbol> lt = model.moduleScope().resolveType(word);
+            if (lt.isPresent()) {
+                return locateSymbol(lt.get(), model, analysis, norm);
+            }
+            List<FunctionSymbol> lfs = model.moduleScope().resolveLocalFunctions(word);
+            if (!lfs.isEmpty()) {
+                return locateSymbol(lfs.getFirst(), model, analysis, norm);
+            }
+            Optional<VariableSymbol> lv = model.moduleScope().resolveLocalVariable(word);
+            if (lv.isPresent()) {
+                return locateSymbol(lv.get(), model, analysis, norm);
+            }
+            List<TypeSymbol> it = model.resolveImportedTypes(word);
+            if (!it.isEmpty()) {
+                return locateSymbol(it.getFirst(), model, analysis, norm);
+            }
+            List<FunctionSymbol> ifs = model.resolveImportedFunctions(word);
+            if (!ifs.isEmpty()) {
+                return locateSymbol(ifs.getFirst(), model, analysis, norm);
+            }
+            List<VariableSymbol> iv = model.resolveImportedVariables(word);
+            if (!iv.isEmpty()) {
+                return locateSymbol(iv.getFirst(), model, analysis, norm);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<TargetLocation> resolveDefinitionOfNode(
+            Object node,
+            SemanticModel model,
+            ProjectAnalysisResult analysis,
+            Path currentFile
+    ) {
+        if (node instanceof MemberAccessExpression mem) {
+            Optional<FieldSymbol> fs = model.getResolvedField(mem);
+            if (fs.isPresent()) {
+                return locateSymbol(fs.get(), model, analysis, currentFile);
+            }
+            Optional<Symbol> sym = model.getSymbol(mem);
+            if (sym.isPresent()) {
+                return locateSymbol(sym.get(), model, analysis, currentFile);
+            }
+            Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
+            if (prop.isPresent()) {
+                CompositeSemanticType owner = prop.get().owner();
+                Position p = extractPosition(prop.get());
+                if (p == null && prop.get().getter().isPresent()) {
+                    p = prop.get().getter().get().declarationPos();
+                }
+                if (p != null && p.row() > 0) {
+                    return locatePositionInModule(owner.ownerModule(), p, prop.get().name().length(), analysis, currentFile);
+                }
+            }
+        }
+        if (node instanceof CallExpression call) {
+            Optional<Symbol> sym = model.getSymbol(call);
+            if (sym.isPresent()) {
+                return locateSymbol(sym.get(), model, analysis, currentFile);
+            }
+            Optional<FunctionSymbol> ctor = model.getResolvedConstructor(call);
+            if (ctor.isPresent()) {
+                return locateSymbol(ctor.get(), model, analysis, currentFile);
+            }
+        }
+        if (node instanceof MarType mt) {
+            Optional<SemanticType> rt = model.getResolvedType(mt);
+            if (rt.isPresent()) {
+                SemanticType unwrapped = unwrapComposite(rt.get());
+                if (unwrapped instanceof CompositeSemanticType comp && !comp.isBuiltin()) {
+                    Position p = extractPosition(comp);
+                    if (p != null && p.row() > 0) {
+                        return locatePositionInModule(comp.ownerModule(), p, comp.name().length(), analysis, currentFile);
+                    }
+                }
+            }
+        }
+        if (node instanceof ASTNode ast) {
+            Optional<Symbol> sym = model.getSymbol(ast);
+            if (sym.isPresent()) {
+                return locateSymbol(sym.get(), model, analysis, currentFile);
+            }
+        }
+        if (node instanceof IdentifierExpression id) {
+            Optional<SemanticModel> alias = model.getImportedModuleAlias(id.token().lexeme());
+            if (alias.isPresent() && alias.get().moduleId().sourceFile() != null) {
+                return Optional.of(new TargetLocation(alias.get().moduleId().sourceFile(), new Position(1, 1), 1));
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<TargetLocation> locateSymbol(
+            Symbol sym,
+            SemanticModel currentModel,
+            ProjectAnalysisResult analysis,
+            Path currentFile
+    ) {
+        if (sym instanceof TypeSymbol ts && ts.type().isBuiltin()) {
+            return Optional.empty();
+        }
+        Position pos = extractPosition(sym);
+        if (pos == null || pos.row() <= 0) {
+            return Optional.empty();
+        }
+        ModuleId ownerMod = currentModel.getOwnerModule(sym);
+        if (ownerMod == null || ownerMod.isAnonymous()) {
+            ownerMod = currentModel.moduleId();
+        }
+        int len = sym.name() != null ? Math.max(1, sym.name().length()) : 1;
+        return locatePositionInModule(ownerMod, pos, len, analysis, currentFile);
+    }
+
+    private Optional<TargetLocation> locatePositionInModule(
+            ModuleId ownerMod,
+            Position pos,
+            int len,
+            ProjectAnalysisResult analysis,
+            Path fallbackFile
+    ) {
+        AnalyzedModule targetMod = null;
+        for (AnalyzedModule am : analysis.modules()) {
+            if (am.moduleId().equals(ownerMod)) {
+                targetMod = am;
+                break;
+            }
+        }
+        if (targetMod != null) {
+            // In multifile modules, locate the exact physical file containing this declaration position!
+            if (!targetMod.partFiles().isEmpty()) {
+                for (var entry : targetMod.statementsByFile().entrySet()) {
+                    if (containsPosition(entry.getValue(), pos)) {
+                        return Optional.of(new TargetLocation(entry.getKey(), pos, len));
+                    }
+                }
+            }
+            return Optional.of(new TargetLocation(targetMod.rootFile(), pos, len));
+        }
+        if (ownerMod != null && ownerMod.sourceFile() != null) {
+            return Optional.of(new TargetLocation(ownerMod.sourceFile(), pos, len));
+        }
+        return Optional.of(new TargetLocation(fallbackFile, pos, len));
+    }
+
+    // ==================== DOCUMENT SYMBOLS ====================
+
+    public List<Map<String, Object>> documentSymbols(Path file) {
+        Path norm = file.toAbsolutePath().normalize();
+        ProjectAnalysisResult analysis = getBestAnalysis(norm);
+        if (analysis == null) {
+            return List.of();
+        }
+        AnalyzedModule mod = findModuleForFile(analysis, norm);
+        if (mod == null) {
+            return List.of();
+        }
+        List<Statement> stmts = mod.statementsByFile().getOrDefault(norm, List.of());
+        List<Map<String, Object>> symbols = new ArrayList<>();
+        for (Statement stmt : stmts) {
+            collectDocumentSymbols(stmt, symbols);
+        }
+        return symbols;
+    }
+
+    private void collectDocumentSymbols(Statement stmt, List<Map<String, Object>> out) {
+        if (stmt instanceof ClassDeclarationStatement c) {
+            out.add(buildTypeSymbolNode(c.name(), 5, c.members())); // Class = 5
+        } else if (stmt instanceof StructDeclarationStatement s) {
+            out.add(buildTypeSymbolNode(s.name(), 23, s.members())); // Struct = 23
+        } else if (stmt instanceof UnionDeclarationStatement u) {
+            out.add(buildTypeSymbolNode(u.name(), 23, u.members()));
+        } else if (stmt instanceof InterfaceDeclarationStatement i) {
+            out.add(buildTypeSymbolNode(i.name(), 11, i.members())); // Interface = 11
+        } else if (stmt instanceof EnumDeclarationStatement e) {
+            List<Statement> children = new ArrayList<>(e.members());
+            Map<String, Object> node = buildTypeSymbolNode(e.name(), 10, children); // Enum = 10
+            @SuppressWarnings("unchecked")
+            List<Object> childList = (List<Object>) node.get("children");
+            for (EnumVariant v : e.variants()) {
+                Token vn = extractToken(v, "name");
+                if (vn != null && vn.pos() != null) {
+                    childList.add(makeDocumentSymbol(vn.lexeme(), 22, vn.pos(), vn.lexeme().length(), List.of())); // EnumMember = 22
+                }
+            }
+            out.add(node);
+        } else if (stmt instanceof DummyDeclarationStatement d) {
+            List<Statement> children = new ArrayList<>(d.fields());
+            out.add(buildTypeSymbolNode(d.name(), 23, children));
+        } else if (stmt instanceof AnnotationDeclarationStatement a) {
+            List<Statement> children = new ArrayList<>(a.fields());
+            out.add(buildTypeSymbolNode(a.name(), 11, children));
+        } else if (stmt instanceof FunctionDeclarationStatement f) {
+            Token fnTok = f.name();
+            if (fnTok != null && fnTok.pos() != null) {
+                out.add(makeDocumentSymbol(fnTok.lexeme(), 12, fnTok.pos(), fnTok.lexeme().length(), List.of())); // Function = 12
+            }
+        } else if (stmt instanceof ConstructorDeclarationStatement ctor) {
+            Token cn = extractToken(ctor, "name");
+            Position p = cn != null ? cn.pos() : ctor.pos();
+            String label = cn != null ? cn.lexeme() : "constructor";
+            if (p != null) {
+                out.add(makeDocumentSymbol(label, 9, p, label.length(), List.of())); // Constructor = 9
+            }
+        } else if (stmt instanceof PropertyDeclarationStatement prop) {
+            Token pn = extractToken(prop, "name");
+            if (pn != null && pn.pos() != null) {
+                out.add(makeDocumentSymbol(pn.lexeme(), 7, pn.pos(), pn.lexeme().length(), List.of())); // Property = 7
+            }
+        } else if (stmt instanceof VariableDeclarationStatement v) {
+            for (VariableDeclarator d : v.declarators()) {
+                Token vn = d.name();
+                if (vn != null && vn.pos() != null) {
+                    out.add(makeDocumentSymbol(vn.lexeme(), 13, vn.pos(), vn.lexeme().length(), List.of())); // Variable = 13
+                }
+            }
+        }
+    }
+
+    private Map<String, Object> buildTypeSymbolNode(Token nameTok, int lspKind, List<Statement> members) {
+        List<Map<String, Object>> children = new ArrayList<>();
+        if (members != null) {
+            for (Statement m : members) {
+                if (m instanceof FunctionDeclarationStatement fn) {
+                    Token fnTok = fn.name();
+                    if (fnTok != null && fnTok.pos() != null) {
+                        children.add(makeDocumentSymbol(fnTok.lexeme(), 6, fnTok.pos(), fnTok.lexeme().length(), List.of())); // Method = 6
+                    }
+                } else if (m instanceof VariableDeclarationStatement vd) {
+                    for (VariableDeclarator d : vd.declarators()) {
+                        Token dn = d.name();
+                        if (dn != null && dn.pos() != null) {
+                            children.add(makeDocumentSymbol(dn.lexeme(), 8, dn.pos(), dn.lexeme().length(), List.of())); // Field = 8
+                        }
+                    }
+                } else {
+                    collectDocumentSymbols(m, children);
+                }
+            }
+        }
+        String label = nameTok != null ? nameTok.lexeme() : "<anonymous>";
+        Position pos = nameTok != null ? nameTok.pos() : new Position(1, 1);
+        return makeDocumentSymbol(label, lspKind, pos, label.length(), children);
+    }
+
+    private static Map<String, Object> makeDocumentSymbol(
+            String name,
+            int kind,
+            Position pos,
+            int len,
+            List<Map<String, Object>> children
+    ) {
+        Map<String, Object> range = toLspRange(pos, len);
+        return JsonCodec.obj(
+                "name", name,
+                "kind", kind,
+                "range", range,
+                "selectionRange", range,
+                "children", new ArrayList<Object>(children)
+        );
+    }
+
+    // ==================== COMPLETION ("GOOD ENOUGH" WITHOUT PARSER RECOVERY REWORK) ====================
+
+    public List<Map<String, Object>> completion(Path file, int lspLine, int lspChar) {
+        Path norm = file.toAbsolutePath().normalize();
+        String text = getDocumentText(norm);
+        String linePrefix = linePrefixAt(text, lspLine, lspChar);
+
+        // 1. Import path completion: 'import ...', 'public import ...', 'import child ...', 'import parent ...'
+        Matcher impMatcher = IMPORT_LINE_PATTERN.matcher(linePrefix);
+        if (impMatcher.matches()) {
+            String typedPath = impMatcher.group(1) != null ? impMatcher.group(1) : "";
+            return completeImportPath(norm, typedPath);
+        }
+
+        ProjectAnalysisResult analysis = getBestAnalysis(norm);
+        AnalyzedModule mod = analysis != null ? findModuleForFile(analysis, norm) : null;
+        SemanticModel model = mod != null ? mod.model() : null;
+
+        // 2. Member completion after '.' or '?.' using the last valid SemanticModel
+        Matcher memMatcher = MEMBER_PREFIX_PATTERN.matcher(linePrefix);
+        if (memMatcher.find() && model != null) {
+            String receiverName = memMatcher.group(1);
+            String memberPrefix = memMatcher.group(2);
+            List<Map<String, Object>> memberItems = completeMembersOf(receiverName, memberPrefix, norm, mod);
+            if (!memberItems.isEmpty()) {
+                return memberItems;
+            }
+        }
+
+        // 3. Scope symbols + keywords filtered by current identifier prefix
+        String prefix = trailingIdentifierPrefix(linePrefix);
+        return completeScopeAndKeywords(prefix, model);
+    }
+
+    private List<Map<String, Object>> completeImportPath(Path file, String typedPath) {
+        Path root = effectiveSourceRoot(file);
+        if (root == null || !Files.isDirectory(root)) {
+            return List.of();
+        }
+        int lastDot = typedPath.lastIndexOf('.');
+        String dirPart = lastDot >= 0 ? typedPath.substring(0, lastDot) : "";
+        String itemPrefix = lastDot >= 0 ? typedPath.substring(lastDot + 1) : typedPath;
+
+        Path searchDir = root;
+        if (!dirPart.isEmpty()) {
+            for (String seg : dirPart.split("\\.")) {
+                searchDir = searchDir.resolve(seg);
+            }
+        }
+
+        Map<String, Map<String, Object>> items = new LinkedHashMap<>();
+        if (Files.isDirectory(searchDir)) {
+            try (Stream<Path> stream = Files.list(searchDir)) {
+                stream.sorted().forEach(p -> {
+                    String fn = p.getFileName().toString();
+                    if (Files.isDirectory(p) && !fn.startsWith(".")) {
+                        if (fn.startsWith(itemPrefix)) {
+                            items.putIfAbsent(fn, makeCompletionItem(fn, 9, "package")); // Module = 9
+                        }
+                    } else if (Files.isRegularFile(p) && fn.endsWith(".mar")) {
+                        String modName = fn.substring(0, fn.length() - 4);
+                        if (modName.startsWith(itemPrefix)) {
+                            items.putIfAbsent(modName, makeCompletionItem(modName, 9, "module"));
+                        }
+                    }
+                });
+            } catch (IOException ignored) {
+            }
+        }
+        return new ArrayList<>(items.values());
+    }
+
+    private List<Map<String, Object>> completeMembersOf(
+            String receiverName,
+            String memberPrefix,
+            Path file,
+            AnalyzedModule mod
+    ) {
+        SemanticModel model = mod.model();
+        Map<String, Map<String, Object>> items = new LinkedHashMap<>();
+
+        // 2a. Module qualifier (e.g. 'math.' or 'f.')
+        Optional<SemanticModel> modAlias = model.getImportedModuleAlias(receiverName);
+        if (modAlias.isPresent()) {
+            SemanticModel target = modAlias.get();
+            for (SemanticModel.ExportedType et : target.allExportedTypes()) {
+                if (et.exportedName().startsWith(memberPrefix)) {
+                    items.putIfAbsent(et.exportedName(), makeCompletionItem(et.exportedName(), 7, et.symbol().type().displayName()));
+                }
+            }
+            for (SemanticModel.ExportedFunction ef : target.allExportedFunctions()) {
+                if (ef.exportedName().startsWith(memberPrefix)) {
+                    items.putIfAbsent(ef.exportedName(), makeCompletionItem(ef.exportedName(), 3, formatSignatureDetail(ef.symbol())));
+                }
+            }
+            for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
+                if (ev.exportedName().startsWith(memberPrefix)) {
+                    items.putIfAbsent(ev.exportedName(), makeCompletionItem(ev.exportedName(), 6, ev.symbol().type().displayName()));
+                }
+            }
+            return new ArrayList<>(items.values());
+        }
+
+        // 2b. Static access on a type name (e.g. 'User.' or 'Color.')
+        CompositeSemanticType staticType = resolveTypeNameInModel(receiverName, model);
+        if (staticType != null) {
+            for (FieldSymbol f : staticType.staticFields()) {
+                if (f.name().startsWith(memberPrefix)) {
+                    items.putIfAbsent(f.name(), makeCompletionItem(f.name(), 5, f.type().displayName()));
+                }
+            }
+            for (FunctionSymbol m : staticType.allDeclaredStaticMethods()) {
+                if (m.name().startsWith(memberPrefix)) {
+                    items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m)));
+                }
+            }
+            for (CompositeSemanticType.EnumVariantInfo ev : staticType.enumVariants()) {
+                String evName = extractName(ev);
+                if (evName != null && evName.startsWith(memberPrefix)) {
+                    items.putIfAbsent(evName, makeCompletionItem(evName, 20, staticType.name()));
+                }
+            }
+            if (!items.isEmpty()) {
+                return new ArrayList<>(items.values());
+            }
+        }
+
+        // 2c. Instance variable/parameter/field in this file -> complete instance members of its SemanticType!
+        SemanticType receiverType = findVariableTypeByName(receiverName, file, mod);
+        if (receiverType != null) {
+            collectMembersOfType(receiverType, memberPrefix, items);
+        }
+        return new ArrayList<>(items.values());
+    }
+
+    private void collectMembersOfType(SemanticType rawType, String prefix, Map<String, Map<String, Object>> items) {
+        SemanticType t = unwrapComposite(rawType);
+        if (t instanceof CompositeSemanticType comp) {
+            for (FieldSymbol f : comp.allInstanceFields()) {
+                if (f.name().startsWith(prefix)) {
+                    items.putIfAbsent(f.name(), makeCompletionItem(f.name(), 5, f.type().displayName())); // Field = 5
+                }
+            }
+            for (CompositeSemanticType.PropertyInfo prop : comp.allDeclaredProperties()) {
+                if (!prop.isStatic() && prop.name().startsWith(prefix)) {
+                    items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName())); // Property = 10
+                }
+            }
+            for (CompositeSemanticType cur = comp; cur != null; cur = cur.superClass().orElse(null)) {
+                for (FunctionSymbol m : cur.allDeclaredInstanceMethods()) {
+                    if (m.name().startsWith(prefix)) {
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m))); // Method = 2
+                    }
+                }
+            }
+            for (CompositeSemanticType iface : comp.allSuperInterfaces()) {
+                for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
+                    if (m.name().startsWith(prefix)) {
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m)));
+                    }
+                }
+            }
+        } else if (t == StringSemanticType.INSTANCE) {
+            for (String m : List.of("length", "toCReady", "equals", "hashCode", "toString")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, m.equals("length") ? 10 : 2, "string"));
+                }
+            }
+        } else if (t instanceof SliceSemanticType || t instanceof SliceViewSemanticType || t instanceof FixedArraySemanticType) {
+            for (String m : List.of("length", "buffer", "clone", "toArray")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer")) ? 10 : 2, t.displayName()));
+                }
+            }
+        } else if (t == TypeSemanticType.INSTANCE) {
+            for (String m : List.of("name", "superType", "isSubtypeOf")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, 2, "type"));
+                }
+            }
+        } else if (t instanceof DummySemanticType) {
+            for (String m : List.of("fieldCount", "fields", "hasField", "get", "set", "forceSet",
+                    "setIfAbsent", "remove", "clear", "clone", "toDynamic", "dynamicCopy",
+                    "addAll", "addAllIfAbsent", "matchesSchema", "sameSchema", "isDynamic", "typeOf")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, (m.equals("fieldCount") || m.equals("fields")) ? 10 : 2, "dummy"));
+                }
+            }
+        }
+    }
+
+    private List<Map<String, Object>> completeScopeAndKeywords(String prefix, SemanticModel model) {
+        Map<String, Map<String, Object>> items = new LinkedHashMap<>();
+        if (model != null) {
+            for (TypeSymbol ts : model.moduleScope().localTypes()) {
+                if (ts.name().startsWith(prefix)) {
+                    items.putIfAbsent(ts.name(), makeCompletionItem(ts.name(), 7, ts.type().displayName()));
+                }
+            }
+            for (FunctionSymbol fn : model.moduleScope().localFunctions()) {
+                if (fn.name().startsWith(prefix)) {
+                    items.putIfAbsent(fn.name(), makeCompletionItem(fn.name(), 3, formatSignatureDetail(fn)));
+                }
+            }
+            for (VariableSymbol v : model.moduleScope().localVariables()) {
+                if (v.name().startsWith(prefix)) {
+                    items.putIfAbsent(v.name(), makeCompletionItem(v.name(), 6, v.type().displayName()));
+                }
+            }
+            for (var entry : model.importedModuleAliases().entrySet()) {
+                if (entry.getKey().startsWith(prefix)) {
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 9, "module " + entry.getValue().moduleId().qualifiedName()));
+                }
+            }
+            for (var entry : model.allImportedTypes().entrySet()) {
+                if (entry.getKey().startsWith(prefix) && !entry.getValue().isEmpty()) {
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 7, entry.getValue().getFirst().type().displayName()));
+                }
+            }
+            for (var entry : model.allImportedFunctions().entrySet()) {
+                if (entry.getKey().startsWith(prefix) && !entry.getValue().isEmpty()) {
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 3, formatSignatureDetail(entry.getValue().getFirst())));
+                }
+            }
+            for (var entry : model.allImportedVariables().entrySet()) {
+                if (entry.getKey().startsWith(prefix) && !entry.getValue().isEmpty()) {
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 6, entry.getValue().getFirst().type().displayName()));
+                }
+            }
+            for (CompositeSemanticType builtin : BuiltinTypes.allBuiltinTypes()) {
+                if (builtin.name().startsWith(prefix)) {
+                    items.putIfAbsent(builtin.name(), makeCompletionItem(builtin.name(), 7, "builtin " + builtin.kind().name().toLowerCase(Locale.ROOT)));
+                }
+            }
+        }
+        for (String kw : MAR_KEYWORDS) {
+            if (kw.startsWith(prefix)) {
+                items.putIfAbsent(kw, makeCompletionItem(kw, 14, "keyword")); // Keyword = 14
+            }
+        }
+        return new ArrayList<>(items.values());
+    }
+
+    private static Map<String, Object> makeCompletionItem(String label, int kind, String detail) {
+        return JsonCodec.obj("label", label, "kind", kind, "detail", detail);
+    }
+
+    private static String formatSignatureDetail(FunctionSymbol fn) {
+        FunctionSemanticType sig = fn.signature();
+        StringBuilder sb = new StringBuilder(sig.returnType().displayName()).append(" (");
+        for (int i = 0; i < sig.parameterTypes().size(); i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(sig.parameterTypes().get(i).displayName());
+        }
+        if (sig.variadic()) sb.append("...");
+        sb.append(')');
+        return sb.toString();
+    }
+
+    // ==================== AST / MODEL HELPERS ====================
+
+    private ProjectAnalysisResult getBestAnalysis(Path norm) {
+        ProjectAnalysisResult latest = latestAnalyses.get(norm);
+        if (latest != null && !latest.modules().isEmpty()) {
+            return latest;
+        }
+        ProjectAnalysisResult cached = lastValidAnalyses.get(norm);
+        if (cached != null) {
+            return cached;
+        }
+        if (openDocuments.containsKey(norm) || Files.isRegularFile(norm)) {
+            analyzeFile(norm);
+            ProjectAnalysisResult fresh = latestAnalyses.get(norm);
+            if (fresh != null && !fresh.modules().isEmpty()) {
+                return fresh;
+            }
+            return lastValidAnalyses.get(norm);
+        }
+        return null;
+    }
+
+    private static AnalyzedModule findModuleForFile(ProjectAnalysisResult analysis, Path file) {
+        for (AnalyzedModule am : analysis.modules()) {
+            if (am.rootFile().equals(file) || am.partFiles().contains(file)) {
+                return am;
+            }
+        }
+        return analysis.modules().isEmpty() ? null : analysis.modules().getLast();
+    }
+
+    private static CompositeSemanticType resolveTypeNameInModel(String name, SemanticModel model) {
+        Optional<TypeSymbol> local = model.moduleScope().resolveType(name);
+        if (local.isPresent()) {
+            return local.get().type();
+        }
+        List<TypeSymbol> imported = model.resolveImportedTypes(name);
+        if (!imported.isEmpty()) {
+            return imported.getFirst().type();
+        }
+        return null;
+    }
+
+    private SemanticType findVariableTypeByName(String name, Path file, AnalyzedModule mod) {
+        SemanticModel model = mod.model();
+        Optional<VariableSymbol> global = model.moduleScope().resolveLocalVariable(name);
+        if (global.isPresent()) {
+            return global.get().type();
+        }
+        List<VariableSymbol> imp = model.resolveImportedVariables(name);
+        if (!imp.isEmpty()) {
+            return imp.getFirst().type();
+        }
+        List<Statement> stmts = mod.statementsByFile().getOrDefault(file, mod.mergedStatements());
+        SemanticType[] found = new SemanticType[1];
+        walkAst(stmts, node -> {
+            if (found[0] != null) return;
+            switch (node) {
+                case VariableDeclarator d when d.name() != null && name.equals(d.name().lexeme()) -> {
+                    model.getVariableDeclaration(d).ifPresent(v -> found[0] = v.type());
+                    if (found[0] == null) {
+                        model.getFieldDeclaration(d).ifPresent(f -> found[0] = f.type());
+                    }
+                }
+                case Parameter p when p.name() != null && name.equals(p.name().lexeme()) ->
+                        model.getParameterDeclaration(p).ifPresent(v -> found[0] = v.type());
+                case IdentifierExpression id when name.equals(id.token().lexeme()) ->
+                        model.getExpressionType(id).filter(t -> !t.isError()).ifPresent(t -> found[0] = t);
+                default -> {}
+            }
+        });
+        return found[0];
+    }
+
+    private static SemanticType unwrapComposite(SemanticType type) {
+        SemanticType cur = QualifiedSemanticType.unwrap(type);
+        while (true) {
+            if (cur instanceof OptionalSemanticType(SemanticType inner)) {
+                cur = QualifiedSemanticType.unwrap(inner);
+            } else if (cur instanceof ManagedRefSemanticType(SemanticType inner)) {
+                cur = QualifiedSemanticType.unwrap(inner);
+            } else if (cur instanceof PointerSemanticType(SemanticType inner)) {
+                cur = QualifiedSemanticType.unwrap(inner);
+            } else {
+                break;
+            }
+        }
+        return cur;
+    }
+
+    private static List<Object> findNodesAt(List<Statement> stmts, int row, int col) {
+        List<Object> exactMatches = new ArrayList<>();
+        List<Object> lineMatches = new ArrayList<>();
+        walkAst(stmts, node -> {
+            Token primaryTok = primaryIdentifierToken(node);
+            Position p = primaryTok != null ? primaryTok.pos() : nodePosition(node);
+            if (p == null || p.row() != row) {
+                return;
+            }
+            int len = primaryTok != null ? primaryTok.lexeme().length() : 1;
+            if (col >= p.col() && col <= p.col() + Math.max(1, len)) {
+                exactMatches.add(node);
+            } else if (col >= p.col()) {
+                lineMatches.add(node);
+            }
+        });
+        if (!exactMatches.isEmpty()) {
+            return exactMatches;
+        }
+        // Sort by closest column <= cursor
+        lineMatches.sort(Comparator.comparingInt(n -> {
+            Position p = nodePosition(n);
+            return p != null ? p.col() : 0;
+        }));
+        return lineMatches;
+    }
+
+    private static Position nodePosition(Object node) {
+        return switch (node) {
+            case ASTNode ast -> ast.pos();
+            case VariableDeclarator vd -> vd.name() != null ? vd.name().pos() : null;
+            case Parameter p -> p.name() != null ? p.name().pos() : null;
+            default -> null;
+        };
+    }
+
+    private static Token primaryIdentifierToken(Object node) {
+        return switch (node) {
+            case IdentifierExpression id -> id.token();
+            case MemberAccessExpression mem -> mem.identifier();
+            case SimpleType st -> st.type();
+            case MemberType mt -> mt.name();
+            case VariableDeclarator vd -> vd.name();
+            case Parameter p -> p.name();
+            case FunctionDeclarationStatement fn -> fn.name();
+            case ClassDeclarationStatement c -> c.name();
+            case StructDeclarationStatement s -> s.name();
+            case UnionDeclarationStatement u -> u.name();
+            case InterfaceDeclarationStatement i -> i.name();
+            case EnumDeclarationStatement e -> e.name();
+            case DummyDeclarationStatement d -> d.name();
+            case AnnotationDeclarationStatement a -> a.name();
+            default -> null;
+        };
+    }
+
+    private static void walkAst(Object root, java.util.function.Consumer<Object> consumer) {
+        walkAstRec(root, consumer, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private static void walkAstRec(Object obj, java.util.function.Consumer<Object> consumer, Set<Object> visited) {
+        if (obj == null || !visited.add(obj)) {
+            return;
+        }
+        if (obj instanceof Iterable<?> it) {
+            for (Object child : it) {
+                walkAstRec(child, consumer, visited);
+            }
+            return;
+        }
+        if (obj instanceof ASTNode || obj instanceof VariableDeclarator || obj instanceof Parameter) {
+            consumer.accept(obj);
+        }
+        Class<?> cls = obj.getClass();
+        if (cls.isRecord()) {
+            for (RecordComponent rc : cls.getRecordComponents()) {
+                try {
+                    Object val = rc.getAccessor().invoke(obj);
+                    if (val instanceof ASTNode || val instanceof Iterable<?> || (val != null && val.getClass().isRecord() && !(val instanceof Position) && !(val instanceof Token))) {
+                        walkAstRec(val, consumer, visited);
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                }
+            }
+        }
+    }
+
+    private static boolean containsPosition(List<Statement> stmts, Position target) {
+        boolean[] found = new boolean[1];
+        Set<Object> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        containsPosRec(stmts, target, visited, found);
+        return found[0];
+    }
+
+    private static void containsPosRec(Object obj, Position target, Set<Object> visited, boolean[] found) {
+        if (obj == null || found[0] || !visited.add(obj)) return;
+        if (obj instanceof Position p) {
+            if (p.equals(target)) found[0] = true;
+            return;
+        }
+        if (obj instanceof Token tok) {
+            if (target.equals(tok.pos())) found[0] = true;
+            return;
+        }
+        if (obj instanceof Iterable<?> it) {
+            for (Object c : it) containsPosRec(c, target, visited, found);
+            return;
+        }
+        if (obj instanceof ASTNode ast && target.equals(ast.pos())) {
+            found[0] = true;
+            return;
+        }
+        Class<?> cls = obj.getClass();
+        if (cls.isRecord()) {
+            for (RecordComponent rc : cls.getRecordComponents()) {
+                try {
+                    Object val = rc.getAccessor().invoke(obj);
+                    if (val instanceof ASTNode || val instanceof Token || val instanceof Position || val instanceof Iterable<?> || (val != null && val.getClass().isRecord())) {
+                        containsPosRec(val, target, visited, found);
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                }
+            }
+        }
+    }
+
+    private static Position extractPosition(Object obj) {
+        if (obj == null) return null;
+        if (obj instanceof FunctionSymbol fn) return fn.declarationPos();
+        for (String methodName : List.of("declarationPos", "pos")) {
+            try {
+                Method m = obj.getClass().getMethod(methodName);
+                Object res = m.invoke(obj);
+                if (res instanceof Position p) {
+                    return p;
+                }
+            } catch (ReflectiveOperationException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private static Token extractToken(Object obj, String accessor) {
+        if (obj == null) return null;
+        try {
+            Method m = obj.getClass().getMethod(accessor);
+            Object res = m.invoke(obj);
+            return res instanceof Token t ? t : null;
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
+    }
+
+    private static String extractName(Object obj) {
+        if (obj == null) return null;
+        try {
+            Method m = obj.getClass().getMethod("name");
+            Object res = m.invoke(obj);
+            return res instanceof String s ? s : null;
+        } catch (ReflectiveOperationException ignored) {
+            return null;
+        }
+    }
+
+    private String getDocumentText(Path norm) {
+        String open = openDocuments.get(norm);
+        if (open != null) {
+            return open;
+        }
+        if (Files.isRegularFile(norm)) {
+            try {
+                return Files.readString(norm, StandardCharsets.UTF_8);
+            } catch (IOException ignored) {
+            }
+        }
+        return "";
+    }
+
+    private static String linePrefixAt(String text, int lspLine, int lspChar) {
+        if (text == null || text.isEmpty() || lspLine < 0) return "";
+        String[] lines = text.split("\r?\n", -1);
+        if (lspLine >= lines.length) return "";
+        String line = lines[lspLine];
+        int end = Math.max(0, Math.min(lspChar, line.length()));
+        return line.substring(0, end);
+    }
+
+    private static String trailingIdentifierPrefix(String linePrefix) {
+        int i = linePrefix.length();
+        while (i > 0 && (Character.isLetterOrDigit(linePrefix.charAt(i - 1)) || linePrefix.charAt(i - 1) == '_')) {
+            i--;
+        }
+        return linePrefix.substring(i);
+    }
+
+    private static String identifierAt(String text, int lspLine, int lspChar) {
+        if (text == null || text.isEmpty() || lspLine < 0) return null;
+        String[] lines = text.split("\r?\n", -1);
+        if (lspLine >= lines.length) return null;
+        String line = lines[lspLine];
+        if (line.isEmpty()) return null;
+        int idx = Math.max(0, Math.min(lspChar, line.length() - 1));
+        if (!isIdentChar(line.charAt(idx)) && idx > 0 && isIdentChar(line.charAt(idx - 1))) {
+            idx--;
+        }
+        if (!isIdentChar(line.charAt(idx))) return null;
+        int start = idx;
+        while (start > 0 && isIdentChar(line.charAt(start - 1))) start--;
+        int end = idx + 1;
+        while (end < line.length() && isIdentChar(line.charAt(end))) end++;
+        return line.substring(start, end);
+    }
+
+    private static boolean isIdentChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    public static Map<String, Object> toLspRange(Position pos, int length) {
+        int line = pos != null ? Math.max(0, pos.row() - 1) : 0;
+        int col = pos != null ? Math.max(0, pos.col() - 1) : 0;
+        int endCol = col + Math.max(1, length);
+        return JsonCodec.obj(
+                "start", JsonCodec.obj("line", line, "character", col),
+                "end", JsonCodec.obj("line", line, "character", endCol)
+        );
+    }
+
+    public static Path uriToPath(String uri) {
+        if (uri == null || uri.isBlank()) {
+            return null;
+        }
+        try {
+            if (uri.startsWith("file:")) {
+                return Path.of(URI.create(uri)).toAbsolutePath().normalize();
+            }
+            return Path.of(uri).toAbsolutePath().normalize();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    public static String pathToUri(Path path) {
+        return path.toAbsolutePath().normalize().toUri().toString();
+    }
+}

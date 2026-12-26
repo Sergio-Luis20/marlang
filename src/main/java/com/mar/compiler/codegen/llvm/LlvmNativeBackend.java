@@ -1,5 +1,6 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.semantic.type.TargetPlatform;
 import org.bytedeco.javacpp.BytePointer;
 import org.bytedeco.javacpp.Pointer;
 import org.bytedeco.llvm.LLVM.*;
@@ -68,6 +69,10 @@ public final class LlvmNativeBackend {
     }
 
     public Path emitObjectFile(String llvmIr, Path outputObjectFile, OptLevel optLevel) {
+        return emitObjectFile(llvmIr, outputObjectFile, optLevel, null);
+    }
+
+    public Path emitObjectFile(String llvmIr, Path outputObjectFile, OptLevel optLevel, TargetPlatform platform) {
         Objects.requireNonNull(llvmIr, "llvmIr cannot be null");
         Objects.requireNonNull(outputObjectFile, "outputObjectFile cannot be null");
         Objects.requireNonNull(optLevel, "optLevel cannot be null");
@@ -75,6 +80,7 @@ public final class LlvmNativeBackend {
         LLVMContextRef context = LLVMContextCreate();
         LLVMModuleRef module = null;
         BytePointer triple = null;
+        boolean tripleOwnedByLlvm = false;
         BytePointer cpu = null;
         BytePointer features = null;
         LLVMTargetMachineRef targetMachine = null;
@@ -84,7 +90,12 @@ public final class LlvmNativeBackend {
             module = parseModule(context, llvmIr);
             verifyModule(module);
 
-            triple = LLVMGetDefaultTargetTriple();
+            if (platform != null && platform.targetTriple() != null && !platform.targetTriple().isBlank()) {
+                triple = new BytePointer(platform.targetTriple(), StandardCharsets.UTF_8);
+            } else {
+                triple = LLVMGetDefaultTargetTriple();
+                tripleOwnedByLlvm = true;
+            }
             LLVMSetTarget(module, triple);
 
             LLVMTargetRef target = new LLVMTargetRef();
@@ -135,7 +146,11 @@ public final class LlvmNativeBackend {
             }
             disposeMessage(features);
             disposeMessage(cpu);
-            disposeMessage(triple);
+            if (tripleOwnedByLlvm) {
+                disposeMessage(triple);
+            } else if (triple != null) {
+                triple.close();
+            }
             if (module != null && !module.isNull()) {
                 LLVMDisposeModule(module);
             }

@@ -3,6 +3,13 @@ package com.mar.compiler;
 import com.mar.compiler.codegen.llvm.ClangDriver;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
 import com.mar.compiler.driver.MarProjectCompiler;
+import com.mar.compiler.lsp.LspTransport;
+import com.mar.compiler.lsp.MarLspServer;
+import com.mar.compiler.lsp.MarWorkspaceService;
+import com.mar.compiler.lsp.NioSocketLspTransport;
+import com.mar.compiler.lsp.StdioLspTransport;
+import com.mar.compiler.semantic.type.TargetLayout;
+import com.mar.compiler.semantic.type.TargetPlatform;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,23 +27,31 @@ public final class Main {
 	}
 
 	public static int run(String[] args) {
-		if (args.length < 2) {
+		if (args.length < 1) {
 			printUsage();
 			return 1;
 		}
 
 		String command = args[0];
+		if ("lsp".equals(command)) {
+			return handleLsp(args);
+		}
+		if (args.length < 2) {
+			printUsage();
+			return 1;
+		}
 		Path inputFile = null;
 		Path outputFile = null;
 		Path sourceRoot = null;
 		String entryModule = null;
+		String targetTriple = null;
 		LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O2;
 		List<String> programArgs = new ArrayList<>();
 
 		for (int i = 1; i < args.length; i++) {
 			String arg = args[i];
 			if ("--".equals(arg)) {
-                programArgs.addAll(Arrays.asList(args).subList(i + 1, args.length));
+				programArgs.addAll(Arrays.asList(args).subList(i + 1, args.length));
 				break;
 			}
 			switch (arg) {
@@ -60,6 +75,13 @@ public final class Main {
 						return 1;
 					}
 					entryModule = args[++i];
+				}
+				case "--target" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing target triple after --target");
+						return 1;
+					}
+					targetTriple = args[++i];
 				}
 				case "-O0" -> optLevel = LlvmNativeBackend.OptLevel.O0;
 				case "-O1" -> optLevel = LlvmNativeBackend.OptLevel.O1;
@@ -85,7 +107,10 @@ public final class Main {
 			return 1;
 		}
 
-		MarProjectCompiler compiler = new MarProjectCompiler();
+		TargetLayout targetLayout = targetTriple != null
+				? TargetLayout.forPlatform(TargetPlatform.fromTriple(targetTriple))
+				: TargetLayout.DEFAULT_64BIT;
+		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), new ClangDriver());
 
 		return switch (command) {
 			case "ir" -> handleIr(compiler, inputFile, sourceRoot, entryModule);
@@ -180,12 +205,69 @@ public final class Main {
 		return inputFile.toAbsolutePath().normalize().resolveSibling(name);
 	}
 
+	private static int handleLsp(String[] args) {
+		Integer socketPort = null;
+		Path sourceRoot = null;
+		for (int i = 1; i < args.length; i++) {
+			String arg = args[i];
+			switch (arg) {
+				case "--stdio" -> socketPort = null;
+				case "--socket" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing port number after --socket");
+						return 1;
+					}
+					try {
+						socketPort = Integer.parseInt(args[++i]);
+					} catch (NumberFormatException e) {
+						System.err.println("Invalid port number: " + args[i]);
+						return 1;
+					}
+				}
+				case "--src" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing directory after --src");
+						return 1;
+					}
+					sourceRoot = Path.of(args[++i]);
+				}
+				default -> {
+					System.err.println("Unknown lsp option: " + arg);
+					return 1;
+				}
+			}
+		}
+
+		MarWorkspaceService workspace = new MarWorkspaceService(new MarProjectCompiler(), sourceRoot);
+		try {
+			if (socketPort != null) {
+				try (NioSocketLspTransport.Listener listener = new NioSocketLspTransport.Listener(socketPort)) {
+					System.err.println("mar-lsp listening on 127.0.0.1:" + listener.boundPort());
+					try (NioSocketLspTransport transport = listener.accept()) {
+						if (transport == null) {
+							return 0;
+						}
+						return new MarLspServer(transport, workspace).run();
+					}
+				}
+			} else {
+				try (LspTransport transport = new StdioLspTransport()) {
+					return new MarLspServer(transport, workspace).run();
+				}
+			}
+		} catch (Exception e) {
+			System.err.println("LSP server failed: " + e.getMessage());
+			return 1;
+		}
+	}
+
 	private static void printUsage() {
 		System.err.println("""
                 Usage:
-                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>]
+                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--target <triple>]
                   mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [-- <args...>]
-                  mar ir    <file.mar> [--src <dir>]
+                  mar ir    <file.mar> [--src <dir>] [--target <triple>]
+                  mar lsp   [--stdio | --socket <port>] [--src <dir>]
                 """);
 	}
 }

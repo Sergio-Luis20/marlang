@@ -40,7 +40,7 @@ final class LlvmSyncRuntimeEmitter {
     }
 
     private void declareOsYield() {
-        if (ClangDriver.isWindows()) {
+        if (cg.targetPlatform().isWindows()) {
             module.declareExtern("SwitchToThread", "declare i32 @SwitchToThread()");
         } else {
             module.declareExtern("sched_yield", "declare i32 @sched_yield()");
@@ -48,7 +48,7 @@ final class LlvmSyncRuntimeEmitter {
     }
 
     private void emitOsYield(FunctionBuilder fn) {
-        if (ClangDriver.isWindows()) {
+        if (cg.targetPlatform().isWindows()) {
             fn.emit("call i32 @SwitchToThread()");
         } else {
             fn.emit("call i32 @sched_yield()");

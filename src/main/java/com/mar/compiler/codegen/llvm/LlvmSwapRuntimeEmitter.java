@@ -2,8 +2,6 @@ package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 
-import java.util.Locale;
-
 import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
 
 /**
@@ -18,9 +16,6 @@ import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
  * </ul>
  */
 final class LlvmSwapRuntimeEmitter {
-
-    private static final boolean IS_WINDOWS = System.getProperty("os.name", "")
-            .toLowerCase(Locale.ROOT).contains("win");
 
     private final IrModuleBuilder module;
     private final LlvmCodeGenerator cg;
@@ -42,7 +37,7 @@ final class LlvmSwapRuntimeEmitter {
 
     void emitSwapRuntimeHelpers() {
         declareSwapTypes();
-        if (IS_WINDOWS) {
+        if (cg.targetPlatform().isWindows()) {
             module.declareExtern("CreateEventA", "declare ptr @CreateEventA(ptr, i32, i32, ptr)");
             module.declareExtern("WaitForSingleObject", "declare i32 @WaitForSingleObject(ptr, i32)");
             module.declareExtern("SetEvent", "declare i32 @SetEvent(ptr)");

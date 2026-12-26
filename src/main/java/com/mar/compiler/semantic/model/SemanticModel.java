@@ -1123,6 +1123,10 @@ public final class SemanticModel {
         return Optional.ofNullable(importedModuleAliases.get(qualifier));
     }
 
+    public Map<String, SemanticModel> importedModuleAliases() {
+        return Collections.unmodifiableMap(importedModuleAliases);
+    }
+
     public void registerExternalSymbol(Symbol symbol, ModuleId ownerModule) {
         externalSymbolModules.put(symbol, ownerModule);
     }
@@ -1312,6 +1316,36 @@ public final class SemanticModel {
         }
         List<TypeSymbol> list = importedTypes.get(name);
         return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public Map<String, List<VariableSymbol>> allImportedVariables() {
+        Map<String, List<VariableSymbol>> out = new LinkedHashMap<>(importedVariables);
+        out.putAll(explicitImportedVariables);
+        return Collections.unmodifiableMap(out);
+    }
+
+    public Map<String, List<FunctionSymbol>> allImportedFunctions() {
+        Map<String, List<FunctionSymbol>> out = new LinkedHashMap<>(importedFunctions);
+        out.putAll(explicitImportedFunctions);
+        return Collections.unmodifiableMap(out);
+    }
+
+    public Map<String, List<TypeSymbol>> allImportedTypes() {
+        Map<String, List<TypeSymbol>> out = new LinkedHashMap<>(importedTypes);
+        out.putAll(explicitImportedTypes);
+        return Collections.unmodifiableMap(out);
+    }
+
+    public Map<String, List<GenericTypeTemplate>> allImportedGenericTypes() {
+        Map<String, List<GenericTypeTemplate>> out = new LinkedHashMap<>(importedGenericTypes);
+        out.putAll(explicitImportedGenericTypes);
+        return Collections.unmodifiableMap(out);
+    }
+
+    public Map<String, List<GenericFunctionTemplate>> allImportedGenericFunctions() {
+        Map<String, List<GenericFunctionTemplate>> out = new LinkedHashMap<>(importedGenericFunctions);
+        out.putAll(explicitImportedGenericFunctions);
+        return Collections.unmodifiableMap(out);
     }
 
     public void addReExportedVariable(String exportedName, VariableSymbol symbol, ModuleId ownerModule) {

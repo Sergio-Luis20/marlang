@@ -145,8 +145,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmArcCodegen arcGen;
     final LlvmAsmCodegen asmGen;
 
-    private static final boolean USE_COMDAT = !System.getProperty("os.name", "")
-            .toLowerCase(Locale.ROOT).contains("mac");
+    TargetPlatform targetPlatform() {
+        return model.layout().platform();
+    }
 
     private final Map<VariableSymbol, String> globalAddresses = new IdentityHashMap<>();
 
@@ -220,7 +221,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private String registerComdat(String symbolNameWithoutAt) {
-        if (!USE_COMDAT) {
+        if (!targetPlatform().supportsComdat()) {
             return "";
         }
         if (emittedComdats.add(symbolNameWithoutAt)) {

@@ -6,8 +6,6 @@ import com.mar.compiler.semantic.model.BuiltinTypes;
 import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.StringSemanticType;
 
-import java.util.Locale;
-
 /**
  * Emits the portable LLVM IR exception and shadow-stack trace runtime:
  * <ul>
@@ -22,9 +20,6 @@ import java.util.Locale;
  * Package-private collaborator of {@link LlvmRuntimeEmitter}.
  */
 final class LlvmExceptionRuntimeEmitter {
-
-    static final boolean IS_WINDOWS = System.getProperty("os.name", "")
-            .toLowerCase(Locale.ROOT).contains("win");
 
     private static final int MAX_TRACE_DEPTH = 256;
     private static final int MAX_FORMAT_CAUSE_DEPTH = 16;
@@ -67,7 +62,7 @@ final class LlvmExceptionRuntimeEmitter {
             return;
         }
         emittedSetjmpDecl = true;
-        if (IS_WINDOWS) {
+        if (cg.targetPlatform().isWindows()) {
             module.declareExtern("_setjmp", "declare i32 @_setjmp(ptr, ptr) returns_twice");
         } else {
             module.declareExtern("_setjmp", "declare i32 @_setjmp(ptr) returns_twice");
@@ -78,7 +73,7 @@ final class LlvmExceptionRuntimeEmitter {
     void emitSetjmpCall(String resultTemp, String framePtr, FunctionBuilder fn) {
         declareExceptionFrameType();
         declareSetjmpAndLongjmp();
-        if (IS_WINDOWS) {
+        if (cg.targetPlatform().isWindows()) {
             fn.emit(resultTemp + " = call i32 @_setjmp(ptr " + framePtr + ", ptr null)");
         } else {
             fn.emit(resultTemp + " = call i32 @_setjmp(ptr " + framePtr + ")");
@@ -143,7 +138,7 @@ final class LlvmExceptionRuntimeEmitter {
     }
 
     private void emitWriteStderrHelper() {
-        if (IS_WINDOWS) {
+        if (cg.targetPlatform().isWindows()) {
             module.declareExtern("_write", "declare i32 @_write(i32, ptr, i32)");
         } else {
             module.declareExtern("write", "declare i64 @write(i32, ptr, i64)");
@@ -164,7 +159,7 @@ final class LlvmExceptionRuntimeEmitter {
         fn.emitTerminator("br i1 " + ok + ", label %" + writeLbl + ", label %" + doneLbl);
 
         fn.startBlock(writeLbl);
-        if (IS_WINDOWS) {
+        if (cg.targetPlatform().isWindows()) {
             String len32 = fn.nextTemp("l32");
             fn.emit(len32 + " = trunc i64 %len to i32");
             fn.emit("call i32 @_write(i32 2, ptr %buf, i32 " + len32 + ")");

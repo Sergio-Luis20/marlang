@@ -3,6 +3,7 @@ package com.mar.compiler.semantic.type;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.OptionalLong;
 
 public final class TargetLayout {
@@ -13,6 +14,7 @@ public final class TargetLayout {
     private final long pointerAlignBytes;
     private final long stringSizeBytes;
     private final long stringAlignBytes;
+    private final TargetPlatform platform;
 
     public TargetLayout(
             long pointerSizeBytes,
@@ -20,10 +22,33 @@ public final class TargetLayout {
             long stringSizeBytes,
             long stringAlignBytes
     ) {
+        this(pointerSizeBytes, pointerAlignBytes, stringSizeBytes, stringAlignBytes, TargetPlatform.hostDefault());
+    }
+
+    public TargetLayout(
+            long pointerSizeBytes,
+            long pointerAlignBytes,
+            long stringSizeBytes,
+            long stringAlignBytes,
+            TargetPlatform platform
+    ) {
         this.pointerSizeBytes = pointerSizeBytes;
         this.pointerAlignBytes = pointerAlignBytes;
         this.stringSizeBytes = stringSizeBytes;
         this.stringAlignBytes = stringAlignBytes;
+        this.platform = Objects.requireNonNull(platform, "platform cannot be null");
+    }
+
+    public static TargetLayout forPlatform(TargetPlatform platform) {
+        return new TargetLayout(8, 8, 16, 8, platform);
+    }
+
+    public TargetLayout withPlatform(TargetPlatform platform) {
+        return new TargetLayout(pointerSizeBytes, pointerAlignBytes, stringSizeBytes, stringAlignBytes, platform);
+    }
+
+    public TargetPlatform platform() {
+        return platform;
     }
 
     public long pointerSizeBytes() {
