@@ -815,4 +815,44 @@ class DummyRefinementsAndGenericHasTest {
         assertEquals(0, res.exitCode(), res.output());
         assertEquals("result=hello\n", normalizeNewlines(res.output()));
     }
+
+    @Test
+    @DisplayName("E2E: dummy mutation through a class method")
+    void dummyMutationThroughClassMethod(@TempDir Path tempDir) throws Exception {
+        String source = """
+            class Holder {
+                public dummy value;
+
+                public void change() {
+                    value.forceSet("x", "hello");
+                }
+            }
+
+            int main() {
+                dummy a = { int x: 23 }
+                Holder holder = new Holder();
+                holder.value = a;
+
+                holder.change();
+
+                string result = (string) a.x;
+                if (result != "hello") return 1;
+
+                int caught = 0;
+                try {
+                    int stale = a.x;
+                } catch (CastException e) {
+                    caught = 1;
+                }
+
+                if (caught != 1) return 2;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_indirect_method");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }

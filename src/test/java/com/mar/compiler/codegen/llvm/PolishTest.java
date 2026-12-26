@@ -336,4 +336,140 @@ class PolishTest {
         assertEquals(2, m4.diagnostics().errors().stream().filter(e -> "E3101".equals(e.code())).count(),
                 "Expected 2 E3101 errors for bad asm dialect & missing placeholder: " + m4.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("E2E: defer, finally and managed captures during exception unwinding")
+    void deferFinallyWithManagedCaptures(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            string trace = "";
+
+            void append(string s) {
+                trace = trace + s;
+            }
+
+            class Box {
+                public string text;
+                public Box(string text) {
+                    this.text = text;
+                }
+            }
+
+            int earlyReturn() {
+                Box b = new Box("A");
+                defer append(b.text);
+                defer append("B");
+
+                try {
+                    return 42;
+                } finally {
+                    append("F");
+                }
+            }
+
+            void throwWithCleanup() {
+                Box b = new Box("X");
+                defer append(b.text);
+                defer append("Y");
+
+                try {
+                    throw new IllegalArgumentException("failure");
+                } finally {
+                    append("F");
+                }
+            }
+
+            int main() {
+                {
+                    if (earlyReturn() != 42) return 1;
+                    if (trace != "FBA") return 2;
+
+                    trace = "";
+                    int caught = 0;
+                    try {
+                        throwWithCleanup();
+                    } catch (IllegalArgumentException e) {
+                        if (e.getMessage() != "failure") return 3;
+                        caught = 1;
+                        append("C");
+                    }
+
+                    if (caught != 1 || trace != "FYXC") return 4;
+                    trace = "";
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "defer_finally_arc");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: nested defer captures observe the final value of managed locals")
+    void deferManagedLocalMutation(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            string trace = "";
+
+            void run() {
+                string value = "initial";
+                defer {
+                    trace = trace + value;
+                }
+
+                value = "final-" + 42;
+                {
+                    string inner = "inner";
+                    defer {
+                        trace = trace + inner;
+                    }
+                    inner = "updated-";
+                }
+            }
+
+            int main() {
+                run();
+                if (trace != "updated-final-42") return 1;
+                trace = "";
+
+                if (__mar_arc_live_count() != 0) return 2;
+                if (__mar_arc_header_count() != 0) return 3;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "defer_managed_mutation");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("Semantic: return cannot escape a defer boundary")
+    void deferRejectsEscapingReturn() throws Exception {
+        SemanticModel model = check("""
+            int f() {
+                defer {
+                    return 10;
+                }
+                return 20;
+            }
+            """);
+
+        assertTrue(
+                model.diagnostics().errors().stream()
+                        .anyMatch(d -> "E3093".equals(d.code())),
+                "Expected E3093: " + model.diagnostics().errors()
+        );
+    }
 }

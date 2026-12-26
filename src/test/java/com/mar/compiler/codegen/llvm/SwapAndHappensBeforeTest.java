@@ -317,4 +317,159 @@ class SwapAndHappensBeforeTest {
         assertEquals(2, m3.diagnostics().errors().stream().filter(d -> "E2031".equals(d.code())).count(),
                 "Expected 2 E2031 errors for invalid volatile: " + m3.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("E2E: inline swap completes before execute returns and supports nesting")
+    void inlineSwapNestedCompletion(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            class InlineExecutor implements Executor {
+                public int count = 0;
+
+                public void execute(Runnable task) {
+                    this.count++;
+                    task.run();
+                }
+            }
+
+            int main() {
+                {
+                    InlineExecutor exec = new InlineExecutor();
+                    int value = 10;
+
+                    int result = swap (exec) {
+                        value += 5;
+                        int nested = swap (exec) {
+                            value *= 2;
+                            yield value;
+                        };
+                        yield nested + 12;
+                    };
+
+                    if (value != 30 || result != 42) return 1;
+                    if (exec.count != 2) return 2;
+
+                    int caught = 0;
+                    try {
+                        swap (exec) {
+                            string msg = "inline-" + 42;
+                            throw new IllegalArgumentException(msg);
+                        }
+                    } catch (IllegalArgumentException e) {
+                        if (e.getMessage() == "inline-42") caught = 1;
+                    }
+
+                    if (caught != 1 || exec.count != 3) return 3;
+                }
+
+                if (__mar_arc_live_count() != 0) return 4;
+                if (__mar_arc_header_count() != 0) return 5;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "swap_inline_nested");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: repeated cross-thread swap completion and ARC cleanup")
+    void swapConcurrentCompletionStress(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(
+                ClangDriver.isWindows(),
+                "Win32 thread executor"
+        );
+
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            extern void* CreateThread(
+                void* attrs, ulong stackSize,
+                uint(void*) start, void* param,
+                uint flags, uint* tid
+            );
+            extern uint WaitForSingleObject(void* handle, uint ms);
+            extern int CloseHandle(void* handle);
+            extern uint GetCurrentThreadId();
+
+            struct JobBox {
+                public Runnable task;
+            }
+
+            uint worker(void* raw) {
+                JobBox* box = (JobBox*) raw;
+                box.task.run();
+                return 0u;
+            }
+
+            class ThreadExecutor implements Executor {
+                public JobBox job;
+                public void* handle = null;
+
+                public void execute(Runnable task) {
+                    this.job.task = task;
+                    this.handle = CreateThread(
+                        null, 0UL, worker, &this.job, 0u, null
+                    );
+                }
+
+                public void join() {
+                    WaitForSingleObject(this.handle, 0xFFFFFFFFu);
+                    CloseHandle(this.handle);
+                    this.handle = null;
+                    this.job.task = null;
+                }
+            }
+
+            int main() {
+                {
+                    ThreadExecutor exec = new ThreadExecutor();
+                    uint mainId = GetCurrentThreadId();
+
+                    for (int i = 0; i < 100; i++) {
+                        uint workerId = 0u;
+                        int shared = i;
+
+                        string result = swap (exec) {
+                            workerId = GetCurrentThreadId();
+                            shared += 42;
+                            yield "result-" + shared;
+                        };
+
+                        exec.join();
+
+                        if (workerId == 0u || workerId == mainId) return 1;
+                        if (shared != i + 42) return 2;
+                        if (result != "result-" + (i + 42)) return 3;
+                    }
+
+                    int caught = 0;
+                    try {
+                        swap (exec) {
+                            throw new IllegalArgumentException("worker-" + 42);
+                        }
+                    } catch (IllegalArgumentException e) {
+                        if (e.getMessage() == "worker-42") caught = 1;
+                    }
+                    exec.join();
+
+                    if (caught != 1) return 4;
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "swap_concurrent_completion");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }

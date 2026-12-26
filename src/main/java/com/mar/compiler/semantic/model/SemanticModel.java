@@ -320,10 +320,10 @@ public final class SemanticModel {
     public record ExportedGenericType(String exportedName, GenericTypeTemplate template) {}
     public record ExportedGenericFunction(String exportedName, GenericFunctionTemplate template) {}
 
-    private final Map<String, ExportedVariable> reExportedVariables = new LinkedHashMap<>();
+    private final Map<String, List<ExportedVariable>> reExportedVariables = new LinkedHashMap<>();
     private final Map<String, List<ExportedFunction>> reExportedFunctions = new LinkedHashMap<>();
-    private final Map<String, ExportedType> reExportedTypes = new LinkedHashMap<>();
-    private final Map<String, ExportedGenericType> reExportedGenericTypes = new LinkedHashMap<>();
+    private final Map<String, List<ExportedType>> reExportedTypes = new LinkedHashMap<>();
+    private final Map<String, List<ExportedGenericType>> reExportedGenericTypes = new LinkedHashMap<>();
     private final Map<String, List<ExportedGenericFunction>> reExportedGenericFunctions = new LinkedHashMap<>();
     private final List<String> dependencyInitFunctions = new ArrayList<>();
 
@@ -1316,7 +1316,11 @@ public final class SemanticModel {
 
     public void addReExportedVariable(String exportedName, VariableSymbol symbol, ModuleId ownerModule) {
         registerExternalSymbol(symbol, ownerModule);
-        reExportedVariables.putIfAbsent(exportedName, new ExportedVariable(exportedName, symbol, ownerModule));
+        List<ExportedVariable> list = reExportedVariables.computeIfAbsent(exportedName, _ -> new ArrayList<>());
+        for (ExportedVariable ev : list) {
+            if (ev.symbol() == symbol) return;
+        }
+        list.add(new ExportedVariable(exportedName, symbol, ownerModule));
     }
 
     public void addReExportedFunction(String exportedName, FunctionSymbol symbol, ModuleId ownerModule) {
@@ -1331,11 +1335,19 @@ public final class SemanticModel {
     public void addReExportedType(String exportedName, TypeSymbol symbol, SemanticModel sourceModel) {
         registerExternalSymbol(symbol, symbol.type().ownerModule());
         importTypeMetadata(symbol.type(), sourceModel);
-        reExportedTypes.putIfAbsent(exportedName, new ExportedType(exportedName, symbol, sourceModel));
+        List<ExportedType> list = reExportedTypes.computeIfAbsent(exportedName, _ -> new ArrayList<>());
+        for (ExportedType et : list) {
+            if (et.symbol() == symbol) return;
+        }
+        list.add(new ExportedType(exportedName, symbol, sourceModel));
     }
 
     public void addReExportedGenericType(String exportedName, GenericTypeTemplate template) {
-        reExportedGenericTypes.putIfAbsent(exportedName, new ExportedGenericType(exportedName, template));
+        List<ExportedGenericType> list = reExportedGenericTypes.computeIfAbsent(exportedName, _ -> new ArrayList<>());
+        for (ExportedGenericType eg : list) {
+            if (eg.template() == template) return;
+        }
+        list.add(new ExportedGenericType(exportedName, template));
     }
 
     public void addReExportedGenericFunction(String exportedName, GenericFunctionTemplate template) {
@@ -1348,14 +1360,16 @@ public final class SemanticModel {
 
     public List<ExportedVariable> allExportedVariables() {
         List<ExportedVariable> out = new ArrayList<>();
-        Set<String> seenNames = new HashSet<>();
+        Set<String> localNames = new HashSet<>();
         for (VariableSymbol v : moduleScope.localVariables()) {
-            seenNames.add(v.name());
+            localNames.add(v.name());
             out.add(new ExportedVariable(v.name(), v, moduleId));
         }
-        for (ExportedVariable ev : reExportedVariables.values()) {
-            if (seenNames.add(ev.exportedName())) {
-                out.add(ev);
+        for (List<ExportedVariable> list : reExportedVariables.values()) {
+            for (ExportedVariable ev : list) {
+                if (!localNames.contains(ev.exportedName())) {
+                    out.add(ev);
+                }
             }
         }
         return out;
@@ -1376,14 +1390,16 @@ public final class SemanticModel {
 
     public List<ExportedType> allExportedTypes() {
         List<ExportedType> out = new ArrayList<>();
-        Set<String> seenNames = new HashSet<>();
+        Set<String> localNames = new HashSet<>();
         for (TypeSymbol t : moduleScope.localTypes()) {
-            seenNames.add(t.name());
+            localNames.add(t.name());
             out.add(new ExportedType(t.name(), t, this));
         }
-        for (ExportedType et : reExportedTypes.values()) {
-            if (seenNames.add(et.exportedName())) {
-                out.add(et);
+        for (List<ExportedType> list : reExportedTypes.values()) {
+            for (ExportedType et : list) {
+                if (!localNames.contains(et.exportedName())) {
+                    out.add(et);
+                }
             }
         }
         return out;
@@ -1391,14 +1407,16 @@ public final class SemanticModel {
 
     public List<ExportedGenericType> allExportedGenericTypes() {
         List<ExportedGenericType> out = new ArrayList<>();
-        Set<String> seenNames = new HashSet<>();
+        Set<String> localNames = new HashSet<>();
         for (GenericTypeTemplate gt : localGenericTypes()) {
-            seenNames.add(gt.name());
+            localNames.add(gt.name());
             out.add(new ExportedGenericType(gt.name(), gt));
         }
-        for (ExportedGenericType eg : reExportedGenericTypes.values()) {
-            if (seenNames.add(eg.exportedName())) {
-                out.add(eg);
+        for (List<ExportedGenericType> list : reExportedGenericTypes.values()) {
+            for (ExportedGenericType eg : list) {
+                if (!localNames.contains(eg.exportedName())) {
+                    out.add(eg);
+                }
             }
         }
         return out;
@@ -1420,7 +1438,8 @@ public final class SemanticModel {
         if (local.isPresent()) {
             return Optional.of(new ExportedVariable(name, local.get(), moduleId));
         }
-        return Optional.ofNullable(reExportedVariables.get(name));
+        List<ExportedVariable> list = reExportedVariables.get(name);
+        return (list != null && list.size() == 1) ? Optional.of(list.getFirst()) : Optional.empty();
     }
 
     public List<ExportedFunction> resolveExportedFunctions(String name) {
@@ -1442,7 +1461,8 @@ public final class SemanticModel {
         if (local.isPresent()) {
             return Optional.of(new ExportedType(name, local.get(), this));
         }
-        return Optional.ofNullable(reExportedTypes.get(name));
+        List<ExportedType> list = reExportedTypes.get(name);
+        return (list != null && list.size() == 1) ? Optional.of(list.getFirst()) : Optional.empty();
     }
 
     public Optional<GenericTypeTemplate> resolveExportedGenericType(String name) {
@@ -1450,8 +1470,8 @@ public final class SemanticModel {
         if (local.isPresent()) {
             return local;
         }
-        ExportedGenericType re = reExportedGenericTypes.get(name);
-        return re != null ? Optional.of(re.template()) : Optional.empty();
+        List<ExportedGenericType> list = reExportedGenericTypes.get(name);
+        return (list != null && list.size() == 1) ? Optional.of(list.getFirst().template()) : Optional.empty();
     }
 
     public List<GenericFunctionTemplate> resolveExportedGenericFunctions(String name) {

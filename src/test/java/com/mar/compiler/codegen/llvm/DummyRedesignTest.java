@@ -792,4 +792,317 @@ class DummyRedesignTest {
                 """);
         assertFalse(m4.hasErrors(), "Opaque base dummy parameter should allow polymorphic .get(): " + m4.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("E2E: polymorphic clone retains inherited managed fields and weak references")
+    void derivedDummyCloneWithManagedAndWeakFields(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            class Payload {
+                public string label;
+                public Payload(string label) {
+                    this.label = label;
+                }
+            }
+
+            dummy Base {
+                string name;
+                Payload strong;
+            }
+
+            dummy Derived extends Base {
+                weak Payload observer;
+                string extra;
+            }
+
+            Base copy(Base value) {
+                return value.clone();
+            }
+
+            int main() {
+                {
+                    Payload p = new Payload("shared-" + 1);
+                    Derived original = {
+                        name: "base-" + 1,
+                        strong: p,
+                        observer: p,
+                        extra: "derived-" + 2
+                    }
+
+                    Base baseCopy = copy(original);
+                    if (baseCopy === original) return 1;
+                    if (!(baseCopy is Derived)) return 2;
+
+                    Derived cloned = (Derived) baseCopy;
+                    if (!(cloned.strong === p)) return 3;
+                    if (!(cloned.observer === p)) return 4;
+                    if (cloned.name != "base-1") return 5;
+                    if (cloned.extra != "derived-2") return 6;
+
+                    cloned.name = "changed";
+                    cloned.extra = "other";
+                    cloned.strong = null;
+
+                    if (original.name != "base-1") return 7;
+                    if (original.extra != "derived-2") return 8;
+                    if (!(original.strong === p)) return 9;
+
+                    original.strong = null;
+                    p = null;
+
+                    // Neither clone nor original may keep the weak target alive.
+                    if (original.observer != null) return 10;
+                    if (cloned.observer != null) return 11;
+                }
+
+                if (__mar_arc_live_count() != 0) return 12;
+                if (__mar_arc_header_count() != 0) return 13;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_clone_inherited_weak");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: shallow clone of self-referencing static and dynamic dummies")
+    void dummyCloneSelfReference(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            dummy Node {
+                int id;
+                Node next;
+            }
+
+            int main() {
+                {
+                    Node original = { id: 7, next: null }
+                    original.next = original;
+
+                    Node cloned = original.clone();
+
+                    if (cloned === original) return 1;
+                    if (!(cloned.next === original)) return 2;
+                    if (cloned.next === cloned) return 3;
+
+                    cloned.id = 99;
+                    if (original.id != 7) return 4;
+
+                    // Break the strong cycle explicitly.
+                    original.next = null;
+                    cloned.next = null;
+
+                    dummy d = { int value: 10 }
+                    d.set("self", d);
+
+                    dummy dc = d.clone();
+                    if (dc === d) return 5;
+
+                    dummy self = (dummy) dc.get("self");
+                    if (!(self === d)) return 6;
+
+                    dc.set("value", 20);
+                    if ((int) d.get("value") != 10) return 7;
+                    if ((int) dc.get("value") != 20) return 8;
+
+                    d.clear();
+                    dc.clear();
+                }
+
+                if (__mar_arc_live_count() != 0) return 9;
+                if (__mar_arc_header_count() != 0) return 10;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_clone_self_reference");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: cyclic dummy equality, inequality and hash consistency")
+    void dummyCyclicEqualityAndHash(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            dummy Node {
+                int id;
+                Node next;
+            }
+
+            int main() {
+                {
+                    Node a = { id: 1, next: null }
+                    Node b = { id: 1, next: null }
+                    Node c = { id: 2, next: null }
+                    Node d = { id: 2, next: null }
+
+                    // Two independently allocated, equivalent cycles.
+                    a.next = c;
+                    c.next = a;
+                    b.next = d;
+                    d.next = b;
+
+                    if (!(a == b)) return 1;
+                    if (!a.equals(b)) return 2;
+                    if (a.hashCode() != b.hashCode()) return 3;
+
+                    // Difference is beyond the root node.
+                    d.id = 3;
+                    if (a == b || a.equals(b)) return 4;
+
+                    a.next = null;
+                    b.next = null;
+                    c.next = null;
+                    d.next = null;
+
+                    dummy x = { int id: 1 }
+                    dummy y = { int id: 1 }
+                    dummy x2 = { int id: 2 }
+                    dummy y2 = { int id: 2 }
+
+                    x.set("next", x2);
+                    x2.set("next", x);
+                    y.set("next", y2);
+                    y2.set("next", y);
+
+                    if (!(x == y)) return 5;
+                    if (x.hashCode() != y.hashCode()) return 6;
+
+                    y2.set("id", 3);
+                    if (x == y) return 7;
+
+                    x.clear();
+                    x2.clear();
+                    y.clear();
+                    y2.clear();
+                }
+
+                if (__mar_arc_live_count() != 0) return 8;
+                if (__mar_arc_header_count() != 0) return 9;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_cyclic_equality");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: static and dynamic dummy equality remains distinct despite identical schema")
+    void staticDynamicDummyEqualityAndHash(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            dummy User {
+                string name;
+                int age;
+            }
+
+            int main() {
+                {
+                    User a = { name: "Ana", age: 20 }
+                    User b = a.clone();
+
+                    dummy opaque = a;
+                    dummy dynamic = a.toDynamic();
+                    dummy dynamicCopy = dynamic.clone();
+
+                    if (!(a == b)) return 1;
+                    if (a.hashCode() != b.hashCode()) return 2;
+
+                    if (!a.sameSchema(dynamic)) return 3;
+                    if (!dynamic.sameSchema(a)) return 4;
+
+                    if (a == dynamic || dynamic == a) return 5;
+                    if (a.equals(dynamic) || dynamic.equals(a)) return 6;
+                    if (opaque.equals(dynamic)) return 7;
+
+                    if (!(dynamic == dynamicCopy)) return 8;
+                    if (dynamic.hashCode() != dynamicCopy.hashCode()) return 9;
+
+                    dynamicCopy.set("age", 21);
+                    if (dynamic == dynamicCopy) return 10;
+                    if (a.age != 20) return 11;
+                }
+
+                if (__mar_arc_live_count() != 0) return 12;
+                if (__mar_arc_header_count() != 0) return 13;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_static_dynamic_equality");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: addAll shares managed values without sharing the field layout")
+    void dummyAddAllSharedManagedValues(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            class Payload {
+                public int value;
+                public Payload(int value) {
+                    this.value = value;
+                }
+            }
+
+            int main() {
+                {
+                    Payload p = new Payload(42);
+                    dummy source = { Payload item: p, string label: "a-" + 1 }
+                    dummy dest = { int count: 3 }
+
+                    dest.addAll(source);
+
+                    Payload shared = (Payload) dest.get("item");
+                    if (!(shared === p)) return 1;
+
+                    source.remove("item");
+                    source.clear();
+                    p = null;
+
+                    if (shared.value != 42) return 2;
+                    if (((Payload) dest.get("item")).value != 42) return 3;
+                    if ((string) dest.get("label") != "a-1") return 4;
+
+                    dummy other = { int count: 99, string extra: "ok" }
+                    dest.addAllIfAbsent(other);
+
+                    if ((int) dest.get("count") != 3) return 5;
+                    if ((string) dest.get("extra") != "ok") return 6;
+
+                    dest.clear();
+                    if (shared.value != 42) return 7;
+                }
+
+                if (__mar_arc_live_count() != 0) return 8;
+                if (__mar_arc_header_count() != 0) return 9;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "dummy_add_all_shared");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }

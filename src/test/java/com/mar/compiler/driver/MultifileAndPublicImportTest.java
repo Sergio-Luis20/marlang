@@ -269,4 +269,333 @@ class MultifileAndPublicImportTest {
         assertFalse(r3.succeeded());
         assertTrue(r3.errors().stream().anyMatch(e -> e.contains("E2114")), "Expected E2114, got: " + r3.errors());
     }
+
+    @Test
+    @DisplayName("E2E: diamond reexports resolve the same declaration through multiple paths")
+    void diamondPublicReexports(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "core.mar", """
+            public class Token {
+                public int value;
+                public Token(int value) {
+                    this.value = value;
+                }
+            }
+
+            public int answer() {
+                return 42;
+            }
+            """);
+
+        writeMar(src, "left.mar", """
+            public import core;
+            """);
+
+        writeMar(src, "right.mar", """
+            public import core;
+            """);
+
+        writeMar(src, "facade.mar", """
+            public import left;
+            public import right;
+            """);
+
+        Path app = writeMar(src, "app.mar", """
+            import facade;
+            import left as l;
+            import right as r;
+
+            int main() {
+                Token a = new Token(answer());
+                l.Token b = a;
+                r.Token c = b;
+
+                if (!(a === b) || !(b === c)) return 1;
+                if (a.value != 42) return 2;
+                if (l.answer() != r.answer()) return 3;
+                return 0;
+            }
+            """);
+
+        Path exe = tempDir.resolve("diamond_reexports");
+        MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
+                app, src, exe, LlvmNativeBackend.OptLevel.O2
+        );
+
+        assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
+
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode(), run.output());
+    }
+
+    @Test
+    @DisplayName("E2E: repeated imports and aliases preserve declaration identity")
+    void duplicateImportsAndAliases(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "lib/math.mar", """
+            public int twice(int x) {
+                return x * 2;
+            }
+            """);
+
+        writeMar(src, "facade.mar", """
+            public import lib.math.twice as doubleValue;
+            """);
+
+        Path app = writeMar(src, "app.mar", """
+            import lib.math;
+            import lib.math;
+            import lib.math as m;
+            import facade;
+
+            int main() {
+                if (twice(21) != 42) return 1;
+                if (m.twice(21) != 42) return 2;
+                if (doubleValue(21) != 42) return 3;
+                return 0;
+            }
+            """);
+
+        Path exe = tempDir.resolve("duplicate_imports");
+        MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
+                app, src, exe, LlvmNativeBackend.OptLevel.O2
+        );
+
+        assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
+
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode(), run.output());
+
+        assertTrue(
+                res.modules().stream()
+                        .filter(m -> "app".equals(m.moduleId().qualifiedName()))
+                        .flatMap(m -> m.model().diagnostics().warnings().stream())
+                        .anyMatch(w -> "W2101".equals(w.code())),
+                "Expected redundant import warning W2101"
+        );
+    }
+
+    @Test
+    @DisplayName("Diagnostics: ordinary cyclic imports terminate with a diagnostic")
+    void cyclicImportsRejected(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "a.mar", """
+            import b;
+            public int aValue() { return 1; }
+            """);
+
+        writeMar(src, "b.mar", """
+            import a;
+            public int bValue() { return 2; }
+            """);
+
+        Path app = writeMar(src, "app.mar", """
+            import a;
+            int main() { return aValue(); }
+            """);
+
+        MarProjectCompiler.CompilationResult res = compiler.emitIr(app, src);
+
+        assertFalse(res.succeeded(), "Ordinary cyclic imports must be rejected");
+        assertTrue(
+                res.errors().stream().anyMatch(e -> e.contains("Circular import")),
+                () -> "Expected circular import diagnostic: " + res.errors()
+        );
+    }
+
+    @Test
+    @DisplayName("Diagnostics: cyclic public reexports terminate without recursion overflow")
+    void cyclicPublicReexports(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "a.mar", """
+            public import b;
+            public int aValue() { return 1; }
+            """);
+
+        writeMar(src, "b.mar", """
+            public import c;
+            public int bValue() { return 2; }
+            """);
+
+        writeMar(src, "c.mar", """
+            public import a;
+            public int cValue() { return 3; }
+            """);
+
+        Path app = writeMar(src, "app.mar", """
+            import a;
+            int main() { return aValue(); }
+            """);
+
+        MarProjectCompiler.CompilationResult res = compiler.emitIr(app, src);
+
+        assertFalse(res.succeeded(), "Cyclic reexports must be rejected");
+        assertTrue(
+                res.errors().stream().anyMatch(e -> e.contains("Circular import")),
+                () -> "Expected circular import diagnostic: " + res.errors()
+        );
+    }
+
+    @Test
+    @DisplayName("Diagnostics: distinct declarations with the same reexported name (function, variable, type)")
+    void conflictingPublicReexports(@TempDir Path tempDir) throws Exception {
+        // 1. Conflicting re-exported functions
+        Path fnSrc = tempDir.resolve("fn_conflict");
+        writeMar(fnSrc, "left.mar", """
+            public int value() { return 1; }
+            """);
+        writeMar(fnSrc, "right.mar", """
+            public int value() { return 2; }
+            """);
+        writeMar(fnSrc, "facade.mar", """
+            public import left;
+            public import right;
+            """);
+        Path fnApp = writeMar(fnSrc, "app.mar", """
+            import facade;
+            int main() { return value(); }
+            """);
+        MarProjectCompiler.CompilationResult fnRes = compiler.emitIr(fnApp, fnSrc);
+        assertFalse(fnRes.succeeded(), "Conflicting re-exported functions must not silently collapse");
+
+        // 2. Conflicting re-exported variables
+        Path varSrc = tempDir.resolve("var_conflict");
+        writeMar(varSrc, "left.mar", """
+            public int SHARED = 1;
+            """);
+        writeMar(varSrc, "right.mar", """
+            public int SHARED = 2;
+            """);
+        writeMar(varSrc, "facade.mar", """
+            public import left;
+            public import right;
+            """);
+        Path varApp = writeMar(varSrc, "app.mar", """
+            import facade;
+            int main() { return SHARED; }
+            """);
+        MarProjectCompiler.CompilationResult varRes = compiler.emitIr(varApp, varSrc);
+        assertFalse(varRes.succeeded(), "Conflicting re-exported variables must not silently collapse");
+
+        // 3. Conflicting re-exported types
+        Path typeSrc = tempDir.resolve("type_conflict");
+        writeMar(typeSrc, "left.mar", """
+            public class Dup {
+                public int a = 1;
+            }
+            """);
+        writeMar(typeSrc, "right.mar", """
+            public class Dup {
+                public int b = 2;
+            }
+            """);
+        writeMar(typeSrc, "facade.mar", """
+            public import left;
+            public import right;
+            """);
+        Path typeApp = writeMar(typeSrc, "app.mar", """
+            import facade;
+            int main() {
+                Dup d = new Dup();
+                return d != null ? 0 : 1;
+            }
+            """);
+        MarProjectCompiler.CompilationResult typeRes = compiler.emitIr(typeApp, typeSrc);
+        assertFalse(typeRes.succeeded(), "Conflicting re-exported types must not silently collapse");
+    }
+
+    @Test
+    @DisplayName("E2E: polymorphic dummy clone across module boundaries")
+    void dummyCloneAcrossModules(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "model.mar", """
+            public class Payload {
+                public string label;
+                public Payload(string label) {
+                    this.label = label;
+                }
+            }
+
+            public dummy Base {
+                string name;
+                Payload payload;
+            }
+
+            public dummy Derived extends Base {
+                int level;
+                string role;
+            }
+            """);
+
+        writeMar(src, "service.mar", """
+            import model;
+
+            public Base duplicate(Base value) {
+                return value.clone();
+            }
+
+            public dummy duplicateOpaque(dummy value) {
+                return value.clone();
+            }
+            """);
+
+        Path app = writeMar(src, "app.mar", """
+            import model;
+            import service;
+
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            int main() {
+                {
+                    Payload p = new Payload("managed-" + 1);
+                    Derived original = {
+                        name: "base",
+                        payload: p,
+                        level: 42,
+                        role: "admin"
+                    }
+
+                    Base copy = duplicate(original);
+                    if (copy === original) return 1;
+                    if (!(copy is Derived)) return 2;
+
+                    Derived derived = (Derived) copy;
+                    if (derived.level != 42 || derived.role != "admin") return 3;
+                    if (!(derived.payload === p)) return 4;
+
+                    derived.level = 7;
+                    derived.name = "changed";
+                    if (original.level != 42 || original.name != "base") return 5;
+
+                    dummy opaque = duplicateOpaque(original);
+                    if (!(opaque is Derived)) return 6;
+                    if (opaque === original || opaque === copy) return 7;
+                    if (!opaque.sameSchema(original)) return 8;
+                }
+
+                if (__mar_arc_live_count() != 0) return 9;
+                if (__mar_arc_header_count() != 0) return 10;
+                return 0;
+            }
+            """);
+
+        Path exe = tempDir.resolve("dummy_clone_modules");
+        MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
+                app, src, exe, LlvmNativeBackend.OptLevel.O2
+        );
+
+        assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
+
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode(), run.output());
+    }
 }

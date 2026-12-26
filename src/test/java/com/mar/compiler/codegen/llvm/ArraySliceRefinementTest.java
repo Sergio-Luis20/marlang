@@ -412,4 +412,220 @@ class ArraySliceRefinementTest {
                 """);
         assertFalse(m4.hasErrors(), "Expected '(arr[0]) + 1' to parse and type-check cleanly: " + m4.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("E2E: nested slices preserve the original owner after intermediate views leave scope")
+    void nestedSliceOwnerLifetime(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            class Item {
+                public int value;
+                public Item(int value) {
+                    this.value = value;
+                }
+            }
+
+            Slice<Item> makeNested() {
+                Item[] owner = new Item[6];
+                for (int i = 0; i < 6; i++) {
+                    owner[i] = new Item(i + 10);
+                }
+
+                Slice<Item> first = owner[1..6];
+                Slice<Item> second = first[1..4];
+
+                return second[1..3];
+            }
+
+            int main() {
+                {
+                    Slice<Item> result = makeNested();
+
+                    if (result.length != 2) return 1;
+                    if (result[0].value != 13) return 2;
+                    if (result[1].value != 14) return 3;
+
+                    Slice<Item> last = result[1..2];
+                    result = null;
+
+                    if (last.length != 1 || last[0].value != 14) return 4;
+
+                    Slice<Item> copy = last.clone();
+                    if (!(copy[0] === last[0])) return 5;
+
+                    last[0] = new Item(99);
+                    if (copy[0].value != 14) return 6;
+
+                    last = null;
+                    if (copy[0].value != 14) return 7;
+                }
+
+                if (__mar_arc_live_count() != 0) return 8;
+                if (__mar_arc_header_count() != 0) return 9;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "slice_nested_owner");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: fixed array to slice conversion and materialization before stack exit")
+    void fixedArraySliceLifetime(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            Slice<int>? makeSlice() {
+                int[4] local = { 10, 20, 30, 40 };
+
+                Slice<int> view = local;
+                view[1] = 99;
+
+                if (local[1] != 99) return null;
+
+                // Materialize while the stack storage is still alive.
+                return view.clone();
+            }
+
+            int main() {
+                {
+                    Slice<int>? result = makeSlice();
+                    if (result == null) return 1;
+                    Slice<int> s = result!!;
+                    if (s.length != 4) return 2;
+                    if (s[0] != 10 || s[1] != 99) return 3;
+                    if (s[2] != 30 || s[3] != 40) return 4;
+
+                    int[3] fixed = { 1, 2, 3 };
+                    Slice<int> borrowed = fixed;
+                    borrowed[2] = 42;
+                    if (fixed[2] != 42) return 5;
+
+                    int[] independent = borrowed.toArray();
+                    independent[2] = 100;
+                    if (fixed[2] != 42) return 6;
+                }
+
+                if (__mar_arc_live_count() != 0) return 7;
+                if (__mar_arc_header_count() != 0) return 8;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "slice_fixed_array_lifetime");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: nested slices over managed strings retain and release elements")
+    void nestedSlicesWithManagedElements(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            Slice<string> makeStrings() {
+                string[] data = new string[4];
+                for (int i = 0; i < 4; i++) {
+                    data[i] = "value-" + i;
+                }
+
+                Slice<string> view = data[1..4];
+                return view[1..3];
+            }
+
+            int main() {
+                {
+                    Slice<string> view = makeStrings();
+                    if (view.length != 2) return 1;
+                    if (view[0] != "value-2" || view[1] != "value-3") return 2;
+
+                    Slice<string> copy = view.clone();
+                    view[0] = "replacement-" + 9;
+
+                    if (copy[0] != "value-2") return 3;
+                    view = null;
+
+                    if (copy[1] != "value-3") return 4;
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "slice_nested_strings");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: borrowed external buffer and independently owned slice copy")
+    void externalBufferSliceLifetime(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern void* malloc(ulong size);
+            extern void free(void* ptr);
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            Slice<int>? copyExternalBuffer() {
+                int* raw = (int*) malloc(4UL * sizeof(int));
+                if (raw == null) return null;
+
+                raw[0] = 10;
+                raw[1] = 20;
+                raw[2] = 30;
+                raw[3] = 40;
+
+                int[] borrowed = raw[0..4];
+                Slice<int> sub = borrowed[1..3];
+
+                if (sub.length != 2 || sub[0] != 20) {
+                    free(raw);
+                    return null;
+                }
+
+                sub[1] = 42;
+                if (raw[2] != 42) {
+                    free(raw);
+                    return null;
+                }
+
+                Slice<int> owned = sub.clone();
+                free(raw);
+                return owned;
+            }
+
+            int main() {
+                {
+                    Slice<int>? result = copyExternalBuffer();
+                    if (result == null) return 1;
+                    Slice<int> s = result!!;
+                    if (s.length != 2) return 2;
+                    if (s[0] != 20 || s[1] != 42) return 3;
+
+                    s[0] = 99;
+                    if (s[0] != 99) return 4;
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "slice_external_buffer");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }

@@ -299,4 +299,140 @@ class QualifiersAndOptionalTest {
         assertEquals(5, m4.diagnostics().errors().stream().filter(e -> "E1012".equals(e.code())).count(),
                 "Expected 5 E1012 errors for invalid T?: " + m4.diagnostics().errors());
     }
+
+    @Test
+    @DisplayName("E2E: generic optional values, zero, null and coalescing")
+    void genericOptionalValues(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            <T> T? identity(T? value) {
+                return value;
+            }
+
+            int main() {
+                {
+                    int? missing = null;
+                    int? zero = 0;
+                    int? answer = 42;
+
+                    if (missing != null || zero == null) return 1;
+                    if ((missing ?? 7) != 7) return 2;
+                    if ((zero ?? 7) != 0) return 3;
+                    if ((answer ?? 7) != 42) return 4;
+
+                    int? a = identity<int>(answer);
+                    int? b = identity<int>(missing);
+
+                    if (a == null || a!! != 42) return 5;
+                    if (b != null) return 6;
+
+                    missing ??= 21;
+                    missing ??= 99;
+                    if (missing!! != 21) return 7;
+
+                    long? widened = (long?) answer;
+                    if (widened == null || widened!! != 42L) return 8;
+
+                    long? emptyWide = (long?) b;
+                    if (emptyWide != null) return 9;
+                }
+
+                if (__mar_arc_live_count() != 0) return 10;
+                if (__mar_arc_header_count() != 0) return 11;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "optional_generic_conversion");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: optional managed values and weak references do not retain targets")
+    void optionalAndWeakLifetime(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            class Node {
+                public int id;
+                public Node(int id) {
+                    this.id = id;
+                }
+            }
+
+            int main() {
+                {
+                    weak Node[] observers = new weak Node[1];
+
+                    {
+                        Node owner = new Node(42);
+                        observers[0] = owner;
+
+                        int? id = observers[0]?.id;
+                        if (id == null || id!! != 42) return 1;
+                    }
+
+                    if (observers[0] != null) return 2;
+
+                    int? absent = observers[0]?.id;
+                    if (absent != null) return 3;
+                    if ((absent ?? 17) != 17) return 4;
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "optional_weak_lifetime");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
+
+    @Test
+    @DisplayName("E2E: optional managed values survive copies and conversions")
+    void optionalManagedCopyAndConversion(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern long __mar_arc_live_count();
+            extern long __mar_arc_header_count();
+
+            string? makeText() {
+                string? text = "value-" + 42;
+                return text;
+            }
+
+            int main() {
+                {
+                    string? original = makeText();
+                    string? copy = original;
+
+                    original = null;
+                    if (original != null) return 1;
+                    if (copy == null || copy!! != "value-42") return 2;
+
+                    string fallback = original ?? "fallback";
+                    if (fallback != "fallback") return 3;
+
+                    copy = null;
+                    if (fallback != "fallback") return 4;
+                }
+
+                if (__mar_arc_live_count() != 0) return 5;
+                if (__mar_arc_header_count() != 0) return 6;
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "optional_managed_copy");
+
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }
