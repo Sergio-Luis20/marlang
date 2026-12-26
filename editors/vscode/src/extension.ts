@@ -11,6 +11,7 @@ import {
 let client: LanguageClient | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
 let lifecycleChain: Promise<void> = Promise.resolve();
+let runTerminal: vscode.Terminal | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   outputChannel = vscode.window.createOutputChannel("Mar Language Server");
@@ -23,6 +24,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
+      vscode.commands.registerCommand("mar.runFile", () => runCompilerCommand("run")),
+      vscode.commands.registerCommand("mar.buildFile", () => runCompilerCommand("build"))
+  );
+
+  context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
         event.affectsConfiguration("mar.lsp") &&
@@ -31,6 +37,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         enqueue(() => restartClient());
       }
     })
+  );
+
+  context.subscriptions.push(
+      vscode.window.onDidCloseTerminal((closed) => {
+        if (closed === runTerminal) {
+          runTerminal = undefined;
+        }
+      })
   );
 
   await enqueue(() => startClient());
@@ -162,4 +176,76 @@ function buildServerOptions(
 
 function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+async function runCompilerCommand(action: "run" | "build"): Promise<void> {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || editor.document.languageId !== "mar") {
+    vscode.window.showWarningMessage("Open a .mar file to run or build.");
+    return;
+  }
+  if (editor.document.uri.scheme !== "file") {
+    vscode.window.showWarningMessage("Save the .mar file to disk first.");
+    return;
+  }
+  if (editor.document.isDirty) {
+    await editor.document.save();
+  }
+
+  const filePath = editor.document.uri.fsPath;
+  const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+  const cwd = folder?.uri.fsPath ?? path.dirname(filePath);
+
+  const config = vscode.workspace.getConfiguration("mar.lsp");
+  const command = config.get<string>("command", "mar");
+  const extraArgs = config.get<string[]>("args", []);
+  const rawSourceRoot = config.get<string>("sourceRoot", "").trim();
+
+  const args = [...extraArgs, action, filePath];
+  if (rawSourceRoot.length > 0) {
+    const resolvedRoot = !path.isAbsolute(rawSourceRoot)
+        ? path.resolve(cwd, rawSourceRoot)
+        : rawSourceRoot;
+    args.push("--src", resolvedRoot);
+  }
+
+  const terminal = vscode.window.activeTerminal ?? getOrCreateRunTerminal(cwd);
+  terminal.show(false); // troque para true se quiser manter o foco no código
+  terminal.sendText(formatShellCommand(command, args), true);
+}
+
+function getOrCreateRunTerminal(cwd: string): vscode.Terminal {
+  if (runTerminal && runTerminal.exitStatus === undefined) {
+    return runTerminal;
+  }
+  runTerminal = vscode.window.createTerminal({ name: "Mar", cwd });
+  return runTerminal;
+}
+
+function formatShellCommand(command: string, args: string[]): string {
+  const shell = (vscode.env.shell || "").toLowerCase();
+  const isPowerShell = shell.includes("powershell") || shell.includes("pwsh");
+  const isCmd =
+      process.platform === "win32" &&
+      !isPowerShell &&
+      !shell.includes("bash") &&
+      !shell.includes("sh");
+
+  if (isPowerShell) {
+    const quotePs = (s: string) =>
+        /^[A-Za-z0-9_.:\\/-]+$/.test(s) ? s : `'${s.replace(/'/g, "''")}'`;
+    const cmdPart = quotePs(command);
+    const prefix = cmdPart.startsWith("'") ? `& ${cmdPart}` : cmdPart;
+    return [prefix, ...args.map(quotePs)].join(" ");
+  }
+
+  if (isCmd) {
+    const quoteCmd = (s: string) =>
+        /[\s"&|<>^()]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s;
+    return [quoteCmd(command), ...args.map(quoteCmd)].join(" ");
+  }
+
+  const quotePosix = (s: string) =>
+      /^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+  return [quotePosix(command), ...args.map(quotePosix)].join(" ");
 }

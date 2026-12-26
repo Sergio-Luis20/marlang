@@ -2,7 +2,7 @@
   "name": "mar-lang",
   "displayName": "Mar Language Support",
   "description": "Syntax highlighting and LSP client for the Mar programming language.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "mar-lang",
   "engines": {
     "vscode": "^1.85.0"
@@ -12,7 +12,9 @@
   ],
   "activationEvents": [
     "onLanguage:mar",
-    "onCommand:mar.restartServer"
+    "onCommand:mar.restartServer",
+    "onCommand:mar.runFile",
+    "onCommand:mar.buildFile"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -40,8 +42,32 @@
       {
         "command": "mar.restartServer",
         "title": "Mar: Restart Language Server"
+      },
+      {
+        "command": "mar.runFile",
+        "title": "Mar: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "mar.buildFile",
+        "title": "Mar: Build File",
+        "icon": "$(tools)"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "mar.runFile",
+          "when": "editorLangId == mar",
+          "group": "navigation@1"
+        },
+        {
+          "command": "mar.buildFile",
+          "when": "editorLangId == mar",
+          "group": "1_mar"
+        }
+      ]
+    },
     "configuration": {
       "title": "Mar",
       "properties": {

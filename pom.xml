@@ -6,7 +6,7 @@
 
     <groupId>com.mar</groupId>
     <artifactId>compiler</artifactId>
-    <version>0.1.0-alpha</version>
+    <version>0.1.1-alpha</version>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -71,7 +71,6 @@
                                         <exclude>META-INF/*.RSA</exclude>
                                         <exclude>module-info.class</exclude>
                                         <exclude>META-INF/versions/*/module-info.class</exclude>
-                                        <exclude>META-INF/maven/**</exclude>
                                     </excludes>
                                 </filter>
                             </filters>
