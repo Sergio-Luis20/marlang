@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dummies — Mar Language Documentation</title>
+  <meta name="description" content="Static and dynamic heap-allocated structural objects, inheritance, destructuring parameters, schema inspection, and cycle-safe equality.">
+  <link rel="icon" type="image/png" href="assets/mar-logo.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
+      <a class="brand" href="index.html">
+        <img src="assets/mar-logo.png" alt="M" width="64" height="64">
+        <span>Mar Docs</span>
+      </a>
+      <span class="version-pill">v0.1.0-alpha</span>
+    </div>
+
+    <div class="search-wrap">
+      <input id="search-input" class="search-input" type="search" placeholder="Search documentation..." autocomplete="off" aria-label="Search documentation">
+      <span class="search-kbd">/</span>
+      <div id="search-results" class="search-results" role="listbox"></div>
+    </div>
+
+    <div class="topbar-right">
+      <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
+      <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+    </div>
+  </header>
+
+  <div id="backdrop" class="backdrop"></div>
+
+  <div class="layout">
+    <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-section-label">Language Guide</div>
+      <ul class="nav-list">
+          <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a></li>
+          <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a></li>
+          <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a></li>
+          <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a></li>
+          <li><a class="nav-link active" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a></li>
+          <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
+          <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
+          <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
+          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+      </ul>
+    </nav>
+
+    <main class="main">
+      <article class="content">
+        <h1>Static &amp; Dynamic Dummies</h1>
+<p class="lead">Dummies give Mar lightweight, JavaScript-style structural objects backed by ARC &mdash; seamlessly bridging statically typed schemas and runtime-extensible dynamic records.</p>
+
+<h2 id="static-dummies">Static Dummies</h2>
+<p>A named <code>dummy</code> declaration defines an ARC-managed heap reference type (subtype of <code>dummy</code> and <code>object</code>) instantiated directly with <code>{ ... }</code> without <code>new</code>:</p>
+<ul>
+  <li>All fields are implicitly public and mutable, supporting <code>weak</code>, <code>@Expose</code>, and function-typed fields.</li>
+  <li>Supports single inheritance (<code>dummy Admin extends User</code>) with zero-copy upcasts and no field shadowing.</li>
+  <li>Cannot declare user constructors or methods (preserving pure data/behavior-via-field semantics).</li>
+</ul>
+<div class="code-block"><div class="code-header"><span>Static dummy &amp; inheritance</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">public dummy User {
+    string name;
+    int age;
+}
+
+public dummy Admin extends User {
+    string role;
+}
+
+void example() {
+    Admin a = { name: "Ada", age: 36, role: "root" } // Trailing ';' optional after '}'
+    User u = a;       // Zero-copy upcast
+    dummy dyn = a;    // Static dummy plugs directly into opaque 'dummy'
+}</code></pre></div>
+<h2 id="dynamic-dummies">Dynamic Dummies</h2>
+<p>Untyped <code>dummy</code> variables hold dynamically shaped objects whose fields can be inspected, mutated, added, or removed at runtime:</p>
+<div class="code-block"><div class="code-header"><span>Dynamic dummy operations</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">dummy cfg = { string host: "localhost", int port: 8080 }
+cfg.set("port", 9090);          // Updates existing field (type-checked)
+cfg.forceSet("port", "9090");   // Replaces field value &amp; type
+cfg.setIfAbsent("tls", true);   // Adds only if missing
+cfg.remove("host");
+
+if (cfg.hasField("tls")) {
+    boolean tls = (boolean) cfg.get("tls");
+}</code></pre></div>
+<p>Static schema analysis tracks known field types of local dynamic dummies to catch impossible assignments at compile time (<code>E3049</code>), while invalidating tracked schemas automatically across aliasing, control flow, and mutator calls.</p>
+
+<h2 id="destructuring">Destructuring Parameters</h2>
+<p>Functions can destructure static dummies, dynamic dummies, or structs directly in their parameter list:</p>
+<div class="code-block"><div class="code-header"><span>Destructuring parameters</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">int sumCoords(User { name, age }) {
+    return age;
+}
+
+int readDynamic(dummy { int x, int y }) {
+    return x + y;
+}</code></pre></div>
+<h2 id="dummy-api">Built-in Dummy API</h2>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Category</th><th>Members</th></tr></thead>
+    <tbody>
+      <tr><td>Properties</td><td><code>fieldCount</code> (<code>ulong</code>), <code>fields</code> (<code>string[]</code>)</td></tr>
+      <tr><td>Common (static &amp; dynamic)</td><td><code>hasField(string)</code>, <code>get(string)</code>, <code>set(string, val)</code>, <code>typeOf(string)</code>, <code>isDynamic()</code>, <code>toDynamic()</code>, <code>dynamicCopy()</code>, <code>clone()</code>, <code>matchesSchema(dummy)</code>, <code>sameSchema(dummy)</code>, <code>equals(dummy)</code>, <code>hashCode()</code>, <code>toString()</code></td></tr>
+      <tr><td>Dynamic-only mutators</td><td><code>forceSet(string, val)</code>, <code>setIfAbsent(string, val)</code>, <code>remove(string)</code>, <code>clear()</code>, <code>addAll(dummy)</code>, <code>addAllIfAbsent(dummy)</code></td></tr>
+    </tbody>
+  </table>
+</div>
+<div class="callout">
+  <strong>Cycle-Safe Structural Semantics</strong>
+  Structural <code>==</code>, <code>equals()</code>, <code>hashCode()</code>, and <code>toString()</code> guard against self-referencing and mutually cyclic dummy graphs without infinite recursion. Static and dynamic dummies remain distinct under <code>==</code> even when <code>sameSchema()</code> is true.
+</div>
+
+        <nav class="pager" aria-label="Page navigation">
+          <a href="oop.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">OOP &amp; Composition</span></a>
+          <a class="pager-next" href="generics.html"><span class="pager-label">Next &rarr;</span><span class="pager-title">Generics &amp; Protocols</span></a>
+        </nav>
+
+        <footer class="doc-footer">
+          Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
+        </footer>
+      </article>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <ul id="toc-list" class="toc-list"></ul>
+    </aside>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

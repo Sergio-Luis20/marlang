@@ -1,0 +1,125 @@
+{
+  "name": "mar-lang",
+  "displayName": "Mar Language Support",
+  "description": "Syntax highlighting and LSP client for the Mar programming language.",
+  "version": "0.1.0",
+  "publisher": "mar-lang",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:mar",
+    "onCommand:mar.restartServer"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "mar",
+        "aliases": [
+          "Mar",
+          "mar"
+        ],
+        "extensions": [
+          ".mar"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "mar",
+        "scopeName": "source.mar",
+        "path": "./syntaxes/mar.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "mar.restartServer",
+        "title": "Mar: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "Mar",
+      "properties": {
+        "mar.lsp.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable the Mar Language Server (disable to keep syntax highlighting only)."
+        },
+        "mar.lsp.transport": {
+          "type": "string",
+          "enum": [
+            "stdio",
+            "socket"
+          ],
+          "enumDescriptions": [
+            "Launch 'mar lsp --stdio' as a child process managed by VS Code.",
+            "Connect over TCP to an already running 'mar lsp --socket <port>' instance."
+          ],
+          "default": "stdio",
+          "description": "Transport used to communicate with the Mar LSP server."
+        },
+        "mar.lsp.command": {
+          "type": "string",
+          "default": "mar",
+          "description": "Executable to run in stdio mode (e.g. 'mar' or 'java')."
+        },
+        "mar.lsp.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments placed before 'lsp' in stdio mode (e.g. [\"-jar\", \"/path/to/mar-compiler.jar\"] when command is 'java')."
+        },
+        "mar.lsp.sourceRoot": {
+          "type": "string",
+          "default": "",
+          "description": "Optional '--src <dir>' source root passed to 'mar lsp' (absolute or relative to the workspace folder)."
+        },
+        "mar.lsp.socketHost": {
+          "type": "string",
+          "default": "127.0.0.1",
+          "description": "Host address for socket transport mode."
+        },
+        "mar.lsp.socketPort": {
+          "type": "number",
+          "default": 5007,
+          "description": "TCP port for socket transport mode (matching 'mar lsp --socket <port>')."
+        },
+        "mar.lsp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Traces the communication between VS Code and the Mar Language Server."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "vscode:prepublish": "npm run compile"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.3.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Sergio-Luis20/marlang.git"
+  }
+}

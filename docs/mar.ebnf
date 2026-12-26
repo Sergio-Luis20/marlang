@@ -139,7 +139,7 @@ Modifier
     | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
     | 'volatile'                   (* seq_cst atomic happens-before semantics on variables/fields; also in 'asm' *)
     | 'synchronized'               (* reentrant monitor on class instance methods or static methods *)
-    | 'async'                      (* [RESERVED] future stackless coroutines *)
+    | 'async'                      (* [RESERVED] future stackless coroutines; 'await' is also reserved *)
     ;
 
 AccessModifier
@@ -533,14 +533,14 @@ SafetyBlockStmt
     = ( 'unsafe' | 'safe' ) BlockStmt
     ;
 
-(* Executes 'Statement' in strict LIFO order on scope exit (normal exit,      *)
-(* return/break/continue/yield, or exception unwinding).                      *)
 (* Reentrant monitor block on any reference type (zero object header bloat;   *)
 (* full seq_cst happens-before barriers and deterministic LIFO unlocking).    *)
 SynchronizedStmt
     = 'synchronized' '(' Expression ')' BlockStmt
     ;
 
+(* Executes 'Statement' in strict LIFO order on scope exit (normal exit,      *)
+(* return/break/continue/yield, or exception unwinding).                      *)
 DeferStmt
     = 'defer' Statement
     ;
@@ -775,7 +775,7 @@ CastExpr
     ;
 
 UnaryOp
-    = '+' | '-' | '!' | '~' | '&' | '*' | '++' | '--' | 'defer'
+    = '+' | '-' | '!' | '~' | '&' | '*' | '++' | '--'
     ;
 
 (* Level 16: Postfix operators (left-associative) *)
@@ -1040,8 +1040,8 @@ OCT_DIGIT        = '0'..'7' ;
 (*                                                                            *)
 (* 2. Cast '(T) expr' vs. Grouping '(expr)':                                  *)
 (*    - If T is a primitive or compound type (T*, T^, T[], T<...>, Ret(P)),   *)
-(*      it parses as a cast when followed by a unary operator (except         *)
-(*      'defer') or a primary expression.                                     *)
+(*      it parses as a cast when followed by a unary operator or a primary    *)
+(*      expression.                                                           *)
 (*    - If T is a bare identifier '(Foo)' or looks like identifier indexing   *)
 (*      '(arr[0])', it does NOT parse as a cast before '+', '-', '*', '&',    *)
 (*      '++', or '--' (preserving '(a) - b', '(arr[0]) + 1', etc.).           *)
@@ -1092,4 +1092,17 @@ OCT_DIGIT        = '0'..'7' ;
 (*      'int[5][1..3]').                                                      *)
 (*    - 'sizeof(arr[0])' disambiguates 'arr' as a value variable in scope     *)
 (*      before treating 'arr[0]' as a fixed-size array type.                  *)
+(*                                                                            *)
+(* 10. Parenthesized call '(fn)(args)' vs. Cast '(Foo)(expr)':                *)
+(*    When a single identifier is parenthesized and immediately followed by   *)
+(*    '(...)', the parser treats it as a cast only when the inner argument is *)
+(*    a single expression; multiple or zero arguments '(fn)()' / '(fn)(a, b)' *)
+(*    parse as calls, and SemanticAnalyzer reinterprets '(fn)(x)' as a call   *)
+(*    whenever 'fn' resolves to a callable value rather than a type.          *)
+(*                                                                            *)
+(* 11. Optional type 'T?' vs. Ternary operator 'cond ? a : b':                *)
+(*    In type contexts and casts, '?' attaches to a non-nullable value type   *)
+(*    to form OptionalType ('int?', 'Point?', 'Slice<int>?'); in expression   *)
+(*    contexts, '?' starts ConditionalExpr unless followed by '.' ('?.') or   *)
+(*    '?' ('??' / '??=').                                                     *)
 (* ========================================================================== *)

@@ -1,0 +1,567 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Mar",
+  "scopeName": "source.mar",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#characters"
+    },
+    {
+      "include": "#annotations"
+    },
+    {
+      "include": "#imports"
+    },
+    {
+      "include": "#declarations"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#functions"
+    },
+    {
+      "include": "#operators"
+    },
+    {
+      "include": "#punctuation"
+    }
+  ],
+  "repository": {
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#characters"
+        },
+        {
+          "include": "#annotations"
+        },
+        {
+          "include": "#keywords"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#types"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#functions"
+        },
+        {
+          "include": "#operators"
+        },
+        {
+          "include": "#punctuation"
+        }
+      ]
+    },
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.block.documentation.mar",
+          "begin": "/\\*\\*",
+          "end": "\\*/",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.mar"
+            }
+          }
+        },
+        {
+          "name": "comment.block.mar",
+          "begin": "/\\*",
+          "end": "\\*/",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.end.mar"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.mar",
+          "begin": "//",
+          "end": "$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.comment.mar"
+            }
+          }
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.raw.c.mar",
+          "begin": "cr\"\"\"",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.triple.raw.mar",
+          "begin": "r\"\"\"",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.triple.c.mar",
+          "begin": "c\"\"\"",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.triple.mar",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-interpolation"
+            },
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.raw.c.mar",
+          "begin": "cr\"",
+          "end": "\"|$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.double.raw.mar",
+          "begin": "r\"",
+          "end": "\"|$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          }
+        },
+        {
+          "name": "string.quoted.double.c.mar",
+          "begin": "c\"",
+          "end": "\"|$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.mar",
+          "begin": "\"",
+          "end": "\"|$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.begin.mar"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.definition.string.end.mar"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#string-interpolation"
+            },
+            {
+              "include": "#string-escapes"
+            }
+          ]
+        }
+      ]
+    },
+    "string-interpolation": {
+      "name": "meta.embedded.expression.mar",
+      "begin": "\\\\\\{",
+      "end": "\\}",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.begin.mar"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.interpolation.end.mar"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#interpolation-braces"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "interpolation-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#interpolation-braces"
+        },
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "string-escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.unicode.mar",
+          "match": "\\\\(?:u\\{[0-9a-fA-F]{1,8}\\}|U[0-9a-fA-F]{8}|u[0-9a-fA-F]{4})"
+        },
+        {
+          "name": "constant.character.escape.mar",
+          "match": "\\\\(?:[nrtbf0\\\\'\"\\n]|\\r\\n)"
+        }
+      ]
+    },
+    "characters": {
+      "name": "string.quoted.single.mar",
+      "begin": "'",
+      "end": "'|$",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.begin.mar"
+        }
+      },
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.definition.string.end.mar"
+        }
+      },
+      "patterns": [
+        {
+          "name": "constant.character.escape.unicode.mar",
+          "match": "\\\\(?:u\\{[0-9a-fA-F]{1,8}\\}|U[0-9a-fA-F]{8}|u[0-9a-fA-F]{1,8})"
+        },
+        {
+          "name": "constant.character.escape.mar",
+          "match": "\\\\[nrtbf0\\\\'\"]"
+        }
+      ]
+    },
+    "annotations": {
+      "name": "meta.annotation.mar",
+      "match": "@[A-Za-z_][A-Za-z0-9_]*",
+      "captures": {
+        "0": {
+          "name": "storage.type.annotation.mar"
+        }
+      }
+    },
+    "imports": {
+      "patterns": [
+        {
+          "comment": "Contextual 'child'/'parent' strictly after 'import' when followed by a module path identifier.",
+          "match": "\\b(?:(public)\\s+)?(import)\\s+(child|parent)\\b(?=\\s+[A-Za-z_])",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.mar"
+            },
+            "2": {
+              "name": "keyword.control.import.mar"
+            },
+            "3": {
+              "name": "keyword.control.import.contextual.mar"
+            }
+          }
+        },
+        {
+          "match": "\\b(public)\\s+(import)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.mar"
+            },
+            "2": {
+              "name": "keyword.control.import.mar"
+            }
+          }
+        },
+        {
+          "name": "keyword.control.import.mar",
+          "match": "\\bimport\\b"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(class|struct|union|interface|enum|annotation|dummy)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": {
+              "name": "storage.type.declaration.mar"
+            },
+            "2": {
+              "name": "entity.name.type.mar"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.mar",
+          "match": "\\b(?:if|else|while|do|for|switch|case|default|break|continue|return|yield|throw|throws|try|catch|finally|defer|swap|async|await)\\b"
+        },
+        {
+          "comment": "'has set' contextual phrase",
+          "match": "\\b(has)\\s+(set)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.mar"
+            },
+            "2": {
+              "name": "keyword.other.mar"
+            }
+          }
+        },
+        {
+          "name": "keyword.operator.mar",
+          "match": "\\b(?:as|is|has|new|sizeof|typeof)\\b"
+        },
+        {
+          "name": "keyword.other.mar",
+          "match": "\\b(?:extends|implements|permits|unsafe|safe|asm|record|pack)\\b"
+        },
+        {
+          "comment": "Contextual property accessors 'get'/'set' before '{', '=>', or ';'",
+          "match": "\\b(get|set)\\b(?=\\s*(?:\\{|=>|;))",
+          "captures": {
+            "1": {
+              "name": "keyword.other.accessor.mar"
+            }
+          }
+        },
+        {
+          "comment": "Contextual asm clauses 'clobber'/'options' before '{'",
+          "match": "\\b(clobber|options)\\b(?=\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "keyword.other.asm.mar"
+            }
+          }
+        },
+        {
+          "name": "storage.modifier.mar",
+          "match": "\\b(?:public|private|protected|internal|static|const|weak|volatile|abstract|inline|extern|synchronized|sealed|nonsealed)\\b"
+        },
+        {
+          "name": "storage.type.declaration.mar",
+          "match": "\\b(?:class|struct|union|interface|enum|annotation|dummy)\\b"
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.boolean.mar",
+          "match": "\\b(?:true|false)\\b"
+        },
+        {
+          "name": "constant.language.null.mar",
+          "match": "\\bnull\\b"
+        },
+        {
+          "name": "variable.language.mar",
+          "match": "\\b(?:this|super)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.mar",
+          "match": "\\b(?:void|boolean|byte|ubyte|short|ushort|int|uint|long|ulong|cent|ucent|half|bhalf|float|double|decimal|char)\\b"
+        },
+        {
+          "name": "storage.type.builtin.mar",
+          "match": "\\b(?:string|object|var|dummy|type)\\b"
+        },
+        {
+          "name": "support.type.builtin.mar",
+          "match": "\\b(?:Slice|Throwable|Error|Exception|NullPointerException|CastException|IndexOutOfBoundsException|IllegalArgumentException|AllocationException|Closeable|Executor|Runnable|Consumer|Predicate|Function|Supplier|Indexable|WritableIndexable|Sliceable|WritableSliceable|StackTraceElement)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.hex.mar",
+          "match": "\\b0[xX](?:[0-9a-fA-F][0-9a-fA-F_]*\\.[0-9a-fA-F][0-9a-fA-F_]*|[0-9a-fA-F][0-9a-fA-F_]*[pP][+-]?[0-9][0-9_]*)(?:[pP][+-]?[0-9][0-9_]*)?(?:[bB][fF]16|[fF]128|[fF]16|[fF]32|[fF]64|[bB][hH]|[hHfFdDmM])?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.hex.mar",
+          "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*(?:[iIuU](?:128|64|32|16|8)|[uU][bBsSiIlLcC]|[bBsSiIuUlLcC])?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.binary.mar",
+          "match": "\\b0[bB][01][01_]*(?:[iIuU](?:128|64|32|16|8)|[uU][bBsSiIlLcC]|[bBsSiIuUlLcC])?\\b"
+        },
+        {
+          "name": "constant.numeric.integer.octal.mar",
+          "match": "\\b0[0-7][0-7_]*(?:[iIuU](?:128|64|32|16|8)|[uU][bBsSiIlLcC]|[bBsSiIuUlLcC])?\\b"
+        },
+        {
+          "name": "constant.numeric.float.decimal.mar",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?(?:[bB][fF]16|[fF]128|[fF]16|[fF]32|[fF]64|[bB][hH]|[hHfFdDmM])?\\b"
+        },
+        {
+          "name": "constant.numeric.float.decimal.mar",
+          "match": "(?<![\\w.])\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?(?:[bB][fF]16|[fF]128|[fF]16|[fF]32|[fF]64|[bB][hH]|[hHfFdDmM])?\\b"
+        },
+        {
+          "name": "constant.numeric.float.decimal.mar",
+          "match": "\\b[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*(?:[bB][fF]16|[fF]128|[fF]16|[fF]32|[fF]64|[bB][hH]|[hHfFdDmM])?|(?:[bB][fF]16|[fF]128|[fF]16|[fF]32|[fF]64|[bB][hH]|[hHfFdDmM]))\\b"
+        },
+        {
+          "name": "constant.numeric.integer.decimal.mar",
+          "match": "\\b[0-9][0-9_]*(?:[iIuU](?:128|64|32|16|8)|[uU][bBsSiIlLcC]|[bBsSiIuUlLcC])?\\b"
+        }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        {
+          "match": "\\b([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:<[^>;]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.mar"
+            }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.mar",
+          "match": "===|!==|\\?\\?=|<<=|>>=|\\|>|\\.\\.|\\?\\.|\\?\\?|!!|=>|->|==|!=|<=|>=|&&|\\|\\||<<|>>|\\+\\+|--|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|[+\\-*/%&|^~!<>?=:]"
+        }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        {
+          "name": "punctuation.terminator.statement.mar",
+          "match": ";"
+        },
+        {
+          "name": "punctuation.separator.comma.mar",
+          "match": ","
+        },
+        {
+          "name": "punctuation.accessor.dot.mar",
+          "match": "\\."
+        }
+      ]
+    }
+  }
+}

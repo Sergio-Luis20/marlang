@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Getting Started — Mar Language Documentation</title>
+  <meta name="description" content="Mar is a compiled, statically typed systems and application language targeting LLVM, combining deterministic ARC memory management with low-level control.">
+  <link rel="icon" type="image/png" href="assets/mar-logo.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
+      <a class="brand" href="index.html">
+        <img src="assets/mar-logo.png" alt="M" width="64" height="64">
+        <span>Mar Docs</span>
+      </a>
+      <span class="version-pill">v0.1.0-alpha</span>
+    </div>
+
+    <div class="search-wrap">
+      <input id="search-input" class="search-input" type="search" placeholder="Search documentation..." autocomplete="off" aria-label="Search documentation">
+      <span class="search-kbd">/</span>
+      <div id="search-results" class="search-results" role="listbox"></div>
+    </div>
+
+    <div class="topbar-right">
+      <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
+      <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+    </div>
+  </header>
+
+  <div id="backdrop" class="backdrop"></div>
+
+  <div class="layout">
+    <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-section-label">Language Guide</div>
+      <ul class="nav-list">
+          <li><a class="nav-link active" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a></li>
+          <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a></li>
+          <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a></li>
+          <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a></li>
+          <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a></li>
+          <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
+          <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
+          <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
+          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+      </ul>
+    </nav>
+
+    <main class="main">
+      <article class="content">
+        <h1>The Mar Programming Language</h1>
+<p class="lead">A compiled, statically typed language targeting LLVM IR &mdash; combining deterministic Automatic Reference Counting (ARC), zero-overhead value types, monomorphized generics, structural dummies, and inline assembly.</p>
+
+<div class="callout">
+  <strong>Project Status: Stage 0 Compiler (v0.1.0-alpha)</strong>
+  The core language, ARC runtime, LLVM native backend, and editor-agnostic LSP server are implemented and passing end-to-end tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestones: <code>marstdlib</code>, <code>mario</code> (I/O), OS/virtual threads, and Stage 1 self-hosting in Mar.
+</div>
+
+<h2 id="quick-tour">Quick Tour</h2>
+<p>Mar aims to feel immediately readable to Java, C#, Swift, and C++ developers while giving explicit control over stack vs. heap layout, memory safety boundaries, and native interop:</p>
+<div class="code-block"><div class="code-header"><span>hello.mar</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">extern int printf(const byte* fmt, object...);
+
+public record struct Point {
+    public int x;
+    public int y;
+
+    public int normSquared() {
+        return x * x + y * y;
+    }
+}
+
+int main() {
+    Point p = Point(3, 4);
+    int? maybe = p.normSquared();
+    string msg = "Point \{p} has norm^2 = \{maybe ?? 0}\n";
+    printf(c"%s", msg.toCReady());
+    return 0;
+}</code></pre></div>
+<h2 id="design-pillars">Core Design Pillars</h2>
+<div class="card-grid">
+  <a class="card" href="types.html">
+    <div class="card-title">Rich Type System</div>
+    <p class="card-desc">128-bit integers &amp; IEEE 754 quad-precision <code>decimal</code>, UTF-8 strings with interpolation, stack optionals <code>T?</code>, and granular <code>const</code>/<code>weak</code> qualifiers.</p>
+  </a>
+  <a class="card" href="memory.html">
+    <div class="card-title">Deterministic ARC &amp; Safety</div>
+    <p class="card-desc">Thread-safe ARC with <code>weak</code> references, <code>defer</code> cleanups, bounds checking with static elimination, and lexical <code>unsafe</code> + <code>@UnsafeCall</code>.</p>
+  </a>
+  <a class="card" href="oop.html">
+    <div class="card-title">OOP &amp; Composition</div>
+    <p class="card-desc">Classes, structs, unions, records, unified zero-overhead enums, properties, flow-scoped <code>is</code>/<code>as</code>, and <code>has</code>/<code>has set</code> with <code>@Expose</code>.</p>
+  </a>
+  <a class="card" href="dummies.html">
+    <div class="card-title">Static &amp; Dynamic Dummies</div>
+    <p class="card-desc">JS-style structural heap objects with inheritance, destructuring parameters, schema checks, and cycle-safe equality &amp; hashing.</p>
+  </a>
+  <a class="card" href="generics.html">
+    <div class="card-title">Monomorphized Generics</div>
+    <p class="card-desc">Zero-boxing specialization, upper/lower/F-bounded bounds, <code>has</code> constraints, PECS wildcards, and built-in <code>Indexable</code>/<code>Sliceable</code> protocols.</p>
+  </a>
+  <a class="card" href="concurrency.html">
+    <div class="card-title">Concurrency &amp; Inline ASM</div>
+    <p class="card-desc">Java-style lambdas, deadlock-free <code>swap (exec)</code>, <code>synchronized</code> monitors, <code>volatile</code> happens-before, and LLVM-parity <code>asm</code>.</p>
+  </a>
+</div>
+
+<h2 id="prerequisites">Prerequisites &amp; Installation</h2>
+<ul>
+  <li><strong>Java 25+</strong> (required to run the Stage 0 compiler JAR or build from source)</li>
+  <li><strong>Clang</strong> available on <code>PATH</code> (used by the driver to link native object files into executables)</li>
+  <li><strong>Maven 3.9+</strong> (only needed when building from source)</li>
+  <li><strong>Node.js 20+</strong> (only needed when compiling the VS Code extension from source)</li>
+</ul>
+
+<h3 id="building-from-source">Building from Source</h3>
+<div class="code-block"><div class="code-header"><span>Build fat JAR</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-bash">mvn clean package -DskipTests
+# Produces target/mar-compiler-&lt;version&gt;-&lt;platform&gt;.jar</code></pre></div>
+<h2 id="cli-reference">Compiler CLI Reference</h2>
+<p>Invoke the compiler directly via <code>java -jar mar-compiler.jar &lt;command&gt;</code> or through a shell wrapper named <code>mar</code>:</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Command</th><th>Description</th></tr></thead>
+    <tbody>
+      <tr><td><code>mar build &lt;file.mar&gt; [-o &lt;out&gt;] [-O0..O3] [--src &lt;dir&gt;] [--target &lt;triple&gt;]</code></td><td>Compiles a single file or multifile project into a native executable.</td></tr>
+      <tr><td><code>mar run &lt;file.mar&gt; [-O0..O3] [--src &lt;dir&gt;] [-- &lt;args...&gt;]</code></td><td>Compiles to a temporary binary, executes it, and forwards arguments after <code>--</code>.</td></tr>
+      <tr><td><code>mar ir &lt;file.mar&gt; [--src &lt;dir&gt;] [--target &lt;triple&gt;]</code></td><td>Runs the frontend and prints generated LLVM IR to stdout.</td></tr>
+      <tr><td><code>mar lsp [--stdio | --socket &lt;port&gt;] [--src &lt;dir&gt;]</code></td><td>Starts the editor-agnostic JSON-RPC 2.0 Language Server.</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="vscode-extension">VS Code Extension</h2>
+<p>The repository ships a lightweight VS Code extension under <code>editors/vscode/</code> providing full TextMate syntax highlighting and a thin LSP client supporting both <code>stdio</code> (default) and TCP <code>socket</code> modes.</p>
+<div class="code-block"><div class="code-header"><span>Build VS Code extension</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-bash">cd editors/vscode
+npm install
+npm run compile
+# Package a .vsix installer:
+npx @vscode/vsce package</code></pre></div>
+<p>Point VS Code to your compiler JAR in <code>settings.json</code> if <code>mar</code> is not on <code>PATH</code>:</p>
+<div class="code-block"><div class="code-header"><span>VS Code settings.json</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-json">{
+  "mar.lsp.command": "java",
+  "mar.lsp.args": ["-jar", "/absolute/path/to/mar-compiler.jar"]
+}</code></pre></div>
+<h2 id="naming-conventions">Naming Conventions</h2>
+<ul>
+  <li><strong>Free functions &amp; FFI bindings:</strong> <code>snake_case</code></li>
+  <li><strong>Methods &amp; fields inside types:</strong> <code>camelCase</code></li>
+  <li><strong>User-defined types:</strong> <code>PascalCase</code></li>
+</ul>
+
+        <nav class="pager" aria-label="Page navigation">
+          
+          <a class="pager-next" href="types.html"><span class="pager-label">Next &rarr;</span><span class="pager-title">Types &amp; Literals</span></a>
+        </nav>
+
+        <footer class="doc-footer">
+          Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
+        </footer>
+      </article>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <ul id="toc-list" class="toc-list"></ul>
+    </aside>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

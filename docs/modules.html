@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modules &amp; Tooling — Mar Language Documentation</title>
+  <meta name="description" content="Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP.">
+  <link rel="icon" type="image/png" href="assets/mar-logo.png">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
+      <a class="brand" href="index.html">
+        <img src="assets/mar-logo.png" alt="M" width="64" height="64">
+        <span>Mar Docs</span>
+      </a>
+      <span class="version-pill">v0.1.0-alpha</span>
+    </div>
+
+    <div class="search-wrap">
+      <input id="search-input" class="search-input" type="search" placeholder="Search documentation..." autocomplete="off" aria-label="Search documentation">
+      <span class="search-kbd">/</span>
+      <div id="search-results" class="search-results" role="listbox"></div>
+    </div>
+
+    <div class="topbar-right">
+      <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
+      <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+    </div>
+  </header>
+
+  <div id="backdrop" class="backdrop"></div>
+
+  <div class="layout">
+    <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
+      <div class="nav-section-label">Language Guide</div>
+      <ul class="nav-list">
+          <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a></li>
+          <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a></li>
+          <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a></li>
+          <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a></li>
+          <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a></li>
+          <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
+          <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
+          <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
+          <li><a class="nav-link active" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+      </ul>
+    </nav>
+
+    <main class="main">
+      <article class="content">
+        <h1>Modules, Imports &amp; Tooling</h1>
+<p class="lead">Mar derives module identities directly from the filesystem layout &mdash; no boilerplate package headers &mdash; and adds explicit multifile module splitting and transitive re-exports.</p>
+
+<h2 id="module-model">Directory-Based Modules &amp; Visibility</h2>
+<p>Every <code>.mar</code> file under the source root (<code>--src</code>) maps to a module path (e.g., <code>util/math.mar</code> becomes <code>util.math</code>). Access modifiers follow strict top-down directory rules:</p>
+<div class="table-wrap">
+  <table>
+    <thead><tr><th>Modifier</th><th>Scope</th></tr></thead>
+    <tbody>
+      <tr><td><code>public</code></td><td>Unrestricted access (default for top-level declarations).</td></tr>
+      <tr><td><code>internal</code></td><td>Declaring module/file plus the same directory and all descendant subdirectories (strictly one-way top-down: parent directories cannot access a subdirectory's <code>internal</code> symbols).</td></tr>
+      <tr><td><code>family</code></td><td>Type members only: union of <code>protected</code> (subclasses) and <code>internal</code> (same/child directories).</td></tr>
+      <tr><td><code>protected</code></td><td>Type members only: declaring type and subclasses.</td></tr>
+      <tr><td><code>private</code></td><td>Declaring type or logical module only (emitted with LLVM <code>internal</code> linkage).</td></tr>
+    </tbody>
+  </table>
+</div>
+
+<h2 id="imports">Import Forms &amp; <code>public import</code></h2>
+<p>Resolution priority is: (1) local scope, (2) explicit single-symbol imports, (3) whole-module / wildcard imports.</p>
+<div class="code-block"><div class="code-header"><span>Imports and public import facades</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">import util.math;                   // Brings all public symbols into scope
+import util.math as m;              // Isolated under qualifier 'm.'
+import util.math.triple as times3;  // Explicit single-symbol alias
+import util.*;                      // Wildcard directory import (ignores child parts)
+
+// Facade re-export (transitive, preserves true owner module &amp; 'internal' isolation):
+public import util.math;
+public import util.math.triple as tripleValue;</code></pre></div>
+<div class="callout">
+  <strong>Diamond Re-Exports &amp; Conflict Safety</strong>
+  Re-exporting the same declaration through multiple paths (a diamond facade) preserves declaration identity cleanly. Re-exporting two distinct functions, variables, or types under the same name is preserved as an ambiguity error instead of silently shadowing.
+</div>
+
+<h2 id="multifile">Multifile Logical Modules (<code>import child</code> / <code>import parent</code>)</h2>
+<p>Large modules (such as I/O or collections) can be split across multiple physical files that compile as a <strong>single logical module</strong> &mdash; sharing <code>private</code> visibility and imports &mdash; using a mandatory bidirectional handshake:</p>
+<div class="code-block"><div class="code-header"><span>mario.mar (parent root)</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">// file: mario.mar (module root)
+import child mario.reader;
+import child mario.writer;
+// Or wildcard: import child mario.*;  (automatically ignores mario.mar itself)
+
+public int openStream() {
+    return internal_helper(); // Can call 'private' helpers from child parts!
+}</code></pre></div><div class="code-block"><div class="code-header"><span>mario/reader.mar (child part)</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">// file: mario/reader.mar (child part)
+import parent mario;
+
+private int internal_helper() {
+    return 42;
+}</code></pre></div>
+<p><code>child</code> and <code>parent</code> are strictly contextual keywords inside <code>import</code> directives and remain ordinary identifiers everywhere else. Importing a child part directly from outside the module is rejected with diagnostic <code>E2112</code>; mismatched handshakes emit <code>E2113</code>/<code>E2114</code>.</p>
+
+<h2 id="cross-target">Target Platforms (<code>--target</code>)</h2>
+<p>LLVM IR runtime helpers (<code>swap</code> OS events, monitor yields, exception <code>_setjmp</code>/<code>stderr</code> syscalls, and Mach-O vs. ELF/COFF <code>COMDAT</code> emission) are driven by <code>TargetPlatform</code> parsed from <code>--target &lt;triple&gt;</code> rather than the compiler host's OS:</p>
+<div class="code-block"><div class="code-header"><span>Cross-target IR generation</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-bash">mar ir app.mar --target x86_64-unknown-linux-gnu
+mar ir app.mar --target x86_64-pc-windows-msvc
+mar ir app.mar --target arm64-apple-darwin</code></pre></div>
+<h2 id="lsp">Language Server Protocol (LSP)</h2>
+<p>The compiler includes a zero-dependency JSON-RPC 2.0 LSP server (<code>com.mar.compiler.lsp</code>) decoupled from any specific editor:</p>
+<ul>
+  <li><strong>Dual transport via shared <code>LspTransport</code>:</strong> standard <code>mar lsp --stdio</code> for production editor integration and interruptible NIO TCP <code>mar lsp --socket &lt;port&gt;</code> for live debugging.</li>
+  <li><strong>Frontend-only in-memory overlays:</strong> edits are analyzed without saving to disk or invoking LLVM codegen; opening a child part (<code>import parent ...</code>) automatically redirects analysis to its parent root module.</li>
+  <li><strong>Supported LSP v1 capabilities:</strong> real-time <code>publishDiagnostics</code> (syntax + semantic errors &amp; warnings), <code>hover</code>, local/cross-module/multifile <code>definition</code>, <code>documentSymbol</code>, and context-aware <code>completion</code> (member access after <code>.</code>/<code>?.</code>, import paths, and scope/keywords using the last valid semantic model).</li>
+</ul>
+
+<h2 id="roadmap">Roadmap</h2>
+<ol>
+  <li><strong>Stage 15 (Next):</strong> <code>marstdlib</code> (prelude, <code>Comparable&lt;T&gt;</code>, <code>Cloneable</code>, <code>Enum&lt;T&gt;</code>, <code>Iterable</code>/<code>Iterator</code>, collections with <code>@UnsafeCall</code>), <code>mario</code> (I/O), and OS/virtual threads.</li>
+  <li><strong>Stage 16:</strong> Conditional compilation by target architecture and OS (for portable <code>asm</code> and FFI).</li>
+  <li><strong>Stage 17 (Self-Hosting):</strong> Rewriting the Mar compiler in Mar itself using <code>marstdlib</code> and <code>mario</code>.</li>
+</ol>
+
+        <nav class="pager" aria-label="Page navigation">
+          <a href="concurrency.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">Concurrency &amp; Low-Level</span></a>
+          
+        </nav>
+
+        <footer class="doc-footer">
+          Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
+        </footer>
+      </article>
+    </main>
+
+    <aside class="toc" aria-label="On this page">
+      <div class="toc-title">On this page</div>
+      <ul id="toc-list" class="toc-list"></ul>
+    </aside>
+  </div>
+
+  <script src="assets/app.js"></script>
+</body>
+</html>

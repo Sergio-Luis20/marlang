@@ -6,6 +6,7 @@ target/
 
 *.ll
 *.exe
+SHA256SUMS.txt
 
 ### IntelliJ IDEA ###
 .idea/modules.xml
@@ -37,6 +38,7 @@ build/
 
 ### VS Code ###
 .vscode/
+.vsix
 
 ### Mac OS ###
 .DS_Store
