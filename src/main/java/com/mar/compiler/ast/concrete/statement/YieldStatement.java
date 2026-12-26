@@ -9,7 +9,7 @@ import com.mar.compiler.ast.Statement;
 public record YieldStatement(Token keyword, Expression expression) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return expression != null ? keyword.pos().to(expression.pos()) : keyword.pos();
     }
 
     @Override

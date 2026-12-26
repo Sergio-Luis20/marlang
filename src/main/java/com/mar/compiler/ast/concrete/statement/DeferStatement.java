@@ -13,7 +13,7 @@ import com.mar.compiler.ast.Statement;
 public record DeferStatement(Token keyword, Statement body) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(body.pos());
     }
 
     @Override

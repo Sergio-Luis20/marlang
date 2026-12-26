@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Expression;
 public record AssignmentExpression(Expression target, Token operator, Expression value) implements Expression {
     @Override
     public Position pos() {
-        return target.pos();
+        return target.pos().to(value.pos());
     }
 
     @Override

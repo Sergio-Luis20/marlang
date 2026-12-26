@@ -74,7 +74,15 @@ public record FunctionDeclarationStatement(
 
     @Override
     public Position pos() {
-        return typeParameters.isEmpty() ? returnType.pos() : typeParameters.getFirst().pos();
+        Position start = typeParameters.isEmpty() ? returnType.pos() : typeParameters.getFirst().pos();
+        Position end = body != null
+                ? body.pos()
+                : (!thrownTypes.isEmpty()
+                   ? thrownTypes.getLast().pos()
+                   : (!parameters.isEmpty()
+                      ? parameters.getLast().pos()
+                      : name.pos()));
+        return start.to(end);
     }
 
     @Override

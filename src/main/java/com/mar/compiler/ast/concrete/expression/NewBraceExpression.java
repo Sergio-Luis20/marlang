@@ -23,7 +23,7 @@ public record NewBraceExpression(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(initializer.pos());
     }
 
     @Override

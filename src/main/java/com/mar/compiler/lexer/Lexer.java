@@ -5,13 +5,17 @@ import com.ibm.icu.lang.UProperty;
 import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
+import com.mar.compiler.parser.DocumentationParser;
 import lombok.extern.slf4j.Slf4j;
 
 import java.io.*;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.IntPredicate;
 
 @Slf4j
@@ -38,6 +42,17 @@ public class Lexer implements AutoCloseable {
     }
 
     private final Deque<InterpFrame> interpStack = new ArrayDeque<>();
+    private final List<DocumentationParser.RawDocComment> pendingDocs = new ArrayList<>();
+    private final Map<Token, List<DocumentationParser.RawDocComment>> leadingDocsByToken = new IdentityHashMap<>();
+    private final List<DocumentationParser.RawDocComment> moduleDocs = new ArrayList<>();
+
+    public Map<Token, List<DocumentationParser.RawDocComment>> getLeadingDocComments() {
+        return leadingDocsByToken;
+    }
+
+    public List<DocumentationParser.RawDocComment> getModuleDocComments() {
+        return Collections.unmodifiableList(moduleDocs);
+    }
 
     public Lexer(Reader reader) {
         this.reader = reader;
@@ -155,8 +170,16 @@ public class Lexer implements AutoCloseable {
                         advance();
                     }
                 } else if (next == '*') {
-                    // Multi line comment "/*" or "/**" supporting doc style with asterisks
-                    consume(2);
+                    // Multi line comment "/*" or doc comment "/**" / "/**module"
+                    int docStartRow = row;
+                    int docStartCol = col;
+                    consume(2); // consume "/*"
+                    boolean isDocComment = (peek() == '*' && peekNext() != '/' && peekNext() != '*');
+                    StringBuilder docBuf = null;
+                    if (isDocComment) {
+                        advance(); // consume second '*'
+                        docBuf = new StringBuilder();
+                    }
                     int p;
                     boolean closed = false;
                     while ((p = peek()) != 0) {
@@ -165,10 +188,26 @@ public class Lexer implements AutoCloseable {
                             closed = true;
                             break;
                         }
-                        advance();
+                        int ch = advance();
+                        if (docBuf != null) {
+                            docBuf.appendCodePoint(ch);
+                        }
                     }
                     if (!closed) {
                         throw lexicalError("Unclosed multi-line comment.");
+                    }
+                    if (docBuf != null) {
+                        Position docPos = new Position(docStartRow, docStartCol, row, col);
+                        String rawBody = docBuf.toString();
+                        boolean isModuleDoc = rawBody.startsWith("module")
+                                && (rawBody.length() == 6
+                                || (!Character.isLetterOrDigit(rawBody.charAt(6)) && rawBody.charAt(6) != '_'));
+                        if (isModuleDoc) {
+                            moduleDocs.add(new DocumentationParser.RawDocComment(rawBody.substring(6), true, docPos));
+                            pendingDocs.clear();
+                        } else {
+                            pendingDocs.add(new DocumentationParser.RawDocComment(rawBody, false, docPos));
+                        }
                     }
                 } else {
                     break;
@@ -195,42 +234,48 @@ public class Lexer implements AutoCloseable {
     public Token nextToken() throws LexicalException {
         skipWhitespacesAndComments();
 
-        Position pos = new Position(row, col);
+        int startRow = row;
+        int startCol = col;
+        Position pos = new Position(startRow, startCol);
 
         int c = peek();
+        Token tok;
 
         if (c == 0) {
-            return new Token(TokenType.EOF, pos);
-        }
-
-        if (c == '\'') {
-            return charLit(pos);
-        }
-
-        if (c == '"'
+            tok = new Token(TokenType.EOF, pos);
+        } else if (c == '\'') {
+            tok = charLit(pos);
+        } else if (c == '"'
                 || ((c == 'c' || c == 'r') && peekNext() == '"')
                 || (c == 'c' && peekNext() == 'r' && peekThird() == '"')) {
-            return string(c, pos);
-        }
-
-        if (c == '_' && Character.isDigit(peekNext())) {
+            tok = string(c, pos);
+        } else if (c == '_' && Character.isDigit(peekNext())) {
             throw lexicalError("An identifier cannot start with an underscore followed by a digit.");
+        } else if (c == '_' || UCharacter.hasBinaryProperty(c, UProperty.XID_START)) {
+            // Strict UAX #31 check for identifier start using ICU4J
+            tok = letterOrUnderscore(pos);
+        } else if (c == '.' && isDecimalDigit(peekNext())) {
+            tok = digit(c, pos);
+        } else if (Character.isDigit(c)) {
+            tok = digit(c, pos);
+        } else {
+            tok = symbol(c, pos);
         }
 
-        // Strict UAX #31 check for identifier start using ICU4J
-        if (c == '_' || UCharacter.hasBinaryProperty(c, UProperty.XID_START)) {
-            return letterOrUnderscore(pos);
-        }
+        Position span = (tok.type() == TokenType.EOF)
+                ? new Position(startRow, startCol, startRow, startCol)
+                : new Position(startRow, startCol, row, col);
+        Token finalTok = new Token(tok.type(), tok.lexeme(), span);
 
-        if (c == '.' && isDecimalDigit(peekNext())) {
-            return digit(c, pos);
+        if (!pendingDocs.isEmpty()) {
+            if (finalTok.type() != TokenType.EOF
+                    && finalTok.type() != TokenType.CLOSE_BRACE
+                    && finalTok.type() != TokenType.SEMICOLON) {
+                leadingDocsByToken.put(finalTok, List.copyOf(pendingDocs));
+            }
+            pendingDocs.clear();
         }
-
-        if (Character.isDigit(c)) {
-            return digit(c, pos);
-        }
-
-        return symbol(c, pos);
+        return finalTok;
     }
 
     private Token symbol(int c, Position pos) throws LexicalException {

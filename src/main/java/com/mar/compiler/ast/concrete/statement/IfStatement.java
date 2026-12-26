@@ -9,7 +9,7 @@ import com.mar.compiler.ast.Statement;
 public record IfStatement(Token keyword, Expression condition, Statement thenBranch, Statement elseBranch) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(elseBranch != null ? elseBranch.pos() : thenBranch.pos());
     }
 
     @Override

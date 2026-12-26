@@ -14,7 +14,7 @@ public record NewArrayExpression(
 ) implements Expression {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return closeBracketToken != null ? keyword.pos().to(closeBracketToken.pos()) : keyword.pos().to(size.pos());
     }
 
     @Override

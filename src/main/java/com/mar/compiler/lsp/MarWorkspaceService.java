@@ -11,6 +11,7 @@ import com.mar.compiler.ast.concrete.expression.CallExpression;
 import com.mar.compiler.ast.concrete.expression.IdentifierExpression;
 import com.mar.compiler.ast.concrete.expression.MemberAccessExpression;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.DocComment;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
@@ -164,11 +165,21 @@ public final class MarWorkspaceService {
         SemanticModel model = mod.model();
         List<Statement> fileStmts = mod.statementsByFile().getOrDefault(norm, mod.mergedStatements());
 
+        // 0. Check if cursor is on an ImportDeclarationStatement -> show module signature & /**module ... */ doc
+        for (Statement stmt : fileStmts) {
+            if (stmt instanceof ImportDeclarationStatement imp && imp.pos() != null && imp.pos().contains(row, col)) {
+                String modHover = describeImportForHover(imp, norm, analysis);
+                if (modHover != null) {
+                    return Optional.of(modHover);
+                }
+            }
+        }
+
         // 1. Check AST node directly under cursor (preferring innermost node on the exact line)
         List<Object> hits = findNodesAt(fileStmts, row, col);
         for (int i = hits.size() - 1; i >= 0; i--) {
             Object node = hits.get(i);
-            String desc = describeNodeForHover(node, model);
+            String desc = describeNodeForHover(node, model, analysis);
             if (desc != null) {
                 return Optional.of(desc);
             }
@@ -177,12 +188,80 @@ public final class MarWorkspaceService {
         // 2. Fallback: look up identifier word under cursor in module / imported symbols
         String word = identifierAt(getDocumentText(norm), lspLine, lspChar);
         if (word != null && !word.isEmpty()) {
-            return describeIdentifierInModule(word, model);
+            return describeIdentifierInModule(word, model, analysis);
         }
         return Optional.empty();
     }
 
-    private String describeNodeForHover(Object node, SemanticModel model) {
+    private String describeImportForHover(ImportDeclarationStatement imp, Path currentFile, ProjectAnalysisResult analysis) {
+        List<String> segs = imp.pathSegments().stream().map(Token::lexeme).toList();
+        if (segs.isEmpty()) {
+            return null;
+        }
+        Path root = effectiveSourceRoot(currentFile);
+        Path exact = MarProjectCompiler.resolveModuleFile(root, segs);
+        AnalyzedModule target = findAnalyzedModuleByPath(analysis, exact);
+        if (target == null && segs.size() >= 2) {
+            Path parent = MarProjectCompiler.resolveModuleFile(root, segs.subList(0, segs.size() - 1));
+            target = findAnalyzedModuleByPath(analysis, parent);
+        }
+        if (target != null) {
+            return formatModuleMarkdown(target.model());
+        }
+        return null;
+    }
+
+    private static AnalyzedModule findAnalyzedModuleByPath(ProjectAnalysisResult analysis, Path file) {
+        if (analysis == null || file == null) {
+            return null;
+        }
+        Path norm = file.toAbsolutePath().normalize();
+        for (AnalyzedModule am : analysis.modules()) {
+            if (am.rootFile().equals(norm) || am.partFiles().contains(norm)) {
+                return am;
+            }
+        }
+        return null;
+    }
+
+    private static String formatModuleMarkdown(SemanticModel targetModel) {
+        String header = codeBlock("module " + targetModel.moduleId().qualifiedName());
+        return withDoc(header, targetModel.getModuleDocComment().orElse(null));
+    }
+
+    private static DocComment findDocComment(Object key, SemanticModel primaryModel, ProjectAnalysisResult analysis) {
+        if (key == null) {
+            return null;
+        }
+        if (primaryModel != null) {
+            Optional<DocComment> direct = primaryModel.getDocComment(key);
+            if (direct.isPresent()) {
+                return direct.get();
+            }
+        }
+        if (analysis != null) {
+            for (AnalyzedModule am : analysis.modules()) {
+                Optional<DocComment> found = am.model().getDocComment(key);
+                if (found.isPresent()) {
+                    return found.get();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String withDoc(String signatureMarkdown, DocComment doc) {
+        if (signatureMarkdown == null || doc == null || doc.isEmpty()) {
+            return signatureMarkdown;
+        }
+        String md = doc.toMarkdown();
+        if (md.isEmpty()) {
+            return signatureMarkdown;
+        }
+        return signatureMarkdown + "\n\n---\n\n" + md;
+    }
+
+    private String describeNodeForHover(Object node, SemanticModel model, ProjectAnalysisResult analysis) {
         String desc = switch (node) {
             case MemberAccessExpression mem -> {
                 Optional<ResolvedMember> rm = model.getResolvedMember(mem);
@@ -193,31 +272,52 @@ public final class MarWorkspaceService {
                             || m.kind() == MemberKind.STATIC_METHOD) {
                         Optional<Symbol> sym = model.getSymbol(mem);
                         if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
-                            yield formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
+                            yield withDoc(
+                                    formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                                    findDocComment(fn, model, analysis)
+                            );
                         }
+                    }
+                    if (m.kind() == MemberKind.MODULE_VARIABLE) {
+                        Optional<Symbol> sym = model.getSymbol(mem);
+                        if (sym.isPresent()) {
+                            yield formatSymbolMarkdown(sym.get(), model, analysis);
+                        }
+                    }
+                    if (m.kind() == MemberKind.ENUM_VARIANT && m.type() instanceof CompositeSemanticType enumComp) {
+                        DocComment vDoc = enumComp.resolveEnumVariant(m.name())
+                                .map(v -> findDocComment(v, model, analysis))
+                                .orElse(null);
+                        yield withDoc(codeBlock(enumComp.name() + "." + m.name()), vDoc);
                     }
                     yield codeBlock(m.type().displayName() + " " + m.name());
                 }
                 Optional<FieldSymbol> fs = model.getResolvedField(mem);
                 if (fs.isPresent()) {
                     FieldSymbol f = fs.get();
-                    yield codeBlock(f.owner().name() + "." + f.name() + ": " + f.type().displayName());
+                    yield withDoc(
+                            codeBlock(f.owner().name() + "." + f.name() + ": " + f.type().displayName()),
+                            findDocComment(f, model, analysis)
+                    );
                 }
                 Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
                 if (prop.isPresent()) {
                     CompositeSemanticType.PropertyInfo p = prop.get();
-                    yield codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName());
+                    yield withDoc(
+                            codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName()),
+                            findDocComment(p, model, analysis)
+                    );
                 }
                 yield null;
             }
             case IdentifierExpression id -> {
                 Optional<Symbol> sym = model.getSymbol(id);
                 if (sym.isPresent()) {
-                    yield formatSymbolMarkdown(sym.get(), model);
+                    yield formatSymbolMarkdown(sym.get(), model, analysis);
                 }
                 Optional<SemanticModel> modAlias = model.getImportedModuleAlias(id.token().lexeme());
                 if (modAlias.isPresent()) {
-                    yield codeBlock("module " + modAlias.get().moduleId().qualifiedName());
+                    yield formatModuleMarkdown(modAlias.get());
                 }
                 Optional<SemanticType> et = model.getExpressionType(id);
                 yield et.filter(t -> !t.isError())
@@ -227,27 +327,61 @@ public final class MarWorkspaceService {
             case CallExpression call -> {
                 Optional<Symbol> sym = model.getSymbol(call);
                 if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
-                    yield formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
+                    yield withDoc(
+                            formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                            findDocComment(fn, model, analysis)
+                    );
                 }
                 yield model.getResolvedConstructor(call)
-                        .map(ctor -> formatFunctionMarkdown(ctor, model.getMemberOwner(ctor).orElse(null)))
+                        .map(ctor -> withDoc(
+                                formatFunctionMarkdown(ctor, model.getMemberOwner(ctor).orElse(null)),
+                                findDocComment(ctor, model, analysis)
+                        ))
                         .orElse(null);
             }
             case MarType mt -> model.getResolvedType(mt)
                     .filter(t -> !t.isError())
-                    .map(t -> codeBlock(t.displayName()))
+                    .map(t -> {
+                        if (t instanceof CompositeSemanticType comp) {
+                            String mod = comp.ownerModule().isAnonymous() ? "" : " // " + comp.ownerModule().qualifiedName();
+                            return withDoc(
+                                    codeBlock(comp.kind().name().toLowerCase(Locale.ROOT) + " " + comp.displayName() + mod),
+                                    findDocComment(comp, model, analysis)
+                            );
+                        }
+                        return codeBlock(t.displayName());
+                    })
                     .orElse(null);
             case FunctionDeclarationStatement fnDecl -> model.getSymbol(fnDecl)
                     .filter(FunctionSymbol.class::isInstance)
                     .map(FunctionSymbol.class::cast)
-                    .map(fn -> formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)))
+                    .map(fn -> withDoc(
+                            formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                            findDocComment(fn, model, analysis)
+                    ))
+                    .orElseGet(() -> model.getAstDocComment(fnDecl)
+                            .map(doc -> withDoc(codeBlock(fnDecl.name().lexeme()), doc))
+                            .orElse(null));
+            case ConstructorDeclarationStatement ctorDecl -> model.getSymbol(ctorDecl)
+                    .filter(FunctionSymbol.class::isInstance)
+                    .map(FunctionSymbol.class::cast)
+                    .map(ctor -> withDoc(
+                            formatFunctionMarkdown(ctor, model.getMemberOwner(ctor).orElse(null)),
+                            findDocComment(ctor, model, analysis)
+                    ))
+                    .orElse(null);
+            case PropertyDeclarationStatement propDecl -> model.getPropertyDeclaration(propDecl)
+                    .map(p -> withDoc(
+                            codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName()),
+                            findDocComment(p, model, analysis)
+                    ))
                     .orElse(null);
             case VariableDeclarator decl -> model.getVariableDeclaration(decl)
-                    .map(v -> formatSymbolMarkdown(v, model))
-                    .or(() -> model.getFieldDeclaration(decl).map(f -> formatSymbolMarkdown(f, model)))
+                    .map(v -> formatSymbolMarkdown(v, model, analysis))
+                    .or(() -> model.getFieldDeclaration(decl).map(f -> formatSymbolMarkdown(f, model, analysis)))
                     .orElse(null);
             case Parameter param -> model.getParameterDeclaration(param)
-                    .map(ps -> formatSymbolMarkdown(ps, model))
+                    .map(ps -> formatSymbolMarkdown(ps, model, analysis))
                     .orElse(null);
             default -> null;
         };
@@ -257,7 +391,7 @@ public final class MarWorkspaceService {
         if (node instanceof ASTNode ast) {
             Optional<Symbol> sym = model.getSymbol(ast);
             if (sym.isPresent()) {
-                return formatSymbolMarkdown(sym.get(), model);
+                return formatSymbolMarkdown(sym.get(), model, analysis);
             }
         }
         if (node instanceof Expression expr) {
@@ -269,48 +403,63 @@ public final class MarWorkspaceService {
         return null;
     }
 
-    private Optional<String> describeIdentifierInModule(String name, SemanticModel model) {
+    private Optional<String> describeIdentifierInModule(String name, SemanticModel model, ProjectAnalysisResult analysis) {
         Optional<SemanticModel> alias = model.getImportedModuleAlias(name);
         if (alias.isPresent()) {
-            return Optional.of(codeBlock("module " + alias.get().moduleId().qualifiedName()));
+            return Optional.of(formatModuleMarkdown(alias.get()));
         }
         Optional<VariableSymbol> lv = model.moduleScope().resolveLocalVariable(name);
         if (lv.isPresent()) {
-            return Optional.of(formatSymbolMarkdown(lv.get(), model));
+            return Optional.of(formatSymbolMarkdown(lv.get(), model, analysis));
         }
         Optional<TypeSymbol> lt = model.moduleScope().resolveType(name);
         if (lt.isPresent()) {
-            return Optional.of(formatSymbolMarkdown(lt.get(), model));
+            return Optional.of(formatSymbolMarkdown(lt.get(), model, analysis));
         }
         List<FunctionSymbol> lfs = model.moduleScope().resolveLocalFunctions(name);
         if (!lfs.isEmpty()) {
-            return Optional.of(formatFunctionMarkdown(lfs.getFirst(), null));
+            FunctionSymbol fn = lfs.getFirst();
+            return Optional.of(withDoc(formatFunctionMarkdown(fn, null), findDocComment(fn, model, analysis)));
         }
         List<VariableSymbol> iv = model.resolveImportedVariables(name);
         if (!iv.isEmpty()) {
-            return Optional.of(formatSymbolMarkdown(iv.getFirst(), model));
+            return Optional.of(formatSymbolMarkdown(iv.getFirst(), model, analysis));
         }
         List<TypeSymbol> it = model.resolveImportedTypes(name);
         if (!it.isEmpty()) {
-            return Optional.of(formatSymbolMarkdown(it.getFirst(), model));
+            return Optional.of(formatSymbolMarkdown(it.getFirst(), model, analysis));
         }
         List<FunctionSymbol> ifs = model.resolveImportedFunctions(name);
         if (!ifs.isEmpty()) {
-            return Optional.of(formatFunctionMarkdown(ifs.getFirst(), null));
+            FunctionSymbol fn = ifs.getFirst();
+            return Optional.of(withDoc(formatFunctionMarkdown(fn, null), findDocComment(fn, model, analysis)));
         }
         return Optional.empty();
     }
 
-    private static String formatSymbolMarkdown(Symbol sym, SemanticModel model) {
+    private static String formatSymbolMarkdown(Symbol sym, SemanticModel model, ProjectAnalysisResult analysis) {
         return switch (sym) {
-            case FunctionSymbol fn -> formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null));
-            case FieldSymbol f -> codeBlock(formatModifiers(f.modifiers()) + f.type().displayName()
-                    + " " + f.owner().name() + "." + f.name());
-            case VariableSymbol v -> codeBlock(formatModifiers(v.modifiers()) + v.type().displayName() + " " + v.name());
+            case FunctionSymbol fn -> withDoc(
+                    formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                    findDocComment(fn, model, analysis)
+            );
+            case FieldSymbol f -> withDoc(
+                    codeBlock(formatModifiers(f.modifiers()) + f.type().displayName()
+                            + " " + f.owner().name() + "." + f.name()),
+                    findDocComment(f, model, analysis)
+            );
+            case VariableSymbol v -> withDoc(
+                    codeBlock(formatModifiers(v.modifiers()) + v.type().displayName() + " " + v.name()),
+                    findDocComment(v, model, analysis)
+            );
             case TypeSymbol ts -> {
                 CompositeSemanticType c = ts.type();
                 String mod = c.ownerModule().isAnonymous() ? "" : " // " + c.ownerModule().qualifiedName();
-                yield codeBlock(c.kind().name().toLowerCase(Locale.ROOT) + " " + c.displayName() + mod);
+                DocComment doc = findDocComment(c, model, analysis);
+                if (doc == null) {
+                    doc = findDocComment(ts, model, analysis);
+                }
+                yield withDoc(codeBlock(c.kind().name().toLowerCase(Locale.ROOT) + " " + c.displayName() + mod), doc);
             }
             default -> codeBlock(sym.name());
         };
@@ -1064,6 +1213,8 @@ public final class MarWorkspaceService {
             case VariableDeclarator vd -> vd.name();
             case Parameter p -> p.name();
             case FunctionDeclarationStatement fn -> fn.name();
+            case ConstructorDeclarationStatement ctor -> ctor.name();
+            case PropertyDeclarationStatement prop -> prop.name();
             case ClassDeclarationStatement c -> c.name();
             case StructDeclarationStatement s -> s.name();
             case UnionDeclarationStatement u -> u.name();
@@ -1236,7 +1387,36 @@ public final class MarWorkspaceService {
         return Character.isLetterOrDigit(c) || c == '_';
     }
 
+    public static Map<String, Object> toLspRange(Position pos) {
+        if (pos == null) {
+            return JsonCodec.obj(
+                    "start", JsonCodec.obj("line", 0, "character", 0),
+                    "end", JsonCodec.obj("line", 0, "character", 1)
+            );
+        }
+        int startLine = Math.max(0, pos.row() - 1);
+        int startCol = Math.max(0, pos.col() - 1);
+        if (pos.hasSpan()) {
+            int endLine = Math.max(startLine, pos.endRow() - 1);
+            int endCol = Math.max(0, pos.endCol() - 1);
+            if (endLine == startLine && endCol <= startCol) {
+                endCol = startCol + 1;
+            }
+            return JsonCodec.obj(
+                    "start", JsonCodec.obj("line", startLine, "character", startCol),
+                    "end", JsonCodec.obj("line", endLine, "character", endCol)
+            );
+        }
+        return JsonCodec.obj(
+                "start", JsonCodec.obj("line", startLine, "character", startCol),
+                "end", JsonCodec.obj("line", startLine, "character", startCol + 1)
+        );
+    }
+
     public static Map<String, Object> toLspRange(Position pos, int length) {
+        if (pos != null && pos.hasSpan() && length <= 1) {
+            return toLspRange(pos);
+        }
         int line = pos != null ? Math.max(0, pos.row() - 1) : 0;
         int col = pos != null ? Math.max(0, pos.col() - 1) : 0;
         int endCol = col + Math.max(1, length);

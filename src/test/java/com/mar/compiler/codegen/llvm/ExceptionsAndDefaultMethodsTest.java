@@ -510,4 +510,37 @@ class ExceptionsAndDefaultMethodsTest {
         assertEquals("body=4 cleanup=5\n",
                 normalizeNewlines(res.output()));
     }
+
+    @Test
+    @DisplayName("E2E: Exception(Throwable cause) and custom subclass super(cause) propagate cause and message")
+    void exceptionCauseOnlyConstructor(@TempDir Path tempDir) throws Exception {
+        String source = """
+            extern int printf(const byte* fmt, object... args);
+
+            class IOException extends Exception {
+                public IOException(Throwable cause) {
+                    super(cause);
+                }
+            }
+
+            int main() {
+                Exception root = new Exception("disk full");
+                IOException wrapped = new IOException(root);
+                IOException nullWrapped = new IOException(null);
+
+                printf(c"msg=%s sameCause=%d nullMsgLen=%llu\n",
+                    wrapped.getMessage().cString(),
+                    wrapped.getCause() == root ? 1 : 0,
+                    nullWrapped.getMessage().length);
+                return 0;
+            }
+            """;
+
+        ClangDriver.ProcessResult res =
+                compileAndRun(source, tempDir, "exception_cause_ctor");
+
+        assertEquals(0, res.exitCode(), res.output());
+        assertEquals("msg=disk full sameCause=1 nullMsgLen=0\n",
+                normalizeNewlines(res.output()));
+    }
 }

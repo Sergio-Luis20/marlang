@@ -13,7 +13,7 @@ public record AsBindingExpression(
 
     @Override
     public Position pos() {
-        return operator.pos();
+        return expression.pos().to(bindingName.pos());
     }
 
     @Override

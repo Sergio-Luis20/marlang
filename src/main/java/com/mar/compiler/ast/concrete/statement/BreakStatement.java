@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Statement;
 public record BreakStatement(Token keyword, Token label) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return label != null ? keyword.pos().to(label.pos()) : keyword.pos();
     }
 
     @Override

@@ -55,6 +55,42 @@ public final class ClangDriver {
         return runCommand(command);
     }
 
+    public int runExecutableInteractive(
+            Path executable,
+            java.io.OutputStream out,
+            java.io.OutputStream err,
+            String... args
+    ) throws IOException, InterruptedException {
+        Path finalExe = normalizeExecutablePath(executable);
+        List<String> command = new java.util.ArrayList<>(1 + args.length);
+        command.add(finalExe.toAbsolutePath().toString());
+        command.addAll(List.of(args));
+
+        ProcessBuilder pb = new ProcessBuilder(command);
+        pb.redirectInput(ProcessBuilder.Redirect.INHERIT);
+        Process process = pb.start();
+
+        Thread outPump = Thread.ofVirtual().start(() -> pumpStream(process.getInputStream(), out));
+        Thread errPump = Thread.ofVirtual().start(() -> pumpStream(process.getErrorStream(), err));
+
+        int exitCode = process.waitFor();
+        outPump.join();
+        errPump.join();
+        return exitCode;
+    }
+
+    private static void pumpStream(java.io.InputStream in, java.io.OutputStream out) {
+        byte[] buf = new byte[4096];
+        try {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+                out.flush();
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
     public boolean isClangAvailable() {
         try {
             return runCommand(List.of(clangExecutable, "--version")).succeeded();

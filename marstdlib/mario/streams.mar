@@ -1,0 +1,190 @@
+import parent mario;
+
+public class OutputStream implements Closeable {
+  public static const ulong MAX_WRITE_CHUNK = 0x7FFF_FFFFul;
+
+  protected int fd;
+  protected boolean ownsFd;
+  protected boolean closed;
+
+  public int fileDescriptor => fd;
+  public boolean isClosed => closed;
+
+  public OutputStream(int fd) {
+    this.fd = fd;
+    this.ownsFd = true;
+    this.closed = false;
+  }
+
+  internal OutputStream(int fd, boolean ownsFd) {
+    this.fd = fd;
+    this.ownsFd = ownsFd;
+    this.closed = false;
+  }
+  
+  private void ensureOpen() {
+    if (closed) {
+      throw new IOException("OutputStream is closed");
+    }
+    if (fd < 0) {
+      throw new IOException("Invalid file descriptor: \{fd}");
+    }
+  }
+
+  private ulong writeRaw(const byte* ptr, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+
+    ulong totalWritten = 0;
+
+    while (totalWritten < length) {
+      ulong remaining = length - totalWritten;
+      uint chunk = remaining > MAX_WRITE_CHUNK ? (uint) MAX_WRITE_CHUNK : (uint) remaining;
+      int n = native_write(fd, (const void*) &ptr[totalWritten], chunk);
+      if (n < 0) {
+        throw new IOException("Write failed on file descriptor \{fd}");
+      }
+      if (n == 0) {
+        break;
+      }
+      totalWritten += (ulong) n;
+    }
+
+    return totalWritten;
+  }
+
+  public synchronized ulong write(ubyte[] data) {
+    ensureOpen();
+    if (data.length == 0) {
+      return 0;
+    }
+    return writeRaw((const byte*) data.buffer, data.length);
+  }
+
+  public synchronized ulong write(string text) {
+    ensureOpen();
+    if (text.length == 0) {
+      return 0;
+    }
+    return writeRaw((const byte*) text.cString(), text.length);
+  }
+
+  public synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    ubyte tmp = value;
+    int n = native_write(fd, (const void*) &tmp, 1);
+    if (n != 1) {
+      throw new IOException("Failed to write byte on file descriptor \{fd}");
+    }
+  }
+
+  public synchronized void print(string text) {
+    write(text);
+  }
+
+  public synchronized <T> void print(T value) {
+    write("\{value}");
+  }
+
+  public synchronized void println() {
+    write("\n");
+  }
+
+  public synchronized void println(string text) {
+    write(text + "\n");
+  }
+
+  public synchronized <T> void println(T value) {
+    write("\{value}\n");
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (ownsFd && fd >= 0) {
+      int res = native_close(fd);
+      fd = -1;
+      if (res < 0) {
+        throw new IOException("Failed to close OutputStream");
+      }
+    }
+  }
+}
+
+public class InputStream implements Closeable {
+  public static const ulong MAX_READ_CHUNK = 0x7FFF_FFFFul;
+
+  protected int fd;
+  protected boolean ownsFd;
+  protected boolean closed;
+
+  public int fileDescriptor => fd;
+  public boolean isClosed => closed;
+
+  public InputStream(int fd) {
+    this.fd = fd;
+    this.ownsFd = true;
+    this.closed = false;
+  }
+
+  internal InputStream(int fd, boolean ownsFd) {
+    this.fd = fd;
+    this.ownsFd = ownsFd;
+    this.closed = false;
+  }
+
+  private void ensureOpen() {
+    if (closed) {
+      throw new IOException("InputStream is closed");
+    }
+    if (fd < 0) {
+      throw new IOException("Invalid file descriptor: \{fd}");
+    }
+  }
+
+  public synchronized ulong read(ubyte[] buffer) {
+    ensureOpen();
+    if (buffer.length == 0) {
+      return 0;
+    }
+    uint count = buffer.length > MAX_READ_CHUNK ? (uint) MAX_READ_CHUNK : (uint) buffer.length;
+    int n = native_read(fd, (void*) buffer.buffer, count);
+    if (n < 0) {
+      throw new IOException("Read failed on file descriptor \{fd}");
+    }
+    return (ulong) n;
+  }
+
+  public synchronized ubyte? readByte() {
+    ensureOpen();
+    ubyte b = 0;
+    int n = native_read(fd, (void*) &b, 1);
+    if (n < 0) {
+      throw new IOException("Failed to read byte on file descriptor \{fd}");
+    }
+    if (n == 0) {
+      return null; // EOF
+    }
+    return b;
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    if (ownsFd && fd >= 0) {
+      int res = native_close(fd);
+      fd = -1;
+      if (res < 0) {
+        throw new IOException("Failed to close InputStream");
+      }
+    }
+  }
+}

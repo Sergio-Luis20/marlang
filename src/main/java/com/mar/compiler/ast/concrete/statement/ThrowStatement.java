@@ -13,7 +13,7 @@ public record ThrowStatement(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return expression != null ? keyword.pos().to(expression.pos()) : keyword.pos();
     }
 
     @Override

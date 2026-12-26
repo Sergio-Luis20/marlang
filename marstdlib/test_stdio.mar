@@ -1,0 +1,21 @@
+import mario;
+
+void main() {
+  stdout.println("Hello from Mar!");
+  stdout.print("fd stdout = ");
+  stdout.println(stdout.fileDescriptor);
+
+  dummy user = {
+    string name: "Mar",
+    int stage: 15
+  }
+
+  stdout.println(user);
+
+  stderr.println("Message to stderr (fd = \{stderr.fileDescriptor})");
+
+  stdout.print("Write something and press Enter: ");
+  ubyte[] buf = new ubyte[64];
+  ulong n = stdin.read(buf);
+  stdout.println("Read \{n} bytes from stdin");
+}

@@ -186,6 +186,9 @@ public final class GenericInstantiator {
             pendingLayoutTypes.add(concrete);
             queueNestedLayouts(concrete);
 
+            if (template.declaringModel() != null) {
+                template.declaringModel().getDocComment(template).ifPresent(doc -> model.recordDocComment(concrete, doc));
+            }
             model.recordTypeSpecialization(new GenericSpecialization.TypeSpecialization(
                     template, typeArgs, concrete, clonedAst, bindings
             ));
@@ -592,6 +595,9 @@ public final class GenericInstantiator {
                 model.registerExternalSymbol(concreteSym, template.ownerModule());
             }
 
+            if (template.declaringModel() != null) {
+                template.declaringModel().getDocComment(template).ifPresent(doc -> model.recordDocComment(concreteSym, doc));
+            }
             model.recordFunctionSpecialization(new GenericSpecialization.FunctionSpecialization(
                     template, typeArgs, concreteSym, clonedAst, bindings
             ));

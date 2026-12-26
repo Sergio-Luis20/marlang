@@ -1,0 +1,19 @@
+import parent mario;
+
+public class IOException extends Exception {
+  public IOException() {
+    super();
+  }
+
+  public IOException(string message) {
+    super(message);
+  }
+
+  public IOException(Throwable cause) {
+    super(cause.getMessage(), cause);
+  }
+
+  public IOException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}

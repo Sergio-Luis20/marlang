@@ -20,7 +20,7 @@ public record ArrayType(MarType baseType, Token sizeToken, Token closeBracketTok
 
     @Override
     public Position pos() {
-        return baseType.pos();
+        return closeBracketToken != null ? baseType.pos().to(closeBracketToken.pos()) : baseType.pos();
     }
 
     @Override

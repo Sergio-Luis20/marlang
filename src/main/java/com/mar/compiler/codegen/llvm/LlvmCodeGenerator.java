@@ -345,8 +345,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionSymbol sym = spec.concreteSymbol();
             CompositeSemanticType owner = spec.template().ownerType();
             boolean hasThis = owner != null && !spec.template().isStatic();
-            boolean isPrivate = sym.modifiers().contains(TokenType.KW_PRIVATE)
-                    || (owner != null && owner.modifiers().contains(TokenType.KW_PRIVATE));
+            boolean isPrivate = (sym.modifiers().contains(TokenType.KW_PRIVATE)
+                    || (owner != null && owner.modifiers().contains(TokenType.KW_PRIVATE)))
+                    && model.moduleId().isAnonymous();
             boolean isLinkonce = !isPrivate;
             String mangled = NameMangler.mangleFunction(sym, model);
             emitCallableDefinition(
@@ -402,7 +403,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (sym.isExtern()) {
                 module.declareExtern(sym.name(), llvmName + " = external global " + llvmType);
             } else {
-                String linkage = sym.isModulePrivate() ? "internal " : "";
+                String linkage = (sym.isModulePrivate() && model.moduleId().isAnonymous()) ? "internal " : "";
                 module.addGlobalDefinition(
                         llvmName + " = " + linkage + "global " + llvmType + " " + LlvmTypeMapper.zeroValue(sym.type())
                 );
@@ -425,7 +426,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         boolean isUserMainWrapperTarget = isEntryMain && NameMangler.USER_MAIN_SYMBOL.equals(mangled);
         boolean isDirectMain = isEntryMain && "main".equals(mangled);
         boolean isNonEntryMain = !isEntryMain && "main".equals(sym.name());
-        boolean isPrivate = sym.isModulePrivate() || isUserMainWrapperTarget || isNonEntryMain;
+        boolean isPrivate = (sym.isModulePrivate() && model.moduleId().isAnonymous()) || isUserMainWrapperTarget || isNonEntryMain;
 
         emitCallableDefinition(null, sym, mangled, decl.parameters(), decl.body(), false, isPrivate, isDirectMain, null);
     }
@@ -3831,7 +3832,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             String llvmName = "@" + rawName;
             String llvmType = LlvmTypeMapper.map(field.type());
             staticFieldAddresses.put(field, llvmName);
-            boolean isPriv = field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE);
+            boolean isPriv = (field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE)) && model.moduleId().isAnonymous();
             addGlobalDef(rawName, isLinkonceOwner && !isPriv, isPriv, "global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
         }
         if (owner.isEnum()) {
@@ -3975,7 +3976,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         for (Statement member : members) {
             if (member instanceof ConstructorDeclarationStatement ctor) {
                 FunctionSymbol sym = (FunctionSymbol) model.getSymbol(ctor).orElseThrow();
-                boolean priv = sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE);
+                boolean priv = (sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE))
+                        && model.moduleId().isAnonymous();
                 emitCallableDefinition(
                         owner, sym, NameMangler.mangleFunction(sym, model),
                         ctor.parameters(), ctor.body(), true, priv, false,
@@ -3985,7 +3987,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     && !method.isGeneric()
                     && model.getSymbol(method).isPresent()) {
                 FunctionSymbol sym = getFunctionSymbol(method);
-                boolean priv = sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE);
+                boolean priv = (sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE))
+                        && model.moduleId().isAnonymous();
                 if (method.body() != null) {
                     emitCallableDefinition(
                             owner, sym, NameMangler.mangleFunction(sym, model),
@@ -4007,12 +4010,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private void emitSynthesizedRecordMembers(CompositeSemanticType owner) {
-        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         owner.synthesizedCanonicalConstructor().ifPresent(ctor -> emitSynthesizedRecordConstructor(owner, ctor, ownerPrivate));
         for (var entry : owner.synthesizedAccessors().entrySet()) {
             FunctionSymbol accessor = entry.getKey();
             FieldSymbol field = entry.getValue();
-            boolean priv = ownerPrivate || accessor.modifiers().contains(TokenType.KW_PRIVATE);
+            boolean priv = ownerPrivate || (accessor.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous());
             emitSynthesizedRecordAccessor(owner, accessor, field, priv);
         }
         owner.synthesizedEquals().ifPresent(eq -> emitSynthesizedRecordEquals(owner, eq, ownerPrivate));
@@ -4299,7 +4302,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return;
         }
         CompositeSemanticType.PropertyInfo info = infoOpt.get();
-        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
 
         for (PropertyAccessor acc : propDecl.accessors()) {
             if (acc.isGetter()) {
@@ -4308,7 +4311,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 FunctionSymbol sym = getterOpt.get();
                 if (sym.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
 
-                boolean priv = ownerPrivate || sym.modifiers().contains(TokenType.KW_PRIVATE);
+                boolean priv = ownerPrivate || (sym.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous());
                 boolean linkonce = isLinkonceType(owner) && !priv;
                 String mangled = NameMangler.mangleMemberFunction(owner, sym, false, info.isStatic());
                 String retLlvm = LlvmTypeMapper.map(info.type());
@@ -4361,7 +4364,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 FunctionSymbol sym = setterOpt.get();
                 if (sym.modifiers().contains(TokenType.KW_ABSTRACT)) continue;
 
-                boolean priv = ownerPrivate || sym.modifiers().contains(TokenType.KW_PRIVATE);
+                boolean priv = ownerPrivate || (sym.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous());
                 boolean linkonce = isLinkonceType(owner) && !priv;
                 String mangled = NameMangler.mangleMemberFunction(owner, sym, false, info.isStatic());
                 String valLlvm = LlvmTypeMapper.map(info.type());
@@ -4764,7 +4767,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         String fnName = NameMangler.mangleFieldInitializer(owner);
-        boolean isPriv = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean isPriv = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         FunctionBuilder fn = new FunctionBuilder(
                 buildFunctionHeader("void", fnName, "ptr %this", isPriv, isLinkonceType(owner), false)
         );

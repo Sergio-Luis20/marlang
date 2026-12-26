@@ -196,6 +196,52 @@ final class LlvmExceptionCodegen {
             module.addFunction(fn);
         }
 
+        // 2b. Throwable(Throwable cause)
+        {
+            String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_CTOR_CAUSE, true, false);
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", mangled, "ptr %this, ptr %cause", false, true, false)
+            );
+            String isNull = fn.nextTemp("cn");
+            String nullLbl = fn.nextLabel("tc.null");
+            String nonNullLbl = fn.nextLabel("tc.nonnull");
+            String mergeLbl = fn.nextLabel("tc.merge");
+            String msgSlot = fn.emitEntryAlloca(LlvmTypeMapper.SLICE_LLVM_TYPE, "msg.slot");
+
+            fn.emit(isNull + " = icmp eq ptr %cause, null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + nonNullLbl);
+
+            fn.startBlock(nullLbl);
+            LlvmValue emptyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(""), fn);
+            fn.emit("store " + emptyStr.typed() + ", ptr " + msgSlot);
+            fn.emitTerminator("br label %" + mergeLbl);
+
+            fn.startBlock(nonNullLbl);
+            String cmp = fn.nextTemp("cmp"), cmv = fn.nextTemp("cmv");
+            fn.emit(cmp + " = getelementptr " + tLlvm + ", ptr %cause, i32 0, i32 " + msgIdx);
+            fn.emit(cmv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + cmp);
+            cg.arcGen.emitRetainValue(cmv, StringSemanticType.INSTANCE, false, fn);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cmv + ", ptr " + msgSlot);
+            fn.emitTerminator("br label %" + mergeLbl);
+
+            fn.startBlock(mergeLbl);
+            String finalMsg = fn.nextTemp("fmsg");
+            fn.emit(finalMsg + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + msgSlot);
+            cg.arcGen.emitRetainValue("%cause", BuiltinTypes.THROWABLE, false, fn);
+            String mp = fn.nextTemp("mp"), cp = fn.nextTemp("cp"), sp = fn.nextTemp("sp"), tp = fn.nextTemp("tp");
+            fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + finalMsg + ", ptr " + mp);
+            fn.emit(cp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + causeIdx);
+            fn.emit("store ptr %cause, ptr " + cp);
+            fn.emit(sp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + supIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + sp);
+            fn.emit(tp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + stIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + tp);
+            fn.emit("call void @" + LlvmRuntimeEmitter.CAPTURE_STACK_TRACE_FN + "(ptr %this)");
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+
         // 3. Throwable(string message, Throwable cause)
         {
             String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_CTOR_MSG_CAUSE, true, false);

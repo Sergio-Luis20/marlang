@@ -63,7 +63,7 @@ final class LlvmSyncRuntimeEmitter {
         runtime.requireExceptionRuntime();
 
         // Thread-unique address anchor (zero syscalls, unique non-zero ID per OS thread)
-        module.addGlobalDefinition("@__mar_sync_tid_anchor = internal thread_local global i8 0");
+        cg.addGlobalDef("__mar_sync_tid_anchor", true, false, "thread_local global i8 0");
         cg.addGlobalDef("__mar_mon_lock", true, false, "global i32 0");
         cg.addGlobalDef("__mar_mon_entries", true, false, "global ptr null");
         cg.addGlobalDef("__mar_mon_cap", true, false, "global i64 0");

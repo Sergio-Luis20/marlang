@@ -173,12 +173,12 @@ public final class Main {
 				return 1;
 			}
 			ClangDriver driver = new ClangDriver();
-			ClangDriver.ProcessResult runRes = driver.runExecutable(
+			return driver.runExecutableInteractive(
 					res.outputExecutable(),
+					System.out,
+					System.err,
 					programArgs.toArray(String[]::new)
 			);
-			System.out.print(runRes.output());
-			return runRes.exitCode();
 		} catch (Exception e) {
 			System.err.println("Run failed: " + e.getMessage());
 			return 1;

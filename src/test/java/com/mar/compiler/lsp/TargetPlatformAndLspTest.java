@@ -335,6 +335,119 @@ class TargetPlatformAndLspTest {
         }
     }
 
+    @Test
+    @DisplayName("LSP & DocumentationParser: full diagnostic spans, /** ... */ tags, /**module ... */ hover, W2013 conflicts, and multifile isolation")
+    void spansDocCommentsModuleDocsAndConflicts(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        Path modRoot = writeMar(src, "mario.mar", """
+                /**module
+                 * Standard I/O module for Mar.
+                 *
+                 * Provides streams and helpers.
+                 * @since 0.1.2
+                 * @author Mar Team
+                 */
+                import child mario.child_part;
+
+                /**
+                 * Overwritten doc comment.
+                 */
+                /**
+                 * Computes the doubled value.
+                 *
+                 * Second paragraph explaining behavior.
+                 * @param value Input integer value.
+                 * @return Twice the input value.
+                 * @throws Exception Never actually throws.
+                 * @apiNote Stable public API.
+                 * @implNote Uses simple addition.
+                 * @see mario
+                 * @since 0.1.2
+                 * @deprecated Use direct multiplication instead.
+                 */
+                public int twice(int value) {
+                    return value + value;
+                }
+                """);
+        Path childPart = writeMar(src, "mario/child_part.mar", """
+                /**module
+                 * Conflicting module doc in child part!
+                 */
+                import parent mario;
+
+                private extern int puts(const byte* s);
+
+                /** Not a module doc because there is a space after /** */
+                public int helperVal() {
+                    return 7;
+                }
+                """);
+        Path app = writeMar(src, "app.mar", """
+                import mario;
+
+                int main() {
+                    int a = mario.twice(21);
+                    int bad = {
+                        yield "wrong_type";
+                    };
+                    return a + bad;
+                }
+                """);
+
+        MarWorkspaceService ws = new MarWorkspaceService(new MarProjectCompiler(), src);
+        Map<Path, List<MarProjectCompiler.FrontendIssue>> diags = ws.analyzeFile(app);
+
+        // 1. Multi-line block span on diagnostic in app.mar
+        List<MarProjectCompiler.FrontendIssue> appIssues = diags.getOrDefault(app.toAbsolutePath().normalize(), List.of());
+        assertFalse(appIssues.isEmpty(), "Expected type mismatch diagnostic in app.mar");
+        MarProjectCompiler.FrontendIssue mismatch = appIssues.stream()
+                .filter(i -> !i.warning())
+                .findFirst()
+                .orElseThrow();
+        Map<String, Object> range = MarWorkspaceService.toLspRange(mismatch.pos());
+        Map<String, Object> start = JsonCodec.asObject(range.get("start"));
+        Map<String, Object> end = JsonCodec.asObject(range.get("end"));
+        int startLine = JsonCodec.asInt(start.get("line"), -1);
+        int endLine = JsonCodec.asInt(end.get("line"), -1);
+        int startChar = JsonCodec.asInt(start.get("character"), -1);
+        int endChar = JsonCodec.asInt(end.get("character"), -1);
+        assertTrue(endLine > startLine || endChar > startChar + 1,
+                "Expected full diagnostic span, got range: " + range);
+
+        // 2. Conflicting doc warnings (W2013) attributed to their exact physical files (root vs child)
+        List<MarProjectCompiler.FrontendIssue> rootIssues = diags.getOrDefault(modRoot.toAbsolutePath().normalize(), List.of());
+        assertTrue(rootIssues.stream().anyMatch(i -> i.warning() && "W2013".equals(i.code())),
+                "Expected W2013 for duplicate symbol doc in mario.mar: " + rootIssues);
+        List<MarProjectCompiler.FrontendIssue> childIssues = diags.getOrDefault(childPart.toAbsolutePath().normalize(), List.of());
+        assertTrue(childIssues.stream().anyMatch(i -> i.warning() && "W2013".equals(i.code())),
+                "Expected W2013 for duplicate /**module in mario/child_part.mar: " + childIssues);
+        assertTrue(childIssues.stream().noneMatch(i -> !i.warning()),
+                "private extern should compile cleanly without errors in child_part.mar: " + childIssues);
+
+        // 3. Hover on 'import mario;' (line 0, char 8) shows /**module ... */ documentation
+        String importHover = ws.hover(app, 0, 8).orElse("");
+        assertTrue(importHover.contains("module mario"), "Expected module header in import hover: " + importHover);
+        assertTrue(importHover.contains("Standard I/O module for Mar."), "Expected first paragraph in module hover: " + importHover);
+        assertTrue(importHover.contains("Provides streams and helpers."), "Expected second paragraph in module hover: " + importHover);
+        assertTrue(importHover.contains("Mar Team"), "Expected @author in module hover: " + importHover);
+
+        // 4. Hover on 'mario' qualifier in 'mario.twice(21)' (line 3, char 14) shows module documentation
+        String modAliasHover = ws.hover(app, 3, 14).orElse("");
+        assertTrue(modAliasHover.contains("Standard I/O module for Mar."), "Expected module doc on qualified alias hover: " + modAliasHover);
+
+        // 5. Hover on 'twice' in 'mario.twice(21)' (line 3, char 20) shows winning doc & all parsed tags (not overwritten doc)
+        String fnHover = ws.hover(app, 3, 20).orElse("");
+        assertTrue(fnHover.contains("Computes the doubled value."), "Expected winning doc summary: " + fnHover);
+        assertFalse(fnHover.contains("Overwritten doc comment."), "Overwritten doc should not appear: " + fnHover);
+        assertTrue(fnHover.contains("Second paragraph explaining behavior."), "Expected second paragraph: " + fnHover);
+        assertTrue(fnHover.contains("`value`"), "Expected @param subject: " + fnHover);
+        assertTrue(fnHover.contains("Twice the input value."), "Expected @return: " + fnHover);
+        assertTrue(fnHover.contains("`Exception`"), "Expected @throws subject: " + fnHover);
+        assertTrue(fnHover.contains("Stable public API."), "Expected @apiNote: " + fnHover);
+        assertTrue(fnHover.contains("Uses simple addition."), "Expected @implNote: " + fnHover);
+        assertTrue(fnHover.contains("Use direct multiplication instead."), "Expected @deprecated: " + fnHover);
+    }
+
     private static Map<String, Object> readResponseById(LspTransport client, int expectedId) throws Exception {
         for (int i = 0; i < 20; i++) {
             String raw = client.readMessage();

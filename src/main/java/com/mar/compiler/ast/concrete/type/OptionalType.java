@@ -11,7 +11,7 @@ import com.mar.compiler.ast.MarType;
 public record OptionalType(MarType baseType, Token questionToken) implements MarType {
     @Override
     public Position pos() {
-        return baseType.pos();
+        return questionToken != null ? baseType.pos().to(questionToken.pos()) : baseType.pos();
     }
 
     @Override

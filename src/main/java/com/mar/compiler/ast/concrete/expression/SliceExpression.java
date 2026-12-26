@@ -27,7 +27,7 @@ public record SliceExpression(
 
     @Override
     public Position pos() {
-        return target.pos();
+        return closeBracketToken != null ? target.pos().to(closeBracketToken.pos()) : target.pos().to(end != null ? end.pos() : operator.pos());
     }
 
     @Override

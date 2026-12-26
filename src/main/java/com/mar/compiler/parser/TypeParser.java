@@ -198,14 +198,14 @@ public class TypeParser {
         }
 
         if (leadingConst || leadingWeak) {
-            type = new QualifiedType(type, leadingConst, leadingWeak, qualPos);
+            type = new QualifiedType(type, leadingConst, leadingWeak, qualPos.to(type.pos()));
         }
 
         while (pendingClosingAngles == 0) {
             if (tokens.match(TokenType.STAR)) {
                 type = new PointerType(type);
                 if (tokens.match(TokenType.KW_CONST)) {
-                    type = new QualifiedType(type, true, false, tokens.previous().pos());
+                    type = new QualifiedType(type, true, false, type.pos().to(tokens.previous().pos()));
                 }
             } else if (tokens.match(TokenType.XOR)) {
                 type = new ManagedReferenceType(type);
@@ -217,7 +217,7 @@ public class TypeParser {
                     if (qt.type() == TokenType.KW_CONST) pc = true; else pw = true;
                 }
                 if (pc || pw) {
-                    type = new QualifiedType(type, pc, pw, ppos);
+                    type = new QualifiedType(type, pc, pw, type.pos().to(tokens.previous().pos()));
                 }
             } else if (tokens.check(TokenType.QUESTION) && !isTernaryQuestionAt(tokens, 0)) {
                 Token qTok = tokens.advance();
@@ -230,7 +230,7 @@ public class TypeParser {
                 tokens.advance(); // consume ']'
                 type = new ArrayType(type);
                 if (tokens.match(TokenType.KW_CONST)) {
-                    type = new QualifiedType(type, true, false, tokens.previous().pos());
+                    type = new QualifiedType(type, true, false, type.pos().to(tokens.previous().pos()));
                 }
             } else if (allowFixedArray && isFixedArraySuffixAt(tokens, 0, allowFunctionType)) {
                 List<Token> sizeTokens = new ArrayList<>();

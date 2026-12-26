@@ -14,6 +14,18 @@ public class TokenStream {
         this.tokens = tokens;
     }
 
+    public int getIndex() {
+        return index;
+    }
+
+    public int size() {
+        return tokens.size();
+    }
+
+    public Token tokenAt(int idx) {
+        return tokens.get(Math.max(0, Math.min(idx, tokens.size() - 1)));
+    }
+
     public boolean isAtEnd() {
         return peek().type().isEof();
     }

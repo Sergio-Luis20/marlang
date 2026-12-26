@@ -7,7 +7,7 @@ import com.mar.compiler.ast.Expression;
 public record TernaryExpression(Expression condition, Expression thenBranch, Expression elseBranch) implements Expression {
     @Override
     public Position pos() {
-        return condition.pos();
+        return condition.pos().to(elseBranch.pos());
     }
 
     @Override

@@ -20,7 +20,7 @@ public record VariableDeclarationStatement(
 
     @Override
     public Position pos() {
-        return type.pos();
+        if (declarators.isEmpty()) return type.pos(); VariableDeclarator last = declarators.getLast(); return type.pos().to(last.initializer() != null ? last.initializer().pos() : last.name().pos());
     }
 
     @Override

@@ -12,7 +12,7 @@ import com.mar.compiler.ast.Expression;
 public record NewValueExpression(Token keyword, Expression value, Token closeParen) implements Expression {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return closeParen != null ? keyword.pos().to(closeParen.pos()) : keyword.pos().to(value.pos());
     }
 
     @Override

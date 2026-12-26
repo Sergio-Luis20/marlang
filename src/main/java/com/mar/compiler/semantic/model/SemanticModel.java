@@ -9,6 +9,7 @@ import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.TryStatement;
 import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.DocComment;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
@@ -57,6 +58,9 @@ public final class SemanticModel {
     private final Map<CompositeSemanticType, CompositeSemanticType> enclosingTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, String> nestedSimpleNames = new IdentityHashMap<>();
     private final Map<Object, DeprecatedInfo> deprecatedSymbols = new IdentityHashMap<>();
+    private DocComment moduleDocComment;
+    private final Map<Object, DocComment> astDocComments = new IdentityHashMap<>();
+    private final Map<Object, DocComment> symbolDocComments = new IdentityHashMap<>();
     private final Map<CastExpression, CallExpression> reinterpretedCastCalls = new IdentityHashMap<>();
     private int nextSwapId = 0;
     private int nextDeferId = 0;
@@ -599,6 +603,44 @@ public final class SemanticModel {
 
     public Optional<DeprecatedInfo> getDeprecatedInfo(Object key) {
         return key == null ? Optional.empty() : Optional.ofNullable(deprecatedSymbols.get(key));
+    }
+
+    public void setModuleDocComment(DocComment doc) {
+        this.moduleDocComment = doc;
+    }
+
+    public Optional<DocComment> getModuleDocComment() {
+        return Optional.ofNullable(moduleDocComment);
+    }
+
+    public void registerAstDocComments(Map<Object, DocComment> docs) {
+        if (docs != null && !docs.isEmpty()) {
+            astDocComments.putAll(docs);
+        }
+    }
+
+    public Optional<DocComment> getAstDocComment(Object astNode) {
+        return astNode == null ? Optional.empty() : Optional.ofNullable(astDocComments.get(astNode));
+    }
+
+    public void recordDocComment(Object key, DocComment doc) {
+        if (key != null && doc != null) {
+            symbolDocComments.put(key, doc);
+        }
+    }
+
+    public void bindDocFromAst(Object astNode, Object symbolKey) {
+        if (astNode == null || symbolKey == null) {
+            return;
+        }
+        DocComment doc = astDocComments.get(astNode);
+        if (doc != null) {
+            symbolDocComments.put(symbolKey, doc);
+        }
+    }
+
+    public Optional<DocComment> getDocComment(Object key) {
+        return key == null ? Optional.empty() : Optional.ofNullable(symbolDocComments.get(key));
     }
 
     public void recordReinterpretedCastCall(CastExpression cast, CallExpression synthCall) {

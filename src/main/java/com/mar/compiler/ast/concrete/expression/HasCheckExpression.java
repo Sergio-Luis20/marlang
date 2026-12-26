@@ -20,7 +20,7 @@ public record HasCheckExpression(
 
     @Override
     public Position pos() {
-        return operator.pos();
+        return expression.pos().to(bindingName != null ? bindingName.pos() : attributeType.pos());
     }
 
     @Override

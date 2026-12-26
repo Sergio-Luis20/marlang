@@ -1,0 +1,5 @@
+import parent mario;
+
+public InputStream stdin = new InputStream(0, false);
+public OutputStream stdout = new OutputStream(1, false);
+public OutputStream stderr = new OutputStream(2, false);

@@ -23,7 +23,7 @@ public record WildcardType(
 
     @Override
     public Position pos() {
-        return questionToken.pos();
+        return bound != null ? questionToken.pos().to(bound.pos()) : questionToken.pos();
     }
 
     @Override

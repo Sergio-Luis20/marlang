@@ -19,7 +19,7 @@ public record TypeCheckExpression(
 
     @Override
     public Position pos() {
-        return operator.pos();
+        return expression.pos().to(bindingName != null ? bindingName.pos() : targetType.pos());
     }
 
     @Override

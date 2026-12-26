@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Statement;
 public record LabeledStatement(Token label, Statement statement) implements Statement {
     @Override
     public Position pos() {
-        return label.pos();
+        return label.pos().to(statement.pos());
     }
 
     @Override

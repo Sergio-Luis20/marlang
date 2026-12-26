@@ -18,7 +18,7 @@ public record ParameterizedType(MarType baseType, List<MarType> parameterTypes) 
 
     @Override
     public Position pos() {
-        return baseType.pos();
+        return parameterTypes.isEmpty() ? baseType.pos() : baseType.pos().to(parameterTypes.getLast().pos());
     }
 
     @Override

@@ -31,7 +31,7 @@ public record TypeOfExpression(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return closeParen != null ? keyword.pos().to(closeParen.pos()) : keyword.pos();
     }
 
     @Override

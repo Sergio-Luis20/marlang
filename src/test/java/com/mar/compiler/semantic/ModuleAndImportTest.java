@@ -451,8 +451,8 @@ class ModuleAndImportTest {
             assertHasError(analyzeSingle("static int g = 1;"), "E2004");
             assertHasError(analyzeSingle("static struct S { int a; }"), "E2004");
             assertHasError(analyzeSingle("void f() { static int x = 1; }"), "E2004");
-            assertHasError(analyzeSingle("extern private int puts(byte* s);"), "E2004");
-            assertHasError(analyzeSingle("extern private int c_global;"), "E2004");
+            assertNoErrors(analyzeSingle("extern private int puts(byte* s);"));
+            assertNoErrors(analyzeSingle("extern private int c_global;"));
 
             assertNoErrors(analyzeSingle("""
                     struct Counter {

@@ -1,0 +1,17 @@
+import parent mario;
+
+extern int _read(int fd, void* buffer, uint count);
+extern int _write(int fd, const void* buffer, uint count);
+extern int _close(int fd);
+
+private int native_read(int fd, void* buffer, uint count) {
+    return _read(fd, buffer, count);
+}
+
+private int native_write(int fd, const void* buffer, uint count) {
+    return _write(fd, buffer, count);
+}
+
+private int native_close(int fd) {
+    return _close(fd);
+}

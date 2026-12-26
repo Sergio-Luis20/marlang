@@ -67,4 +67,15 @@ public record Parameter(
     public boolean isDestructured() {
         return destructure != null;
     }
+
+    public Position pos() {
+        if (destructure != null) {
+            Position start = destructure.ownerType() != null ? destructure.ownerType().pos() : destructure.pos();
+            Position end = !destructure.fields().isEmpty()
+                    ? destructure.fields().getLast().name().pos()
+                    : destructure.pos();
+            return start.to(end);
+        }
+        return type != null ? type.pos().to(name.pos()) : name.pos();
+    }
 }

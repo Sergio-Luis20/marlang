@@ -12,7 +12,7 @@ import com.mar.compiler.ast.MarType;
 public record MemberType(MarType owner, Token name) implements MarType {
     @Override
     public Position pos() {
-        return owner.pos();
+        return owner.pos().to(name.pos());
     }
 
     @Override

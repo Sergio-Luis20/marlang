@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Expression;
 public record NullAssertionExpression(Expression expression, Token operator) implements Expression {
     @Override
     public Position pos() {
-        return expression.pos();
+        return expression.pos().to(operator.pos());
     }
 
     @Override

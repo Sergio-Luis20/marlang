@@ -34,7 +34,7 @@ public record MemberAccessExpression(
 
     @Override
     public Position pos() {
-        return object.pos();
+        return object.pos().to(identifier.pos());
     }
 
     @Override

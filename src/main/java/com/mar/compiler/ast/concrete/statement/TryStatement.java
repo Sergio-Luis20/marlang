@@ -46,7 +46,7 @@ public record TryStatement(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(finallyBlock != null ? finallyBlock.pos() : (!catchClauses.isEmpty() ? catchClauses.getLast().body().pos() : tryBlock.pos()));
     }
 
     @Override

@@ -126,10 +126,10 @@ public class ExpressionParser {
             if (!(bodyStmt instanceof BlockStatement blockBody)) {
                 throw new SyntaxException(bodyStmt.pos(), "Expected block statement for lambda body.");
             }
-            return new LambdaExpression(startPos, params, arrow, null, blockBody);
+            return new LambdaExpression(startPos.to(blockBody.pos()), params, arrow, null, blockBody);
         }
         Expression exprBody = parseExpression();
-        return new LambdaExpression(startPos, params, arrow, exprBody, null);
+        return new LambdaExpression(startPos.to(exprBody.pos()), params, arrow, exprBody, null);
     }
 
     private SwapExpression parseSwapExpression() throws SyntaxException {
@@ -510,8 +510,8 @@ public class ExpressionParser {
             boolean isUnsafe = (kw.type() == TokenType.KW_UNSAFE);
             tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after '" + kw.lexeme() + "'.");
             List<Statement> stmts = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
-            tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after '" + kw.lexeme() + "' block.");
-            return new SafetyBlockExpression(kw, isUnsafe, stmts);
+            Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after '" + kw.lexeme() + "' block.");
+            return new SafetyBlockExpression(kw, isUnsafe, stmts, closeBrace);
         } else if (tokens.check(TokenType.OPEN_BRACE)) {
             return parseBraceExpression();
         } else if (token.type() == TokenType.KW_NEW) {
@@ -550,8 +550,8 @@ public class ExpressionParser {
         // Empty '{}' -> BlockExpression (also accepted as empty initializer/dummy semantically when contextual type applies)
         if (tokens.peek(1).type() == TokenType.CLOSE_BRACE) {
             tokens.advance();
-            tokens.advance();
-            return new BlockExpression(openBrace.pos(), List.of());
+            Token closeBrace = tokens.advance();
+            return new BlockExpression(openBrace.pos().to(closeBrace.pos()), List.of());
         }
 
         // Designated struct/union initializer: { .x = 10, .y = 20 }
@@ -573,8 +573,8 @@ public class ExpressionParser {
 
         tokens.advance(); // consume '{'
         List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
-        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
-        return new BlockExpression(openBrace.pos(), statements);
+        Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
+        return new BlockExpression(openBrace.pos().to(closeBrace.pos()), statements);
     }
 
     private boolean isDummyLiteralStart() {
@@ -658,7 +658,7 @@ public class ExpressionParser {
             } while (tokens.match(TokenType.COMMA));
         }
         Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after designated initializer.");
-        return new InitializerExpression(openBrace.pos(), true, fields, closeBrace);
+        return new InitializerExpression(openBrace.pos().to(closeBrace.pos()), true, fields, closeBrace);
     }
 
     private InitializerExpression parsePositionalInitializer() throws SyntaxException {
@@ -675,7 +675,7 @@ public class ExpressionParser {
             } while (tokens.match(TokenType.COMMA));
         }
         Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after initializer.");
-        return new InitializerExpression(openBrace.pos(), false, fields, closeBrace);
+        return new InitializerExpression(openBrace.pos().to(closeBrace.pos()), false, fields, closeBrace);
     }
 
     private DummyLiteralExpression parseDummyLiteral() throws SyntaxException {
@@ -705,7 +705,7 @@ public class ExpressionParser {
             } while (tokens.match(TokenType.COMMA));
         }
         Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after dummy literal.");
-        return new DummyLiteralExpression(openBrace.pos(), fields, closeBrace);
+        return new DummyLiteralExpression(openBrace.pos().to(closeBrace.pos()), fields, closeBrace);
     }
 
     private StringInterpolationExpression parseStringInterpolation() throws SyntaxException {

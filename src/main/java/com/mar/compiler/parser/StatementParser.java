@@ -31,10 +31,11 @@ public class StatementParser {
 
     public Statement parseStatement() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        int declStartIdx = tokens.getIndex();
         Token token = tokens.peek();
         TokenType type = token.type();
 
-        return switch (type) {
+        Statement result = switch (type) {
             case KW_IMPORT -> parseImport(false);
             case KW_PUBLIC -> {
                 if (tokens.peek(1).type() == TokenType.KW_IMPORT) {
@@ -122,6 +123,52 @@ public class StatementParser {
                 yield parseExpressionStatement();
             }
         };
+        if (isDocumentableDeclaration(result)) {
+            int headerEndIdx = findDeclarationHeaderEndIdx(declStartIdx, tokens.getIndex(), result);
+            parser.attachLeadingDocsInRange(declStartIdx, headerEndIdx, result);
+        }
+        return result;
+    }
+
+    private static boolean isDocumentableDeclaration(Statement stmt) {
+        return stmt instanceof ClassDeclarationStatement
+                || stmt instanceof StructDeclarationStatement
+                || stmt instanceof UnionDeclarationStatement
+                || stmt instanceof InterfaceDeclarationStatement
+                || stmt instanceof EnumDeclarationStatement
+                || stmt instanceof DummyDeclarationStatement
+                || stmt instanceof AnnotationDeclarationStatement
+                || stmt instanceof FunctionDeclarationStatement
+                || stmt instanceof ConstructorDeclarationStatement
+                || stmt instanceof PropertyDeclarationStatement
+                || stmt instanceof VariableDeclarationStatement;
+    }
+
+    private int findDeclarationHeaderEndIdx(int startIdx, int parsedEndExclusive, Statement stmt) {
+        TokenStream tokens = parser.getTokens();
+        Token anchor = switch (stmt) {
+            case ClassDeclarationStatement c -> c.name();
+            case StructDeclarationStatement s -> s.name();
+            case UnionDeclarationStatement u -> u.name();
+            case InterfaceDeclarationStatement i -> i.name();
+            case EnumDeclarationStatement e -> e.name();
+            case DummyDeclarationStatement d -> d.name();
+            case AnnotationDeclarationStatement a -> a.name();
+            case FunctionDeclarationStatement f -> f.name();
+            case ConstructorDeclarationStatement c -> c.name();
+            case PropertyDeclarationStatement p -> p.name();
+            case VariableDeclarationStatement v -> v.declarators().isEmpty() ? null : v.declarators().getFirst().name();
+            default -> null;
+        };
+        int limit = Math.max(startIdx, parsedEndExclusive - 1);
+        if (anchor != null) {
+            for (int i = startIdx; i <= limit && i < tokens.size(); i++) {
+                if (tokens.tokenAt(i) == anchor) {
+                    return i;
+                }
+            }
+        }
+        return startIdx;
     }
 
     private Statement parseVariableOrFunctionDeclaration(List<AnnotationUse> annotations) throws SyntaxException {
@@ -293,6 +340,7 @@ public class StatementParser {
         List<VariableDeclarationStatement> fields = new ArrayList<>();
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            int fieldStartIdx = tokens.getIndex();
             List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
             Set<TokenType> mods = parser.parseModifiers();
             MarType fieldType = parser.parseType();
@@ -300,10 +348,13 @@ public class StatementParser {
                 throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare constructors.");
             }
             Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name in dummy '" + ownerName + "'.");
+            int fieldHeaderEndIdx = tokens.getIndex() - 1;
             if (tokens.check(TokenType.OPEN_PAREN)) {
                 throw new SyntaxException(tokens.peek().pos(), "Dummy declarations cannot declare methods.");
             }
-            fields.add((VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true));
+            VariableDeclarationStatement fieldStmt = (VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true);
+            parser.attachLeadingDocsInRange(fieldStartIdx, fieldHeaderEndIdx, fieldStmt);
+            fields.add(fieldStmt);
         }
 
         tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of dummy '" + ownerName + "'.");
@@ -316,6 +367,7 @@ public class StatementParser {
         List<VariableDeclarationStatement> fields = new ArrayList<>();
 
         while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            int fieldStartIdx = tokens.getIndex();
             List<AnnotationUse> fieldAnnos = parser.getModifierParser().parseAnnotations();
             Set<TokenType> mods = parser.parseModifiers();
             MarType fieldType = parser.parseType();
@@ -323,10 +375,13 @@ public class StatementParser {
                 throw new SyntaxException(tokens.peek().pos(), "Annotation declarations cannot declare constructors.");
             }
             Token fieldName = tokens.consume(TokenType.IDENTIFIER, "Expected field name in annotation '" + ownerName + "'.");
+            int fieldHeaderEndIdx = tokens.getIndex() - 1;
             if (tokens.check(TokenType.OPEN_PAREN)) {
                 throw new SyntaxException(tokens.peek().pos(), "Annotation declarations cannot declare methods.");
             }
-            fields.add((VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true));
+            VariableDeclarationStatement fieldStmt = (VariableDeclarationStatement) parseVariableDeclarationRest(fieldAnnos, mods, fieldType, fieldName, true);
+            parser.attachLeadingDocsInRange(fieldStartIdx, fieldHeaderEndIdx, fieldStmt);
+            fields.add(fieldStmt);
         }
 
         tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after body of annotation '" + ownerName + "'.");
@@ -348,11 +403,12 @@ public class StatementParser {
 
     private Statement parseSingleTypeMember(String ownerName) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        int memberStartIdx = tokens.getIndex();
         List<AnnotationUse> memberAnnos = parser.getModifierParser().parseAnnotations();
+        Statement member;
         if (isTypeDeclarationStart()) {
-            return parseTypeDeclaration(memberAnnos);
-        }
-        if (isConstructorDeclarationStart(ownerName)) {
+            member = parseTypeDeclaration(memberAnnos);
+        } else if (isConstructorDeclarationStart(ownerName)) {
             Set<TokenType> mods = parser.parseModifiers();
             Token ctorName = tokens.advance(); // consume ownerName
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after constructor name.");
@@ -360,28 +416,31 @@ public class StatementParser {
             tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after constructor parameters.");
             List<MarType> thrownTypes = parseThrowsClause();
             BlockStatement body = (BlockStatement) parseBlock();
-            return new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, thrownTypes, body);
+            member = new ConstructorDeclarationStatement(memberAnnos, mods, ctorName, params, thrownTypes, body);
+        } else {
+            Set<TokenType> mods = parser.parseModifiers();
+            List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
+                    ? parser.parseTypeParameterList()
+                    : List.of();
+            MarType memberType = parser.parseType();
+            Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
+            boolean isMethodDecl = !typeParameters.isEmpty() || tokens.check(TokenType.OPEN_PAREN);
+            Set<TokenType> effMods = mods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(mods);
+            memberType = reconcileTypeQualifiers(effMods, memberType, isMethodDecl);
+            if (!typeParameters.isEmpty()) {
+                tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
+                member = parseFunctionDeclarationRest(memberAnnos, effMods, typeParameters, memberType, memberName);
+            } else if (tokens.match(TokenType.OPEN_PAREN)) {
+                member = parseFunctionDeclarationRest(memberAnnos, effMods, List.of(), memberType, memberName);
+            } else if (tokens.check(TokenType.OPEN_BRACE) || tokens.check(TokenType.THICK_ARROW)) {
+                member = parsePropertyDeclarationRest(memberAnnos, effMods, memberType, memberName);
+            } else {
+                member = parseVariableDeclarationRest(memberAnnos, effMods, memberType, memberName, false);
+            }
         }
-        Set<TokenType> mods = parser.parseModifiers();
-        List<TypeParameter> typeParameters = tokens.check(TokenType.LT)
-                ? parser.parseTypeParameterList()
-                : List.of();
-        MarType memberType = parser.parseType();
-        Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
-        boolean isMethodDecl = !typeParameters.isEmpty() || tokens.check(TokenType.OPEN_PAREN);
-        Set<TokenType> effMods = mods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(mods);
-        memberType = reconcileTypeQualifiers(effMods, memberType, isMethodDecl);
-        if (!typeParameters.isEmpty()) {
-            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
-            return parseFunctionDeclarationRest(memberAnnos, effMods, typeParameters, memberType, memberName);
-        }
-        if (tokens.match(TokenType.OPEN_PAREN)) {
-            return parseFunctionDeclarationRest(memberAnnos, effMods, List.of(), memberType, memberName);
-        }
-        if (tokens.check(TokenType.OPEN_BRACE) || tokens.check(TokenType.THICK_ARROW)) {
-            return parsePropertyDeclarationRest(memberAnnos, effMods, memberType, memberName);
-        }
-        return parseVariableDeclarationRest(memberAnnos, effMods, memberType, memberName, false);
+        int headerEndIdx = findDeclarationHeaderEndIdx(memberStartIdx, tokens.getIndex(), member);
+        parser.attachLeadingDocsInRange(memberStartIdx, headerEndIdx, member);
+        return member;
     }
 
     private Statement parsePropertyDeclarationRest(
@@ -497,8 +556,10 @@ public class StatementParser {
 
     private EnumVariant parseEnumVariant(String enumName) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        int varStartIdx = tokens.getIndex();
         List<AnnotationUse> varAnnos = parser.getModifierParser().parseAnnotations();
         Token varName = tokens.consume(TokenType.IDENTIFIER, "Expected enum variant name in '" + enumName + "'.");
+        int varHeaderEndIdx = tokens.getIndex() - 1;
 
         List<Expression> arguments = new ArrayList<>();
         boolean hasArguments = false;
@@ -522,7 +583,9 @@ public class StatementParser {
             bodyMembers = parseTypeMembers(varName.lexeme());
         }
 
-        return new EnumVariant(varAnnos, varName, explicitValue, arguments, hasArguments, bodyMembers);
+        EnumVariant variant = new EnumVariant(varAnnos, varName, explicitValue, arguments, hasArguments, bodyMembers);
+        parser.attachLeadingDocsInRange(varStartIdx, varHeaderEndIdx, variant);
+        return variant;
     }
 
 
@@ -1143,8 +1206,8 @@ public class StatementParser {
         TokenStream tokens = parser.getTokens();
         Token openBrace = tokens.advance(); // consume '{'
         List<Statement> statements = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
-        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
-        return new BlockStatement(openBrace.pos(), statements);
+        Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after block.");
+        return new BlockStatement(openBrace.pos().to(closeBrace.pos()), statements);
     }
 
     private Statement parseExpressionStatement() throws SyntaxException {

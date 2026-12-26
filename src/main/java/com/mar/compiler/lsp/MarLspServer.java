@@ -241,7 +241,7 @@ public final class MarLspServer {
             List<Map<String, Object>> lspDiags = new ArrayList<>();
             for (FrontendIssue issue : entry.getValue()) {
                 lspDiags.add(JsonCodec.obj(
-                        "range", MarWorkspaceService.toLspRange(issue.pos(), 1),
+                        "range", MarWorkspaceService.toLspRange(issue.pos()),
                         "severity", issue.warning() ? 2 : 1, // 1=Error, 2=Warning
                         "code", issue.code(),
                         "source", "mar",

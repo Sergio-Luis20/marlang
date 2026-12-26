@@ -16,7 +16,7 @@ public record NewObjectExpression(
 ) implements Expression {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return closeParenToken != null ? keyword.pos().to(closeParenToken.pos()) : keyword.pos().to(targetType.pos());
     }
 
     @Override

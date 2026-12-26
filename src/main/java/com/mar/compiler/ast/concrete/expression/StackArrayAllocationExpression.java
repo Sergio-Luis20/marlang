@@ -9,7 +9,7 @@ import com.mar.compiler.ast.MarType;
 public record StackArrayAllocationExpression(MarType elementType, Expression size, Token closeBracketToken) implements Expression {
     @Override
     public Position pos() {
-        return elementType.pos();
+        return closeBracketToken != null ? elementType.pos().to(closeBracketToken.pos()) : elementType.pos().to(size.pos());
     }
 
     @Override

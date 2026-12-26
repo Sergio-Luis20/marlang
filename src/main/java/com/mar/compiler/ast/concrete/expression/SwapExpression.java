@@ -27,7 +27,7 @@ public record SwapExpression(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(body != null ? body.pos() : (arrowExpression != null ? arrowExpression.pos() : executor.pos()));
     }
 
     @Override

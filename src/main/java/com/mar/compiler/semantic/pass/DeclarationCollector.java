@@ -363,6 +363,7 @@ public final class DeclarationCollector {
         GenericTypeTemplate template = new GenericTypeTemplate(
                 fullTemplateName, kind, modifiers, nameToken.pos(), typeParameters, declNode, model.moduleId(), model
         );
+        model.bindDocFromAst(declNode, template);
         if (enclosingOwner != null) {
             if (!model.declareNestedGenericType(enclosingOwner, nameToken.lexeme(), template)) {
                 model.diagnostics().error("E2030", nameToken.pos(), "Nested type '" + nameToken.lexeme() + "' is already declared in '" + enclosingOwner.name() + "'.");
@@ -489,6 +490,8 @@ public final class DeclarationCollector {
         }
         model.recordSymbol(declNode, sym);
         model.registerDeclaredType(composite);
+        model.bindDocFromAst(declNode, composite);
+        model.bindDocFromAst(declNode, sym);
         recordDeprecatedIfPresent(composite, annotations);
         return composite;
     }
@@ -821,6 +824,7 @@ public final class DeclarationCollector {
                     );
                 } else {
                     model.recordFieldDeclaration(declarator, field);
+                    model.bindDocFromAst(fieldDecl, field);
                     recordDeprecatedIfPresent(field, fieldDecl.annotations());
                     Optional<AnnotationUse> exposeAnno = findAnnotation(fieldDecl.annotations(), "Expose");
                     if (exposeAnno.isPresent()) {
@@ -879,6 +883,7 @@ public final class DeclarationCollector {
                     );
                 } else {
                     model.recordFieldDeclaration(declarator, field);
+                    model.bindDocFromAst(fieldDecl, field);
                 }
             }
         }
@@ -952,6 +957,7 @@ public final class DeclarationCollector {
             CompositeSemanticType.EnumVariantInfo info = new CompositeSemanticType.EnumVariantInfo(
                     variant.name().lexeme(), i, value, variant.pos()
             );
+            model.bindDocFromAst(variant, info);
             recordDeprecatedIfPresent(info, variant.annotations());
             if (!owner.addEnumVariant(info)) {
                 model.diagnostics().error(
@@ -1109,6 +1115,7 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordFieldDeclaration(declarator, field);
+                model.bindDocFromAst(decl, field);
                 model.recordVariantFieldOwner(field, variantInfo);
                 if (declarator.initializer() != null) {
                     model.markFieldHasDefault(field);
@@ -1233,6 +1240,7 @@ public final class DeclarationCollector {
                 continue;
             }
             model.recordSymbol(method, symbol);
+            model.bindDocFromAst(method, symbol);
             model.recordMethodOwner(symbol, owner, false);
             model.recordVariantMethodOwner(method, variantInfo);
         }
@@ -1715,6 +1723,7 @@ public final class DeclarationCollector {
         }
         owner.addProperty(propInfo);
         model.recordPropertyDeclaration(propDecl, propInfo);
+        model.bindDocFromAst(propDecl, propInfo);
         recordDeprecatedIfPresent(propInfo, propDecl.annotations());
     }
 
@@ -2102,6 +2111,7 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordFieldDeclaration(declarator, field);
+                model.bindDocFromAst(decl, field);
                 recordDeprecatedIfPresent(field, decl.annotations());
                 if (isRecordComponent) {
                     owner.setRecordComponentAccessorModifiers(field, recordAccessorMods);
@@ -2186,6 +2196,7 @@ public final class DeclarationCollector {
         }
 
         model.recordSymbol(ctor, symbol);
+        model.bindDocFromAst(ctor, symbol);
         model.recordConstructorOwner(symbol, owner);
         recordDeprecatedIfPresent(symbol, ctor.annotations());
     }
@@ -2229,6 +2240,7 @@ public final class DeclarationCollector {
                     model,
                     typeResolver.typeBindings()
             );
+            model.bindDocFromAst(method, tpl);
             owner.addGenericMethod(tpl);
             return;
         }
@@ -2409,6 +2421,7 @@ public final class DeclarationCollector {
             }
         }
         model.recordSymbol(method, symbol);
+        model.bindDocFromAst(method, symbol);
         model.recordMethodOwner(symbol, owner, isStatic);
         recordDeprecatedIfPresent(symbol, method.annotations());
     }
@@ -2917,6 +2930,7 @@ public final class DeclarationCollector {
                     model,
                     Map.of()
             );
+            model.bindDocFromAst(fn, tpl);
             model.declareGenericFunction(tpl);
             return;
         }
@@ -3035,6 +3049,7 @@ public final class DeclarationCollector {
         }
 
         model.recordSymbol(fn, symbol);
+        model.bindDocFromAst(fn, symbol);
         recordDeprecatedIfPresent(symbol, fn.annotations());
     }
 
@@ -3187,6 +3202,7 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordVariableDeclaration(declarator, symbol);
+                model.bindDocFromAst(decl, symbol);
                 recordDeprecatedIfPresent(symbol, decl.annotations());
             }
         }
@@ -3385,9 +3401,7 @@ public final class DeclarationCollector {
                     "'static' is only allowed on type members; use 'private' for file-private top-level declarations."
             );
         }
-        if (isExtern && modifiers.contains(TokenType.KW_PRIVATE)) {
-            model.diagnostics().error("E2004", pos, "An 'extern' declaration cannot be 'private'.");
-        }
+        // 'private extern' is allowed: C linkage remains external while Mar visibility stays module-private (shared across child/parent parts).
         if (modifiers.contains(TokenType.KW_DEFAULT)) {
             model.diagnostics().error("E2068", pos, "'default' modifier is only allowed on instance methods of an interface.");
         }

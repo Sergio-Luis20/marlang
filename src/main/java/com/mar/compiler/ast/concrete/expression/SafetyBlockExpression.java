@@ -11,14 +11,26 @@ import java.util.List;
 /**
  * Lexical safety context block expression: {@code unsafe { yield expr; }} or {@code safe { yield expr; }}.
  */
-public record SafetyBlockExpression(Token keyword, boolean isUnsafe, List<Statement> statements) implements Expression {
+public record SafetyBlockExpression(
+        Token keyword,
+        boolean isUnsafe,
+        List<Statement> statements,
+        Token closeBraceToken
+) implements Expression {
     public SafetyBlockExpression {
         statements = List.copyOf(statements);
     }
 
+    public SafetyBlockExpression(Token keyword, boolean isUnsafe, List<Statement> statements) {
+        this(keyword, isUnsafe, statements, null);
+    }
+
     @Override
     public Position pos() {
-        return keyword.pos();
+        if (closeBraceToken != null) {
+            return keyword.pos().to(closeBraceToken.pos());
+        }
+        return !statements.isEmpty() ? keyword.pos().to(statements.getLast().pos()) : keyword.pos();
     }
 
     @Override

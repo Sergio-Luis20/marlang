@@ -31,7 +31,7 @@ public record SizeofExpression(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return closeParenToken != null ? keyword.pos().to(closeParenToken.pos()) : keyword.pos();
     }
 
     @Override

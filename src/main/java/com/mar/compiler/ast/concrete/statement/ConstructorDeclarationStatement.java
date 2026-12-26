@@ -52,7 +52,7 @@ public record ConstructorDeclarationStatement(
 
     @Override
     public Position pos() {
-        return name.pos();
+        return body != null ? name.pos().to(body.pos()) : name.pos();
     }
 
     @Override

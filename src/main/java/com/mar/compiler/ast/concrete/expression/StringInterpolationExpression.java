@@ -28,7 +28,7 @@ public record StringInterpolationExpression(
 
     @Override
     public Position pos() {
-        return literalParts.getFirst().pos();
+        return literalParts.getFirst().pos().to(literalParts.getLast().pos());
     }
 
     @Override

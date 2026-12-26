@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Expression;
 public record IndexExpression(Expression target, Expression index, Token closeBracketToken) implements Expression {
     @Override
     public Position pos() {
-        return target.pos();
+        return closeBracketToken != null ? target.pos().to(closeBracketToken.pos()) : target.pos().to(index.pos());
     }
 
     @Override

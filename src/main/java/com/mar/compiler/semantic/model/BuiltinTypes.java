@@ -50,6 +50,7 @@ public final class BuiltinTypes {
     public static final FieldSymbol THROWABLE_STACK_TRACE_FIELD;
     public static final FunctionSymbol THROWABLE_CTOR_0;
     public static final FunctionSymbol THROWABLE_CTOR_MSG;
+    public static final FunctionSymbol THROWABLE_CTOR_CAUSE;
     public static final FunctionSymbol THROWABLE_CTOR_MSG_CAUSE;
     public static final FunctionSymbol THROWABLE_GET_MESSAGE;
     public static final FunctionSymbol THROWABLE_GET_CAUSE;
@@ -188,6 +189,14 @@ public final class BuiltinTypes {
                 SYNTHETIC_POS,
                 true
         );
+        THROWABLE_CTOR_CAUSE = new FunctionSymbol(
+                "Throwable",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
+                List.of("cause"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
         THROWABLE_CTOR_MSG_CAUSE = new FunctionSymbol(
                 "Throwable",
                 new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, THROWABLE)),
@@ -198,6 +207,7 @@ public final class BuiltinTypes {
         );
         THROWABLE.addConstructor(THROWABLE_CTOR_0);
         THROWABLE.addConstructor(THROWABLE_CTOR_MSG);
+        THROWABLE.addConstructor(THROWABLE_CTOR_CAUSE);
         THROWABLE.addConstructor(THROWABLE_CTOR_MSG_CAUSE);
 
         THROWABLE_GET_MESSAGE = new FunctionSymbol(
@@ -393,6 +403,14 @@ public final class BuiltinTypes {
                 name,
                 new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE)),
                 List.of("message"),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        ));
+        cls.addConstructor(new FunctionSymbol(
+                name,
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
+                List.of("cause"),
                 pubMod,
                 SYNTHETIC_POS,
                 true

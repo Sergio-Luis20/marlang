@@ -31,7 +31,7 @@ public record CallExpression(
 
     @Override
     public Position pos() {
-        return callee.pos();
+        return closeParenToken != null ? callee.pos().to(closeParenToken.pos()) : callee.pos();
     }
 
     @Override

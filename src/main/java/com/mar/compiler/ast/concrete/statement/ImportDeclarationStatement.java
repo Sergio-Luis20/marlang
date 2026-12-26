@@ -54,7 +54,7 @@ public record ImportDeclarationStatement(
 
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(alias != null ? alias.pos() : (!pathSegments.isEmpty() ? pathSegments.getLast().pos() : keyword.pos()));
     }
 
     public String qualifiedPath() {

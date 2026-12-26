@@ -5,6 +5,7 @@ import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.ImportDeclarationStatement;
+import com.mar.compiler.ast.concrete.subnodes.DocComment;
 import com.mar.compiler.codegen.llvm.ClangDriver;
 import com.mar.compiler.codegen.llvm.LlvmCodeGenerator;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
@@ -80,6 +81,19 @@ public final class MarProjectCompiler {
     ) {
     }
 
+    private record ParsedFileMeta(
+            Map<Object, DocComment> docCommentsByNode,
+            List<DocComment> moduleDocComments,
+            List<Parser.DocConflict> docConflicts
+    ) {
+    }
+
+    private record PositionIndex(
+            Map<Path, Set<Position>> identityPositions,
+            Map<Path, Set<Position>> valuePositions
+    ) {
+    }
+
     private final TargetLayout layout;
     private final LlvmNativeBackend nativeBackend;
     private final ClangDriver clangDriver;
@@ -149,12 +163,13 @@ public final class MarProjectCompiler {
         Map<Path, List<FrontendIssue>> issuesByFile = new LinkedHashMap<>();
 
         Map<Path, List<Statement>> rawParsedFiles = new LinkedHashMap<>();
+        Map<Path, ParsedFileMeta> parsedMetaByFile = new LinkedHashMap<>();
         Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
         Map<Path, List<Path>> partFilesByRoot = new LinkedHashMap<>();
         Map<Path, Path> childToParentMap = new LinkedHashMap<>();
 
         Path effectiveEntry = absFocus;
-        List<Statement> focusStmts = parseFileCached(absFocus, overlays, rawParsedFiles, errors, issuesByFile);
+        List<Statement> focusStmts = parseFileCached(absFocus, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
         if (focusStmts != null) {
             List<ImportDeclarationStatement> pDirs = findDirectives(focusStmts, ImportDeclarationStatement.Kind.PARENT);
             if (pDirs.size() == 1) {
@@ -173,7 +188,7 @@ public final class MarProjectCompiler {
 
         if (focusStmts != null) {
             discoverAndParse(
-                    effectiveEntry, absRoot, overlays, rawParsedFiles, logicalModuleStatements,
+                    effectiveEntry, absRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                     partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
             );
         }
@@ -215,6 +230,7 @@ public final class MarProjectCompiler {
             }
 
             SemanticModel model = new SemanticModel(layout, moduleId);
+            attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, issuesByFile);
             new ImportBinder(model, resolver).bind(stmts);
             new DeclarationCollector(model).collect(stmts);
             new SemanticAnalyzer(model).analyze(stmts);
@@ -223,7 +239,7 @@ public final class MarProjectCompiler {
             modelsByPath.put(file, model);
             analyzedModules.add(new AnalyzedModule(moduleId, file, parts, perFile, stmts, model));
 
-            Map<Path, Set<Position>> posIndex = parts.isEmpty() ? null : buildPositionIndex(perFile);
+            PositionIndex posIndex = parts.isEmpty() ? null : buildPositionIndex(perFile);
             for (SemanticDiagnostic diag : model.diagnostics().errors()) {
                 Path ownerFile = resolveDiagnosticFile(diag.pos(), file, posIndex);
                 addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), false));
@@ -257,6 +273,7 @@ public final class MarProjectCompiler {
         Map<Path, List<FrontendIssue>> ignoredIssues = new LinkedHashMap<>();
 
         Map<Path, List<Statement>> rawParsedFiles = new LinkedHashMap<>();
+        Map<Path, ParsedFileMeta> parsedMetaByFile = new LinkedHashMap<>();
         Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
         Map<Path, List<Path>> partFilesByRoot = new LinkedHashMap<>();
         Map<Path, Path> childToParentMap = new LinkedHashMap<>();
@@ -266,7 +283,7 @@ public final class MarProjectCompiler {
         Set<Path> visited = new HashSet<>();
 
         discoverAndParse(
-                absEntry, absRoot, Map.of(), rawParsedFiles, logicalModuleStatements,
+                absEntry, absRoot, Map.of(), rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                 partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, ignoredIssues
         );
         if (!errors.isEmpty()) {
@@ -301,7 +318,9 @@ public final class MarProjectCompiler {
         for (Path file : topoOrder) {
             ModuleId moduleId = ModuleId.fromRelativePath(absRoot, file);
             List<Statement> stmts = logicalModuleStatements.get(file);
+            List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             SemanticModel model = new SemanticModel(layout, moduleId);
+            attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, ignoredIssues);
 
             new ImportBinder(model, resolver).bind(stmts);
             new DeclarationCollector(model).collect(stmts);
@@ -309,8 +328,20 @@ public final class MarProjectCompiler {
             new FlowValidator(model).validate(stmts);
 
             modelsByPath.put(file, model);
-            for (SemanticDiagnostic diag : model.diagnostics().errors()) {
-                errors.add(file.getFileName() + ": " + diag);
+            if (model.hasErrors()) {
+                PositionIndex posIndex = null;
+                if (!parts.isEmpty()) {
+                    Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
+                    perFile.put(file, rawParsedFiles.getOrDefault(file, List.of()));
+                    for (Path part : parts) {
+                        perFile.put(part, rawParsedFiles.getOrDefault(part, List.of()));
+                    }
+                    posIndex = buildPositionIndex(perFile);
+                }
+                for (SemanticDiagnostic diag : model.diagnostics().errors()) {
+                    Path ownerFile = resolveDiagnosticFile(diag.pos(), file, posIndex);
+                    errors.add(ownerFile.getFileName() + ": " + diag);
+                }
             }
         }
 
@@ -448,6 +479,7 @@ public final class MarProjectCompiler {
             Path file,
             Map<Path, String> overlays,
             Map<Path, List<Statement>> rawParsedFiles,
+            Map<Path, ParsedFileMeta> parsedMetaByFile,
             List<String> errors,
             Map<Path, List<FrontendIssue>> issuesByFile
     ) {
@@ -456,18 +488,30 @@ public final class MarProjectCompiler {
         }
         try {
             List<Token> tokens;
+            Map<Token, List<com.mar.compiler.parser.DocumentationParser.RawDocComment>> leadingDocs;
+            List<com.mar.compiler.parser.DocumentationParser.RawDocComment> rawModuleDocs;
             String overlay = overlays.get(file);
             if (overlay != null) {
                 try (Lexer lexer = new Lexer(overlay)) {
                     tokens = lexer.getTokens();
+                    leadingDocs = lexer.getLeadingDocComments();
+                    rawModuleDocs = lexer.getModuleDocComments();
                 }
             } else {
                 try (Lexer lexer = new Lexer(Files.newBufferedReader(file, StandardCharsets.UTF_8))) {
                     tokens = lexer.getTokens();
+                    leadingDocs = lexer.getLeadingDocComments();
+                    rawModuleDocs = lexer.getModuleDocComments();
                 }
             }
-            List<Statement> stmts = new Parser(tokens).parseStatements(_ -> true);
+            Parser parser = new Parser(tokens, leadingDocs, rawModuleDocs);
+            List<Statement> stmts = parser.parseStatements(_ -> true);
             rawParsedFiles.put(file, stmts);
+            parsedMetaByFile.put(file, new ParsedFileMeta(
+                    parser.getDocCommentsByNode(),
+                    parser.getModuleDocComments(),
+                    parser.getDocConflicts()
+            ));
             return stmts;
         } catch (SyntaxException se) {
             Position pos = se.getPos() != null ? se.getPos() : extractPositionFromMessage(se.getMessage());
@@ -499,10 +543,11 @@ public final class MarProjectCompiler {
             Path file,
             Map<Path, String> overlays,
             Map<Path, List<Statement>> rawParsedFiles,
+            Map<Path, ParsedFileMeta> parsedMetaByFile,
             List<String> errors,
             Map<Path, List<FrontendIssue>> issuesByFile
     ) {
-        List<Statement> stmts = parseFileCached(file, overlays, rawParsedFiles, errors, issuesByFile);
+        List<Statement> stmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
         return stmts != null && !findDirectives(stmts, ImportDeclarationStatement.Kind.PARENT).isEmpty();
     }
 
@@ -511,6 +556,7 @@ public final class MarProjectCompiler {
             Path sourceRoot,
             Map<Path, String> overlays,
             Map<Path, List<Statement>> rawParsedFiles,
+            Map<Path, ParsedFileMeta> parsedMetaByFile,
             Map<Path, List<Statement>> logicalModuleStatements,
             Map<Path, List<Path>> partFilesByRoot,
             Map<Path, Path> childToParentMap,
@@ -530,7 +576,7 @@ public final class MarProjectCompiler {
             return;
         }
 
-        List<Statement> rootStmts = parseFileCached(file, overlays, rawParsedFiles, errors, issuesByFile);
+        List<Statement> rootStmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
         if (rootStmts == null) {
             visiting.remove(file);
             return;
@@ -549,7 +595,7 @@ public final class MarProjectCompiler {
             Path declaredParentFile = resolveModuleFile(sourceRoot, pDir.pathSegments().stream().map(Token::lexeme).toList());
             boolean handshakeConfirmed = false;
             if (fileExists(declaredParentFile, overlays)) {
-                List<Statement> pStmts = parseFileCached(declaredParentFile, overlays, rawParsedFiles, errors, issuesByFile);
+                List<Statement> pStmts = parseFileCached(declaredParentFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
                 if (pStmts != null) {
                     handshakeConfirmed = parentDeclaresChild(declaredParentFile, pStmts, file, sourceRoot);
                 }
@@ -617,7 +663,7 @@ public final class MarProjectCompiler {
                 if (!ownedChildren.add(childFile)) {
                     continue;
                 }
-                List<Statement> childStmts = parseFileCached(childFile, overlays, rawParsedFiles, errors, issuesByFile);
+                List<Statement> childStmts = parseFileCached(childFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
                 if (childStmts == null) {
                     continue;
                 }
@@ -693,11 +739,11 @@ public final class MarProjectCompiler {
                     if (target.equals(file) || ownedChildren.contains(target)) {
                         continue;
                     }
-                    if (isChildPartFile(target, overlays, rawParsedFiles, errors, issuesByFile)) {
+                    if (isChildPartFile(target, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile)) {
                         continue;
                     }
                     discoverAndParse(
-                            target, sourceRoot, overlays, rawParsedFiles, logicalModuleStatements,
+                            target, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                             partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                     );
                 }
@@ -710,7 +756,7 @@ public final class MarProjectCompiler {
                                 errors, issuesByFile);
                     } else {
                         discoverAndParse(
-                                exactFile, sourceRoot, overlays, rawParsedFiles, logicalModuleStatements,
+                                exactFile, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                                 partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                         );
                     }
@@ -725,7 +771,7 @@ public final class MarProjectCompiler {
                                     errors, issuesByFile);
                         } else {
                             discoverAndParse(
-                                    parentFile, sourceRoot, overlays, rawParsedFiles, logicalModuleStatements,
+                                    parentFile, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                                     partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                             );
                         }
@@ -768,36 +814,86 @@ public final class MarProjectCompiler {
         return new Position(1, 1);
     }
 
-    private static Map<Path, Set<Position>> buildPositionIndex(Map<Path, List<Statement>> perFile) {
-        Map<Path, Set<Position>> index = new LinkedHashMap<>();
-        for (var entry : perFile.entrySet()) {
-            Set<Position> positions = new HashSet<>();
-            collectPositions(entry.getValue(), positions, Collections.newSetFromMap(new IdentityHashMap<>()));
-            index.put(entry.getKey(), positions);
+    private static void attachModuleDocsAndReportConflicts(
+            Path rootFile,
+            List<Path> partFiles,
+            Map<Path, ParsedFileMeta> parsedMetaByFile,
+            SemanticModel model,
+            Map<Path, List<FrontendIssue>> issuesByFile
+    ) {
+        List<Path> orderedFiles = new ArrayList<>(1 + partFiles.size());
+        orderedFiles.add(rootFile);
+        orderedFiles.addAll(partFiles);
+
+        DocComment primaryModuleDoc = null;
+        for (Path physFile : orderedFiles) {
+            ParsedFileMeta meta = parsedMetaByFile.get(physFile);
+            if (meta == null) {
+                continue;
+            }
+            model.registerAstDocComments(meta.docCommentsByNode());
+
+            for (Parser.DocConflict conflict : meta.docConflicts()) {
+                addIssue(issuesByFile, new FrontendIssue(
+                        physFile, conflict.overwrittenDocPos(), "W2013", conflict.message(), true
+                ));
+            }
+
+            for (DocComment modDoc : meta.moduleDocComments()) {
+                if (primaryModuleDoc == null) {
+                    primaryModuleDoc = modDoc;
+                    model.setModuleDocComment(modDoc);
+                } else {
+                    String msg = "Conflicting module documentation comment ('/**module ... */') in module '"
+                            + model.moduleId().qualifiedName()
+                            + "'; only the first module documentation comment will be used.";
+                    addIssue(issuesByFile, new FrontendIssue(physFile, modDoc.pos(), "W2013", msg, true));
+                }
+            }
         }
-        return index;
     }
 
-    private static void collectPositions(Object node, Set<Position> out, Set<Object> visited) {
+    private static PositionIndex buildPositionIndex(Map<Path, List<Statement>> perFile) {
+        Map<Path, Set<Position>> identityMap = new LinkedHashMap<>();
+        Map<Path, Set<Position>> valueMap = new LinkedHashMap<>();
+        for (var entry : perFile.entrySet()) {
+            Set<Position> idSet = Collections.newSetFromMap(new IdentityHashMap<>());
+            Set<Position> valSet = new HashSet<>();
+            collectPositions(entry.getValue(), idSet, valSet, Collections.newSetFromMap(new IdentityHashMap<>()));
+            identityMap.put(entry.getKey(), idSet);
+            valueMap.put(entry.getKey(), valSet);
+        }
+        return new PositionIndex(identityMap, valueMap);
+    }
+
+    private static void collectPositions(Object node, Set<Position> idOut, Set<Position> valOut, Set<Object> visited) {
         if (node == null || !visited.add(node)) {
             return;
         }
         if (node instanceof Position pos) {
-            out.add(pos);
+            idOut.add(pos);
+            valOut.add(pos);
             return;
         }
         if (node instanceof Token tok) {
-            if (tok.pos() != null) out.add(tok.pos());
+            if (tok.pos() != null) {
+                idOut.add(tok.pos());
+                valOut.add(tok.pos());
+            }
             return;
         }
         if (node instanceof Iterable<?> it) {
             for (Object child : it) {
-                collectPositions(child, out, visited);
+                collectPositions(child, idOut, valOut, visited);
             }
             return;
         }
         if (node instanceof ASTNode ast) {
-            if (ast.pos() != null) out.add(ast.pos());
+            Position p = ast.pos();
+            if (p != null) {
+                idOut.add(p);
+                valOut.add(p);
+            }
         }
         Class<?> cls = node.getClass();
         if (cls.isRecord()) {
@@ -805,7 +901,7 @@ public final class MarProjectCompiler {
                 try {
                     Object val = rc.getAccessor().invoke(node);
                     if (val instanceof ASTNode || val instanceof Token || val instanceof Position || val instanceof Iterable<?> || (val != null && val.getClass().isRecord())) {
-                        collectPositions(val, out, visited);
+                        collectPositions(val, idOut, valOut, visited);
                     }
                 } catch (ReflectiveOperationException ignored) {
                 }
@@ -813,11 +909,18 @@ public final class MarProjectCompiler {
         }
     }
 
-    private static Path resolveDiagnosticFile(Position pos, Path defaultFile, Map<Path, Set<Position>> posIndex) {
+    private static Path resolveDiagnosticFile(Position pos, Path defaultFile, PositionIndex posIndex) {
         if (pos == null || posIndex == null) {
             return defaultFile;
         }
-        for (var entry : posIndex.entrySet()) {
+        // 1. Exact Position object identity (100% immune to (row, col) collisions across child files)
+        for (var entry : posIndex.identityPositions().entrySet()) {
+            if (entry.getValue().contains(pos)) {
+                return entry.getKey();
+            }
+        }
+        // 2. Full 4-tuple span match (for synthesized AST spans like start.to(end))
+        for (var entry : posIndex.valuePositions().entrySet()) {
             if (entry.getValue().contains(pos)) {
                 return entry.getKey();
             }

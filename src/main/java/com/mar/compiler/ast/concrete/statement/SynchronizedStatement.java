@@ -14,7 +14,7 @@ import com.mar.compiler.ast.Statement;
 public record SynchronizedStatement(Token keyword, Expression lockExpression, BlockStatement body) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(body.pos());
     }
 
     @Override

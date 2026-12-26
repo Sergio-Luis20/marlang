@@ -9,7 +9,7 @@ import com.mar.compiler.ast.Statement;
 public record DoWhileStatement(Token keyword, Statement body, Expression condition) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(condition.pos());
     }
 
     @Override

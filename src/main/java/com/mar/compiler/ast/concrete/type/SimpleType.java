@@ -35,7 +35,7 @@ public record SimpleType(
 
     @Override
     public Position pos() {
-        return qualifier != null ? qualifier.pos() : type.pos();
+        return qualifier != null ? qualifier.pos().to(type.pos()) : type.pos();
     }
 
     @Override

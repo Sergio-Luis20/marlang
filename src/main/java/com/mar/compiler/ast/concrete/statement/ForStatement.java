@@ -11,7 +11,7 @@ import java.util.List;
 public record ForStatement(Token keyword, Statement initializer, Expression condition, List<Expression> updates, Statement body) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return keyword.pos().to(body.pos());
     }
 
     @Override

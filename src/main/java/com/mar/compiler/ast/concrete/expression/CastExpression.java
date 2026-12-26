@@ -13,7 +13,7 @@ public record CastExpression(
 ) implements Expression {
     @Override
     public Position pos() {
-        return openParenToken.pos();
+        return openParenToken.pos().to(expression.pos());
     }
 
     @Override

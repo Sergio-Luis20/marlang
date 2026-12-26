@@ -4,6 +4,10 @@ target/
 !**/src/test/**/target/
 .kotlin
 
+*.zip
+*.rar
+*.7z
+*.tar.gz
 *.ll
 *.exe
 SHA256SUMS.txt

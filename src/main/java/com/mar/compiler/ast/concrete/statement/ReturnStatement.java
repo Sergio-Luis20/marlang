@@ -9,7 +9,7 @@ import com.mar.compiler.ast.Statement;
 public record ReturnStatement(Token keyword, Expression value) implements Statement {
     @Override
     public Position pos() {
-        return keyword.pos();
+        return value != null ? keyword.pos().to(value.pos()) : keyword.pos();
     }
 
     @Override

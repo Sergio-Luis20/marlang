@@ -8,7 +8,7 @@ import com.mar.compiler.ast.Expression;
 public record PipelineExpression(Expression left, Token operator, Expression right) implements Expression {
     @Override
     public Position pos() {
-        return left.pos();
+        return left.pos().to(right.pos());
     }
 
     @Override
