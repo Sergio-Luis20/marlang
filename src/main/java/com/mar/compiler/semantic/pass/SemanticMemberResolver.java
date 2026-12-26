@@ -1342,30 +1342,30 @@ final class SemanticMemberResolver {
         ModuleId consumerMod = model.moduleId();
         boolean sawInaccessible = false;
 
-        Optional<VariableSymbol> varOpt = targetModel.moduleScope().resolveLocalVariable(memberName);
+        Optional<SemanticModel.ExportedVariable> varOpt = targetModel.resolveExportedVariable(memberName);
         if (varOpt.isPresent()) {
-            VariableSymbol varSym = varOpt.get();
-            if (ImportBinder.isVisibleTo(varSym, ownerMod, consumerMod)) {
-                model.registerExternalSymbol(varSym, ownerMod);
-                model.recordSymbol(expr, varSym);
+            SemanticModel.ExportedVariable ev = varOpt.get();
+            if (ImportBinder.isVisibleTo(ev.symbol(), ev.ownerModule(), consumerMod)) {
+                model.registerExternalSymbol(ev.symbol(), ev.ownerModule());
+                model.recordSymbol(expr, ev.symbol());
                 model.recordMember(expr, new ResolvedMember(
-                        MemberKind.MODULE_VARIABLE, memberName, varSym.type(), false, varSym.isConst(), false
+                        MemberKind.MODULE_VARIABLE, memberName, ev.symbol().type(), false, ev.symbol().isConst(), false
                 ));
-                return varSym.type();
+                return ev.symbol().type();
             }
             sawInaccessible = true;
         }
 
-        List<FunctionSymbol> allFuncs = targetModel.moduleScope().resolveLocalFunctions(memberName).stream()
-                .filter(f -> !"main".equals(f.name()))
-                .toList();
+        List<SemanticModel.ExportedFunction> allFuncs = targetModel.resolveExportedFunctions(memberName);
         if (!allFuncs.isEmpty()) {
-            List<FunctionSymbol> visible = allFuncs.stream()
-                    .filter(f -> ImportBinder.isVisibleTo(f, ownerMod, consumerMod))
+            List<SemanticModel.ExportedFunction> visibleEntries = allFuncs.stream()
+                    .filter(ef -> ImportBinder.isVisibleTo(ef.symbol(), ef.ownerModule(), consumerMod))
                     .toList();
-            if (!visible.isEmpty()) {
-                for (FunctionSymbol fn : visible) {
-                    model.registerExternalSymbol(fn, ownerMod);
+            if (!visibleEntries.isEmpty()) {
+                List<FunctionSymbol> visible = new ArrayList<>(visibleEntries.size());
+                for (SemanticModel.ExportedFunction ef : visibleEntries) {
+                    model.registerExternalSymbol(ef.symbol(), ef.ownerModule());
+                    visible.add(ef.symbol());
                 }
                 if (context.isExpectingCallee()) {
                     model.recordMember(expr, new ResolvedMember(
@@ -1386,22 +1386,23 @@ final class SemanticMemberResolver {
             sawInaccessible = true;
         }
 
-        Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(memberName);
+        Optional<SemanticModel.ExportedType> typeOpt = targetModel.resolveExportedType(memberName);
         if (typeOpt.isPresent()) {
-            TypeSymbol typeSym = typeOpt.get();
-            if (ImportBinder.isVisibleTo(typeSym, ownerMod, consumerMod)) {
-                model.registerExternalSymbol(typeSym, ownerMod);
-                model.importTypeMetadata(typeSym.type(), targetModel);
-                model.recordSymbol(expr, typeSym);
+            SemanticModel.ExportedType et = typeOpt.get();
+            ModuleId trueOwner = et.symbol().type().ownerModule();
+            if (ImportBinder.isVisibleTo(et.symbol(), trueOwner, consumerMod)) {
+                model.registerExternalSymbol(et.symbol(), trueOwner);
+                model.importTypeMetadata(et.symbol().type(), et.sourceModel());
+                model.recordSymbol(expr, et.symbol());
                 model.recordMember(expr, new ResolvedMember(
-                        MemberKind.MODULE_TYPE, memberName, typeSym.type(), false, true, false
+                        MemberKind.MODULE_TYPE, memberName, et.symbol().type(), false, true, false
                 ));
-                return typeSym.type();
+                return et.symbol().type();
             }
             sawInaccessible = true;
         }
 
-        List<GenericFunctionTemplate> genFuncs = targetModel.resolveLocalGenericFunctions(memberName);
+        List<GenericFunctionTemplate> genFuncs = targetModel.resolveExportedGenericFunctions(memberName);
         if (!genFuncs.isEmpty()) {
             List<GenericFunctionTemplate> visibleGen = genFuncs.stream()
                     .filter(g -> g.isVisibleTo(consumerMod))
@@ -1423,7 +1424,7 @@ final class SemanticMemberResolver {
             sawInaccessible = true;
         }
 
-        Optional<GenericTypeTemplate> genTypeOpt = targetModel.resolveLocalGenericType(memberName);
+        Optional<GenericTypeTemplate> genTypeOpt = targetModel.resolveExportedGenericType(memberName);
         if (genTypeOpt.isPresent()) {
             if (genTypeOpt.get().isVisibleTo(consumerMod)) {
                 model.recordMember(expr, new ResolvedMember(
@@ -1460,10 +1461,11 @@ final class SemanticMemberResolver {
         IdentifierExpression modId = (IdentifierExpression) mem.object();
         SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
         String fnName = mem.identifier().lexeme();
-        List<FunctionSymbol> visible = targetModel.moduleScope().resolveLocalFunctions(fnName).stream()
-                .filter(f -> !"main".equals(f.name()) && ImportBinder.isVisibleTo(f, targetModel.moduleId(), model.moduleId()))
+        List<FunctionSymbol> visible = targetModel.resolveExportedFunctions(fnName).stream()
+                .filter(ef -> ImportBinder.isVisibleTo(ef.symbol(), ef.ownerModule(), model.moduleId()))
+                .map(SemanticModel.ExportedFunction::symbol)
                 .toList();
-        List<GenericFunctionTemplate> visibleGen = targetModel.resolveLocalGenericFunctions(fnName).stream()
+        List<GenericFunctionTemplate> visibleGen = targetModel.resolveExportedGenericFunctions(fnName).stream()
                 .filter(g -> g.isVisibleTo(model.moduleId()))
                 .toList();
 
@@ -1514,9 +1516,9 @@ final class SemanticMemberResolver {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
                 if (context.isUnsafeContext()) {
-                    target = targetModel.moduleScope().findLocalUnsafeVariant(target).orElse(target);
+                    target = targetModel.findLocalOrReExportedUnsafeVariant(target).orElse(target);
                 }
-                model.registerExternalSymbol(target, targetModel.moduleId());
+                model.registerExternalSymbol(target, targetModel.getOwnerModule(target));
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
                 sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());

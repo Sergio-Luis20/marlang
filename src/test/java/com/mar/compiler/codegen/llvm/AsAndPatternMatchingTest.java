@@ -20,7 +20,7 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class IsAndPatternMatchingTest {
+class AsAndPatternMatchingTest {
 
     private final ClangDriver clang = new ClangDriver();
     private final LlvmNativeBackend nativeBackend = new LlvmNativeBackend();

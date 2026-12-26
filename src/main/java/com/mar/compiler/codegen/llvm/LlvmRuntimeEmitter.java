@@ -100,6 +100,13 @@ final class LlvmRuntimeEmitter {
     static final String EX_THROW_BUILTIN_FN = "__mar_throw_builtin";
     static final String EX_UNCAUGHT_FN = "__mar_uncaught_exception";
 
+    static final String TRACE_FRAME_LLVM_TYPE = "%__mar_trace_frame";
+    static final String TRACE_TOP_GLOBAL = "__mar_trace_top";
+    static final String TRACE_POP_FRAME_FN = "__mar_trace_pop_frame";
+    static final String CAPTURE_STACK_TRACE_FN = "__mar_capture_stack_trace";
+    static final String FORMAT_STACK_TRACE_REC_FN = "__mar_format_stack_trace_rec";
+    static final String WRITE_STDERR_FN = "__mar_write_stderr";
+
     static final String DUMMY_DROP_FN = "__mar_dummy_drop";
 
     static final String ARC_HEADER_LLVM_TYPE = "%__mar_arc_header";
@@ -227,6 +234,7 @@ final class LlvmRuntimeEmitter {
     private boolean needDirVisible = false;
     private boolean needHasEntryVisible = false;
     private boolean needHasLookup = false;
+    private boolean needTraceRuntime = false;
     private boolean needExceptionRuntime = false;
     private boolean emittedExceptionRuntime = false;
     private boolean needArcRuntime = false;
@@ -562,7 +570,14 @@ final class LlvmRuntimeEmitter {
         needSafeFree = true;
     }
 
+    void requireTraceRuntime() {
+        exceptionEmitter.declareTraceFrameType();
+        requireArcRuntime();
+        needTraceRuntime = true;
+    }
+
     void requireExceptionRuntime() {
+        requireTraceRuntime();
         exceptionEmitter.declareExceptionFrameType();
         needExceptionRuntime = true;
     }
@@ -649,6 +664,10 @@ final class LlvmRuntimeEmitter {
         if (needHasEntryVisible && markOnce("hasEntryVisible")) { ooEmitter.emitHasEntryVisibleHelper(); any = true; }
         if (needHasLookup && markOnce("hasLookup")) { ooEmitter.emitHasLookupHelper(); any = true; }
 
+        if (needTraceRuntime && markOnce("traceRuntime")) {
+            exceptionEmitter.emitTraceRuntimeHelpers();
+            any = true;
+        }
         if (needExceptionRuntime && !emittedExceptionRuntime) {
             emittedExceptionRuntime = true;
             exceptionEmitter.emitExceptionRuntimeHelpers();

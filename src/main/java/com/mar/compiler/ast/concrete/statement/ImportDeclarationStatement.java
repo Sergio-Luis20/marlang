@@ -7,12 +7,50 @@ import com.mar.compiler.ast.Statement;
 
 import java.util.List;
 
+/**
+ * Import declaration statement supporting:
+ * <ul>
+ *   <li>{@link Kind#NORMAL}: standard {@code import a.b;}, {@code import a.*;}, {@code import a.b as c;};</li>
+ *   <li>{@link Kind#PUBLIC}: transitive re-export {@code public import a.b;}, {@code public import a.*;},
+ *       {@code public import a.b.Sym as Alias;};</li>
+ *   <li>{@link Kind#CHILD}: multifile module part declaration {@code import child a.b;} / {@code import child a.*;};</li>
+ *   <li>{@link Kind#PARENT}: multifile module parent handshake {@code import parent a.a;}.</li>
+ * </ul>
+ */
 public record ImportDeclarationStatement(
         Token keyword,
+        Kind kind,
         List<Token> pathSegments,
         boolean wildcard,
         Token alias
 ) implements Statement {
+
+    public enum Kind {
+        NORMAL,
+        PUBLIC,
+        CHILD,
+        PARENT
+    }
+
+    public ImportDeclarationStatement(Token keyword, List<Token> pathSegments, boolean wildcard, Token alias) {
+        this(keyword, Kind.NORMAL, pathSegments, wildcard, alias);
+    }
+
+    public boolean isPublic() {
+        return kind == Kind.PUBLIC;
+    }
+
+    public boolean isChild() {
+        return kind == Kind.CHILD;
+    }
+
+    public boolean isParent() {
+        return kind == Kind.PARENT;
+    }
+
+    public boolean isStructural() {
+        return kind == Kind.CHILD || kind == Kind.PARENT;
+    }
 
     @Override
     public Position pos() {

@@ -42,6 +42,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         final boolean isEnumStorageThis;
         boolean hasFunctionArcMark = false;
         boolean inUnsafe = false;
+        String traceLinePtr = null;
         private String pendingLabel;
 
         sealed interface CleanupScope permits ExFramePop, FinallyCleanup, ResourceCleanup, ArcScopeCleanup {
@@ -179,6 +180,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         if (emittedBuiltins.contains(type) || neededBuiltins.contains(type)) {
             return;
+        }
+        if (type == BuiltinTypes.THROWABLE) {
+            requireBuiltinType(BuiltinTypes.STACK_TRACE_ELEMENT);
         }
         if (type.superClass().isPresent()) {
             requireBuiltinType(type.superClass().get());
@@ -511,6 +515,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String fnArcMark = arcGen.initFunctionEntryArcMark(fn);
         ctx.hasFunctionArcMark = true;
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(fnArcMark));
+        String traceDisplayName = (owner != null) ? (owner.name() + "." + sym.name()) : sym.name();
+        emitTraceFrameEntry(traceDisplayName, sym.declarationPos(), ctx);
         if (sym.modifiers().contains(TokenType.KW_SYNCHRONIZED) && owner != null) {
             runtime.requireMonitorRuntime();
             String monPtr;
@@ -1897,6 +1903,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override
     public LlvmValue visitCallExpression(CallExpression call, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
+        emitTraceLineUpdate(call.pos(), ctx);
 
         // 1. Construtor na stack (struct/union): Point(1, 2) ou Point()
         Optional<FunctionSymbol> resolvedCtor = model.getResolvedConstructor(call);
@@ -2579,6 +2586,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override
     public LlvmValue visitNewObjectExpression(NewObjectExpression expr, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
+        emitTraceLineUpdate(expr.pos(), ctx);
         runtime.requireArcRuntime();
 
         SemanticType resultType = exprType(expr);
@@ -2769,6 +2777,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String lArcMark = arcGen.initFunctionEntryArcMark(lfn);
         lambdaCtx.hasFunctionArcMark = true;
         lambdaCtx.pushCleanup(new CodegenContext.ArcScopeCleanup(lArcMark));
+        String lambdaTraceName = (plan.capturedThisOwner() != null)
+                ? (plan.capturedThisOwner().name() + ".<lambda>")
+                : "<lambda>";
+        emitTraceFrameEntry(lambdaTraceName, expr.pos(), lambdaCtx);
         boolean prevUnsafe = this.currentlyUnsafe;
         lambdaCtx.inUnsafe = false;
         this.currentlyUnsafe = false;
@@ -5320,11 +5332,52 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         };
     }
 
+    void emitTraceFrameEntry(String fnDisplayName, Position pos, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        runtime.requireTraceRuntime();
+        String traceTy = LlvmRuntimeEmitter.TRACE_FRAME_LLVM_TYPE;
+        String frame = fn.emitEntryAlloca(traceTy, "trace.frame");
+        String node = fn.emitEntryAlloca(LlvmRuntimeEmitter.ARC_NODE_LLVM_TYPE, "trace.node");
+
+        StringGlobal fnStr = module.internString(fnDisplayName != null ? fnDisplayName : "<unknown>");
+        String modName = model.moduleId().qualifiedName();
+        StringGlobal modStr = module.internString(modName != null ? modName : "");
+        int initialLine = (pos != null && pos.row() > 0) ? pos.row() : 0;
+
+        String prev = fn.nextTemp("tf.prev");
+        String p1 = fn.nextTemp("tf.fnp"), p2 = fn.nextTemp("tf.fnl");
+        String p3 = fn.nextTemp("tf.mp"), p4 = fn.nextTemp("tf.ml");
+        String p5 = fn.nextTemp("tf.ln");
+        fn.emit(prev + " = load ptr, ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
+        fn.emit("store ptr " + prev + ", ptr " + frame);
+        fn.emit(p1 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 1");
+        fn.emit("store ptr " + fnStr.globalName() + ", ptr " + p1);
+        fn.emit(p2 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 2");
+        fn.emit("store i64 " + fnStr.utf8ByteLength() + ", ptr " + p2);
+        fn.emit(p3 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 3");
+        fn.emit("store ptr " + modStr.globalName() + ", ptr " + p3);
+        fn.emit(p4 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 4");
+        fn.emit("store i64 " + modStr.utf8ByteLength() + ", ptr " + p4);
+        fn.emit(p5 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 5");
+        fn.emit("store i32 " + initialLine + ", ptr " + p5);
+        fn.emit("store ptr " + frame + ", ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
+        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_SCOPE_PUSH_FN
+                + "(ptr " + node + ", ptr " + frame + ", ptr @" + LlvmRuntimeEmitter.TRACE_POP_FRAME_FN + ")");
+        ctx.traceLinePtr = p5;
+    }
+
+    void emitTraceLineUpdate(Position pos, CodegenContext ctx) {
+        if (ctx.traceLinePtr != null && pos != null && pos.row() > 0 && !ctx.fn().isTerminated()) {
+            ctx.fn().emit("store i32 " + pos.row() + ", ptr " + ctx.traceLinePtr);
+        }
+    }
+
     void emitStatementList(List<Statement> statements, CodegenContext ctx) {
         for (Statement stmt : statements) {
             if (ctx.fn().isTerminated()) {
                 break;
             }
+            emitTraceLineUpdate(stmt.pos(), ctx);
             stmt.accept(this, ctx);
         }
     }

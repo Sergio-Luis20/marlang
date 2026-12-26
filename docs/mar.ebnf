@@ -41,8 +41,13 @@ CompilationUnit
       EOF
     ;
 
+(* Supports standard imports, transitive 'public import' re-exports, and      *)
+(* contextual multifile module part handshakes ('import child' / 'import      *)
+(* parent' — 'child' and 'parent' remain normal identifiers everywhere else). *)
 ImportDecl
-    = 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
+    = [ 'public' ] 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
+    | 'import' 'child' QualifiedName [ '.*' ] ';'
+    | 'import' 'parent' QualifiedName ';'
     ;
 
 QualifiedName

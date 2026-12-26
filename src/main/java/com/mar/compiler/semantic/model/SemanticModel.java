@@ -312,6 +312,19 @@ public final class SemanticModel {
     private final Map<String, List<FunctionSymbol>> importedFunctions = new LinkedHashMap<>();
     private final Map<String, List<TypeSymbol>> importedTypes = new LinkedHashMap<>();
     private final Set<CompositeSemanticType> importedComposites = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    // Re-exported symbols via 'public import' (preserving true defining owner module & model for linking/visibility).
+    public record ExportedVariable(String exportedName, VariableSymbol symbol, ModuleId ownerModule) {}
+    public record ExportedFunction(String exportedName, FunctionSymbol symbol, ModuleId ownerModule) {}
+    public record ExportedType(String exportedName, TypeSymbol symbol, SemanticModel sourceModel) {}
+    public record ExportedGenericType(String exportedName, GenericTypeTemplate template) {}
+    public record ExportedGenericFunction(String exportedName, GenericFunctionTemplate template) {}
+
+    private final Map<String, ExportedVariable> reExportedVariables = new LinkedHashMap<>();
+    private final Map<String, List<ExportedFunction>> reExportedFunctions = new LinkedHashMap<>();
+    private final Map<String, ExportedType> reExportedTypes = new LinkedHashMap<>();
+    private final Map<String, ExportedGenericType> reExportedGenericTypes = new LinkedHashMap<>();
+    private final Map<String, List<ExportedGenericFunction>> reExportedGenericFunctions = new LinkedHashMap<>();
     private final List<String> dependencyInitFunctions = new ArrayList<>();
 
     private FunctionSymbol mainFunction;
@@ -661,7 +674,7 @@ public final class SemanticModel {
             return local;
         }
         for (SemanticModel imported : importedModuleAliases.values()) {
-            Optional<FunctionSymbol> found = imported.moduleScope().findLocalUnsafeVariant(safeFn);
+            Optional<FunctionSymbol> found = imported.findLocalOrReExportedUnsafeVariant(safeFn);
             if (found.isPresent()) {
                 return found;
             }
@@ -1299,6 +1312,173 @@ public final class SemanticModel {
         }
         List<TypeSymbol> list = importedTypes.get(name);
         return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public void addReExportedVariable(String exportedName, VariableSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        reExportedVariables.putIfAbsent(exportedName, new ExportedVariable(exportedName, symbol, ownerModule));
+    }
+
+    public void addReExportedFunction(String exportedName, FunctionSymbol symbol, ModuleId ownerModule) {
+        registerExternalSymbol(symbol, ownerModule);
+        List<ExportedFunction> list = reExportedFunctions.computeIfAbsent(exportedName, _ -> new ArrayList<>());
+        for (ExportedFunction ef : list) {
+            if (ef.symbol() == symbol) return;
+        }
+        list.add(new ExportedFunction(exportedName, symbol, ownerModule));
+    }
+
+    public void addReExportedType(String exportedName, TypeSymbol symbol, SemanticModel sourceModel) {
+        registerExternalSymbol(symbol, symbol.type().ownerModule());
+        importTypeMetadata(symbol.type(), sourceModel);
+        reExportedTypes.putIfAbsent(exportedName, new ExportedType(exportedName, symbol, sourceModel));
+    }
+
+    public void addReExportedGenericType(String exportedName, GenericTypeTemplate template) {
+        reExportedGenericTypes.putIfAbsent(exportedName, new ExportedGenericType(exportedName, template));
+    }
+
+    public void addReExportedGenericFunction(String exportedName, GenericFunctionTemplate template) {
+        List<ExportedGenericFunction> list = reExportedGenericFunctions.computeIfAbsent(exportedName, _ -> new ArrayList<>());
+        for (ExportedGenericFunction eg : list) {
+            if (eg.template() == template) return;
+        }
+        list.add(new ExportedGenericFunction(exportedName, template));
+    }
+
+    public List<ExportedVariable> allExportedVariables() {
+        List<ExportedVariable> out = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        for (VariableSymbol v : moduleScope.localVariables()) {
+            seenNames.add(v.name());
+            out.add(new ExportedVariable(v.name(), v, moduleId));
+        }
+        for (ExportedVariable ev : reExportedVariables.values()) {
+            if (seenNames.add(ev.exportedName())) {
+                out.add(ev);
+            }
+        }
+        return out;
+    }
+
+    public List<ExportedFunction> allExportedFunctions() {
+        List<ExportedFunction> out = new ArrayList<>();
+        for (FunctionSymbol f : moduleScope.localFunctions()) {
+            if (!"main".equals(f.name())) {
+                out.add(new ExportedFunction(f.name(), f, moduleId));
+            }
+        }
+        for (List<ExportedFunction> list : reExportedFunctions.values()) {
+            out.addAll(list);
+        }
+        return out;
+    }
+
+    public List<ExportedType> allExportedTypes() {
+        List<ExportedType> out = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        for (TypeSymbol t : moduleScope.localTypes()) {
+            seenNames.add(t.name());
+            out.add(new ExportedType(t.name(), t, this));
+        }
+        for (ExportedType et : reExportedTypes.values()) {
+            if (seenNames.add(et.exportedName())) {
+                out.add(et);
+            }
+        }
+        return out;
+    }
+
+    public List<ExportedGenericType> allExportedGenericTypes() {
+        List<ExportedGenericType> out = new ArrayList<>();
+        Set<String> seenNames = new HashSet<>();
+        for (GenericTypeTemplate gt : localGenericTypes()) {
+            seenNames.add(gt.name());
+            out.add(new ExportedGenericType(gt.name(), gt));
+        }
+        for (ExportedGenericType eg : reExportedGenericTypes.values()) {
+            if (seenNames.add(eg.exportedName())) {
+                out.add(eg);
+            }
+        }
+        return out;
+    }
+
+    public List<ExportedGenericFunction> allExportedGenericFunctions() {
+        List<ExportedGenericFunction> out = new ArrayList<>();
+        for (GenericFunctionTemplate gf : localGenericFunctions()) {
+            out.add(new ExportedGenericFunction(gf.name(), gf));
+        }
+        for (List<ExportedGenericFunction> list : reExportedGenericFunctions.values()) {
+            out.addAll(list);
+        }
+        return out;
+    }
+
+    public Optional<ExportedVariable> resolveExportedVariable(String name) {
+        Optional<VariableSymbol> local = moduleScope.resolveLocalVariable(name);
+        if (local.isPresent()) {
+            return Optional.of(new ExportedVariable(name, local.get(), moduleId));
+        }
+        return Optional.ofNullable(reExportedVariables.get(name));
+    }
+
+    public List<ExportedFunction> resolveExportedFunctions(String name) {
+        List<ExportedFunction> out = new ArrayList<>();
+        for (FunctionSymbol f : moduleScope.resolveLocalFunctions(name)) {
+            if (!"main".equals(f.name())) {
+                out.add(new ExportedFunction(name, f, moduleId));
+            }
+        }
+        List<ExportedFunction> re = reExportedFunctions.get(name);
+        if (re != null) {
+            out.addAll(re);
+        }
+        return out;
+    }
+
+    public Optional<ExportedType> resolveExportedType(String name) {
+        Optional<TypeSymbol> local = moduleScope.resolveLocalType(name);
+        if (local.isPresent()) {
+            return Optional.of(new ExportedType(name, local.get(), this));
+        }
+        return Optional.ofNullable(reExportedTypes.get(name));
+    }
+
+    public Optional<GenericTypeTemplate> resolveExportedGenericType(String name) {
+        Optional<GenericTypeTemplate> local = resolveLocalGenericType(name);
+        if (local.isPresent()) {
+            return local;
+        }
+        ExportedGenericType re = reExportedGenericTypes.get(name);
+        return re != null ? Optional.of(re.template()) : Optional.empty();
+    }
+
+    public List<GenericFunctionTemplate> resolveExportedGenericFunctions(String name) {
+        List<GenericFunctionTemplate> out = new ArrayList<>(resolveLocalGenericFunctions(name));
+        List<ExportedGenericFunction> re = reExportedGenericFunctions.get(name);
+        if (re != null) {
+            for (ExportedGenericFunction eg : re) {
+                addUnique(out, eg.template());
+            }
+        }
+        return out;
+    }
+
+    public Optional<FunctionSymbol> findLocalOrReExportedUnsafeVariant(FunctionSymbol safeFn) {
+        Optional<FunctionSymbol> local = moduleScope.findLocalUnsafeVariant(safeFn);
+        if (local.isPresent()) {
+            return local;
+        }
+        for (List<ExportedFunction> list : reExportedFunctions.values()) {
+            for (ExportedFunction ef : list) {
+                FunctionSymbol f = ef.symbol();
+                if (f.isUnsafeCall() && f.name().equals(safeFn.name()) && f.hasSameParameterSignature(safeFn)) {
+                    return Optional.of(f);
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static <T> void addUnique(List<T> list, T item) {

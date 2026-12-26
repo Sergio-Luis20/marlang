@@ -100,12 +100,18 @@ public final class MarProjectCompiler {
         Path absRoot = (sourceRoot != null ? sourceRoot : absEntry.getParent()).toAbsolutePath().normalize();
         List<String> errors = new ArrayList<>();
 
-        Map<Path, List<Statement>> parsedFiles = new LinkedHashMap<>();
+        Map<Path, List<Statement>> rawParsedFiles = new LinkedHashMap<>();
+        Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
+        Map<Path, Path> childToParentMap = new LinkedHashMap<>();
+
         List<Path> topoOrder = new ArrayList<>();
         Set<Path> visiting = new LinkedHashSet<>();
         Set<Path> visited = new HashSet<>();
 
-        discoverAndParse(absEntry, absRoot, parsedFiles, topoOrder, visiting, visited, errors);
+        discoverAndParse(
+                absEntry, absRoot, rawParsedFiles, logicalModuleStatements,
+                childToParentMap, topoOrder, visiting, visited, errors
+        );
         if (!errors.isEmpty()) {
             return new CompilationResult(false, List.of(), errors, null);
         }
@@ -123,6 +129,9 @@ public final class MarProjectCompiler {
                 Path dir = resolveDirectory(absRoot, directorySegments);
                 List<SemanticModel> found = new ArrayList<>();
                 for (Path file : listMarFilesInDirectory(dir)) {
+                    if (childToParentMap.containsKey(file)) {
+                        continue;
+                    }
                     SemanticModel m = modelsByPath.get(file);
                     if (m != null) {
                         found.add(m);
@@ -132,10 +141,9 @@ public final class MarProjectCompiler {
             }
         };
 
-        // Análise semântica em ordem topológica (dependências antes do consumidor).
         for (Path file : topoOrder) {
             ModuleId moduleId = ModuleId.fromRelativePath(absRoot, file);
-            List<Statement> stmts = parsedFiles.get(file);
+            List<Statement> stmts = logicalModuleStatements.get(file);
             SemanticModel model = new SemanticModel(layout, moduleId);
 
             new ImportBinder(model, resolver).bind(stmts);
@@ -153,7 +161,6 @@ public final class MarProjectCompiler {
             return new CompilationResult(false, List.of(), errors, null);
         }
 
-        // Seleção e validação do módulo de entrada quando múltiplos 'main' existem no grafo.
         List<Path> mainModules = new ArrayList<>();
         for (Path file : topoOrder) {
             if (modelsByPath.get(file).getMainFunction().isPresent()) {
@@ -208,7 +215,6 @@ public final class MarProjectCompiler {
             modelsByPath.get(file).setEntryModule(file.equals(selectedEntryFile));
         }
 
-        // Emite IR das dependências primeiro (coletando inits em ordem topológica), e por fim o módulo de entrada.
         Map<Path, CompiledModule> compiledByPath = new LinkedHashMap<>();
         List<String> dependencyInits = new ArrayList<>();
 
@@ -217,14 +223,14 @@ public final class MarProjectCompiler {
                 continue;
             }
             SemanticModel model = modelsByPath.get(file);
-            List<Statement> stmts = parsedFiles.get(file);
+            List<Statement> stmts = logicalModuleStatements.get(file);
             String ir = new LlvmCodeGenerator(model).generate(stmts);
             compiledByPath.put(file, new CompiledModule(model.moduleId(), file, stmts, model, ir));
             model.getModuleInitFunctionName().ifPresent(dependencyInits::add);
         }
 
         SemanticModel entryModel = modelsByPath.get(selectedEntryFile);
-        List<Statement> entryStmts = parsedFiles.get(selectedEntryFile);
+        List<Statement> entryStmts = logicalModuleStatements.get(selectedEntryFile);
         entryModel.setDependencyInitFunctions(dependencyInits);
         String entryIr = new LlvmCodeGenerator(entryModel).generate(entryStmts);
         compiledByPath.put(
@@ -281,10 +287,47 @@ public final class MarProjectCompiler {
         }
     }
 
+    private List<Statement> parseFileCached(
+            Path file,
+            Map<Path, List<Statement>> rawParsedFiles,
+            List<String> errors
+    ) {
+        List<Statement> existing = rawParsedFiles.get(file);
+        if (existing != null) {
+            return existing;
+        }
+        try (Lexer lexer = new Lexer(Files.newBufferedReader(file, StandardCharsets.UTF_8))) {
+            List<Token> tokens = lexer.getTokens();
+            List<Statement> stmts = new Parser(tokens).parseStatements(_ -> true);
+            rawParsedFiles.put(file, stmts);
+            return stmts;
+        } catch (Exception e) {
+            errors.add(file.getFileName() + ": " + e.getMessage());
+            return null;
+        }
+    }
+
+    private List<ImportDeclarationStatement> findDirectives(List<Statement> stmts, ImportDeclarationStatement.Kind kind) {
+        List<ImportDeclarationStatement> out = new ArrayList<>();
+        for (Statement s : stmts) {
+            if (s instanceof ImportDeclarationStatement imp && imp.kind() == kind) {
+                out.add(imp);
+            }
+        }
+        return out;
+    }
+
+    private boolean isChildPartFile(Path file, Map<Path, List<Statement>> rawParsedFiles, List<String> errors) {
+        List<Statement> stmts = parseFileCached(file, rawParsedFiles, errors);
+        return stmts != null && !findDirectives(stmts, ImportDeclarationStatement.Kind.PARENT).isEmpty();
+    }
+
     private void discoverAndParse(
             Path file,
             Path sourceRoot,
-            Map<Path, List<Statement>> parsedFiles,
+            Map<Path, List<Statement>> rawParsedFiles,
+            Map<Path, List<Statement>> logicalModuleStatements,
+            Map<Path, Path> childToParentMap,
             List<Path> topoOrder,
             Set<Path> visiting,
             Set<Path> visited,
@@ -298,39 +341,183 @@ public final class MarProjectCompiler {
             return;
         }
 
-        List<Statement> stmts;
-        try (Lexer lexer = new Lexer(Files.newBufferedReader(file, StandardCharsets.UTF_8))) {
-            List<Token> tokens = lexer.getTokens();
-            stmts = new Parser(tokens).parseStatements(_ -> true);
-        } catch (Exception e) {
-            errors.add(file.getFileName() + ": " + e.getMessage());
+        List<Statement> rootStmts = parseFileCached(file, rawParsedFiles, errors);
+        if (rootStmts == null) {
             visiting.remove(file);
             return;
         }
 
-        parsedFiles.put(file, stmts);
+        ModuleId thisModuleId = ModuleId.fromRelativePath(sourceRoot, file);
 
-        for (Statement stmt : stmts) {
-            if (!(stmt instanceof ImportDeclarationStatement imp)) {
+        List<ImportDeclarationStatement> parentDirs = findDirectives(rootStmts, ImportDeclarationStatement.Kind.PARENT);
+        if (!parentDirs.isEmpty()) {
+            if (parentDirs.size() > 1) {
+                errors.add(file.getFileName() + ": [E2110] Part file '" + thisModuleId.qualifiedName()
+                        + "' cannot declare multiple 'import parent' directives.");
+            }
+            ImportDeclarationStatement pDir = parentDirs.getFirst();
+            Path declaredParentFile = resolveModuleFile(sourceRoot, pDir.pathSegments().stream().map(Token::lexeme).toList());
+            boolean handshakeConfirmed = false;
+            if (Files.isRegularFile(declaredParentFile)) {
+                List<Statement> pStmts = parseFileCached(declaredParentFile, rawParsedFiles, errors);
+                if (pStmts != null) {
+                    handshakeConfirmed = parentDeclaresChild(declaredParentFile, pStmts, file, sourceRoot);
+                }
+            }
+            if (!handshakeConfirmed) {
+                errors.add(file.getFileName() + ": [E2114] Handshake mismatch: '" + thisModuleId.qualifiedName()
+                        + "' declares 'import parent " + pDir.qualifiedPath()
+                        + "', but '" + pDir.qualifiedPath() + "' does not declare it via 'import child'.");
+            } else {
+                errors.add(file.getFileName() + ": [E2112] File '" + thisModuleId.qualifiedName()
+                        + "' is a child part of module '" + pDir.qualifiedPath()
+                        + "'; import '" + pDir.qualifiedPath() + "' instead.");
+            }
+            visiting.remove(file);
+            return;
+        }
+
+        List<Statement> mergedStatements = new ArrayList<>();
+        for (Statement s : rootStmts) {
+            if (!(s instanceof ImportDeclarationStatement imp && imp.isStructural())) {
+                mergedStatements.add(s);
+            }
+        }
+
+        Set<Path> ownedChildren = new LinkedHashSet<>();
+        List<ImportDeclarationStatement> childDirs = findDirectives(rootStmts, ImportDeclarationStatement.Kind.CHILD);
+        for (ImportDeclarationStatement cImp : childDirs) {
+            List<String> segs = cImp.pathSegments().stream().map(Token::lexeme).toList();
+            List<Path> candidateParts = new ArrayList<>();
+            if (cImp.wildcard()) {
+                Path dir = resolveDirectory(sourceRoot, segs);
+                for (Path p : listMarFilesInDirectory(dir)) {
+                    if (!p.equals(file)) {
+                        candidateParts.add(p);
+                    }
+                }
+                if (candidateParts.isEmpty()) {
+                    errors.add(file.getFileName() + ": [E2101] No child part files found for 'import child "
+                            + cImp.qualifiedPath() + ".*'.");
+                    continue;
+                }
+            } else {
+                Path childFile = resolveModuleFile(sourceRoot, segs);
+                if (childFile.equals(file)) {
+                    errors.add(file.getFileName() + ": [E2113] Module '" + thisModuleId.qualifiedName()
+                            + "' cannot declare itself via 'import child'.");
+                    continue;
+                }
+                if (!Files.isRegularFile(childFile)) {
+                    errors.add(file.getFileName() + ": [E2101] Child part file '" + cImp.qualifiedPath() + "' not found.");
+                    continue;
+                }
+                candidateParts.add(childFile);
+            }
+
+            for (Path childFile : candidateParts) {
+                if (!ownedChildren.add(childFile)) {
+                    continue;
+                }
+                List<Statement> childStmts = parseFileCached(childFile, rawParsedFiles, errors);
+                if (childStmts == null) {
+                    continue;
+                }
+                ModuleId childModId = ModuleId.fromRelativePath(sourceRoot, childFile);
+
+                List<ImportDeclarationStatement> childParentDirs = findDirectives(childStmts, ImportDeclarationStatement.Kind.PARENT);
+                List<ImportDeclarationStatement> childChildDirs = findDirectives(childStmts, ImportDeclarationStatement.Kind.CHILD);
+
+                if (!childChildDirs.isEmpty()) {
+                    errors.add(childFile.getFileName() + ": [E2111] Part file '" + childModId.qualifiedName()
+                            + "' cannot declare 'import child' (only the root module declares its parts).");
+                    continue;
+                }
+                if (childParentDirs.size() > 1) {
+                    errors.add(childFile.getFileName() + ": [E2110] Part file '" + childModId.qualifiedName()
+                            + "' cannot declare multiple 'import parent' directives.");
+                    continue;
+                }
+                if (childParentDirs.isEmpty()) {
+                    errors.add(file.getFileName() + ": [E2113] Handshake mismatch: module '" + thisModuleId.qualifiedName()
+                            + "' declares 'import child " + childModId.qualifiedName()
+                            + "', but '" + childModId.qualifiedName()
+                            + "' does not declare 'import parent " + thisModuleId.qualifiedName() + "'.");
+                    continue;
+                }
+                ImportDeclarationStatement declaredParent = childParentDirs.getFirst();
+                Path declaredParentFile = resolveModuleFile(
+                        sourceRoot, declaredParent.pathSegments().stream().map(Token::lexeme).toList()
+                );
+                if (!declaredParentFile.equals(file)) {
+                    errors.add(file.getFileName() + ": [E2113] Handshake mismatch: module '" + thisModuleId.qualifiedName()
+                            + "' declares 'import child " + childModId.qualifiedName()
+                            + "', but '" + childModId.qualifiedName()
+                            + "' declares 'import parent " + declaredParent.qualifiedPath() + "'.");
+                    continue;
+                }
+
+                Path existingParent = childToParentMap.putIfAbsent(childFile, file);
+                if (existingParent != null && !existingParent.equals(file)) {
+                    errors.add(childFile.getFileName() + ": [E2113] Child part '" + childModId.qualifiedName()
+                            + "' is claimed by multiple parent modules.");
+                    continue;
+                }
+
+                for (Statement s : childStmts) {
+                    if (!(s instanceof ImportDeclarationStatement imp && imp.isStructural())) {
+                        mergedStatements.add(s);
+                    }
+                }
+            }
+        }
+
+        logicalModuleStatements.put(file, mergedStatements);
+
+        for (Statement stmt : mergedStatements) {
+            if (!(stmt instanceof ImportDeclarationStatement imp) || imp.isStructural()) {
                 continue;
             }
             List<String> segments = imp.pathSegments().stream().map(Token::lexeme).toList();
             if (imp.wildcard()) {
                 Path dir = resolveDirectory(sourceRoot, segments);
-                for (Path child : listMarFilesInDirectory(dir)) {
-                    if (!child.equals(file)) {
-                        discoverAndParse(child, sourceRoot, parsedFiles, topoOrder, visiting, visited, errors);
+                for (Path target : listMarFilesInDirectory(dir)) {
+                    if (target.equals(file) || ownedChildren.contains(target)) {
+                        continue;
                     }
+                    if (isChildPartFile(target, rawParsedFiles, errors)) {
+                        continue;
+                    }
+                    discoverAndParse(
+                            target, sourceRoot, rawParsedFiles, logicalModuleStatements,
+                            childToParentMap, topoOrder, visiting, visited, errors
+                    );
                 }
             } else {
                 Path exactFile = resolveModuleFile(sourceRoot, segments);
                 if (Files.isRegularFile(exactFile) && !exactFile.equals(file)) {
-                    discoverAndParse(exactFile, sourceRoot, parsedFiles, topoOrder, visiting, visited, errors);
+                    if (ownedChildren.contains(exactFile)) {
+                        errors.add(file.getFileName() + ": [E2112] Cannot import own child part '"
+                                + imp.qualifiedPath() + "' as a regular module.");
+                    } else {
+                        discoverAndParse(
+                                exactFile, sourceRoot, rawParsedFiles, logicalModuleStatements,
+                                childToParentMap, topoOrder, visiting, visited, errors
+                        );
+                    }
                 }
                 if (segments.size() >= 2) {
                     Path parentFile = resolveModuleFile(sourceRoot, segments.subList(0, segments.size() - 1));
                     if (Files.isRegularFile(parentFile) && !parentFile.equals(file)) {
-                        discoverAndParse(parentFile, sourceRoot, parsedFiles, topoOrder, visiting, visited, errors);
+                        if (ownedChildren.contains(parentFile)) {
+                            errors.add(file.getFileName() + ": [E2112] Cannot import symbol from child part '"
+                                    + String.join(".", segments.subList(0, segments.size() - 1)) + "'.");
+                        } else {
+                            discoverAndParse(
+                                    parentFile, sourceRoot, rawParsedFiles, logicalModuleStatements,
+                                    childToParentMap, topoOrder, visiting, visited, errors
+                            );
+                        }
                     }
                 }
             }
@@ -339,6 +526,26 @@ public final class MarProjectCompiler {
         visiting.remove(file);
         visited.add(file);
         topoOrder.add(file);
+    }
+
+    private boolean parentDeclaresChild(
+            Path parentFile,
+            List<Statement> parentStmts,
+            Path childFile,
+            Path sourceRoot
+    ) {
+        for (ImportDeclarationStatement cImp : findDirectives(parentStmts, ImportDeclarationStatement.Kind.CHILD)) {
+            List<String> segs = cImp.pathSegments().stream().map(Token::lexeme).toList();
+            if (cImp.wildcard()) {
+                Path dir = resolveDirectory(sourceRoot, segs);
+                if (childFile.getParent() != null && childFile.getParent().equals(dir) && !childFile.equals(parentFile)) {
+                    return true;
+                }
+            } else if (resolveModuleFile(sourceRoot, segs).equals(childFile)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static Path resolveModuleFile(Path sourceRoot, List<String> segments) {

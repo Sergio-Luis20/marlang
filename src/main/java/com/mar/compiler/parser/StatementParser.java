@@ -35,7 +35,20 @@ public class StatementParser {
         TokenType type = token.type();
 
         return switch (type) {
-            case KW_IMPORT -> parseImport();
+            case KW_IMPORT -> parseImport(false);
+            case KW_PUBLIC -> {
+                if (tokens.peek(1).type() == TokenType.KW_IMPORT) {
+                    tokens.advance(); // consume 'public'
+                    yield parseImport(true);
+                }
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(List.of());
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(List.of());
+                }
+                yield parseExpressionStatement();
+            }
             case OPEN_BRACE -> parseBlock();
             case KW_UNSAFE -> {
                 if (tokens.peek(1).type() == TokenType.OPEN_BRACE) {
@@ -134,9 +147,32 @@ public class StatementParser {
         return parseVariableDeclarationRest(annotations, effMods, declaredType, name, false);
     }
 
-    private Statement parseImport() throws SyntaxException {
+    private Statement parseImport(boolean isPublic) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'import'
+
+        ImportDeclarationStatement.Kind kind = isPublic
+                ? ImportDeclarationStatement.Kind.PUBLIC
+                : ImportDeclarationStatement.Kind.NORMAL;
+
+        // Contextual 'child' / 'parent' keywords immediately after 'import' when followed by a module path identifier.
+        // Leaves 'import child;' / 'import parent.foo;' unambiguous as normal imports of modules named 'child'/'parent'.
+        if (tokens.check(TokenType.IDENTIFIER) && tokens.peek(1).type() == TokenType.IDENTIFIER) {
+            String ctxKw = tokens.peek().lexeme();
+            if ("child".equals(ctxKw)) {
+                if (isPublic) {
+                    throw new SyntaxException(tokens.peek().pos(), "'public' cannot be combined with 'import child'.");
+                }
+                tokens.advance();
+                kind = ImportDeclarationStatement.Kind.CHILD;
+            } else if ("parent".equals(ctxKw)) {
+                if (isPublic) {
+                    throw new SyntaxException(tokens.peek().pos(), "'public' cannot be combined with 'import parent'.");
+                }
+                tokens.advance();
+                kind = ImportDeclarationStatement.Kind.PARENT;
+            }
+        }
 
         List<Token> segments = new ArrayList<>();
         segments.add(tokens.consume(TokenType.IDENTIFIER, "Expected module name after 'import'."));
@@ -144,6 +180,9 @@ public class StatementParser {
         boolean wildcard = false;
         while (tokens.match(TokenType.DOT)) {
             if (tokens.match(TokenType.STAR)) {
+                if (kind == ImportDeclarationStatement.Kind.PARENT) {
+                    throw new SyntaxException(tokens.previous().pos(), "'import parent' cannot use wildcard '*'.");
+                }
                 wildcard = true;
                 break;
             }
@@ -155,11 +194,14 @@ public class StatementParser {
             if (wildcard) {
                 throw new SyntaxException(tokens.peek().pos(), "Wildcard import cannot have an 'as' alias.");
             }
+            if (kind == ImportDeclarationStatement.Kind.CHILD || kind == ImportDeclarationStatement.Kind.PARENT) {
+                throw new SyntaxException(tokens.peek().pos(), "'import " + kind.name().toLowerCase() + "' cannot have an 'as' alias.");
+            }
             alias = tokens.consume(TokenType.IDENTIFIER, "Expected alias identifier after 'as'.");
         }
 
         tokens.consume(TokenType.SEMICOLON, "Expected ';' after import declaration.");
-        return new ImportDeclarationStatement(keyword, segments, wildcard, alias);
+        return new ImportDeclarationStatement(keyword, kind, segments, wildcard, alias);
     }
 
     private boolean isTypeDeclarationStart() {

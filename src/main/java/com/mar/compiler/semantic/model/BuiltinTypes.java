@@ -37,10 +37,17 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType EXECUTOR;
     public static final FunctionSymbol EXECUTOR_EXECUTE;
 
+    public static final CompositeSemanticType STACK_TRACE_ELEMENT;
+    public static final FieldSymbol STE_FUNCTION_FIELD;
+    public static final FieldSymbol STE_MODULE_FIELD;
+    public static final FieldSymbol STE_LINE_FIELD;
+    public static final FunctionSymbol STE_TO_STRING;
+
     public static final CompositeSemanticType THROWABLE;
     public static final FieldSymbol THROWABLE_MESSAGE_FIELD;
     public static final FieldSymbol THROWABLE_CAUSE_FIELD;
     public static final FieldSymbol THROWABLE_SUPPRESSED_FIELD;
+    public static final FieldSymbol THROWABLE_STACK_TRACE_FIELD;
     public static final FunctionSymbol THROWABLE_CTOR_0;
     public static final FunctionSymbol THROWABLE_CTOR_MSG;
     public static final FunctionSymbol THROWABLE_CTOR_MSG_CAUSE;
@@ -48,6 +55,10 @@ public final class BuiltinTypes {
     public static final FunctionSymbol THROWABLE_GET_CAUSE;
     public static final FunctionSymbol THROWABLE_ADD_SUPPRESSED;
     public static final FunctionSymbol THROWABLE_GET_SUPPRESSED;
+    public static final FunctionSymbol THROWABLE_GET_STACK_TRACE;
+    public static final FunctionSymbol THROWABLE_FILL_IN_STACK_TRACE;
+    public static final FunctionSymbol THROWABLE_FORMAT_STACK_TRACE;
+    public static final FunctionSymbol THROWABLE_PRINT_STACK_TRACE;
     public static final FunctionSymbol THROWABLE_TO_STRING;
 
     public static final CompositeSemanticType ERROR;
@@ -122,19 +133,44 @@ public final class BuiltinTypes {
         EXECUTOR.addMethod(EXECUTOR_EXECUTE, false);
         TargetLayout.DEFAULT_64BIT.computeCompositeLayout(EXECUTOR);
 
+        // 1d. struct StackTraceElement { public const string functionName; public const string moduleName; public const int line; string toString(); }
+        Set<TokenType> pubConstMod = EnumSet.of(TokenType.KW_PUBLIC, TokenType.KW_CONST);
+        STACK_TRACE_ELEMENT = new CompositeSemanticType("StackTraceElement", CompositeSemanticType.Kind.STRUCT, pubMod, SYNTHETIC_POS);
+        STACK_TRACE_ELEMENT.setOwnerModule(ModuleId.ANONYMOUS);
+        STACK_TRACE_ELEMENT.markBuiltin();
+        STE_FUNCTION_FIELD = new FieldSymbol("functionName", StringSemanticType.INSTANCE, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
+        STE_MODULE_FIELD = new FieldSymbol("moduleName", StringSemanticType.INSTANCE, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
+        STE_LINE_FIELD = new FieldSymbol("line", PrimitiveType.INT, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
+        STACK_TRACE_ELEMENT.addField(STE_FUNCTION_FIELD);
+        STACK_TRACE_ELEMENT.addField(STE_MODULE_FIELD);
+        STACK_TRACE_ELEMENT.addField(STE_LINE_FIELD);
+        STE_TO_STRING = new FunctionSymbol(
+                "toString",
+                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        STACK_TRACE_ELEMENT.addMethod(STE_TO_STRING, false);
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(STACK_TRACE_ELEMENT);
+
         // 2. class Throwable
         THROWABLE = new CompositeSemanticType("Throwable", CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
         THROWABLE.setOwnerModule(ModuleId.ANONYMOUS);
         THROWABLE.markBuiltin();
 
         SliceSemanticType throwableSlice = new SliceSemanticType(THROWABLE);
+        SliceSemanticType stackTraceSlice = new SliceSemanticType(STACK_TRACE_ELEMENT);
 
         THROWABLE_MESSAGE_FIELD = new FieldSymbol("message", StringSemanticType.INSTANCE, privMod, SYNTHETIC_POS, THROWABLE, false);
         THROWABLE_CAUSE_FIELD = new FieldSymbol("cause", THROWABLE, privMod, SYNTHETIC_POS, THROWABLE, false);
         THROWABLE_SUPPRESSED_FIELD = new FieldSymbol("suppressed", throwableSlice, privMod, SYNTHETIC_POS, THROWABLE, false);
+        THROWABLE_STACK_TRACE_FIELD = new FieldSymbol("stackTrace", stackTraceSlice, privMod, SYNTHETIC_POS, THROWABLE, false);
         THROWABLE.addField(THROWABLE_MESSAGE_FIELD);
         THROWABLE.addField(THROWABLE_CAUSE_FIELD);
         THROWABLE.addField(THROWABLE_SUPPRESSED_FIELD);
+        THROWABLE.addField(THROWABLE_STACK_TRACE_FIELD);
 
         THROWABLE_CTOR_0 = new FunctionSymbol(
                 "Throwable",
@@ -196,6 +232,38 @@ public final class BuiltinTypes {
                 SYNTHETIC_POS,
                 true
         );
+        THROWABLE_GET_STACK_TRACE = new FunctionSymbol(
+                "getStackTrace",
+                new FunctionSemanticType(stackTraceSlice, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_FILL_IN_STACK_TRACE = new FunctionSymbol(
+                "fillInStackTrace",
+                new FunctionSemanticType(THROWABLE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_FORMAT_STACK_TRACE = new FunctionSymbol(
+                "formatStackTrace",
+                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
+        THROWABLE_PRINT_STACK_TRACE = new FunctionSymbol(
+                "printStackTrace",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                List.of(),
+                pubMod,
+                SYNTHETIC_POS,
+                true
+        );
         THROWABLE_TO_STRING = new FunctionSymbol(
                 "toString",
                 new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
@@ -208,6 +276,10 @@ public final class BuiltinTypes {
         THROWABLE.addMethod(THROWABLE_GET_CAUSE, false);
         THROWABLE.addMethod(THROWABLE_ADD_SUPPRESSED, false);
         THROWABLE.addMethod(THROWABLE_GET_SUPPRESSED, false);
+        THROWABLE.addMethod(THROWABLE_GET_STACK_TRACE, false);
+        THROWABLE.addMethod(THROWABLE_FILL_IN_STACK_TRACE, false);
+        THROWABLE.addMethod(THROWABLE_FORMAT_STACK_TRACE, false);
+        THROWABLE.addMethod(THROWABLE_PRINT_STACK_TRACE, false);
         THROWABLE.addMethod(THROWABLE_TO_STRING, false);
         TargetLayout.DEFAULT_64BIT.computeCompositeLayout(THROWABLE);
 
@@ -226,6 +298,7 @@ public final class BuiltinTypes {
                 CLOSEABLE,
                 RUNNABLE,
                 EXECUTOR,
+                STACK_TRACE_ELEMENT,
                 THROWABLE,
                 ERROR,
                 EXCEPTION,

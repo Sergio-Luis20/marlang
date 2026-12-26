@@ -8,6 +8,7 @@ import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.model.GenericTypeTemplate;
+import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.ImportBinder;
 import com.mar.compiler.semantic.pass.LiteralDecoder;
@@ -123,7 +124,7 @@ public final class TypeResolver {
             Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(aliasName);
             if (targetOpt.isPresent()) {
                 SemanticModel targetModel = targetOpt.get();
-                Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(typeName);
+                Optional<GenericTypeTemplate> tplOpt = targetModel.resolveExportedGenericType(typeName);
                 if (tplOpt.isEmpty()) return Optional.empty();
                 GenericTypeTemplate tpl = tplOpt.get();
                 if (!tpl.isVisibleTo(model.moduleId())) {
@@ -267,7 +268,7 @@ public final class TypeResolver {
         }
         if (simple.isQualified()) {
             Optional<SemanticModel> target = model.getImportedModuleAlias(simple.qualifier().lexeme());
-            return target.isPresent() && target.get().moduleScope().resolveLocalType(token.lexeme()).isPresent();
+            return target.isPresent() && target.get().resolveExportedType(token.lexeme()).isPresent();
         }
         return typeBindings.containsKey(token.lexeme())
                 || model.moduleScope().resolveType(token.lexeme()).isPresent()
@@ -314,9 +315,9 @@ public final class TypeResolver {
                 return ErrorType.INSTANCE;
             }
             SemanticModel targetModel = targetOpt.get();
-            Optional<TypeSymbol> typeOpt = targetModel.moduleScope().resolveLocalType(typeName);
+            Optional<SemanticModel.ExportedType> typeOpt = targetModel.resolveExportedType(typeName);
             if (typeOpt.isEmpty()) {
-                Optional<GenericTypeTemplate> genOpt = targetModel.resolveLocalGenericType(typeName);
+                Optional<GenericTypeTemplate> genOpt = targetModel.resolveExportedGenericType(typeName);
                 if (genOpt.isPresent()) {
                     model.diagnostics().error(
                             "E1010",
@@ -333,8 +334,10 @@ public final class TypeResolver {
                 );
                 return ErrorType.INSTANCE;
             }
-            TypeSymbol typeSym = typeOpt.get();
-            if (!ImportBinder.isVisibleTo(typeSym, targetModel.moduleId(), model.moduleId())) {
+            SemanticModel.ExportedType exportedType = typeOpt.get();
+            TypeSymbol typeSym = exportedType.symbol();
+            ModuleId trueOwner = typeSym.type().ownerModule();
+            if (!ImportBinder.isVisibleTo(typeSym, trueOwner, model.moduleId())) {
                 model.diagnostics().error(
                         "E2103",
                         simple.type().pos(),
@@ -343,8 +346,8 @@ public final class TypeResolver {
                 );
                 return ErrorType.INSTANCE;
             }
-            model.registerExternalSymbol(typeSym, targetModel.moduleId());
-            model.importTypeMetadata(typeSym.type(), targetModel);
+            model.registerExternalSymbol(typeSym, trueOwner);
+            model.importTypeMetadata(typeSym.type(), exportedType.sourceModel());
             return validateAnnotationUsage(typeSym.type(), simple.type().pos(), allowAnnotation);
         }
 

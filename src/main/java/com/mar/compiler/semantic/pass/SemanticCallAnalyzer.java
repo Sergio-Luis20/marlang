@@ -299,7 +299,7 @@ final class SemanticCallAnalyzer {
                     }
                     IdentifierExpression modId = (IdentifierExpression) mem.object();
                     SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
-                    Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(mem.identifier().lexeme());
+                    Optional<GenericTypeTemplate> tplOpt = targetModel.resolveExportedGenericType(mem.identifier().lexeme());
                     if (tplOpt.isPresent()) {
                         return resolveGenericStackConstructorCall(call, mem, tplOpt.get(), rawArgs, mem.identifier().pos(), context);
                     }
@@ -814,15 +814,16 @@ final class SemanticCallAnalyzer {
             IdentifierExpression modId = (IdentifierExpression) memExpr.object();
             SemanticModel targetModel = model.getImportedModuleAlias(modId.token().lexeme()).orElseThrow();
             String fnName = memExpr.identifier().lexeme();
-            List<FunctionSymbol> visible = targetModel.moduleScope().resolveLocalFunctions(fnName).stream()
-                    .filter(f -> !"main".equals(f.name()) && ImportBinder.isVisibleTo(f, targetModel.moduleId(), model.moduleId()))
+            List<FunctionSymbol> visible = targetModel.resolveExportedFunctions(fnName).stream()
+                    .filter(ef -> ImportBinder.isVisibleTo(ef.symbol(), ef.ownerModule(), model.moduleId()))
+                    .map(SemanticModel.ExportedFunction::symbol)
                     .toList();
-            List<GenericFunctionTemplate> visibleGen = targetModel.resolveLocalGenericFunctions(fnName).stream()
+            List<GenericFunctionTemplate> visibleGen = targetModel.resolveExportedGenericFunctions(fnName).stream()
                     .filter(g -> g.isVisibleTo(model.moduleId()))
                     .toList();
             SemanticType ret = resolvePipelineFunctionPool(pipeExpr, null, memExpr, visible, visibleGen, callArgs, exprArgs, rightCall, context);
             if (model.getSymbol(pipeExpr).orElse(null) instanceof FunctionSymbol target) {
-                model.registerExternalSymbol(target, targetModel.moduleId());
+                model.registerExternalSymbol(target, targetModel.getOwnerModule(target));
             }
             return ret;
         }

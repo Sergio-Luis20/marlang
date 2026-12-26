@@ -1,131 +1,21 @@
-ORDEM DE EXECUÇÃO PLANEJADA
-1. [CONCLUÍDO] Finalizar sistema de tipos: enum unificado + record struct / record class
-2. [CONCLUÍDO] Operadores 'is' / 'as' (pattern matching + flow-scoping), properties (get/set/=>), 'has' / 'has set' / '@Expose' (composição / ECS), delegates 'Ret(P...)^' e sufixos numéricos
-3. [CONCLUÍDO] Generics por monomorfização (bounds extends/super/F-bounded, wildcards PECS em parâmetros, diamond <>, is/has reificados e multi-módulo com linkonce_odr)
-4. [CONCLUÍDO] Strings (interpolação "\{expr}", toString() implícito em concatenação/interpolação, \u{...} / \UXXXXXXXX fora do BMP, cr"...")
-5. [CONCLUÍDO] Literais numéricos e precisão IEEE 754 (hex float sem expoente 0x1.a, literais float sem sufixo por faixa finita, precisão exata de 34 dígitos em decimal/fp128 no IR e toString(), prioridade e ambiguidade no OverloadResolver)
-6. [CONCLUÍDO] Ergonomia do parser, tipos e layout (pack, limites opcionais em slices arr[..5]/arr[2..], sizeof(expr), membros estáticos em primitivos int.MAX_VALUE/int.parse, modificadores em parâmetros, pipeline com símbolos importados)
-7. [CONCLUÍDO] Inicializadores inline de struct/union + sistema de dummy (estático e dinâmico) e desestruturação em parâmetros (+ refatoração modular de LlvmRuntimeEmitter, LlvmCodeGenerator e SemanticAnalyzer)
-8. [CONCLUÍDO] Exceções (Throwable / Error / Exception + subclasses, try/catch/multi-catch/finally/throw, try-with-resources com Closeable, cláusula 'throws' como warning suprimível por @SuppressWarnings, métodos 'default' sem corpo em interfaces, e migração dos traps @abort() para exceções reais)
-9. [CONCLUÍDO] Refinamentos de dummy (POD na stack + 'User^ u = new { ... }' / 'new Type { ... }' na heap, sealed dummy / nonsealed, isDynamic/toDynamic/clear/set/forceSet, inferência estática de CastException, ';' opcional após expressões terminadas em '}') + constraints 'has' / 'has set' em generics
-10. [CONCLUÍDO] ARC (cabeçalho inline de 16 bytes, tabela hash de ponteiros gerenciados, AllocationException, retain/release automáticos, drop functions, unwinding de escopos/temporários/exceções e 'weak' com promoção atômica segura e quebra de ciclos)
-11. [CONCLUÍDO] Redesign de dummy (dummies estáticos sempre na heap como subtipos de object sem 'new', herança 'extends' entre dummies estáticos, plugáveis diretamente em dummy dinâmico, remoção de sealed/const em dummies, 'has'/'has set' em object/dummy, relaxamento de E3049 em cast explícito '(T) d.x', .clone(), .dynamicCopy(), .addAll()/.addAllIfAbsent(), equals/hashCode/toString estruturais com guarda contra ciclos, matchesSchema/sameSchema, proibição de colisão com métodos/propriedades embutidos, além de weak e @Expose)
-12. [CONCLUÍDO] Refino de arrays, slices e protocolos ISP (new T[n] retornando T[] 16 bytes com aux=count na tabela ARC, view ARC-safe Slice<T> 24 bytes em arr[a..b], operador 'new (expr)' -> T^, arrays de tamanho fixo T[N] como tipo valor com cópia no retorno e IndexOutOfBoundsException, .clone() preservando tipo exato + .toArray() materializando T[], e interfaces genéricas Indexable/WritableIndexable/Sliceable/WritableSliceable com operadores []/[a..b] e warning W2010)
-13. [CONCLUÍDO] Blocos léxicos 'unsafe { ... }' / 'safe { ... }', '@UnsafeCall' com slots pareados [safe, unsafe] em vtable/itable, e bounds checking padrão em arr[i] com eliminação estática (BCE)
-14a. [CONCLUÍDO] Lambdas estilo Java ('->'), captura mutável segura via células ARC na heap, inferência contextual/genérica, SAM interfaces e interfaces funcionais built-in (Runnable, Consumer<T>, Predicate<T>, Function<A, B>, Supplier<T>) + reserva de 'async'/'await'
-14b. [CONCLUÍDO] 'swap (exec)' síncrono sem deadlock (máquina atômica lock-free + evento nativo do SO, captura direta de stack, propagação de exceções) + modelo de memória happens-before em toda a linguagem ('volatile' seq_cst, ARC thread-safe com spinlock, pilhas de exceção/ARC thread_local) + desambiguação obrigatória '(new Type(...))[...]'
-14c. [CONCLUÍDO] Polimentos pré-stdlib: 'defer' (LIFO via ARC cleanup chain), tipos aninhados (inclusive dentro de generics e nestmate privacy), FlowValidator (loops infinitos, break outer em do-while, switch boolean exaustivo), '@Deprecated' (W2012), use-before-init (W3011), varargs em FunctionType, padronização de zeroInitializedTargets, desambiguação de '(fn)(args)' e sintaxe/validação de dialeto 'asm ("intel"|"att")'
-14d-1. [CONCLUÍDO] 'asm' completo com paridade GCC/Clang/LLVM: dialeto opcional 'asm ("intel"|"att")', 'volatile'/sideeffect, múltiplas saídas tipadas ('-> (T) ["constraint"] name', '-> name => lvalue'), 'inout', constraints de registrador/memória ('m'/'=m' com 'ptr elementtype')/imediato ('i')/early-clobber ('=&r')/SIMD ('x'), 'const string' em blocos, 'clobber { ... }', 'options { alignstack, noreturn }' e codegen real 'call asm' no LLVM IR
-14d-2. [CONCLUÍDO] 'synchronized' (blocos 'synchronized (obj) { ... }' e métodos instância/static com monitor reentrante em tabela externa — zero bloat no header, happens-before seq_cst e unwinding automático via ARC scope chain), tipo 'type' + operador 'typeof(...)' (estático e polimórfico sob demanda, com .name(), .superType(), .isSubtypeOf(type), ==/!=) e validação em runtime de 'free(ptr)' manual fora de 'unsafe' (rejeitando ponteiros ARC e de stack com IllegalArgumentException)
-14d-3. [CONCLUÍDO] Qualificadores granulares de tipo ('const T*', 'T* const', 'const T* const', '&c' -> 'const T*', 'const T[]', 'Slice<const T>', 'weak User[]', 'weak User[N]') + tipo opcional nativo na stack 'T?' ({ i1, T }, restrito a tipos valor/não-nuláveis, com ARC, ?., ??, ??=, !! e desambiguação de ternário)
-14e. [PRÓXIMO] Stack trace em exceções (shadow call stack thread_local com função/arquivo/linha em Throwable e @__mar_uncaught_exception)
-15. marstdlib (prelude, Enum<T>, Comparable<T>, Cloneable, Iterable/Iterator, coleções com @UnsafeCall/unsafe), mario (I/O) e executores/threads (OS Threads + Virtual Threads; futuramente async/await)
-16. [FUTURO] Pré-processamento / compilação condicional por arquitetura e SO (ex.: selecionar blocos 'asm' ou FFI específicos para x86_64/arm64 e Windows/Linux/macOS)
+ROADMAP PENDENTE
+15. marstdlib, mario e concorrência
+    - marstdlib: prelude, is_unsafe(), Comparable<T>, Cloneable, Enum<T extends Enum<T>> (ligada implicitamente aos enums), Iterable<T>, Iterator<T>, coleções base (Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>) com @UnsafeCall/unsafe.
+    - Migração gradual de helpers do LlvmRuntimeEmitter (toString, hashCode, métodos de string, parse, etc.) para arquivos .mar da marstdlib.
+    - mario: módulo de I/O (console, arquivos, streams/buffers) estruturado com módulos multifile (import child/parent) e suporte a sobrecarga de Throwable.printStackTrace(...) para streams.
+    - Concorrência: OS Threads, Virtual Threads, executores concretos (Executor), encadeamento de stack trace entre threads/fronteiras de swap e, futuramente, async/await.
+16. Pré-processamento / compilação condicional por arquitetura e SO (ex.: selecionar blocos 'asm' ou FFI para x86_64/arm64 e Windows/Linux/macOS).
+17. Self-hosting (Estágio 1): reescrever o compilador Mar na própria linguagem Mar usando a marstdlib.
 
 
-1. Léxico (TokenType e Lexer)
+PENDÊNCIAS PONTUAIS DO COMPILADOR (ESTÁGIO 0)
 
-- [CONCLUÍDO] Sem pendências abertas no léxico e na decodificação de literais.
+Parser e AST
+- Desambiguação de `a * b;` e `a ^ b;` isolados em `isDeclarationStart()`.
 
-
-2. Parser e AST
-
-- Desambiguações pendentes no parser:
-  - a * b; e a ^ b; isolados continuam sendo lidos como declaração em isDeclarationStart().
-  - (fn)(args) colide com (Foo)(expr) em isCastStart(), que favorece cast.
-
-- Varargs em FunctionType: o nó de tipo de função não tem flag variadic, impedindo tipar variáveis que apontem para funções variádicas.
-
-- Qualificadores granulares de tipo: weak e const ainda moram em modifiers da declaração (Set<TokenType>), o que impede expressar weak User[] ou ponteiro para dado constante (const byte* const), e não guarda a posição individual de cada modificador para mensagens de erro.
-
-- Outras palavras-chave já no TokenType, mas sem parser/AST: unsafe (etapa 14), synchronized, volatile em variáveis e defer (E3021).
-
-- Novas sintaxes planejadas (etapa 14):
-  - Etapa 14: bloco 'unsafe { ... }' (UnsafeStatement) e opcionalmente modificador 'unsafe' em funções/métodos.
-
-
-3. Análise Semântica (com.mar.compiler.semantic)
-
-- [CONCLUÍDO] Redesign de dummy (etapa 11):
-  - Dummies estáticos são tipos referência sempre na heap (subtipos de 'dummy <: object', instanciados diretamente com '{ ... }' sem 'new'), suportam herança simples 'dummy Child extends Parent' (sem shadowing e sem 'implements'), 'weak' e '@Expose', e são atribuíveis diretamente onde se espera 'dummy' dinâmico.
-  - Remoção de 'sealed' e 'const' em dummies; proibição de colisão de campos chamáveis com métodos embutidos e de qualquer campo com propriedades embutidas ('fieldCount', 'fields').
-  - Inferência estática de CastException (E3049) com separação entre tipo exato e tipo polimórfico, bloqueando atribuições diretas incompatíveis mas liberando cast explícito '(T) d.x' em dummies dinâmicos.
-  - API unificada: '.clone()', '.dynamicCopy()', '.toDynamic()', '.addAll()', '.addAllIfAbsent()', '.matchesSchema()', '.sameSchema()', além de 'equals'/'hashCode'/'toString' estruturais.
-
-- [CONCLUÍDO] Refino de arrays, slices e protocolos ISP (etapa 12):
-  - 'new T[n]' retorna 'T[]' (fat pointer de 16 bytes gerenciado por ARC) e 'arr[a..b]' sobre T[]/Slice<T>/T[N] retorna 'Slice<T>' (view ARC-safe de 24 bytes mantendo o buffer pai vivo); fatiamento de T* cru continua retornando 'T[]'.
-  - 'new (expr)' produz 'T^' para boxing explícito de tipos valor na heap ARC.
-  - Arrays de tamanho fixo 'T[N]' como tipo valor ('[N x T]', inicializador '{ ... }', dimensões consecutivas 'int[2][3]', conversão implícita 'T[N] -> T[]'/'Slice<T>' e 'T[]'/'Slice<T> -> T[N]' com checagem de tamanho lançando IndexOutOfBoundsException).
-  - '.clone()' preserva o tipo exato ('T[]', 'Slice<T>', 'T[N]'); '.toArray()' materializa um novo 'T[]' independente na heap ARC.
-  - Interfaces genéricas built-in Indexable<K, V>, WritableIndexable<K, V>, Sliceable<T> e WritableSliceable<T> ligadas aos operadores '[]' (leitura, escrita, compostos, ++/--) e '[a..b]' (inclusive limites omitidos) em classes/structs/enums/interfaces do usuário e em arrays/slices nativos, com warning suprimível W2010 quando Sliceable e WritableIndexable são implementadas separadamente.
-
-- Contexto 'unsafe' e bounds checking (etapa 14):
-  - Ativar bounds checking padrão em acessos 'arr[i]' sobre T[], Slice<T> e T[N] (mantendo T* cru sem checagem), eliminando a checagem estaticamente quando o índice é provadamente seguro em [0, length) (ex.: constantes válidas ou loops 'for (i = 0; i < arr.length; i++)' sem mutação/aliasing).
-  - Suportar bloco 'unsafe { ... }' desabilitando verificações de segurança da linguagem no escopo léxico e propagando o estado unsafe dinamicamente pela call stack (consultável via 'is_unsafe()' na marstdlib).
-
-- Extensões futuras de Annotations:
-  - Meta-annotations de validação de alvo e retenção (@Target / @Retention) e emissão de metadados de annotations retidas em runtime (para reflexão), além de intrínsecas futuras (@flags em enum, @align, etc.).
-  - Emitir warning de uso para símbolos marcados com @Deprecated.
-
-- Tipos aninhados: o parser já aceita tipos aninhados no corpo, mas o DeclarationCollector ainda rejeita com E2036 até existirem escopos de tipo aninhados.
-
-- Tipo type e operador typeof(...): rejeitado com E1003 até expormos o TypeInfo já existente no runtime como valor de primeira classe (emissão sob demanda sem inflar o binário).
-
-- swap (context switch síncrono em Executor):
-  - Sintaxe: suportar 'swap (exec) { ... }', 'swap (exec) { yield expr; }', 'swap (exec) yield expr;' e o atalho 'swap (exec) -> expr' no parser.
-  - Semântica & Runtime: validar tipo Executor, captura de frame local, bloqueio/despertar da thread chamadora com garantias completas de happens-before (release/acquire na ida e na volta) e propagação de exceções.
-
-- asm: não valida se blocos são constantes em tempo de compilação, placeholders usados em {val} vs. with, nem nomes de registradores/ABI.
-
-- Inconsistência na chave de zeroInitializedTargets: em visitVariableDeclarationStatement, o SemanticModel marca o init (LiteralExpression), enquanto em visitAssignmentExpression marca o AssignmentExpression (expr). O codegen já contorna os dois casos, mas vale padronizar.
-
-- Sobrecarga como argumento de função: visitCallExpression não propaga expectedType de cada parâmetro ao visitar argumentos, então passar o nome de uma função sobrecarregada como callback (apply(fmt)) ainda falha como ambíguo (E3071).
-
-- const e endereçamento (&c): atualmente bloqueado com E3014 por falta de const T* no sistema de tipos.
-
-- Regras de use-before-init: variáveis locais não inicializadas (int x;) ainda não avisam leitura antes de escrita.
-
-- Navegação segura ?. sobre membros não-nuláveis: sp?.length e sp?.toCReady() retornam E3068 porque não existe tipo opcional (T?) para valores na stack.
-
-- Verificação de main e inline/volatile: falta checar presença de main semanticamente quando o alvo for executável (vs. biblioteca), além de regras extras para inline e volatile.
-
-- Casos de borda no FlowValidator: containsBreak em do-while não detecta break outer; vindo de loops internos; while (true)/for (;;) sem break ainda conta como CONTINUES; switch sem default não checa exaustividade para boolean e enums.
-
-- Ponto de atenção em extern object...: char é promovido para uint em promoteCVariadicArgument; vale revisar se a ABI esperada em funções C (printf("%lc", c)) bate com o alvo.
-
-
-4. Backend LLVM, Runtime, Stdlib e Driver
-
-- [CONCLUÍDO] ARC (retain/release e weak) (etapa 10):
-  - Cabeçalho inline de 16 bytes ({ ulong strongCount, ulong weakCount }), tabela hash @__mar_arc_entries, AllocationException, drop functions polimórficos e recursivos, cadeia de escopos/temporários na stack, unwinding em return/break/continue/yield e exceções (longjmp/try-with-resources), e promoção atômica segura de 'weak' com quebra de ciclos.
-
-- [CONCLUÍDO] Redesign de dummy no backend/runtime (etapa 11):
-  - Layout unificado com vtable/TypeInfo no offset 0 para dummies estáticos e dinâmicos na heap (subtipos de object, compatíveis com 'is', casts polimórficos, herança 'extends' com cadeia de inicialização/drop e zero-copy upcast).
-  - Lookup polimórfico de 'has'/'has set' em runtime para dummies estáticos (via TypeInfo) e dinâmicos (via mapa de entradas).
-  - Emissão de .clone(), .dynamicCopy(), .addAll()/.addAllIfAbsent(), .matchesSchema()/.sameSchema(), e equals/hashCode/toString estruturais com proteção contra ciclos e ARC sem vazamentos.
-
-- [CONCLUÍDO] Refino de arrays, slices e protocolos ISP no backend/runtime (etapa 12):
-  - Entrada da tabela @__mar_arc_entries expandida para 24 bytes ({ ptr payload, ptr dropFn, i64 aux }) com @__mar_arc_alloc_aux e @__mar_arc_get_aux para liberar elementos gerenciados de buffers 'new T[n]' sem deslocar '.buffer' nem engordar o cabeçalho inline de 16 bytes.
-  - ARC automático em slots T[] (fat0) e Slice<T> (owner no campo 2), emissão de 'new (expr)', arrays fixos T[N] ('[N x T]') com drop/retain/equals/hashCode/toString/memcpy, '.clone()' (mesmo tipo) e '.toArray()' (novo T[]).
-  - Despacho direto (GEP inline) em arrays/slices concretos e generics monomorfizados, despacho de protocolo em classes/structs/interfaces que implementam Indexable/WritableIndexable/Sliceable/WritableSliceable, e itables/thunks linkonce_odr sob demanda para boxing polimórfico de T[]/Slice<T>/T[N].
-
-- Segurança de free(ptr) manual em runtime (pendente):
-  - Introspecção em runtime de valor vs. referência e referência gerenciada (ARC) vs. ponteiro manual; 'free(ptr)' deve validar o ponteiro em runtime e lançar exceção (ex.: IllegalArgumentException) caso seja inválido ou aponte para referência gerenciada/stack, em vez de undefined behavior como em C (podendo pular validações em contexto unsafe).
-
-- Stack trace em exceções (etapa 13):
-  - Captura de call stack (shadow call stack leve com nome de função, arquivo e linha) na criação/lançamento de Throwable e formatação/impressão de stack trace em @__mar_uncaught_exception e método auxiliar em Throwable.
-
-- Contexto 'unsafe', bounds checking com BCE e 'is_unsafe()' (etapa 14):
-  - Contador de profundidade na stack (@__mar_unsafe_depth, futuramente thread_local) incrementado/decrementado via CleanupScope (seguro em return/break/continue/yield e longjmp), exposto ao runtime/marstdlib para 'is_unsafe()'.
-  - Bounds checking padrão em arr[i] sobre T[], Slice<T> e T[N] lançando IndexOutOfBoundsException, suprimido estaticamente em blocos léxicos 'unsafe { ... }' e quando provado seguro por análise estática/BCE (deixando LLVM -O2 eliminar o restante em loops quentes).
-
-- Annotations retidas em runtime:
-  - Metadados em .rodata de annotations retidas em runtime (quando @Retention existir).
-
-- Migração para marstdlib (prelude e collections) (etapa 15):
-  - Mover helpers de runtime emitidos à mão no LlvmRuntimeEmitter (toString, hashCode, métodos de string, lookup de has/itables, int.parse, etc.) para arquivos .mar da biblioteca padrão.
-  - Expor 'is_unsafe()' em módulo da marstdlib e implementar as interfaces e coleções base em .mar (Comparable<T>, Cloneable, Enum<T extends Enum<T>> ligada implicitamente aos enums, Iterable<T>, Iterator<T>, Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>).
-
-- [CONCLUÍDO] Organização do compilador Estágio 0: LlvmRuntimeEmitter, LlvmCodeGenerator e SemanticAnalyzer fatiados em colaboradores internos focados.
-
-- Detalhe cosmético opcional: remover a variável String src sem uso em SemanticCheckerTest.castClassificationsAndErrors(), caso ainda exista.
+Análise Semântica
+- Meta-annotations (`@Target`, `@Retention`), emissão de metadados retidos em runtime (`.rodata`) e intrínsecas futuras (`@flags` em enum, `@align`).
+- Propagação de `expectedType` em `visitCallExpression` para desambiguar sobrecargas passadas como callback (ex.: `apply(fmt)`).
+- Exaustividade de `switch` sem `default` para `enum` no `FlowValidator`.
+- Validação semântica de `main` conforme o alvo (executável vs. biblioteca) e regras extras de `inline`.
+- Revisar promoção de `char` para `uint` em `extern object...` (`promoteCVariadicArgument`) conforme a ABI C do alvo.

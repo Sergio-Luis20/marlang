@@ -71,7 +71,9 @@ final class LlvmExceptionCodegen {
             module.addTypeDefinition(LlvmTypeMapper.defineCompositeType(type));
         }
 
-        if (type == BuiltinTypes.THROWABLE) {
+        if (type == BuiltinTypes.STACK_TRACE_ELEMENT) {
+            emitStackTraceElementMembers();
+        } else if (type == BuiltinTypes.THROWABLE) {
             emitThrowableMembers();
         } else {
             emitExceptionSubclassConstructors(type);
@@ -80,27 +82,95 @@ final class LlvmExceptionCodegen {
         cg.ooMeta.emitOoMetadataForType(type);
     }
 
+    private void emitStackTraceElementMembers() {
+        runtime.requireStrConcat();
+        runtime.requireI64ToStr();
+        CompositeSemanticType ste = BuiltinTypes.STACK_TRACE_ELEMENT;
+        String steLlvm = ste.llvmTypeName();
+        String mangled = NameMangler.mangleMemberFunction(ste, BuiltinTypes.STE_TO_STRING, false, false);
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader(LlvmTypeMapper.SLICE_LLVM_TYPE, mangled, "ptr %this", false, true, false)
+        );
+        String fnP = fn.nextTemp("fnp"), modP = fn.nextTemp("modp"), lnP = fn.nextTemp("lnp");
+        String fnS = fn.nextTemp("fns"), modS = fn.nextTemp("mods"), ln32 = fn.nextTemp("ln32"), ln64 = fn.nextTemp("ln64");
+        String modLen = fn.nextTemp("modlen"), hasMod = fn.nextTemp("hasmod");
+        fn.emit(fnP + " = getelementptr " + steLlvm + ", ptr %this, i32 0, i32 " + BuiltinTypes.STE_FUNCTION_FIELD.fieldIndex());
+        fn.emit(modP + " = getelementptr " + steLlvm + ", ptr %this, i32 0, i32 " + BuiltinTypes.STE_MODULE_FIELD.fieldIndex());
+        fn.emit(lnP + " = getelementptr " + steLlvm + ", ptr %this, i32 0, i32 " + BuiltinTypes.STE_LINE_FIELD.fieldIndex());
+        fn.emit(fnS + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + fnP);
+        fn.emit(modS + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + modP);
+        fn.emit(ln32 + " = load i32, ptr " + lnP);
+        fn.emit(ln64 + " = sext i32 " + ln32 + " to i64");
+        fn.emit(modLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + modS + ", 1");
+        fn.emit(hasMod + " = icmp ugt i64 " + modLen + ", 0");
+
+        LlvmValue atPrefix = LlvmRuntimeEmitter.buildConstantStringValue(module.internString("at "), fn);
+        LlvmValue dot = LlvmRuntimeEmitter.buildConstantStringValue(module.internString("."), fn);
+        LlvmValue colon = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(":"), fn);
+
+        String withModLbl = fn.nextLabel("ste.wmod");
+        String noModLbl = fn.nextLabel("ste.nmod");
+        String suffixLbl = fn.nextLabel("ste.suf");
+        fn.emitTerminator("br i1 " + hasMod + ", label %" + withModLbl + ", label %" + noModLbl);
+
+        fn.startBlock(withModLbl);
+        String wm1 = fn.nextTemp("wm1"), wm2 = fn.nextTemp("wm2"), wm3 = fn.nextTemp("wm3");
+        fn.emit(wm1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + atPrefix.typed() + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + modS + ")");
+        fn.emit(wm2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + wm1 + ", " + dot.typed() + ")");
+        cg.arcGen.emitReleaseValue(wm1, StringSemanticType.INSTANCE, false, fn);
+        fn.emit(wm3 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + wm2 + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + fnS + ")");
+        cg.arcGen.emitReleaseValue(wm2, StringSemanticType.INSTANCE, false, fn);
+        fn.emitTerminator("br label %" + suffixLbl);
+
+        fn.startBlock(noModLbl);
+        String nm1 = fn.nextTemp("nm1");
+        fn.emit(nm1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + atPrefix.typed() + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + fnS + ")");
+        fn.emitTerminator("br label %" + suffixLbl);
+
+        fn.startBlock(suffixLbl);
+        String head = fn.nextTemp("head"), lnStr = fn.nextTemp("lnstr"), p1 = fn.nextTemp("p1"), p2 = fn.nextTemp("p2");
+        fn.emit(head + " = phi " + LlvmTypeMapper.SLICE_LLVM_TYPE
+                + " [ " + wm3 + ", %" + withModLbl + " ], [ " + nm1 + ", %" + noModLbl + " ]");
+        fn.emit(lnStr + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.I64_TO_STR_FN + "(i64 " + ln64 + ")");
+        fn.emit(p1 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + head + ", " + colon.typed() + ")");
+        cg.arcGen.emitReleaseValue(head, StringSemanticType.INSTANCE, false, fn);
+        fn.emit(p2 + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_CONCAT_FN
+                + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + p1 + ", " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + lnStr + ")");
+        cg.arcGen.emitReleaseValue(p1, StringSemanticType.INSTANCE, false, fn);
+        cg.arcGen.emitReleaseValue(lnStr, StringSemanticType.INSTANCE, false, fn);
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + p2);
+        module.addFunction(fn);
+    }
+
     private void emitThrowableMembers() {
+        runtime.requireExceptionRuntime();
         CompositeSemanticType t = BuiltinTypes.THROWABLE;
         String tLlvm = t.llvmTypeName();
         int msgIdx = BuiltinTypes.THROWABLE_MESSAGE_FIELD.fieldIndex();
         int causeIdx = BuiltinTypes.THROWABLE_CAUSE_FIELD.fieldIndex();
         int supIdx = BuiltinTypes.THROWABLE_SUPPRESSED_FIELD.fieldIndex();
+        int stIdx = BuiltinTypes.THROWABLE_STACK_TRACE_FIELD.fieldIndex();
 
         // 1. Throwable()
         {
             String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_CTOR_0, true, false);
             FunctionBuilder fn = new FunctionBuilder(cg.buildFunctionHeader("void", mangled, "ptr %this", false, true, false));
             LlvmValue emptyStr = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(""), fn);
-            String mp = fn.nextTemp("mp");
-            String cp = fn.nextTemp("cp");
-            String sp = fn.nextTemp("sp");
+            String mp = fn.nextTemp("mp"), cp = fn.nextTemp("cp"), sp = fn.nextTemp("sp"), tp = fn.nextTemp("tp");
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
             fn.emit("store " + emptyStr.typed() + ", ptr " + mp);
             fn.emit(cp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + causeIdx);
             fn.emit("store ptr null, ptr " + cp);
             fn.emit(sp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + supIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + sp);
+            fn.emit(tp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + stIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + tp);
+            fn.emit("call void @" + LlvmRuntimeEmitter.CAPTURE_STACK_TRACE_FN + "(ptr %this)");
             fn.emitTerminator("ret void");
             module.addFunction(fn);
         }
@@ -111,9 +181,7 @@ final class LlvmExceptionCodegen {
             FunctionBuilder fn = new FunctionBuilder(
                     cg.buildFunctionHeader("void", mangled, "ptr %this, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %msg", false, true, false)
             );
-            String mp = fn.nextTemp("mp");
-            String cp = fn.nextTemp("cp");
-            String sp = fn.nextTemp("sp");
+            String mp = fn.nextTemp("mp"), cp = fn.nextTemp("cp"), sp = fn.nextTemp("sp"), tp = fn.nextTemp("tp");
             cg.arcGen.emitRetainValue("%msg", StringSemanticType.INSTANCE, false, fn);
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %msg, ptr " + mp);
@@ -121,6 +189,9 @@ final class LlvmExceptionCodegen {
             fn.emit("store ptr null, ptr " + cp);
             fn.emit(sp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + supIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + sp);
+            fn.emit(tp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + stIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + tp);
+            fn.emit("call void @" + LlvmRuntimeEmitter.CAPTURE_STACK_TRACE_FN + "(ptr %this)");
             fn.emitTerminator("ret void");
             module.addFunction(fn);
         }
@@ -132,9 +203,7 @@ final class LlvmExceptionCodegen {
                     cg.buildFunctionHeader("void", mangled,
                             "ptr %this, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %msg, ptr %cause", false, true, false)
             );
-            String mp = fn.nextTemp("mp");
-            String cp = fn.nextTemp("cp");
-            String sp = fn.nextTemp("sp");
+            String mp = fn.nextTemp("mp"), cp = fn.nextTemp("cp"), sp = fn.nextTemp("sp"), tp = fn.nextTemp("tp");
             cg.arcGen.emitRetainValue("%msg", StringSemanticType.INSTANCE, false, fn);
             cg.arcGen.emitRetainValue("%cause", BuiltinTypes.THROWABLE, false, fn);
             fn.emit(mp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + msgIdx);
@@ -143,6 +212,9 @@ final class LlvmExceptionCodegen {
             fn.emit("store ptr %cause, ptr " + cp);
             fn.emit(sp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + supIdx);
             fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + sp);
+            fn.emit(tp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + stIdx);
+            fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + tp);
+            fn.emit("call void @" + LlvmRuntimeEmitter.CAPTURE_STACK_TRACE_FN + "(ptr %this)");
             fn.emitTerminator("ret void");
             module.addFunction(fn);
         }
@@ -249,6 +321,65 @@ final class LlvmExceptionCodegen {
             fn.emit(sp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + supIdx);
             fn.emit(sv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + sp);
             fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + sv);
+            module.addFunction(fn);
+        }
+
+        // 7b. StackTraceElement[] getStackTrace()
+        {
+            String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_GET_STACK_TRACE, false, false);
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader(LlvmTypeMapper.SLICE_LLVM_TYPE, mangled, "ptr %this", false, true, false)
+            );
+            String tp = fn.nextTemp("tp"), tv = fn.nextTemp("tv");
+            fn.emit(tp + " = getelementptr " + tLlvm + ", ptr %this, i32 0, i32 " + stIdx);
+            fn.emit(tv + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + tp);
+            cg.arcGen.emitRetainValue(tv, BuiltinTypes.THROWABLE_STACK_TRACE_FIELD.type(), false, fn);
+            fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + tv);
+            module.addFunction(fn);
+        }
+
+        // 7c. Throwable fillInStackTrace()
+        {
+            String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_FILL_IN_STACK_TRACE, false, false);
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("ptr", mangled, "ptr %this", false, true, false)
+            );
+            fn.emit("call void @" + LlvmRuntimeEmitter.CAPTURE_STACK_TRACE_FN + "(ptr %this)");
+            cg.arcGen.emitRetainValue("%this", BuiltinTypes.THROWABLE, false, fn);
+            fn.emitTerminator("ret ptr %this");
+            module.addFunction(fn);
+        }
+
+        // 7d. string formatStackTrace()
+        {
+            String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_FORMAT_STACK_TRACE, false, false);
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader(LlvmTypeMapper.SLICE_LLVM_TYPE, mangled, "ptr %this", false, true, false)
+            );
+            LlvmValue emptyPrefix = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(""), fn);
+            String res = fn.nextTemp("fst");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.FORMAT_STACK_TRACE_REC_FN
+                    + "(ptr %this, i32 0, " + emptyPrefix.typed() + ")");
+            fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + res);
+            module.addFunction(fn);
+        }
+
+        // 7e. void printStackTrace() -> writes formatted stack trace to stderr
+        {
+            String mangled = NameMangler.mangleMemberFunction(t, BuiltinTypes.THROWABLE_PRINT_STACK_TRACE, false, false);
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", mangled, "ptr %this", false, true, false)
+            );
+            LlvmValue emptyPrefix = LlvmRuntimeEmitter.buildConstantStringValue(module.internString(""), fn);
+            String formatted = fn.nextTemp("pst");
+            String buf = fn.nextTemp("pbuf"), len = fn.nextTemp("plen");
+            fn.emit(formatted + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.FORMAT_STACK_TRACE_REC_FN
+                    + "(ptr %this, i32 0, " + emptyPrefix.typed() + ")");
+            fn.emit(buf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + formatted + ", 0");
+            fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + formatted + ", 1");
+            fn.emit("call void @" + LlvmRuntimeEmitter.WRITE_STDERR_FN + "(ptr " + buf + ", i64 " + len + ")");
+            cg.arcGen.emitReleaseValue(formatted, StringSemanticType.INSTANCE, false, fn);
+            fn.emitTerminator("ret void");
             module.addFunction(fn);
         }
 
@@ -364,9 +495,11 @@ final class LlvmExceptionCodegen {
     LlvmValue emitThrowStatement(ThrowStatement stmt, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         runtime.requireExceptionRuntime();
+        cg.emitTraceLineUpdate(stmt.pos(), ctx);
         cg.arcGen.runInTempScope(ctx, () -> {
             LlvmValue exVal = cg.eval(stmt.expression(), ctx);
             if (!fn.isTerminated()) {
+                cg.emitTraceLineUpdate(stmt.pos(), ctx);
                 fn.emit("call void @" + LlvmRuntimeEmitter.EX_THROW_FN + "(ptr " + exVal.operand() + ")");
                 fn.emitTerminator("unreachable");
             }
