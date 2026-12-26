@@ -7,6 +7,7 @@ target/
 *.ll
 *.exe
 SHA256SUMS.txt
+build-commands.txt
 
 ### IntelliJ IDEA ###
 .idea/modules.xml

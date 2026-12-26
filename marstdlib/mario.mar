@@ -1,0 +1,10 @@
+extern int printf(const byte* fmt, object... args);
+
+void main() {
+  dummy something = {
+    string name: "Fulano",
+    int age: 19,
+    float height: 1.70
+  }
+  printf((something + "\n").cString());
+}

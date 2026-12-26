@@ -4,6 +4,7 @@
   "description": "Syntax highlighting and LSP client for the Mar programming language.",
   "version": "0.1.1",
   "publisher": "mar-lang",
+  "icon": "images/mar-icon.png",
   "engines": {
     "vscode": "^1.85.0"
   },
@@ -21,14 +22,13 @@
     "languages": [
       {
         "id": "mar",
-        "aliases": [
-          "Mar",
-          "mar"
-        ],
-        "extensions": [
-          ".mar"
-        ],
-        "configuration": "./language-configuration.json"
+        "aliases": ["Mar", "mar"],
+        "extensions": [".mar"],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/mar-icon.png",
+          "dark": "./images/mar-icon.png"
+        }
       }
     ],
     "grammars": [
