@@ -407,7 +407,7 @@ public final class TypeCompatibility {
             case SliceSemanticType _, SliceViewSemanticType _, FixedArraySemanticType _,
                  ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
             case CompositeSemanticType composite -> composite.isCApiCompatible();
-            case DummySemanticType _, DynamicValueType _, StructuralDummyType _ -> false;
+            case DummySemanticType _, DynamicValueType _, StructuralDummyType _, TypeSemanticType _ -> false;
         };
     }
 

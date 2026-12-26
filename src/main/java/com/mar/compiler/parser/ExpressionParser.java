@@ -162,46 +162,129 @@ public class ExpressionParser {
         tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after 'asm'.");
 
         List<Expression> instructions = new ArrayList<>();
-        if (!tokens.check(TokenType.CLOSE_BRACE)) {
-            do {
-                Token current = tokens.peek();
-                switch (current.type()) {
-                    case STRING_LIT -> instructions.add(new LiteralExpression(tokens.advance()));
-                    case IDENTIFIER -> instructions.add(new IdentifierExpression(tokens.advance()));
-                    default -> throw new SyntaxException(current.pos(),
-                            "Assembly blocks only accept string literals or compile-time constant identifiers.");
-                }
-            } while (tokens.match(TokenType.COMMA));
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            Token current = tokens.peek();
+            switch (current.type()) {
+                case STRING_LIT -> instructions.add(new LiteralExpression(tokens.advance()));
+                case IDENTIFIER -> instructions.add(new IdentifierExpression(tokens.advance()));
+                default -> throw new SyntaxException(current.pos(),
+                        "Assembly blocks only accept string literals or compile-time constant identifiers.");
+            }
+            if (!tokens.match(TokenType.COMMA)) {
+                break;
+            }
         }
 
         tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after assembly instructions.");
 
         List<AsmBinding> bindings = new ArrayList<>();
         Token outputRegister = null;
+        MarType outputType = null;
+        Token outputConstraint = null;
+        List<Token> clobbers = new ArrayList<>();
+        List<Token> options = new ArrayList<>();
 
         if (tokens.match(TokenType.KW_WITH)) {
             tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after 'with'.");
 
-            if (!tokens.check(TokenType.CLOSE_BRACE)) {
-                do {
-                    if (tokens.match(TokenType.ARROW)) {
-                        outputRegister = tokens.consume(TokenType.IDENTIFIER, "Expected register name after '->'.");
-                        break;
+            while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+                if (tokens.check(TokenType.IDENTIFIER)
+                        && "clobber".equals(tokens.peek().lexeme())
+                        && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+                    tokens.advance();
+                    parseAsmTokenList(tokens, clobbers, "clobber");
+                } else if (tokens.check(TokenType.IDENTIFIER)
+                        && "options".equals(tokens.peek().lexeme())
+                        && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+                    tokens.advance();
+                    parseAsmTokenList(tokens, options, "options");
+                } else if (tokens.match(TokenType.ARROW)) {
+                    MarType explicitOutType = null;
+                    if (tokens.match(TokenType.OPEN_PAREN)) {
+                        explicitOutType = parser.parseType();
+                        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after assembly output type.");
                     }
-
+                    Token constraint = tokens.check(TokenType.STRING_LIT) ? tokens.advance() : null;
+                    Token name = tokens.consume(TokenType.IDENTIFIER, "Expected register or placeholder name after '->'.");
+                    if (tokens.match(TokenType.THICK_ARROW)) {
+                        if (explicitOutType != null) {
+                            throw new SyntaxException(name.pos(),
+                                    "Output binding '-> " + name.lexeme() + " => target' infers its type from the target lvalue; remove '(Type)'.");
+                        }
+                        Expression target = parseExpression();
+                        bindings.add(new AsmBinding(AsmBinding.Direction.OUT, constraint, name, target));
+                    } else {
+                        if (outputRegister != null) {
+                            throw new SyntaxException(name.pos(),
+                                    "Only one expression-returning '->' output is allowed; use '-> name => target' for multiple outputs.");
+                        }
+                        outputRegister = name;
+                        outputType = explicitOutType;
+                        outputConstraint = constraint;
+                    }
+                } else {
+                    AsmBinding.Direction dir = AsmBinding.Direction.IN;
+                    boolean explicitDir = false;
+                    if (tokens.check(TokenType.IDENTIFIER) && tokens.peek(1).type() != TokenType.THICK_ARROW) {
+                        String lex = tokens.peek().lexeme();
+                        if ("in".equals(lex)) {
+                            tokens.advance();
+                            dir = AsmBinding.Direction.IN;
+                            explicitDir = true;
+                        } else if ("out".equals(lex)) {
+                            tokens.advance();
+                            dir = AsmBinding.Direction.OUT;
+                            explicitDir = true;
+                        } else if ("inout".equals(lex)) {
+                            tokens.advance();
+                            dir = AsmBinding.Direction.INOUT;
+                            explicitDir = true;
+                        }
+                    }
+                    Token constraint = tokens.check(TokenType.STRING_LIT) ? tokens.advance() : null;
+                    if (!explicitDir && constraint != null) {
+                        String raw = constraint.lexeme();
+                        if (raw.length() >= 3 && raw.charAt(1) == '=') {
+                            dir = AsmBinding.Direction.OUT;
+                        } else if (raw.length() >= 3 && raw.charAt(1) == '+') {
+                            dir = AsmBinding.Direction.INOUT;
+                        }
+                    }
                     Token placeholder = tokens.consume(TokenType.IDENTIFIER, "Expected placeholder identifier.");
                     tokens.consume(TokenType.THICK_ARROW, "Expected '=>' after assembly placeholder.");
                     Expression expr = parseExpression();
+                    bindings.add(new AsmBinding(dir, constraint, placeholder, expr));
+                }
 
-                    bindings.add(new AsmBinding(placeholder, expr));
-
-                } while (tokens.match(TokenType.COMMA));
+                if (!tokens.match(TokenType.COMMA)) {
+                    break;
+                }
             }
 
             tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after 'with' block.");
         }
 
-        return new AsmExpression(asmKeyword, dialect, isVolatile, instructions, bindings, outputRegister);
+        return new AsmExpression(
+                asmKeyword, dialect, isVolatile, instructions, bindings,
+                outputRegister, outputType, outputConstraint, clobbers, options
+        );
+    }
+
+    private void parseAsmTokenList(TokenStream tokens, List<Token> dest, String clauseName) throws SyntaxException {
+        tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after '" + clauseName + "'.");
+        while (!tokens.check(TokenType.CLOSE_BRACE) && !tokens.isAtEnd()) {
+            Token item = tokens.peek();
+            if (item.type() == TokenType.IDENTIFIER || item.type() == TokenType.STRING_LIT) {
+                dest.add(tokens.advance());
+            } else {
+                throw new SyntaxException(item.pos(),
+                        "Expected identifier or string literal inside '" + clauseName + "' block.");
+            }
+            if (!tokens.match(TokenType.COMMA)) {
+                break;
+            }
+        }
+        tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after '" + clauseName + "' block.");
     }
 
     private Expression parseAssignment() throws SyntaxException {
@@ -435,6 +518,8 @@ public class ExpressionParser {
             return parseNewExpression();
         } else if (token.type() == TokenType.KW_SIZEOF) {
             return parseSizeofExpression();
+        } else if (token.type() == TokenType.KW_TYPEOF) {
+            return parseTypeOfExpression();
         } else if (isStackArrayAllocationStart()) {
             return parseStackArrayAllocation();
         } else if (token.type().isTypeKeyword()
@@ -758,6 +843,21 @@ public class ExpressionParser {
         return type;
     }
 
+    private TypeOfExpression parseTypeOfExpression() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'typeof'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'typeof'.");
+        int typeLen = parser.getTypeParser().skipType(0);
+        if (typeLen > 0 && tokens.peek(typeLen).type() == TokenType.CLOSE_PAREN) {
+            MarType targetType = parser.parseType();
+            Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after type in 'typeof'.");
+            return new TypeOfExpression(keyword, targetType, closeParen);
+        }
+        Expression targetExpr = parseExpression();
+        Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after expression in 'typeof'.");
+        return new TypeOfExpression(keyword, targetExpr, closeParen);
+    }
+
     private SizeofExpression parseSizeofExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'sizeof'
@@ -881,6 +981,7 @@ public class ExpressionParser {
                 || type == TokenType.OPEN_BRACE
                 || type == TokenType.KW_NEW
                 || type == TokenType.KW_SIZEOF
+                || type == TokenType.KW_TYPEOF
                 || type == TokenType.KW_UNSAFE
                 || type == TokenType.KW_SAFE
                 || (type.isTypeKeyword() && type != TokenType.KW_VOID);

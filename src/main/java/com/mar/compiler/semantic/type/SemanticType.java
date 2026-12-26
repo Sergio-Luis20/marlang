@@ -15,7 +15,8 @@ public sealed interface SemanticType permits
         CompositeSemanticType,
         DummySemanticType,
         DynamicValueType,
-        StructuralDummyType {
+        StructuralDummyType,
+        TypeSemanticType {
 
     String displayName();
 

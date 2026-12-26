@@ -491,6 +491,25 @@ final class LlvmBuiltInCodegen {
                 fn.emit("call void @" + LlvmRuntimeEmitter.DUMMY_CLEAR_FN + "(ptr " + recv.operand() + ")");
                 yield LlvmValue.VOID;
             }
+            case TYPE_NAME -> {
+                runtime.requireTypeRuntime();
+                String res = fn.nextTemp("tname");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.TYPE_NAME_FN + "(ptr " + recv.operand() + ")");
+                yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+            }
+            case TYPE_SUPER_TYPE -> {
+                runtime.requireTypeRuntime();
+                String res = fn.nextTemp("tsup");
+                fn.emit(res + " = call ptr @" + LlvmRuntimeEmitter.TYPE_SUPER_FN + "(ptr " + recv.operand() + ")");
+                yield new LlvmValue("ptr", res, TypeSemanticType.INSTANCE);
+            }
+            case TYPE_IS_SUBTYPE_OF -> {
+                runtime.requireTypeRuntime();
+                LlvmValue other = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), TypeSemanticType.INSTANCE, fn);
+                String res = fn.nextTemp("tisub");
+                fn.emit(res + " = call i1 @" + LlvmRuntimeEmitter.TYPE_IS_SUBTYPE_FN + "(ptr " + recv.operand() + ", ptr " + other.operand() + ")");
+                yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
+            }
             case LENGTH_UINT -> {
                 runtime.requireLenToUint();
                 String len = extractLengthOperand(recv, fn);
@@ -984,6 +1003,12 @@ final class LlvmBuiltInCodegen {
         SemanticType type = val.semanticType();
         if (type == NullType.INSTANCE) {
             return LlvmRuntimeEmitter.buildConstantStringValue(module.internString("null"), fn);
+        }
+        if (type == TypeSemanticType.INSTANCE) {
+            runtime.requireTypeRuntime();
+            String res = fn.nextTemp("tstr");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.TYPE_NAME_FN + "(ptr " + val.operand() + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
         }
         if (type == DynamicValueType.INSTANCE) {
             runtime.requireDynValToStr();

@@ -133,7 +133,7 @@ Modifier
     | 'record'                     (* 'struct' and 'class' declarations only *)
     | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
     | 'volatile'                   (* seq_cst atomic happens-before semantics on variables/fields; also in 'asm' *)
-    | 'synchronized'               (* [PLANNED] *)
+    | 'synchronized'               (* reentrant monitor on class instance methods or static methods *)
     | 'async'                      (* [RESERVED] future stackless coroutines *)
     ;
 
@@ -467,7 +467,7 @@ BuiltInType
     | 'object'                     (* implicit managed reference root *)
     | 'var'                        (* only valid in variable declarations with initializer *)
     | 'dummy'                      (* dynamic runtime-typed heap object, subtype of object *)
-    | 'type'                       (* [PLANNED] runtime TypeInfo handle *)
+    | 'type'                       (* nullable first-class runtime TypeInfo handle: .name(), .superType(), .isSubtypeOf(type) *)
     ;
 
 NonFunctionSuffix
@@ -495,6 +495,7 @@ FunctionParamTypeList
 Statement
     = BlockStmt
     | SafetyBlockStmt
+    | SynchronizedStmt
     | DeferStmt
     | IfStmt
     | WhileStmt
@@ -525,6 +526,12 @@ SafetyBlockStmt
 
 (* Executes 'Statement' in strict LIFO order on scope exit (normal exit,      *)
 (* return/break/continue/yield, or exception unwinding).                      *)
+(* Reentrant monitor block on any reference type (zero object header bloat;   *)
+(* full seq_cst happens-before barriers and deterministic LIFO unlocking).    *)
+SynchronizedStmt
+    = 'synchronized' '(' Expression ')' BlockStmt
+    ;
+
 DeferStmt
     = 'defer' Statement
     ;
@@ -630,28 +637,34 @@ SwapExpr
     = 'swap' '(' Expression ')' ( '->' Expression | Statement )
     ;
 
+(* Full extended inline assembly (LLVM IR 'call asm' parity):                 *)
+(*   - Optional dialect '("intel" | "att")' (defaults to "intel" on x86)      *)
+(*   - '-> [(Type)] ["constraint"] name' returns a typed value (default ulong)*)
+(*   - '-> ["constraint"] name => lvalue' / 'out ...' / 'inout ...' support   *)
+(*     multiple outputs, read-modify-write, early-clobber ("=&r"), memory     *)
+(*     ("m"/"=m"), immediates ("i"), and fixed registers (eax, xmm0, etc.)    *)
+(*   - 'clobber { cc, memory, rax, ... }' and 'options { alignstack, noreturn }' *)
 AsmExpr
     = 'asm' [ '(' Expression ')' ] [ 'volatile' ]
-      '{' [ AsmInstruction { ',' AsmInstruction } ] '}'
-      [ 'with' '{' [ AsmWithClause ] '}' ]
+      '{' [ AsmInstruction { ',' AsmInstruction } [ ',' ] ] '}'
+      [ 'with' '{' [ AsmClause { ',' AsmClause } [ ',' ] ] '}' ]
     ;
 
 AsmInstruction
     = STRING_LIT
-    | IDENTIFIER
+    | IDENTIFIER                   (* compile-time 'const string' identifier *)
     ;
 
-AsmWithClause
-    = AsmOutput
-    | AsmBinding { ',' AsmBinding } [ ',' AsmOutput ]
+AsmClause
+    = 'clobber' '{' [ AsmTokenItem { ',' AsmTokenItem } [ ',' ] ] '}'
+    | 'options' '{' [ AsmTokenItem { ',' AsmTokenItem } [ ',' ] ] '}'
+    | '->' [ '(' Type ')' ] [ STRING_LIT ] IDENTIFIER [ '=>' Expression ]
+    | [ 'in' | 'out' | 'inout' ] [ STRING_LIT ] IDENTIFIER '=>' Expression
     ;
 
-AsmBinding
-    = IDENTIFIER '=>' Expression
-    ;
-
-AsmOutput
-    = '->' IDENTIFIER
+AsmTokenItem
+    = IDENTIFIER
+    | STRING_LIT
     ;
 
 (* Level 1: Lambda & Assignment (right-associative) *)
@@ -794,6 +807,7 @@ PrimaryExpr
     | BlockExpr
     | NewExpr
     | SizeofExpr
+    | TypeOfExpr
     | StackArrayAllocExpr
     | InitializerExpr
     | DummyLiteralExpr
@@ -825,6 +839,13 @@ NewExpr
 (* Evaluates size in bytes at compile time without executing 'Expression'.    *)
 SizeofExpr
     = 'sizeof' '(' ( Type | Expression ) ')'
+    ;
+
+(* Returns a first-class 'type' handle (compile-time TypeInfo for types and   *)
+(* non-polymorphic expressions; dynamic runtime TypeInfo for polymorphic      *)
+(* class/interface/object/dummy expressions, throwing NPE if null).           *)
+TypeOfExpr
+    = 'typeof' '(' ( Type | Expression ) ')'
     ;
 
 (* Syntactically emitted for primitive or unambiguous compound element types  *)
@@ -1054,12 +1075,4 @@ OCT_DIGIT        = '0'..'7' ;
 (*      'int[2][3]' represents 2 rows of 'int[3]', while 'int[3][]' is a      *)
 (*      slice of 'int[3]'.                                                    *)
 (*    - Inside 'new T[n]', '[N]' is consumed as part of 'T' only when another *)
-(*      type suffix ('*', '^', '{') or non-slice '[...]' immediately follows  *)
-(*      (so 'new int[10]' allocates 10 ints, 'new int[3][2]' allocates 2      *)
-(*      elements of 'int[3]', and 'new int[5][1..3]' slices the new array).   *)
-(*    - Stack array allocation 'T[n]' never consumes '[N]' in its element     *)
-(*      type and rejects slice ranges '[a..b]' (preserving 'mat[1][2]' and    *)
-(*      'int[5][1..3]').                                                      *)
-(*    - 'sizeof(arr[0])' disambiguates 'arr' as a value variable in scope     *)
-(*      before treating 'arr[0]' as a fixed-size array type.                  *)
-(* ========================================================================== *)
+(*      type suffix ('*', '^', '{') or n

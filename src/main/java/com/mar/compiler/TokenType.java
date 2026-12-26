@@ -23,7 +23,7 @@ public enum TokenType {
 
     KW_VOID("void"), KW_NULL("null"), KW_RETURN("return"), KW_NEW("new"),
     KW_WEAK("weak"), KW_UNSAFE("unsafe"), KW_SAFE("safe"), KW_CONST("const"), KW_STATIC("static"), KW_EXTERN("extern"),
-    KW_SIZEOF("sizeof"),
+    KW_SIZEOF("sizeof"), KW_TYPEOF("typeof"),
     KW_CONTINUE("continue"), KW_BREAK("break"),
     KW_IF("if"), KW_ELSE("else"),
     KW_SWITCH("switch"), KW_CASE("case"), KW_DEFAULT("default"), KW_YIELD("yield"),

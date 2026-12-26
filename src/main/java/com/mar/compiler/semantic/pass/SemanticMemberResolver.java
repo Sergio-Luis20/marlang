@@ -1255,6 +1255,36 @@ final class SemanticMemberResolver {
             };
         }
 
+        if (specific == null && baseType == TypeSemanticType.INSTANCE) {
+            specific = switch (memberName) {
+                case "name" -> new ResolvedMember(
+                        MemberKind.TYPE_NAME,
+                        "name",
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "superType" -> new ResolvedMember(
+                        MemberKind.TYPE_SUPER_TYPE,
+                        "superType",
+                        new FunctionSemanticType(TypeSemanticType.INSTANCE, List.of()),
+                        true,
+                        true,
+                        autoDeref
+                );
+                case "isSubtypeOf" -> new ResolvedMember(
+                        MemberKind.TYPE_IS_SUBTYPE_OF,
+                        "isSubtypeOf",
+                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(TypeSemanticType.INSTANCE)),
+                        true,
+                        true,
+                        autoDeref
+                );
+                default -> null;
+            };
+        }
+
         if (specific != null) {
             return specific;
         }

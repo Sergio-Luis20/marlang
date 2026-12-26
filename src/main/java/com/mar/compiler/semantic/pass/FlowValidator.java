@@ -4,6 +4,7 @@ import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.concrete.expression.AsmExpression;
 import com.mar.compiler.ast.concrete.expression.LiteralExpression;
 import com.mar.compiler.semantic.type.PrimitiveType;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
@@ -150,6 +151,7 @@ public final class FlowValidator {
         for (Statement stmt : statements) {
             FlowOutcome out = switch (stmt) {
                 case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
+                case ExpressionStatement(Expression e) when isNoReturnAsm(e) -> FlowOutcome.RETURNS;
                 case TryStatement tryStmt -> {
                     FlowOutcome tryOut = analyzeReturnsStatic(tryStmt.tryBlock().statements());
                     boolean allRet = (tryOut == FlowOutcome.RETURNS);
@@ -169,6 +171,7 @@ public final class FlowValidator {
                 case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
                 case BlockStatement block -> analyzeReturnsStatic(block.statements());
                 case SafetyBlockStatement sb -> analyzeReturnsStatic(sb.body().statements());
+                case SynchronizedStatement sync -> analyzeReturnsStatic(sync.body().statements());
                 case LabeledStatement labeled -> analyzeLabeledReturnsStatic(labeled);
                 case WhileStatement whileStmt -> isAlwaysTrue(whileStmt.condition())
                         && !containsBreakTargeting(whileStmt.body(), null, 0)
@@ -221,10 +224,12 @@ public final class FlowValidator {
     private FlowOutcome analyzeStatement(Statement stmt, boolean emitWarnings) {
         return switch (stmt) {
             case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
+            case ExpressionStatement(Expression e) when isNoReturnAsm(e) -> FlowOutcome.RETURNS;
             case TryStatement tryStmt -> analyzeTry(tryStmt, emitWarnings);
             case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
             case BlockStatement block -> analyzeSequence(block.statements(), emitWarnings);
             case SafetyBlockStatement sb -> analyzeSequence(sb.body().statements(), emitWarnings);
+            case SynchronizedStatement sync -> analyzeSequence(sync.body().statements(), emitWarnings);
             case IfStatement ifStmt -> analyzeIf(ifStmt, emitWarnings);
             case SwitchStatement switchStmt -> analyzeSwitch(switchStmt, emitWarnings);
             case DeferStatement deferStmt -> {
@@ -375,6 +380,7 @@ public final class FlowValidator {
                 case BreakStatement _, ContinueStatement _ -> FlowOutcome.JUMPS;
                 case BlockStatement block -> analyzeSequenceStatic(block.statements());
                 case SafetyBlockStatement sb -> analyzeSequenceStatic(sb.body().statements());
+                case SynchronizedStatement sync -> analyzeSequenceStatic(sync.body().statements());
                 case IfStatement ifStmt -> {
                     FlowOutcome thenOut = analyzeSequenceStatic(List.of(ifStmt.thenBranch()));
                     if (ifStmt.elseBranch() == null) {
@@ -481,6 +487,16 @@ public final class FlowValidator {
         return sawTrue && sawFalse;
     }
 
+    private static boolean isNoReturnAsm(Expression expr) {
+        if (!(expr instanceof AsmExpression asm)) return false;
+        for (com.mar.compiler.Token opt : asm.options()) {
+            if ("noreturn".equals(opt.lexeme()) || "\"noreturn\"".equals(opt.lexeme())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isAlwaysTrue(Expression cond) {
         if (cond == null) return true;
         return cond instanceof LiteralExpression lit
@@ -495,6 +511,8 @@ public final class FlowValidator {
                     ? (targetLabel != null && targetLabel.equals(br.label().lexeme()))
                     : innerLoopDepth == 0;
             case BlockStatement block -> block.statements().stream()
+                    .anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth));
+            case SynchronizedStatement sync -> sync.body().statements().stream()
                     .anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth));
             case SafetyBlockStatement sb -> sb.body().statements().stream()
                     .anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth));

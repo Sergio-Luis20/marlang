@@ -151,6 +151,16 @@ final class LlvmRuntimeEmitter {
     static final String SWAP_SIGNAL_FN = "__mar_swap_signal";
     static final String SWAP_WAIT_FN = "__mar_swap_wait";
 
+    static final String MON_ENTRY_LLVM_TYPE = "%__mar_mon_entry";
+    static final String MON_ENTER_FN = "__mar_monitor_enter";
+    static final String MON_EXIT_FN = "__mar_monitor_exit";
+    static final String MON_EXIT_SLOT_FN = "__mar_monitor_exit_slot";
+    static final String TYPE_NAME_FN = "__mar_type_name";
+    static final String TYPE_EQ_FN = "__mar_type_eq";
+    static final String TYPE_SUPER_FN = "__mar_type_super";
+    static final String TYPE_IS_SUBTYPE_FN = "__mar_type_is_subtype";
+    static final String SAFE_FREE_FN = "__mar_safe_free";
+
     private final IrModuleBuilder module;
     private final LlvmOoRuntimeEmitter ooEmitter;
     private final LlvmStringRuntimeEmitter stringEmitter;
@@ -160,6 +170,7 @@ final class LlvmRuntimeEmitter {
     private final LlvmExceptionRuntimeEmitter exceptionEmitter;
     private final LlvmArcRuntimeEmitter arcEmitter;
     private final LlvmSwapRuntimeEmitter swapEmitter;
+    private final LlvmSyncRuntimeEmitter syncEmitter;
 
     private boolean emittedOoTypes = false;
     private boolean emittedDummyTypes = false;
@@ -221,6 +232,9 @@ final class LlvmRuntimeEmitter {
     private boolean needArcRuntime = false;
     private boolean needArcDynVal = false;
     private boolean needSwapRuntime = false;
+    private boolean needMonitorRuntime = false;
+    private boolean needTypeRuntime = false;
+    private boolean needSafeFree = false;
 
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
@@ -232,6 +246,7 @@ final class LlvmRuntimeEmitter {
         this.exceptionEmitter = new LlvmExceptionRuntimeEmitter(module, this, cg);
         this.arcEmitter = new LlvmArcRuntimeEmitter(module, this, cg);
         this.swapEmitter = new LlvmSwapRuntimeEmitter(module, cg);
+        this.syncEmitter = new LlvmSyncRuntimeEmitter(module, this, cg);
     }
 
     // ==================== Shared Slice, Interface & String IR Helpers ====================
@@ -525,6 +540,28 @@ final class LlvmRuntimeEmitter {
         needSwapRuntime = true;
     }
 
+    void requireMonitorRuntime() {
+        syncEmitter.declareMonitorTypes();
+        requireArcRuntime();
+        requireExceptionRuntime();
+        needMonitorRuntime = true;
+    }
+
+    void requireTypeRuntime() {
+        declareOoTypes();
+        declareStrlen();
+        requireCstrEq();
+        requireOoIsSubtype();
+        needTypeRuntime = true;
+    }
+
+    void requireSafeFree() {
+        requireArcRuntime();
+        requireExceptionRuntime();
+        declareFree();
+        needSafeFree = true;
+    }
+
     void requireExceptionRuntime() {
         exceptionEmitter.declareExceptionFrameType();
         needExceptionRuntime = true;
@@ -627,6 +664,18 @@ final class LlvmRuntimeEmitter {
         }
         if (needSwapRuntime && markOnce("swapRuntime")) {
             swapEmitter.emitSwapRuntimeHelpers();
+            any = true;
+        }
+        if (needMonitorRuntime && markOnce("monitorRuntime")) {
+            syncEmitter.emitMonitorHelpers();
+            any = true;
+        }
+        if (needTypeRuntime && markOnce("typeRuntime")) {
+            syncEmitter.emitTypeHelpers();
+            any = true;
+        }
+        if (needSafeFree && markOnce("safeFree")) {
+            syncEmitter.emitSafeFreeHelper();
             any = true;
         }
         return any;

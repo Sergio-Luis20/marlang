@@ -108,6 +108,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     final SemanticCallAnalyzer callPass;
     final SemanticDummyAnalyzer dummyPass;
     final SemanticExceptionAnalyzer excPass;
+    final SemanticAsmAnalyzer asmPass;
 
     private final Map<Expression, FlowBindings> expressionFlows = new IdentityHashMap<>();
 
@@ -126,6 +127,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         this.callPass = new SemanticCallAnalyzer(this);
         this.dummyPass = new SemanticDummyAnalyzer(this);
         this.excPass = new SemanticExceptionAnalyzer(this);
+        this.asmPass = new SemanticAsmAnalyzer(this);
     }
 
     public void analyze(List<Statement> topLevelDeclarations) {
@@ -991,6 +993,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (modifiers.contains(TokenType.KW_DEFAULT)) {
                     model.diagnostics().error("E2068", stmt.pos(), "'default' modifier is only allowed on instance methods of an interface.");
                 }
+                if (modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+                    model.diagnostics().error("E2030", stmt.pos(), "Local variables cannot be declared 'synchronized'.");
+                }
                 if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
                     model.diagnostics().error("E2030", stmt.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
                 }
@@ -1100,7 +1105,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         if (declaredType instanceof StructuralDummyType sd) {
                             dummyPass.checkStructuralArgument(sd, init, init.pos());
                         }
-                        model.getVariableDeclaration(declarator).ifPresent(v -> dummyPass.onVariableInitialized(v, init));
+                        final SemanticType finalDeclaredType = declaredType;
+                        model.getVariableDeclaration(declarator).ifPresent(v -> {
+                            dummyPass.onVariableInitialized(v, init);
+                            if (v.isConst() && finalDeclaredType == StringSemanticType.INSTANCE) {
+                                String cs = asmPass.resolveCompileTimeString(init);
+                                if (cs != null) model.recordConstStringValue(v, cs);
+                            }
+                        });
                     }
                 }
             }
@@ -1109,6 +1121,39 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             popLocalSuppressed();
             excPass.popSuppressed();
         }
+    }
+
+    @Override
+    public SemanticType visitSynchronizedStatement(SynchronizedStatement stmt, AnalysisContext context) {
+        SemanticType lockType = visitExpression(stmt.lockExpression(), context.withoutCalleeAndExpectedType());
+        if (!lockType.isError() && !isValidSynchronizedLockType(lockType)) {
+            model.diagnostics().error(
+                    "E3102",
+                    stmt.lockExpression().pos(),
+                    "Cannot synchronize on value of type '" + lockType.displayName()
+                            + "'; expected a reference type ('class', 'interface', 'object', 'dummy', 'type', or boxed 'T^')."
+            );
+        }
+        Scope syncScope = new Scope(ScopeKind.BLOCK, context.scope());
+        AnalysisContext innerCtx = context.withScope(syncScope);
+        for (Statement inner : stmt.body().statements()) {
+            visitStatement(inner, innerCtx);
+        }
+        return PrimitiveType.VOID;
+    }
+
+    private static boolean isValidSynchronizedLockType(SemanticType type) {
+        if (type == ObjectSemanticType.INSTANCE
+                || type instanceof DummySemanticType
+                || type == TypeSemanticType.INSTANCE
+                || type == NullType.INSTANCE) {
+            return true;
+        }
+        if (type instanceof CompositeSemanticType comp && comp.isReferenceType()) {
+            return true;
+        }
+        return type instanceof ManagedRefSemanticType(SemanticType inner)
+                && !(inner instanceof FunctionSemanticType);
     }
 
     @Override
@@ -1397,6 +1442,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case BlockStatement b -> b.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName));
             case SafetyBlockStatement sb -> isVarMutatedOrAddressTaken(sb.body(), varName);
             case DeferStatement df -> isVarMutatedOrAddressTaken(df.body(), varName);
+            case SynchronizedStatement ss -> isVarMutatedInExpr(ss.lockExpression(), varName) || isVarMutatedOrAddressTaken(ss.body(), varName);
             case ExpressionStatement es -> isVarMutatedInExpr(es.expression(), varName);
             case VariableDeclarationStatement vd -> vd.declarators().stream()
                     .anyMatch(d -> isVarMutatedInExpr(d.initializer(), varName));
@@ -1469,6 +1515,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case InitializerExpression in -> in.fields().stream().anyMatch(f -> isVarMutatedInExpr(f.value(), varName));
             case DummyLiteralExpression dl -> dl.fields().stream().anyMatch(f -> isVarMutatedInExpr(f.value(), varName));
             case StringInterpolationExpression si -> si.expressions().stream().anyMatch(e -> isVarMutatedInExpr(e, varName));
+            case AsmExpression asm -> asm.bindings().stream().anyMatch(b -> {
+                if (b.direction() != AsmBinding.Direction.IN
+                        && b.expression() instanceof IdentifierExpression id
+                        && varName.equals(id.token().lexeme())) {
+                    return true;
+                }
+                return isVarMutatedInExpr(b.expression(), varName);
+            });
             default -> false;
         };
     }
@@ -3140,6 +3194,64 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitTypeOfExpression(TypeOfExpression expr, AnalysisContext context) {
+        SemanticType targetType;
+        Expression dynamicExpr = null;
+        Position errPos;
+        if (expr.isTypeQuery()) {
+            errPos = expr.targetType().pos();
+            if (expr.targetType() instanceof SimpleType st
+                    && !st.isQualified()
+                    && st.type().type() == TokenType.IDENTIFIER
+                    && isValueIdentifierInScope(st.type().lexeme(), context)) {
+                dynamicExpr = new IdentifierExpression(st.type());
+                targetType = visitExpression(dynamicExpr, context.withoutCalleeAndExpectedType());
+            } else if (expr.targetType() instanceof SimpleType st
+                    && st.isQualified()
+                    && isQualifiedSizeofExpression(st, context)) {
+                dynamicExpr = new MemberAccessExpression(new IdentifierExpression(st.qualifier()), st.type(), false);
+                targetType = visitExpression(dynamicExpr, context.withoutCalleeAndExpectedType());
+            } else if (expr.targetType() instanceof ArrayType arr
+                    && arr.isFixedSize()
+                    && arr.baseType() instanceof SimpleType st
+                    && !st.isQualified()
+                    && st.type().type() == TokenType.IDENTIFIER
+                    && isValueIdentifierInScope(st.type().lexeme(), context)) {
+                dynamicExpr = new IndexExpression(
+                        new IdentifierExpression(st.type()),
+                        new LiteralExpression(arr.sizeToken()),
+                        arr.closeBracketToken()
+                );
+                targetType = visitExpression(dynamicExpr, context.withoutCalleeAndExpectedType());
+            } else {
+                targetType = resolver(context).resolve(expr.targetType());
+            }
+        } else {
+            errPos = expr.targetExpression().pos();
+            dynamicExpr = expr.targetExpression();
+            targetType = visitExpression(dynamicExpr, context.withoutCalleeAndExpectedType());
+        }
+
+        if (targetType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        if (targetType == NullType.INSTANCE) {
+            model.diagnostics().error("E3060", errPos, "Cannot apply 'typeof' to untyped 'null'.");
+            return ErrorType.INSTANCE;
+        }
+        boolean isDynamicLookup = dynamicExpr != null && isPolymorphicTypeOfTarget(targetType);
+        model.recordTypeOfPlan(expr, new SemanticModel.TypeOfPlan(targetType, dynamicExpr, isDynamicLookup));
+        return TypeSemanticType.INSTANCE;
+    }
+
+    private static boolean isPolymorphicTypeOfTarget(SemanticType type) {
+        if (type == ObjectSemanticType.INSTANCE || type instanceof DummySemanticType) {
+            return true;
+        }
+        return type instanceof CompositeSemanticType comp && comp.isReferenceType();
+    }
+
+    @Override
     public SemanticType visitSizeofExpression(SizeofExpression expr, AnalysisContext context) {
         SemanticType targetType;
         Position errPos;
@@ -3208,72 +3320,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitAsmExpression(AsmExpression expr, AnalysisContext context) {
-        if (expr.dialect() != null) {
-            SemanticType dType = visitExpression(expr.dialect(), context.withExpectedType(StringSemanticType.INSTANCE));
-            String dialectVal = extractCompileTimeStringConstant(expr.dialect(), context);
-            if (!dType.isError()) {
-                if (dialectVal == null) {
-                    model.diagnostics().error("E3101", expr.dialect().pos(), "Inline \'asm\' dialect must be a compile-time constant string (\"intel\" or \"att\").");
-                } else if (!"intel".equals(dialectVal) && !"att".equals(dialectVal)) {
-                    model.diagnostics().error("E3101", expr.dialect().pos(), "Unsupported inline \'asm\' dialect \'" + dialectVal + "\'; expected \"intel\" or \"att\".");
-                }
-            }
-        }
-
-        Set<String> declaredBindings = new HashSet<>();
-        for (AsmBinding binding : expr.bindings()) {
-            String pname = binding.placeholder().lexeme();
-            if (!declaredBindings.add(pname)) {
-                model.diagnostics().error("E3101", binding.placeholder().pos(), "Duplicate 'asm' placeholder binding '" + pname + "'.");
-            }
-            visitExpression(binding.expression(), context.withoutCalleeAndExpectedType());
-        }
-
-        for (Expression instruction : expr.instructionBlocks()) {
-            SemanticType iType = visitExpression(instruction, context.withoutCalleeAndExpectedType());
-            if (iType.isError()) continue;
-            if (iType != StringSemanticType.INSTANCE) {
-                model.diagnostics().error("E3101", instruction.pos(), "Inline 'asm' instruction block must be a 'string' constant (got '" + iType.displayName() + "').");
-                continue;
-            }
-            String text = extractCompileTimeStringConstant(instruction, context);
-            if (text == null && instruction instanceof IdentifierExpression idExpr) {
-                Optional<Symbol> symOpt = model.getSymbol(idExpr);
-                boolean isConstStr = symOpt.map(s -> (s instanceof VariableSymbol v && v.isConst())
-                        || (s instanceof FieldSymbol f && f.isConst())).orElse(false);
-                if (!isConstStr) {
-                    model.diagnostics().error("E3101", instruction.pos(), "Inline 'asm' instruction identifier '" + idExpr.token().lexeme() + "' must be a 'const' string.");
-                }
-            } else if (text != null) {
-                int idx = 0;
-                while ((idx = text.indexOf('{', idx)) >= 0) {
-                    int end = text.indexOf('}', idx + 1);
-                    if (end < 0) break;
-                    String ph = text.substring(idx + 1, end).trim();
-                    if (!ph.isEmpty() && ph.chars().allMatch(ch -> Character.isLetterOrDigit(ch) || ch == '_')) {
-                        if (!declaredBindings.contains(ph)) {
-                            model.diagnostics().error("E3101", instruction.pos(), "Undefined 'asm' placeholder '{" + ph + "}' missing from 'with' clause.");
-                        }
-                    }
-                    idx = end + 1;
-                }
-            }
-        }
-        return expr.outputRegister() != null ? PrimitiveType.ULONG : PrimitiveType.VOID;
+        return asmPass.analyze(expr, context);
     }
 
-    private String extractCompileTimeStringConstant(Expression expr, AnalysisContext context) {
-        if (expr instanceof LiteralExpression lit && lit.token().type() == TokenType.STRING_LIT) {
-            DiagnosticBag tmp = new DiagnosticBag();
-            LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(lit.token(), tmp);
-            if (!tmp.hasErrors() && dec.decoded() instanceof DecodedLiteral.StringLiteral sl) {
-                return sl.value();
-            }
-        }
-        return null;
-    }
-
-    private void markRootLocalInitialized(Expression target, AnalysisContext context) {
+    void markRootLocalInitialized(Expression target, AnalysisContext context) {
         Expression cur = target;
         while (cur != null) {
             if (cur instanceof IdentifierExpression id) {
@@ -3291,7 +3341,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private void markTargetVariableMutated(Expression target, AnalysisContext context) {
+    void markTargetVariableMutated(Expression target, AnalysisContext context) {
         if (target == null) {
             return;
         }
@@ -4343,7 +4393,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         };
     }
 
-    private boolean isAddressableLValue(Expression expr, AnalysisContext context, boolean forbidConst) {
+    boolean isAddressableLValue(Expression expr, AnalysisContext context, boolean forbidConst) {
         return switch (expr) {
             case IdentifierExpression id -> model.getSymbol(id)
                     .map(sym -> switch (sym) {

@@ -875,6 +875,7 @@ final class LlvmExceptionCodegen {
             case TryStatement _ -> true;
             case BlockStatement b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
             case SafetyBlockStatement sb -> containsTryStatement(sb.body());
+            case SynchronizedStatement ss -> containsTryExpression(ss.lockExpression()) || containsTryStatement(ss.body());
             case DeferStatement _ -> false;
             case IfStatement i -> containsTryExpression(i.condition())
                     || containsTryStatement(i.thenBranch())
@@ -911,6 +912,8 @@ final class LlvmExceptionCodegen {
             case BlockExpression b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
             case SafetyBlockExpression sb -> sb.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
             case SwapExpression sw -> containsTryExpression(sw.executor());
+            case AsmExpression asm -> asm.bindings().stream().anyMatch(b -> containsTryExpression(b.expression()));
+            case TypeOfExpression to -> containsTryExpression(to.targetExpression());
             case UnaryExpression u -> containsTryExpression(u.operand());
             case BinaryExpression b -> containsTryExpression(b.left()) || containsTryExpression(b.right());
             case AssignmentExpression a -> containsTryExpression(a.target()) || containsTryExpression(a.value());

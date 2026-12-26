@@ -67,7 +67,7 @@ public final class TargetLayout {
                         ? OptionalLong.of(c.sizeBytes())
                         : OptionalLong.empty();
             };
-            case DummySemanticType _ -> OptionalLong.of(pointerSizeBytes);
+            case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerSizeBytes);
             case DynamicValueType _ -> OptionalLong.of(32L);
             case StructuralDummyType sd -> structuralSizeOf(sd);
             case ObjectSemanticType _, NullType _, ErrorType _ ->
@@ -93,7 +93,7 @@ public final class TargetLayout {
                         ? OptionalLong.of(c.alignBytes())
                         : OptionalLong.empty();
             };
-            case DummySemanticType _ -> OptionalLong.of(pointerAlignBytes);
+            case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerAlignBytes);
             case DynamicValueType _ -> OptionalLong.of(pointerAlignBytes);
             case StructuralDummyType sd -> structuralAlignOf(sd);
             case ObjectSemanticType _, NullType _, ErrorType _ ->

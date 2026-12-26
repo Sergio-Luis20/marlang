@@ -4,17 +4,22 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.Statement;
-import com.mar.compiler.ast.concrete.expression.AssignmentExpression;
-import com.mar.compiler.ast.concrete.expression.DummyLiteralExpression;
-import com.mar.compiler.ast.concrete.expression.InitializerExpression;
-import com.mar.compiler.ast.concrete.expression.NewBraceExpression;
 import com.mar.compiler.ast.concrete.statement.*;
-import com.mar.compiler.ast.concrete.subnodes.*;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
+import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
+import com.mar.compiler.ast.concrete.subnodes.Parameter;
+import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
+import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
+import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
+import com.mar.compiler.ast.MarType;
+import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -60,6 +65,18 @@ public class StatementParser {
             case KW_THROW -> parseThrow();
             case KW_TRY -> parseTry();
             case KW_DEFER -> parseDefer();
+            case KW_SYNCHRONIZED -> {
+                if (tokens.peek(1).type() == TokenType.OPEN_PAREN) {
+                    yield parseSynchronized();
+                }
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(List.of());
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(List.of());
+                }
+                yield parseExpressionStatement();
+            }
             case AT -> {
                 List<AnnotationUse> annotations = parser.getModifierParser().parseAnnotations();
                 if (isTypeDeclarationStart()) {
@@ -741,6 +758,16 @@ public class StatementParser {
             thrown.add(parser.parseType());
         } while (tokens.match(TokenType.COMMA));
         return thrown;
+    }
+
+    private Statement parseSynchronized() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance(); // consume 'synchronized'
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'synchronized'.");
+        Expression lockExpr = parser.parseExpression();
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after synchronized lock expression.");
+        BlockStatement body = (BlockStatement) parseBlock();
+        return new SynchronizedStatement(keyword, lockExpr, body);
     }
 
     private Statement parseDefer() throws SyntaxException {

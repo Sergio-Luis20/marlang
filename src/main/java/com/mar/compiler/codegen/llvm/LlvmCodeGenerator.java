@@ -142,6 +142,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmOperatorCodegen opGen;
     final LlvmExceptionCodegen excGen;
     final LlvmArcCodegen arcGen;
+    final LlvmAsmCodegen asmGen;
 
     private static final boolean USE_COMDAT = !System.getProperty("os.name", "")
             .toLowerCase(Locale.ROOT).contains("mac");
@@ -271,6 +272,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.opGen = new LlvmOperatorCodegen(this);
         this.excGen = new LlvmExceptionCodegen(this);
         this.arcGen = new LlvmArcCodegen(this);
+        this.asmGen = new LlvmAsmCodegen(this);
     }
 
     public String generate(List<Statement> topLevelDeclarations) {
@@ -509,6 +511,28 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String fnArcMark = arcGen.initFunctionEntryArcMark(fn);
         ctx.hasFunctionArcMark = true;
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(fnArcMark));
+        if (sym.modifiers().contains(TokenType.KW_SYNCHRONIZED) && owner != null) {
+            runtime.requireMonitorRuntime();
+            String monPtr;
+            if (hasThis) {
+                if (owner.isInterface()) {
+                    String iobj = fn.nextTemp("sync.this");
+                    fn.emit(iobj + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " %this, 0");
+                    monPtr = iobj;
+                } else {
+                    monPtr = "%this";
+                }
+            } else {
+                monPtr = ooMeta.ensureAnyTypeInfoPtr(owner);
+            }
+            String monSlot = fn.emitEntryAlloca("ptr", "sync.m.slot");
+            String monNode = fn.emitEntryAlloca(LlvmRuntimeEmitter.ARC_NODE_LLVM_TYPE, "sync.m.node");
+            fn.emit("store ptr null, ptr " + monSlot);
+            fn.emit("call void @" + LlvmRuntimeEmitter.MON_ENTER_FN + "(ptr " + monPtr + ")");
+            fn.emit("store ptr " + monPtr + ", ptr " + monSlot);
+            fn.emit("call void @" + LlvmRuntimeEmitter.ARC_SCOPE_PUSH_FN
+                    + "(ptr " + monNode + ", ptr " + monSlot + ", ptr @" + LlvmRuntimeEmitter.MON_EXIT_SLOT_FN + ")");
+        }
         boolean prevUnsafe = this.currentlyUnsafe;
         ctx.inUnsafe = sym.isUnsafeCall();
         this.currentlyUnsafe = ctx.inUnsafe;
@@ -691,6 +715,36 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         } else {
             arcGen.runInBlockScope(ctx, () -> stmt.accept(this, ctx));
         }
+    }
+
+    @Override
+    public LlvmValue visitSynchronizedStatement(SynchronizedStatement stmt, CodegenContext ctx) {
+        runtime.requireMonitorRuntime();
+        FunctionBuilder fn = ctx.fn();
+        arcGen.runInBlockScope(ctx, () -> {
+            LlvmValue lockVal = arcGen.evalInTempScopeAndRetain(
+                    ctx,
+                    exprType(stmt.lockExpression()),
+                    false,
+                    () -> eval(stmt.lockExpression(), ctx)
+            );
+            SemanticType lockType = lockVal.semanticType();
+            if (arcGen.needsArc(lockType)) {
+                String keepSlot = fn.emitEntryAlloca(LlvmTypeMapper.map(lockType), "sync.keep");
+                fn.emit("store " + lockVal.typed() + ", ptr " + keepSlot);
+                arcGen.registerSlotCleanup(keepSlot, lockType, false, fn);
+            }
+            String rawPtr = extractNullablePtr(lockVal, fn);
+            String monSlot = fn.emitEntryAlloca("ptr", "sync.slot");
+            String monNode = fn.emitEntryAlloca(LlvmRuntimeEmitter.ARC_NODE_LLVM_TYPE, "sync.node");
+            fn.emit("store ptr null, ptr " + monSlot);
+            fn.emit("call void @" + LlvmRuntimeEmitter.MON_ENTER_FN + "(ptr " + rawPtr + ")");
+            fn.emit("store ptr " + rawPtr + ", ptr " + monSlot);
+            fn.emit("call void @" + LlvmRuntimeEmitter.ARC_SCOPE_PUSH_FN
+                    + "(ptr " + monNode + ", ptr " + monSlot + ", ptr @" + LlvmRuntimeEmitter.MON_EXIT_SLOT_FN + ")");
+            emitStatementList(stmt.body().statements(), ctx);
+        });
+        return LlvmValue.VOID;
     }
 
     @Override
@@ -2453,6 +2507,57 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     @Override
+    public LlvmValue visitTypeOfExpression(TypeOfExpression expr, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        SemanticModel.TypeOfPlan plan = model.getTypeOfPlan(expr).orElseThrow(
+                () -> new IllegalStateException("Missing TypeOfPlan at " + expr.pos())
+        );
+        if (!plan.isDynamicRuntimeLookup()) {
+            if (plan.dynamicExpression() != null) {
+                eval(plan.dynamicExpression(), ctx);
+            }
+            String tiPtr = ooMeta.ensureAnyTypeInfoPtr(plan.staticType());
+            return new LlvmValue("ptr", tiPtr, TypeSemanticType.INSTANCE);
+        }
+
+        LlvmValue val = eval(plan.dynamicExpression(), ctx);
+        SemanticType st = val.semanticType();
+        if (st instanceof CompositeSemanticType ic && ic.isInterface()) {
+            String itPtr = fn.nextTemp("to.it");
+            String isNull = fn.nextTemp("to.inull");
+            String nullLbl = fn.nextLabel("to.inull");
+            String okLbl = fn.nextLabel("to.iok");
+            fn.emit(itPtr + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + val.operand() + ", 1");
+            fn.emit(isNull + " = icmp eq ptr " + itPtr + ", null");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + okLbl);
+
+            fn.startBlock(nullLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot evaluate 'typeof' on null reference", fn);
+
+            fn.startBlock(okLbl);
+            String ti = fn.nextTemp("to.ti");
+            fn.emit(ti + " = load ptr, ptr " + itPtr);
+            return new LlvmValue("ptr", ti, TypeSemanticType.INSTANCE);
+        }
+
+        String isNull = fn.nextTemp("to.null");
+        String nullLbl = fn.nextLabel("to.null");
+        String okLbl = fn.nextLabel("to.ok");
+        fn.emit(isNull + " = icmp eq ptr " + val.operand() + ", null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + okLbl);
+
+        fn.startBlock(nullLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot evaluate 'typeof' on null reference", fn);
+
+        fn.startBlock(okLbl);
+        String vt = fn.nextTemp("to.vt");
+        String ti = fn.nextTemp("to.ti");
+        fn.emit(vt + " = load ptr, ptr " + val.operand());
+        fn.emit(ti + " = load ptr, ptr " + vt);
+        return new LlvmValue("ptr", ti, TypeSemanticType.INSTANCE);
+    }
+
+    @Override
     public LlvmValue visitSizeofExpression(SizeofExpression expr, CodegenContext ctx) {
         SemanticType target = model.getSizeofType(expr)
                 .orElseGet(() -> model.getResolvedType(expr.targetType()).orElseThrow());
@@ -2520,7 +2625,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     @Override
     public LlvmValue visitAsmExpression(AsmExpression expr, CodegenContext ctx) {
-        throw new UnsupportedOperationException("Inline asm codegen is not implemented yet.");
+        return asmGen.emitAsm(expr, ctx);
     }
 
     @Override
@@ -3302,6 +3407,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     ) {
         if (target.isExtern() && target.name().startsWith("__mar_arc_")) {
             runtime.requireArcRuntime();
+        }
+        if (!this.currentlyUnsafe
+                && target.isExtern()
+                && "free".equals(target.name())
+                && target.signature().returnType().isVoid()
+                && target.signature().parameterTypes().size() == 1
+                && target.signature().parameterTypes().getFirst() instanceof PointerSemanticType
+                && args.size() == 1) {
+            runtime.requireSafeFree();
+            LlvmValue ptrArg = opGen.convertValue(args.getFirst(), TypeCompatibility.VOID_POINTER_TYPE, fn);
+            fn.emit("call void @" + LlvmRuntimeEmitter.SAFE_FREE_FN + "(ptr " + ptrArg.operand() + ")");
+            return LlvmValue.VOID;
         }
         ensureFunctionDeclared(target);
         FunctionSemanticType sig = target.signature();
@@ -4945,7 +5062,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return type instanceof CompositeSemanticType c && c.isValueType() && c.isPacked();
     }
 
-    private boolean isPackedLValue(Expression expr) {
+    boolean isPackedLValue(Expression expr) {
         if (isPackedValueType(exprType(expr))) {
             return true;
         }

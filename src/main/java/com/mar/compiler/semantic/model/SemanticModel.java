@@ -49,6 +49,9 @@ public final class SemanticModel {
     private final Map<LambdaExpression, LambdaPlan> lambdaPlans = new IdentityHashMap<>();
     private final Map<SwapExpression, SwapPlan> swapPlans = new IdentityHashMap<>();
     private final Map<DeferStatement, DeferPlan> deferPlans = new IdentityHashMap<>();
+    private final Map<AsmExpression, AsmPlan> asmPlans = new IdentityHashMap<>();
+    private final Map<TypeOfExpression, TypeOfPlan> typeOfPlans = new IdentityHashMap<>();
+    private final Map<Object, String> constStringValues = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, TypeSymbol>> nestedTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, GenericTypeTemplate>> nestedGenericTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, CompositeSemanticType> enclosingTypes = new IdentityHashMap<>();
@@ -129,6 +132,56 @@ public final class SemanticModel {
             if (since != null && !since.isEmpty()) sb.append(" (since ").append(since).append(')');
             if (message != null && !message.isEmpty()) sb.append(": ").append(message);
             return sb.toString();
+        }
+    }
+
+    public record AsmDirectOutput(
+            String name,
+            String llvmConstraint,
+            SemanticType type,
+            Expression targetLValue,
+            boolean isReturnValue
+    ) {}
+
+    public record AsmIndirectOperand(
+            String name,
+            String llvmConstraint,
+            SemanticType elementType,
+            Expression addressTarget
+    ) {}
+
+    public record AsmDirectInput(
+            String name,
+            String llvmConstraint,
+            SemanticType type,
+            Expression valueExpr,
+            java.math.BigInteger immediateConstant
+    ) {}
+
+    public record TypeOfPlan(
+            SemanticType staticType,
+            Expression dynamicExpression,
+            boolean isDynamicRuntimeLookup
+    ) {}
+
+    public record AsmPlan(
+            String llvmTemplate,
+            String llvmConstraints,
+            SemanticType returnType,
+            boolean hasSideEffect,
+            boolean alignStack,
+            boolean intelDialect,
+            boolean noReturn,
+            List<AsmDirectOutput> directOutputs,
+            List<AsmIndirectOperand> indirectOutputs,
+            List<AsmIndirectOperand> indirectInputs,
+            List<AsmDirectInput> directInputs
+    ) {
+        public AsmPlan {
+            directOutputs = List.copyOf(directOutputs);
+            indirectOutputs = List.copyOf(indirectOutputs);
+            indirectInputs = List.copyOf(indirectInputs);
+            directInputs = List.copyOf(directInputs);
         }
     }
 
@@ -429,6 +482,20 @@ public final class SemanticModel {
 
     public void recordUnsafeFunctionVariant(FunctionSymbol safeFn, FunctionSymbol unsafeFn) {
         unsafeFunctionVariants.put(safeFn, unsafeFn);
+    }
+
+    public void recordTypeOfPlan(TypeOfExpression expr, TypeOfPlan plan) { typeOfPlans.put(expr, plan); }
+    public Optional<TypeOfPlan> getTypeOfPlan(TypeOfExpression expr) { return Optional.ofNullable(typeOfPlans.get(expr)); }
+
+    public void recordAsmPlan(AsmExpression expr, AsmPlan plan) { asmPlans.put(expr, plan); }
+    public Optional<AsmPlan> getAsmPlan(AsmExpression expr) { return Optional.ofNullable(asmPlans.get(expr)); }
+
+    public void recordConstStringValue(Object symbol, String value) {
+        if (symbol != null && value != null) constStringValues.put(symbol, value);
+    }
+
+    public Optional<String> getConstStringValue(Object symbol) {
+        return symbol == null ? Optional.empty() : Optional.ofNullable(constStringValues.get(symbol));
     }
 
     public String allocateDeferId() { return "D" + (nextDeferId++); }

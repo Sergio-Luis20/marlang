@@ -26,6 +26,7 @@ final class LlvmOoMetadataEmitter {
     private final Set<String> emittedBuiltInArrayItables = new HashSet<>();
     private final Set<String> emittedSamTypeInfos = new HashSet<>();
     private final Set<String> emittedSamItables = new HashSet<>();
+    private final Set<String> emittedRuntimeTypeInfos = new HashSet<>();
 
     LlvmOoMetadataEmitter(LlvmCodeGenerator cg) {
         this.cg = cg;
@@ -363,6 +364,29 @@ final class LlvmOoMetadataEmitter {
         String name = "@" + NameMangler.mangleVtable(cls);
         int len = cls.isDummy() ? 2 : (1 + OoLayoutBuilder.computeClassVtable(cls).size() * 2);
         module.declareExtern(name, name + " = external constant [" + len + " x ptr]");
+    }
+
+    String ensureAnyTypeInfoPtr(SemanticType type) {
+        runtime.declareOoTypes();
+        if (type instanceof CompositeSemanticType comp && !comp.isAnnotation()) {
+            ensureTypeInfoDeclared(comp);
+            return "@" + NameMangler.mangleTypeInfo(comp);
+        }
+        if (type instanceof DummySemanticType) {
+            runtime.requireDummyTypeInfo();
+            return "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL;
+        }
+        String raw = NameMangler.mangleRuntimeTypeInfo(type);
+        if (emittedRuntimeTypeInfos.add(raw)) {
+            StringGlobal nameStr = module.internString(type.displayName());
+            cg.addGlobalDef(
+                    raw, true, false,
+                    "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr null, i64 0, ptr null, i64 0, ptr null }"
+            );
+        }
+        return "@" + raw;
     }
 
     void ensureTypeInfoDeclared(CompositeSemanticType type) {

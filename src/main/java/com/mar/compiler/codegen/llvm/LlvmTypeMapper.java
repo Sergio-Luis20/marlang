@@ -58,7 +58,7 @@ public final class LlvmTypeMapper {
                         "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
                 );
             };
-            case DummySemanticType _ -> "ptr";
+            case DummySemanticType _, TypeSemanticType _ -> "ptr";
             case DynamicValueType _ -> DYN_VAL_LLVM_TYPE;
             case StructuralDummyType sd -> {
                 if (sd.fields().isEmpty()) {
@@ -93,7 +93,7 @@ public final class LlvmTypeMapper {
             case SliceSemanticType _, StringSemanticType _,
                  SliceViewSemanticType _, FixedArraySemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> (c.isClass() || c.isDummy()) ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
-            case DummySemanticType _ -> "null";
+            case DummySemanticType _, TypeSemanticType _ -> "null";
             case DynamicValueType _, StructuralDummyType _ -> "zeroinitializer";
             case ErrorType _ ->
                     throw new IllegalStateException("No zero value for error type");

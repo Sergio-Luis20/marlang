@@ -178,6 +178,14 @@ final class LlvmOperatorCodegen {
     }
 
     LlvmValue emitEqualityComparison(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
+        // First-class 'type' equality (pointer fast-path + canonical name fallback across modules)
+        if (left.semanticType() == TypeSemanticType.INSTANCE && right.semanticType() == TypeSemanticType.INSTANCE) {
+            runtime.requireTypeRuntime();
+            String eq = fn.nextTemp("teq");
+            fn.emit(eq + " = call i1 @" + LlvmRuntimeEmitter.TYPE_EQ_FN + "(ptr " + left.operand() + ", ptr " + right.operand() + ")");
+            return cg.negateBooleanIfNeeded(eq, negate, "tne", fn);
+        }
+
         // Structural equality for static and dynamic dummies
         if (isDummyType(left.semanticType()) && isDummyType(right.semanticType())) {
             runtime.requireDummyEquals();

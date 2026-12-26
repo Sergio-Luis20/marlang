@@ -329,7 +329,8 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
+                || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -415,7 +416,8 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
+                || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -1796,6 +1798,7 @@ public final class DeclarationCollector {
         return switch (stmt) {
             case SafetyBlockStatement sb -> stmtUsesContextualField(sb.body(), shadowed);
             case DeferStatement d -> stmtUsesContextualField(d.body(), shadowed);
+            case SynchronizedStatement s -> exprUsesContextualField(s.lockExpression()) || stmtUsesContextualField(s.body(), shadowed);
             case BlockStatement b -> {
                 boolean localShadow = false;
                 for (Statement s : b.statements()) {
@@ -2135,8 +2138,8 @@ public final class DeclarationCollector {
         validateMemberAccessModifiers(modifiers, ctor.pos());
 
         if (modifiers.contains(TokenType.KW_STATIC) || modifiers.contains(TokenType.KW_EXTERN)
-                || modifiers.contains(TokenType.KW_ABSTRACT)) {
-            model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', or 'abstract'.");
+                || modifiers.contains(TokenType.KW_ABSTRACT) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+            model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', 'abstract', or 'synchronized'.");
         }
         if (modifiers.contains(TokenType.KW_DEFAULT)) {
             model.diagnostics().error("E2068", ctor.pos(), "'default' modifier is only allowed on instance methods of an interface.");
@@ -2232,6 +2235,15 @@ public final class DeclarationCollector {
 
         Set<TokenType> effectiveMods = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
         boolean isDefault = effectiveMods.contains(TokenType.KW_DEFAULT);
+        if (effectiveMods.contains(TokenType.KW_SYNCHRONIZED)) {
+            if (effectiveMods.contains(TokenType.KW_ABSTRACT) || !hasBody) {
+                model.diagnostics().error("E2032", namePos, "Abstract or bodyless method '" + name + "' cannot be 'synchronized'.");
+            } else if (!isStatic && owner.isValueType()) {
+                model.diagnostics().error("E2032", namePos,
+                        "Instance method '" + name + "' on value type '" + owner.name()
+                                + "' cannot be 'synchronized' (only 'static' methods or reference types support method synchronization).");
+            }
+        }
         if (isDefault) {
             if (!owner.isInterface()) {
                 model.diagnostics().error("E2068", namePos, "'default' modifier is only allowed on instance methods of an interface.");
@@ -2876,6 +2888,9 @@ public final class DeclarationCollector {
         }
         if (modifiers.contains(TokenType.KW_PACK)) {
             model.diagnostics().error("E2030", namePos, "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+            model.diagnostics().error("E2030", namePos, "Top-level function '" + name + "' cannot be 'synchronized'; use a 'synchronized (lockObj) { ... }' block.");
         }
 
         WildcardDesugarer.Result desugared = WildcardDesugarer.desugar(fn);

@@ -115,6 +115,10 @@ public final class NameMangler {
         return "__mar_vtable_" + cls.ownerModule().manglePrefix() + MangleCodec.encodeIdent(cls.name());
     }
 
+    public static String mangleRuntimeTypeInfo(SemanticType type) {
+        return "__mar_ti_r_" + encodeType(type);
+    }
+
     public static String mangleTypeInfo(CompositeSemanticType type) {
         return "__mar_typeinfo_" + type.ownerModule().manglePrefix() + MangleCodec.encodeIdent(type.name());
     }
@@ -416,6 +420,7 @@ public final class NameMangler {
                 yield sb.toString();
             }
             case DummySemanticType _ -> "D";
+            case TypeSemanticType _ -> "M";
             case DynamicValueType _ -> "Y";
             case StructuralDummyType sd -> {
                 StringBuilder sb = new StringBuilder("K").append(sd.fields().size()).append('_');

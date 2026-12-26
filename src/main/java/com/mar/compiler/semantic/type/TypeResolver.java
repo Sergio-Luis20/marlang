@@ -298,12 +298,7 @@ public final class TypeResolver {
             return DummySemanticType.INSTANCE;
         }
         if (tokenType == TokenType.KW_TYPE) {
-            model.diagnostics().error(
-                    "E1003",
-                    token.pos(),
-                    "Type '" + token.lexeme() + "' is not supported yet."
-            );
-            return ErrorType.INSTANCE;
+            return TypeSemanticType.INSTANCE;
         }
 
         if (simple.isQualified()) {

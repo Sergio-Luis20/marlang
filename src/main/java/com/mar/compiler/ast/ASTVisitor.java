@@ -60,6 +60,9 @@ public interface ASTVisitor<R, C> {
     R visitSliceExpression(SliceExpression sliceExpression, C context);
     R visitCastExpression(CastExpression castExpression, C context);
     R visitSizeofExpression(SizeofExpression sizeofExpression, C context);
+    default R visitTypeOfExpression(TypeOfExpression typeOfExpression, C context) {
+        throw new UnsupportedOperationException("visitTypeOfExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitThisExpression(ThisExpression thisExpression, C context);
     R visitSuperExpression(SuperExpression superExpression, C context);
     R visitTypeCheckExpression(TypeCheckExpression typeCheckExpression, C context);
@@ -68,6 +71,9 @@ public interface ASTVisitor<R, C> {
 
     R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
     R visitBlockStatement(BlockStatement blockStatement, C context);
+    default R visitSynchronizedStatement(SynchronizedStatement synchronizedStatement, C context) {
+        throw new UnsupportedOperationException("visitSynchronizedStatement is not implemented in " + getClass().getSimpleName());
+    }
     default R visitDeferStatement(DeferStatement deferStatement, C context) {
         throw new UnsupportedOperationException("visitDeferStatement is not implemented in " + getClass().getSimpleName());
     }

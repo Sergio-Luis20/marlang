@@ -70,7 +70,7 @@ final class LlvmArcCodegen {
             return false;
         }
         return switch (type) {
-            case PrimitiveType _, PointerSemanticType _, FunctionSemanticType _ -> false;
+            case PrimitiveType _, PointerSemanticType _, FunctionSemanticType _, TypeSemanticType _ -> false;
             case ObjectSemanticType _, DummySemanticType _, ManagedRefSemanticType _,
                  StringSemanticType _, SliceSemanticType _, SliceViewSemanticType _,
                  DynamicValueType _ -> true;
