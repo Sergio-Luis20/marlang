@@ -416,14 +416,17 @@ TypeList
 (*               UnsupportedOperationException at runtime if called via       *)
 (*               opaque 'dummy' holding a static dummy)                       *)
 
+(* Supports granular 'const'/'weak' qualifiers (e.g. 'const byte* const',     *)
+(* 'weak User[]', 'Slice<const int>') and stack optionals 'T?' (restricted to *)
+(* non-nullable value types).                                                 *)
 Type
-    = BaseType { TypeSuffix }
+    = { 'const' | 'weak' } BaseType { TypeSuffix }
     ;
 
 (* Used in 'new Type(...)', 'new Type[n]', and stack allocation 'Type[n]'     *)
 (* to avoid ambiguity with '(args)' and '[size]'.                             *)
 NonFunctionType
-    = BaseType { NonFunctionSuffix }
+    = { 'const' | 'weak' } BaseType { NonFunctionSuffix }
     ;
 
 (* Empty '<>' (diamond) is allowed in object construction ('new HashMap<>()').*)
@@ -471,9 +474,10 @@ BuiltInType
     ;
 
 NonFunctionSuffix
-    = '*'                          (* PointerType: raw pointer *)
-    | '^'                          (* ManagedReferenceType: ARC ref or managed delegate *)
-    | '[]'                         (* ArrayType: 16-byte slice / fat pointer *)
+    = '*' [ 'const' ]              (* PointerType: raw pointer; optional postfix 'const' *)
+    | '^' { 'const' | 'weak' }     (* ManagedReferenceType: ARC ref or managed delegate *)
+    | '?'                          (* OptionalType: native stack optional T? for value types *)
+    | '[]' [ 'const' ]             (* ArrayType: 16-byte slice / fat pointer *)
     | '[' IntegerLiteral ']'       (* ArrayType (fixed-size): value array T[N] *)
     ;
 
@@ -1075,4 +1079,12 @@ OCT_DIGIT        = '0'..'7' ;
 (*      'int[2][3]' represents 2 rows of 'int[3]', while 'int[3][]' is a      *)
 (*      slice of 'int[3]'.                                                    *)
 (*    - Inside 'new T[n]', '[N]' is consumed as part of 'T' only when another *)
-(*      type suffix ('*', '^', '{') or n
+(*      type suffix ('*', '^', '{') or non-slice '[...]' immediately follows  *)
+(*      (so 'new int[10]' allocates 10 ints, 'new int[3][2]' allocates 2      *)
+(*      elements of 'int[3]', and 'new int[5][1..3]' slices the new array).   *)
+(*    - Stack array allocation 'T[n]' never consumes '[N]' in its element     *)
+(*      type and rejects slice ranges '[a..b]' (preserving 'mat[1][2]' and    *)
+(*      'int[5][1..3]').                                                      *)
+(*    - 'sizeof(arr[0])' disambiguates 'arr' as a value variable in scope     *)
+(*      before treating 'arr[0]' as a fixed-size array type.                  *)
+(* ========================================================================== *)

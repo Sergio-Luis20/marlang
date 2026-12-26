@@ -46,6 +46,76 @@ public final class TypeCompatibility {
         if (target.equals(source)) {
             return true;
         }
+        if (target instanceof QualifiedSemanticType qt) {
+            return isAssignable(qt.innerType(), source, intLiteralValue, floatLiteral, allowNullZeroInit);
+        }
+        if (source instanceof QualifiedSemanticType qs) {
+            return isAssignable(target, qs.innerType(), intLiteralValue, floatLiteral, allowNullZeroInit);
+        }
+        if (target instanceof OptionalSemanticType(SemanticType tgtInner)) {
+            if (source instanceof OptionalSemanticType(SemanticType srcInner)) {
+                return tgtInner.equals(srcInner);
+            }
+            return isAssignable(tgtInner, source, intLiteralValue, floatLiteral, false);
+        }
+        if (target instanceof PointerSemanticType(SemanticType tgtP)
+                && source instanceof PointerSemanticType(SemanticType srcP)) {
+            boolean tgtConst = QualifiedSemanticType.isConst(tgtP);
+            boolean srcConst = QualifiedSemanticType.isConst(srcP);
+            if (srcConst && !tgtConst) {
+                return false;
+            }
+            SemanticType uTgt = QualifiedSemanticType.unwrap(tgtP);
+            SemanticType uSrc = QualifiedSemanticType.unwrap(srcP);
+            if (uTgt.isVoid()) {
+                return true;
+            }
+            return uTgt.equals(uSrc);
+        }
+        if (target instanceof SliceSemanticType(SemanticType tgtElem)) {
+            boolean tgtConst = QualifiedSemanticType.isConst(tgtElem);
+            boolean tgtWeak = QualifiedSemanticType.isWeak(tgtElem);
+            SemanticType uTgt = QualifiedSemanticType.unwrap(tgtElem);
+            if (source instanceof SliceSemanticType(SemanticType srcElem)) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+            if (source instanceof FixedArraySemanticType(SemanticType srcElem, long _)) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+        }
+        if (target instanceof SliceViewSemanticType(SemanticType tgtElem)) {
+            boolean tgtConst = QualifiedSemanticType.isConst(tgtElem);
+            boolean tgtWeak = QualifiedSemanticType.isWeak(tgtElem);
+            SemanticType uTgt = QualifiedSemanticType.unwrap(tgtElem);
+            if (source instanceof SliceViewSemanticType(SemanticType srcElem)) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+            if (source instanceof SliceSemanticType(SemanticType srcElem)) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+            if (source instanceof FixedArraySemanticType(SemanticType srcElem, long _)) {
+                boolean srcConst = QualifiedSemanticType.isConst(srcElem);
+                boolean srcWeak = QualifiedSemanticType.isWeak(srcElem);
+                return tgtWeak == srcWeak && (!srcConst || tgtConst) && uTgt.equals(QualifiedSemanticType.unwrap(srcElem));
+            }
+        }
+        if (target instanceof ManagedRefSemanticType(SemanticType tgtR)
+                && source instanceof ManagedRefSemanticType(SemanticType srcR)) {
+            boolean tgtConst = QualifiedSemanticType.isConst(tgtR);
+            boolean srcConst = QualifiedSemanticType.isConst(srcR);
+            if (!srcConst || tgtConst) {
+                return QualifiedSemanticType.unwrap(tgtR).equals(QualifiedSemanticType.unwrap(srcR));
+            }
+            return false;
+        }
         switch (target) {
             case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && sp.isInteger() -> {
                 return tp.fitsIn(intLiteralValue);
@@ -134,7 +204,9 @@ public final class TypeCompatibility {
             }
         }
 
-        return target.equals(VOID_POINTER_TYPE) && source instanceof PointerSemanticType;
+        return target.equals(VOID_POINTER_TYPE)
+                && source instanceof PointerSemanticType(SemanticType sp)
+                && !QualifiedSemanticType.isConst(sp);
     }
 
     public static boolean satisfiesStructuralDummy(StructuralDummyType target, SemanticType source) {
@@ -250,6 +322,22 @@ public final class TypeCompatibility {
         }
         if (target.equals(source)) {
             return Optional.of(CastKind.IDENTITY);
+        }
+        if (target instanceof QualifiedSemanticType qt) {
+            return classifyCast(qt.innerType(), source);
+        }
+        if (source instanceof QualifiedSemanticType qs) {
+            return classifyCast(target, qs.innerType());
+        }
+        if (target instanceof OptionalSemanticType(SemanticType tgtInner)) {
+            if (source == NullType.INSTANCE) return Optional.of(CastKind.IDENTITY);
+            if (source instanceof OptionalSemanticType(SemanticType srcInner)) {
+                return classifyCast(tgtInner, srcInner).map(_ -> CastKind.MANAGED_REF_CAST);
+            }
+            return classifyCast(tgtInner, source).map(_ -> CastKind.MANAGED_REF_CAST);
+        }
+        if (source instanceof OptionalSemanticType(SemanticType srcInner)) {
+            return classifyCast(target, srcInner).map(_ -> CastKind.MANAGED_REF_CAST);
         }
         if (source == NullType.INSTANCE) {
             return target.isNullable() ? Optional.of(CastKind.IDENTITY) : Optional.empty();
@@ -407,7 +495,8 @@ public final class TypeCompatibility {
             case SliceSemanticType _, SliceViewSemanticType _, FixedArraySemanticType _,
                  ManagedRefSemanticType _, StringSemanticType _, NullType _ -> false;
             case CompositeSemanticType composite -> composite.isCApiCompatible();
-            case DummySemanticType _, DynamicValueType _, StructuralDummyType _, TypeSemanticType _ -> false;
+            case QualifiedSemanticType q -> isCApiCompatible(q.innerType(), allowVoid, allowObjectVararg);
+            case OptionalSemanticType _, DummySemanticType _, DynamicValueType _, StructuralDummyType _, TypeSemanticType _ -> false;
         };
     }
 

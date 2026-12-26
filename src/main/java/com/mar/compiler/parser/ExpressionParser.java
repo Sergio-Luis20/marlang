@@ -913,7 +913,9 @@ public class ExpressionParser {
             return false;
         }
 
-        boolean isPrimitiveType = first.type().isTypeKeyword();
+        boolean isPrimitiveType = first.type().isTypeKeyword()
+                || first.type() == TokenType.KW_CONST
+                || first.type() == TokenType.KW_WEAK;
         boolean isCompoundType = typeLen > 1;
         return isPrimitiveType || isCompoundType;
     }
@@ -938,7 +940,10 @@ public class ExpressionParser {
         boolean looksLikeIdentIndexing = firstInside.type() == TokenType.IDENTIFIER
                 && tokens.peek(2).type() == TokenType.OPEN_BRACKET
                 && tokens.peek(3).type() != TokenType.CLOSE_BRACKET;
-        boolean unambiguouslyType = firstInside.type().isTypeKeyword() || (typeLen > 1 && !looksLikeIdentIndexing);
+        boolean unambiguouslyType = firstInside.type().isTypeKeyword()
+                || firstInside.type() == TokenType.KW_CONST
+                || firstInside.type() == TokenType.KW_WEAK
+                || (typeLen > 1 && !looksLikeIdentIndexing);
         TokenType after = tokens.peek(closeParenOffset + 1).type();
 
         if (unambiguouslyType) {

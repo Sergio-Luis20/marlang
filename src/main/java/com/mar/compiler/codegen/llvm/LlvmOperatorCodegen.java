@@ -57,7 +57,35 @@ final class LlvmOperatorCodegen {
         FunctionBuilder fn = ctx.fn();
         SemanticType resultType = cg.exprType(expr);
         String resLlvm = LlvmTypeMapper.map(resultType);
-        LlvmValue lhs = convertValue(cg.eval(expr.left(), ctx), resultType, fn);
+        LlvmValue rawLhs = cg.eval(expr.left(), ctx);
+
+        if (rawLhs.semanticType() instanceof OptionalSemanticType(SemanticType leftInner)
+                && !(resultType instanceof OptionalSemanticType)) {
+            String isNull = cg.emitIsNull(rawLhs, fn);
+            String someLbl = fn.nextLabel("coalesce.some");
+            String rhsLbl = fn.nextLabel("coalesce.rhs");
+            String mergeLbl = fn.nextLabel("coalesce.end");
+            fn.emitTerminator("br i1 " + isNull + ", label %" + rhsLbl + ", label %" + someLbl);
+
+            fn.startBlock(someLbl);
+            String rawInner = fn.nextTemp("coalesce.v");
+            fn.emit(rawInner + " = extractvalue " + rawLhs.llvmType() + " " + rawLhs.operand() + ", 1");
+            LlvmValue unwrapped = convertValue(new LlvmValue(LlvmTypeMapper.map(leftInner), rawInner, leftInner), resultType, fn);
+            String someEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + mergeLbl);
+
+            fn.startBlock(rhsLbl);
+            LlvmValue rhs = convertValue(cg.eval(expr.right(), ctx), resultType, fn);
+            String rhsEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + mergeLbl);
+
+            fn.startBlock(mergeLbl);
+            String phi = fn.nextTemp("coalesce");
+            fn.emit(phi + " = phi " + resLlvm + " [ " + unwrapped.operand() + ", %" + someEnd + " ], [ " + rhs.operand() + ", %" + rhsEnd + " ]");
+            return new LlvmValue(resLlvm, phi, resultType);
+        }
+
+        LlvmValue lhs = convertValue(rawLhs, resultType, fn);
         String startBlock = fn.currentBlock();
         String isNull = cg.emitIsNull(lhs, fn);
         String rhsLbl = fn.nextLabel("coalesce.rhs");
@@ -178,6 +206,11 @@ final class LlvmOperatorCodegen {
     }
 
     LlvmValue emitEqualityComparison(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
+        // Optional T? equality (opt == null, opt1 == opt2, opt == val, val == opt)
+        if (left.semanticType() instanceof OptionalSemanticType || right.semanticType() instanceof OptionalSemanticType) {
+            return emitOptionalEquality(left, right, negate, fn);
+        }
+
         // First-class 'type' equality (pointer fast-path + canonical name fallback across modules)
         if (left.semanticType() == TypeSemanticType.INSTANCE && right.semanticType() == TypeSemanticType.INSTANCE) {
             runtime.requireTypeRuntime();
@@ -443,6 +476,75 @@ final class LlvmOperatorCodegen {
         return new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
     }
 
+    private LlvmValue emitOptionalEquality(LlvmValue left, LlvmValue right, boolean negate, FunctionBuilder fn) {
+        if (left.semanticType() instanceof OptionalSemanticType && right.semanticType() == NullType.INSTANCE) {
+            String isNull = cg.emitIsNull(left, fn);
+            return cg.negateBooleanIfNeeded(isNull, negate, "optne", fn);
+        }
+        if (right.semanticType() instanceof OptionalSemanticType && left.semanticType() == NullType.INSTANCE) {
+            String isNull = cg.emitIsNull(right, fn);
+            return cg.negateBooleanIfNeeded(isNull, negate, "optne", fn);
+        }
+        if (left.semanticType() instanceof OptionalSemanticType(SemanticType lInner)
+                && right.semanticType() instanceof OptionalSemanticType(SemanticType rInner)) {
+            String lhv = fn.nextTemp("ol.hv");
+            String rhv = fn.nextTemp("or.hv");
+            String bothSame = fn.nextTemp("o.same");
+            String bothPresent = fn.nextTemp("o.both");
+            String cmpLbl = fn.nextLabel("oeq.cmp");
+            String doneLbl = fn.nextLabel("oeq.done");
+            String startBlk = fn.currentBlock();
+            fn.emit(lhv + " = extractvalue " + left.llvmType() + " " + left.operand() + ", 0");
+            fn.emit(rhv + " = extractvalue " + right.llvmType() + " " + right.operand() + ", 0");
+            fn.emit(bothSame + " = icmp eq i1 " + lhv + ", " + rhv);
+            fn.emit(bothPresent + " = and i1 " + lhv + ", " + rhv);
+            fn.emitTerminator("br i1 " + bothPresent + ", label %" + cmpLbl + ", label %" + doneLbl);
+
+            fn.startBlock(cmpLbl);
+            String lv = fn.nextTemp("ol.v");
+            String rv = fn.nextTemp("or.v");
+            fn.emit(lv + " = extractvalue " + left.llvmType() + " " + left.operand() + ", 1");
+            fn.emit(rv + " = extractvalue " + right.llvmType() + " " + right.operand() + ", 1");
+            LlvmValue innerEq = emitEqualityComparison(
+                    new LlvmValue(LlvmTypeMapper.map(lInner), lv, lInner),
+                    new LlvmValue(LlvmTypeMapper.map(rInner), rv, rInner),
+                    false, fn
+            );
+            String cmpEnd = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("oeq");
+            fn.emit(phi + " = phi i1 [ " + bothSame + ", %" + startBlk + " ], [ " + innerEq.operand() + ", %" + cmpEnd + " ]");
+            return cg.negateBooleanIfNeeded(phi, negate, "one", fn);
+        }
+        LlvmValue optSide = (left.semanticType() instanceof OptionalSemanticType) ? left : right;
+        LlvmValue valSide = (left.semanticType() instanceof OptionalSemanticType) ? right : left;
+        SemanticType optInner = ((OptionalSemanticType) optSide.semanticType()).innerType();
+        String hv = fn.nextTemp("ov.hv");
+        String cmpLbl = fn.nextLabel("oveq.cmp");
+        String doneLbl = fn.nextLabel("oveq.done");
+        String startBlk = fn.currentBlock();
+        fn.emit(hv + " = extractvalue " + optSide.llvmType() + " " + optSide.operand() + ", 0");
+        fn.emitTerminator("br i1 " + hv + ", label %" + cmpLbl + ", label %" + doneLbl);
+
+        fn.startBlock(cmpLbl);
+        String ov = fn.nextTemp("ov.v");
+        fn.emit(ov + " = extractvalue " + optSide.llvmType() + " " + optSide.operand() + ", 1");
+        LlvmValue innerEq = emitEqualityComparison(
+                new LlvmValue(LlvmTypeMapper.map(optInner), ov, optInner),
+                valSide,
+                false, fn
+        );
+        String cmpEnd = fn.currentBlock();
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        String phi = fn.nextTemp("oveq");
+        fn.emit(phi + " = phi i1 [ false, %" + startBlk + " ], [ " + innerEq.operand() + ", %" + cmpEnd + " ]");
+        return cg.negateBooleanIfNeeded(phi, negate, "ovne", fn);
+    }
+
     private Optional<FunctionSymbol> findCustomClassEquals(CompositeSemanticType left, CompositeSemanticType right) {
         if (left.equals(right)) {
             Optional<FunctionSymbol> exact = left.findExactInstanceMethod("equals", List.of(left))
@@ -619,6 +721,9 @@ final class LlvmOperatorCodegen {
         if (srcType == NullType.INSTANCE) {
             return new LlvmValue(LlvmTypeMapper.map(targetType), LlvmTypeMapper.zeroValue(targetType), targetType);
         }
+        if (srcType instanceof OptionalSemanticType || targetType instanceof OptionalSemanticType) {
+            return convertValue(src, targetType, fn);
+        }
         if (srcType instanceof ManagedRefSemanticType && targetType instanceof ManagedRefSemanticType) {
             return new LlvmValue(LlvmTypeMapper.map(targetType), src.operand(), targetType);
         }
@@ -719,6 +824,69 @@ final class LlvmOperatorCodegen {
         SemanticType srcType = val.semanticType();
         if (srcType.equals(targetType)) {
             return val;
+        }
+        if (srcType instanceof QualifiedSemanticType qs) {
+            return convertValue(new LlvmValue(val.llvmType(), val.operand(), qs.innerType()), targetType, fn);
+        }
+        if (targetType instanceof QualifiedSemanticType qt) {
+            LlvmValue conv = convertValue(val, qt.innerType(), fn);
+            return new LlvmValue(conv.llvmType(), conv.operand(), targetType);
+        }
+        if (targetType instanceof OptionalSemanticType(SemanticType tgtInner)) {
+            String optLlvm = LlvmTypeMapper.map(targetType);
+            if (srcType == NullType.INSTANCE) {
+                return new LlvmValue(optLlvm, "zeroinitializer", targetType);
+            }
+            if (srcType instanceof OptionalSemanticType(SemanticType srcInner)) {
+                String hv = fn.nextTemp("oc.hv");
+                String someLbl = fn.nextLabel("oc.some");
+                String doneLbl = fn.nextLabel("oc.done");
+                String startBlk = fn.currentBlock();
+                fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
+                fn.emitTerminator("br i1 " + hv + ", label %" + someLbl + ", label %" + doneLbl);
+
+                fn.startBlock(someLbl);
+                String raw = fn.nextTemp("oc.raw");
+                fn.emit(raw + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+                LlvmValue convInner = convertValue(new LlvmValue(LlvmTypeMapper.map(srcInner), raw, srcInner), tgtInner, fn);
+                String w0 = fn.nextTemp("oc.w0"), w1 = fn.nextTemp("oc.w1");
+                fn.emit(w0 + " = insertvalue " + optLlvm + " undef, i1 true, 0");
+                fn.emit(w1 + " = insertvalue " + optLlvm + " " + w0 + ", " + convInner.typed() + ", 1");
+                String someEnd = fn.currentBlock();
+                fn.emitTerminator("br label %" + doneLbl);
+
+                fn.startBlock(doneLbl);
+                String phi = fn.nextTemp("oc.res");
+                fn.emit(phi + " = phi " + optLlvm + " [ zeroinitializer, %" + startBlk + " ], [ " + w1 + ", %" + someEnd + " ]");
+                return new LlvmValue(optLlvm, phi, targetType);
+            }
+            LlvmValue convInner = convertValue(val, tgtInner, fn);
+            String o0 = fn.nextTemp("opt.0");
+            String o1 = fn.nextTemp("opt.1");
+            fn.emit(o0 + " = insertvalue " + optLlvm + " undef, i1 true, 0");
+            fn.emit(o1 + " = insertvalue " + optLlvm + " " + o0 + ", " + convInner.typed() + ", 1");
+            return new LlvmValue(optLlvm, o1, targetType);
+        }
+        if (srcType instanceof OptionalSemanticType(SemanticType srcInner)) {
+            String hv = fn.nextTemp("ou.hv");
+            String trapLbl = fn.nextLabel("ou.trap");
+            String okLbl = fn.nextLabel("ou.ok");
+            fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
+            fn.emitTerminator("br i1 " + hv + ", label %" + okLbl + ", label %" + trapLbl);
+
+            fn.startBlock(trapLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Cannot cast empty optional to '" + targetType.displayName() + "'", fn);
+
+            fn.startBlock(okLbl);
+            String raw = fn.nextTemp("ou.v");
+            fn.emit(raw + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+            return convertValue(new LlvmValue(LlvmTypeMapper.map(srcInner), raw, srcInner), targetType, fn);
+        }
+        if (targetType instanceof SliceSemanticType && srcType instanceof SliceSemanticType) {
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, val.operand(), targetType);
+        }
+        if (targetType instanceof SliceViewSemanticType && srcType instanceof SliceViewSemanticType) {
+            return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, val.operand(), targetType);
         }
         String dstLlvm = LlvmTypeMapper.map(targetType);
         if (targetType == DynamicValueType.INSTANCE) {

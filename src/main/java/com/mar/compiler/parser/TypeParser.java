@@ -1,5 +1,6 @@
 package com.mar.compiler.parser;
 
+import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.MarType;
@@ -142,6 +143,15 @@ public class TypeParser {
 
     private MarType parseTypeInternal(boolean allowFunctionType, boolean allowFixedArray) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        boolean leadingConst = false;
+        boolean leadingWeak = false;
+        Position qualPos = null;
+        while (tokens.check(TokenType.KW_CONST) || tokens.check(TokenType.KW_WEAK)) {
+            Token qt = tokens.advance();
+            if (qualPos == null) qualPos = qt.pos();
+            if (qt.type() == TokenType.KW_CONST) leadingConst = true;
+            else leadingWeak = true;
+        }
         Token typeToken = tokens.peek();
 
         boolean isPrimitive = typeToken.type().isTypeKeyword();
@@ -187,15 +197,41 @@ public class TypeParser {
             }
         }
 
+        if (leadingConst || leadingWeak) {
+            type = new QualifiedType(type, leadingConst, leadingWeak, qualPos);
+        }
+
         while (pendingClosingAngles == 0) {
             if (tokens.match(TokenType.STAR)) {
                 type = new PointerType(type);
+                if (tokens.match(TokenType.KW_CONST)) {
+                    type = new QualifiedType(type, true, false, tokens.previous().pos());
+                }
             } else if (tokens.match(TokenType.XOR)) {
                 type = new ManagedReferenceType(type);
+                boolean pc = false, pw = false;
+                Position ppos = null;
+                while (tokens.check(TokenType.KW_CONST) || tokens.check(TokenType.KW_WEAK)) {
+                    Token qt = tokens.advance();
+                    if (ppos == null) ppos = qt.pos();
+                    if (qt.type() == TokenType.KW_CONST) pc = true; else pw = true;
+                }
+                if (pc || pw) {
+                    type = new QualifiedType(type, pc, pw, ppos);
+                }
+            } else if (tokens.check(TokenType.QUESTION) && !isTernaryQuestionAt(tokens, 0)) {
+                Token qTok = tokens.advance();
+                type = new OptionalType(type, qTok);
+            } else if (tokens.check(TokenType.DOUBLE_QUESTION)) {
+                Token qqTok = tokens.advance();
+                type = new OptionalType(new OptionalType(type, qqTok), qqTok);
             } else if (tokens.check(TokenType.OPEN_BRACKET) && tokens.peek(1).type() == TokenType.CLOSE_BRACKET) {
                 tokens.advance(); // consume '['
                 tokens.advance(); // consume ']'
                 type = new ArrayType(type);
+                if (tokens.match(TokenType.KW_CONST)) {
+                    type = new QualifiedType(type, true, false, tokens.previous().pos());
+                }
             } else if (allowFixedArray && isFixedArraySuffixAt(tokens, 0, allowFunctionType)) {
                 List<Token> sizeTokens = new ArrayList<>();
                 List<Token> closeBrackets = new ArrayList<>();
@@ -204,7 +240,6 @@ public class TypeParser {
                     sizeTokens.add(tokens.advance()); // consume integer size literal
                     closeBrackets.add(tokens.advance()); // consume ']'
                 }
-                // Consecutive fixed dimensions fold right-to-left so 'int[2][3]' means 2 rows of 'int[3]'.
                 for (int i = sizeTokens.size() - 1; i >= 0; i--) {
                     type = new ArrayType(type, sizeTokens.get(i), closeBrackets.get(i));
                 }
@@ -445,6 +480,9 @@ public class TypeParser {
     private int skipTypeInternal(int baseOffset, boolean allowFunctionType, boolean allowFixedArray, int[] pendingGt) {
         TokenStream tokens = parser.getTokens();
         int offset = baseOffset;
+        while (tokens.peek(offset).type() == TokenType.KW_CONST || tokens.peek(offset).type() == TokenType.KW_WEAK) {
+            offset++;
+        }
         Token current = tokens.peek(offset);
         if (!current.type().isTypeKeyword() && current.type() != TokenType.IDENTIFIER) {
             return 0;
@@ -502,10 +540,23 @@ public class TypeParser {
 
         while (pendingGt[0] == 0) {
             TokenType pt = tokens.peek(offset).type();
-            if (pt == TokenType.STAR || pt == TokenType.XOR) {
+            if (pt == TokenType.STAR) {
+                offset++;
+                if (tokens.peek(offset).type() == TokenType.KW_CONST) offset++;
+            } else if (pt == TokenType.XOR) {
+                offset++;
+                while (tokens.peek(offset).type() == TokenType.KW_CONST || tokens.peek(offset).type() == TokenType.KW_WEAK) offset++;
+            } else if (pt == TokenType.QUESTION && !isTernaryQuestionAt(tokens, offset)) {
+                offset++;
+            } else if (pt == TokenType.DOUBLE_QUESTION
+                    && (current.type().isTypeKeyword()
+                    || offset > baseOffset + 1
+                    || tokens.peek(offset + 1).type() != TokenType.IDENTIFIER
+                    || tokens.peek(offset + 2).type() == TokenType.ASSIGN)) {
                 offset++;
             } else if (pt == TokenType.OPEN_BRACKET && tokens.peek(offset + 1).type() == TokenType.CLOSE_BRACKET) {
                 offset += 2;
+                if (tokens.peek(offset).type() == TokenType.KW_CONST) offset++;
             } else if (allowFixedArray && isFixedArraySuffixAt(tokens, offset, allowFunctionType)) {
                 offset += 3;
             } else if (allowFunctionType && pt == TokenType.OPEN_PAREN) {
@@ -601,6 +652,45 @@ public class TypeParser {
         return (offset + 1) - start;
     }
 
+    private static boolean isTernaryQuestionAt(TokenStream tokens, int qOffset) {
+        if (tokens.peek(qOffset).type() != TokenType.QUESTION) {
+            return false;
+        }
+        TokenType next = tokens.peek(qOffset + 1).type();
+        if (next == TokenType.EOF || next == TokenType.SEMICOLON || next == TokenType.COMMA
+                || next == TokenType.CLOSE_PAREN || next == TokenType.CLOSE_BRACKET
+                || next == TokenType.CLOSE_BRACE || next == TokenType.GT || next == TokenType.BIT_RSHIFT
+                || next == TokenType.COLON || next == TokenType.ASSIGN || next == TokenType.QUESTION
+                || next == TokenType.DOUBLE_QUESTION || next == TokenType.DOUBLE_QUESTION_EQ
+                || next == TokenType.EQ || next == TokenType.DIFF || next == TokenType.STRICT_EQ
+                || next == TokenType.STRICT_DIFF || next == TokenType.AND || next == TokenType.OR
+                || next == TokenType.OPEN_BRACKET || next == TokenType.STAR || next == TokenType.XOR
+                || next == TokenType.ELLIPSIS || next == TokenType.THICK_ARROW) {
+            return false;
+        }
+        int depth = 0;
+        int nestedTernary = 0;
+        int off = qOffset + 1;
+        while (true) {
+            TokenType t = tokens.peek(off).type();
+            if (t == TokenType.EOF) return false;
+            if (t == TokenType.OPEN_PAREN || t == TokenType.OPEN_BRACKET || t == TokenType.OPEN_BRACE) {
+                depth++;
+            } else if (t == TokenType.CLOSE_PAREN || t == TokenType.CLOSE_BRACKET || t == TokenType.CLOSE_BRACE) {
+                if (depth == 0) return false;
+                depth--;
+            } else if (depth == 0) {
+                if (t == TokenType.SEMICOLON || t == TokenType.COMMA) return false;
+                if (t == TokenType.QUESTION) nestedTernary++;
+                else if (t == TokenType.COLON) {
+                    if (nestedTernary == 0) return true;
+                    nestedTernary--;
+                }
+            }
+            off++;
+        }
+    }
+
     private static boolean isIntLiteralToken(TokenType type) {
         return type == TokenType.INT_LIT
                 || type == TokenType.INT_HEX_LIT
@@ -623,6 +713,7 @@ public class TypeParser {
         }
         return after == TokenType.STAR
                 || after == TokenType.XOR
+                || after == TokenType.QUESTION
                 || after == TokenType.OPEN_BRACE;
     }
 

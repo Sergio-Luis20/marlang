@@ -67,6 +67,8 @@ public final class TypeResolver {
         SemanticType resolved = switch (marType) {
             case SimpleType simple -> resolveSimple(simple, allowAnnotation);
             case MemberType member -> resolveMemberType(member, allowAnnotation);
+            case QualifiedType qual -> resolveQualified(qual, allowAnnotation);
+            case OptionalType opt -> resolveOptional(opt);
             case PointerType ptr -> resolvePointer(ptr);
             case ManagedReferenceType ref -> resolveManagedRef(ref);
             case ArrayType arr -> resolveSlice(arr);
@@ -486,6 +488,56 @@ public final class TypeResolver {
             return ErrorType.INSTANCE;
         }
         return type;
+    }
+
+    private SemanticType resolveQualified(QualifiedType qual, boolean allowAnnotation) {
+        SemanticType inner = resolveInternal(qual.baseType(), allowAnnotation);
+        if (inner.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        if (qual.isWeak() && !isWeakCompatibleInner(inner)) {
+            model.diagnostics().error(
+                    "E3045",
+                    qual.pos(),
+                    "Modifier 'weak' can only be applied to managed ARC references ('T^', classes, or interfaces; got '"
+                            + inner.displayName() + "')."
+            );
+            return ErrorType.INSTANCE;
+        }
+        return QualifiedSemanticType.of(inner, qual.isConst(), qual.isWeak());
+    }
+
+    private static boolean isWeakCompatibleInner(SemanticType type) {
+        SemanticType u = QualifiedSemanticType.unwrap(type);
+        return u.isError()
+                || u instanceof ManagedRefSemanticType
+                || u == ObjectSemanticType.INSTANCE
+                || u instanceof DummySemanticType
+                || (u instanceof CompositeSemanticType comp && comp.isReferenceType());
+    }
+
+    private SemanticType resolveOptional(OptionalType opt) {
+        SemanticType inner = resolve(opt.baseType());
+        if (inner.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        SemanticType unwrapped = QualifiedSemanticType.unwrap(inner);
+        if (unwrapped.isVoid()) {
+            model.diagnostics().error("E1012", opt.questionToken().pos(), "Optional type 'void?' is not allowed.");
+            return ErrorType.INSTANCE;
+        }
+        if (unwrapped instanceof OptionalSemanticType) {
+            model.diagnostics().error("E1012", opt.questionToken().pos(),
+                    "Nested optional type '" + unwrapped.displayName() + "?' is not allowed.");
+            return ErrorType.INSTANCE;
+        }
+        if (unwrapped.isNullable()) {
+            model.diagnostics().error("E1012", opt.questionToken().pos(),
+                    "Optional '?' can only be applied to non-nullable value types (type '"
+                            + unwrapped.displayName() + "' is already nullable).");
+            return ErrorType.INSTANCE;
+        }
+        return new OptionalSemanticType(unwrapped);
     }
 
     private SemanticType resolvePointer(PointerType ptr) {

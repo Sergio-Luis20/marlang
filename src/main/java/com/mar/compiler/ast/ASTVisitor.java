@@ -9,6 +9,12 @@ public interface ASTVisitor<R, C> {
     default R visitMemberType(MemberType memberType, C context) {
         throw new UnsupportedOperationException("visitMemberType is not implemented in " + getClass().getSimpleName());
     }
+    default R visitQualifiedType(QualifiedType qualifiedType, C context) {
+        throw new UnsupportedOperationException("visitQualifiedType is not implemented in " + getClass().getSimpleName());
+    }
+    default R visitOptionalType(OptionalType optionalType, C context) {
+        throw new UnsupportedOperationException("visitOptionalType is not implemented in " + getClass().getSimpleName());
+    }
     R visitParameterizedType(ParameterizedType parameterizedType, C context);
     R visitPointerType(PointerType pointerType, C context);
     R visitArrayType(ArrayType arrayType, C context);

@@ -278,6 +278,10 @@ public final class NameMangler {
         return "__mar_drop_sarr_" + encodeType(elemType);
     }
 
+    public static String mangleOptionalDropFunction(OptionalSemanticType opt) {
+        return "__mar_drop_opt_" + encodeType(opt.innerType());
+    }
+
     public static String mangleFixedArrayDropFunction(FixedArraySemanticType fa) {
         return "__mar_drop_farr_" + encodeType(fa);
     }
@@ -421,6 +425,8 @@ public final class NameMangler {
             }
             case DummySemanticType _ -> "D";
             case TypeSemanticType _ -> "M";
+            case QualifiedSemanticType q -> "Q" + (q.isConst() ? "c" : "") + (q.isWeak() ? "w" : "") + "_" + encodeType(q.innerType());
+            case OptionalSemanticType opt -> "Z" + encodeType(opt.innerType());
             case DynamicValueType _ -> "Y";
             case StructuralDummyType sd -> {
                 StringBuilder sb = new StringBuilder("K").append(sd.fields().size()).append('_');

@@ -992,7 +992,7 @@ class ModuleAndImportTest {
                     "lib.a", "const int PI_INT = 3;",
                     "app", "import lib.a as a; int main() { int* p = &a.PI_INT; return *p; }"
             ));
-            assertHasError(addrConst.get("app").model(), "E3014");
+            assertHasError(addrConst.get("app").model(), "E3048");
 
             // Unknown qualifier / unknown type in qualified type annotation -> E1004
             var badQualType = analyzeProject(modules(

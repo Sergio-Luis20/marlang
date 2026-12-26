@@ -455,16 +455,15 @@ final class SemanticCallAnalyzer {
                     }
                     if (matches) {
                         model.recordMember(mem, fallback);
-                        if (mem.safe() && !sig.returnType().isNullable()) {
+                        if (mem.safe() && sig.returnType().isVoid()) {
                             model.diagnostics().error(
                                     "E3068",
                                     mem.identifier().pos(),
-                                    "Safe navigation '?.' cannot call method '" + fallback.name()
-                                            + "' with non-nullable return type '" + sig.returnType().displayName() + "'."
+                                    "Safe navigation '?.' cannot call 'void' method '" + fallback.name() + "'."
                             );
                             return ErrorType.INSTANCE;
                         }
-                        return sig.returnType();
+                        return mem.safe() ? SemanticMemberResolver.safeWrapType(sig.returnType()) : sig.returnType();
                     }
                 }
             }
@@ -495,12 +494,11 @@ final class SemanticCallAnalyzer {
                     );
                     yield ErrorType.INSTANCE;
                 }
-                if (mem.safe() && !target.signature().returnType().isNullable()) {
+                if (mem.safe() && target.signature().returnType().isVoid()) {
                     model.diagnostics().error(
                             "E3068",
                             mem.identifier().pos(),
-                            "Safe navigation '?.' cannot call method '" + target.name()
-                                    + "' with non-nullable return type '" + target.signature().returnType().displayName() + "'."
+                            "Safe navigation '?.' cannot call 'void' method '" + target.name() + "'."
                     );
                     yield ErrorType.INSTANCE;
                 }
@@ -515,7 +513,7 @@ final class SemanticCallAnalyzer {
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
-                yield target.signature().returnType();
+                yield mem.safe() ? SemanticMemberResolver.safeWrapType(target.signature().returnType()) : target.signature().returnType();
             }
             case OverloadResolver.Ambiguous ambiguous -> {
                 model.diagnostics().error(
@@ -548,12 +546,11 @@ final class SemanticCallAnalyzer {
     ) {
         FunctionSemanticType sig = (FunctionSemanticType) member.type();
 
-        if (mem.safe() && !sig.returnType().isNullable()) {
+        if (mem.safe() && sig.returnType().isVoid()) {
             model.diagnostics().error(
                     "E3068",
                     mem.identifier().pos(),
-                    "Safe navigation '?.' cannot call method '" + member.name()
-                            + "' with non-nullable return type '" + sig.returnType().displayName() + "'."
+                    "Safe navigation '?.' cannot call 'void' method '" + member.name() + "'."
             );
             visitArguments(rawArgs, context);
             return ErrorType.INSTANCE;
@@ -611,7 +608,7 @@ final class SemanticCallAnalyzer {
             model.markUnchecked(call);
         }
         sa.dummyPass.onDummyMethodCalled(call, mem, member.kind(), rawArgs, evaluatedArgTypes, call.pos());
-        return sig.returnType();
+        return mem.safe() ? SemanticMemberResolver.safeWrapType(sig.returnType()) : sig.returnType();
     }
 
     SemanticType resolveConstructorCall(
@@ -1546,12 +1543,11 @@ final class SemanticCallAnalyzer {
                     sa.reportInaccessibleMember(mem.identifier().pos(), "Method", target.name(), declaringOwner);
                     yield ErrorType.INSTANCE;
                 }
-                if (mem.safe() && !target.signature().returnType().isNullable()) {
+                if (mem.safe() && target.signature().returnType().isVoid()) {
                     model.diagnostics().error(
                             "E3068",
                             mem.identifier().pos(),
-                            "Safe navigation '?.' cannot call method '" + target.name()
-                                    + "' with non-nullable return type '" + target.signature().returnType().displayName() + "'."
+                            "Safe navigation '?.' cannot call 'void' method '" + target.name() + "'."
                     );
                     yield ErrorType.INSTANCE;
                 }
@@ -1565,7 +1561,7 @@ final class SemanticCallAnalyzer {
                 if (target.isVariadic()) {
                     recordVariadicMetadata(call, target, callArgs);
                 }
-                yield target.signature().returnType();
+                yield mem.safe() ? SemanticMemberResolver.safeWrapType(target.signature().returnType()) : target.signature().returnType();
             }
             case GenericInstantiator.AmbiguousGeneric _ -> {
                 model.diagnostics().error(

@@ -909,8 +909,11 @@ public final class GenericInstantiator {
                 }
                 yield true;
             }
+            case QualifiedType qt -> unifyType(qt.baseType(), QualifiedSemanticType.unwrap(actual), inferParams, inferred, resolver);
+            case OptionalType opt -> actual instanceof OptionalSemanticType(SemanticType inner)
+                    && unifyType(opt.baseType(), inner, inferParams, inferred, resolver);
             case PointerType ptr -> actual instanceof PointerSemanticType(SemanticType pointee)
-                    && unifyType(ptr.baseType(), pointee, inferParams, inferred, resolver);
+                    && unifyType(ptr.baseType(), QualifiedSemanticType.unwrap(pointee), inferParams, inferred, resolver);
             case ArrayType arr -> actual instanceof SliceSemanticType(SemanticType elem)
                     && unifyType(arr.baseType(), elem, inferParams, inferred, resolver);
             case ManagedReferenceType mref -> {
@@ -1146,6 +1149,8 @@ public final class GenericInstantiator {
             case ParameterizedType pt -> pt.parameterTypes().stream()
                     .anyMatch(a -> containsUnboundTypeVar(a, bindings, baseResolver));
             case MemberType mt -> containsUnboundTypeVar(mt.owner(), bindings, baseResolver);
+            case QualifiedType qt -> containsUnboundTypeVar(qt.baseType(), bindings, baseResolver);
+            case OptionalType opt -> containsUnboundTypeVar(opt.baseType(), bindings, baseResolver);
             case FunctionType ft -> containsUnboundTypeVar(ft.returnType(), bindings, baseResolver)
                     || ft.parameterTypes().stream().anyMatch(p -> containsUnboundTypeVar(p, bindings, baseResolver));
             default -> false;
@@ -1220,6 +1225,8 @@ public final class GenericInstantiator {
                     pt.parameterTypes().stream().map(a -> substituteAstType(a, subst)).toList()
             );
             case MemberType mt -> new MemberType(substituteAstType(mt.owner(), subst), mt.name());
+            case QualifiedType qt -> new QualifiedType(substituteAstType(qt.baseType(), subst), qt.isConst(), qt.isWeak(), qt.pos());
+            case OptionalType opt -> new OptionalType(substituteAstType(opt.baseType(), subst), opt.questionToken());
             case FunctionType ft -> new FunctionType(
                     substituteAstType(ft.returnType(), subst),
                     ft.parameterTypes().stream().map(p -> substituteAstType(p, subst)).toList(),

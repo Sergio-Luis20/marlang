@@ -67,6 +67,15 @@ public final class TargetLayout {
                         ? OptionalLong.of(c.sizeBytes())
                         : OptionalLong.empty();
             };
+            case QualifiedSemanticType q -> sizeOf(q.innerType());
+            case OptionalSemanticType opt -> {
+                OptionalLong innerSz = sizeOf(opt.innerType());
+                OptionalLong innerAl = alignOf(opt.innerType());
+                if (innerSz.isEmpty() || innerAl.isEmpty()) yield OptionalLong.empty();
+                long al = Math.max(1L, innerAl.getAsLong());
+                long valOffset = alignUp(1L, al);
+                yield OptionalLong.of(alignUp(valOffset + innerSz.getAsLong(), al));
+            }
             case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerSizeBytes);
             case DynamicValueType _ -> OptionalLong.of(32L);
             case StructuralDummyType sd -> structuralSizeOf(sd);
@@ -93,6 +102,8 @@ public final class TargetLayout {
                         ? OptionalLong.of(c.alignBytes())
                         : OptionalLong.empty();
             };
+            case QualifiedSemanticType q -> alignOf(q.innerType());
+            case OptionalSemanticType opt -> alignOf(opt.innerType());
             case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerAlignBytes);
             case DynamicValueType _ -> OptionalLong.of(pointerAlignBytes);
             case StructuralDummyType sd -> structuralAlignOf(sd);

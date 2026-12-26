@@ -263,12 +263,37 @@ final class SemanticMemberResolver {
         }
 
         boolean autoDeref = false;
-        SemanticType baseType = rawObjectType;
-        if (rawObjectType instanceof PointerSemanticType(SemanticType pointee)) {
-            baseType = pointee;
+        boolean viaConstRef = QualifiedSemanticType.isConst(rawObjectType);
+        SemanticType baseType = QualifiedSemanticType.unwrap(rawObjectType);
+        if (baseType instanceof OptionalSemanticType(SemanticType inner)) {
+            if (!expr.safe()) {
+                String mName = expr.identifier().lexeme();
+                if ("toString".equals(mName) || "hashCode".equals(mName) || "equals".equals(mName)) {
+                    ResolvedMember optBi = resolveBuiltInMember(baseType, mName, false);
+                    if (optBi != null) {
+                        if (!context.isExpectingCallee()) {
+                            model.diagnostics().error("E3067", expr.identifier().pos(),
+                                    "Built-in method '" + mName + "' must be called with '()'.");
+                            return ErrorType.INSTANCE;
+                        }
+                        model.recordMember(expr, optBi);
+                        return optBi.type();
+                    }
+                }
+                model.diagnostics().error("E3065", expr.identifier().pos(),
+                        "Cannot directly access member '" + mName + "' on optional type '" + baseType.displayName()
+                                + "'; use '?.' or unwrap with '!!' / '??'.");
+                return ErrorType.INSTANCE;
+            }
+            baseType = inner;
+        }
+        if (baseType instanceof PointerSemanticType(SemanticType pointee)) {
+            viaConstRef = viaConstRef || QualifiedSemanticType.isConst(pointee);
+            baseType = QualifiedSemanticType.unwrap(pointee);
             autoDeref = true;
-        } else if (rawObjectType instanceof ManagedRefSemanticType(SemanticType target)) {
-            baseType = target;
+        } else if (baseType instanceof ManagedRefSemanticType(SemanticType target)) {
+            viaConstRef = viaConstRef || QualifiedSemanticType.isConst(target);
+            baseType = QualifiedSemanticType.unwrap(target);
             autoDeref = true;
         }
 
@@ -348,18 +373,12 @@ final class SemanticMemberResolver {
                     case ENUM -> MemberKind.ENUM_FIELD;
                     default -> MemberKind.UNION_FIELD;
                 };
-                ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, field.isConst(), autoDeref);
-                if (expr.safe() && !member.type().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            expr.identifier().pos(),
-                            "Safe navigation '?.' cannot produce non-nullable type '" + member.type().displayName() + "'."
-                    );
-                    return ErrorType.INSTANCE;
-                }
+                boolean readOnlyField = field.isConst() || (viaConstRef && !field.isStatic());
+                SemanticType resultType = expr.safe() ? safeWrapType(field.type()) : field.type();
+                ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, readOnlyField, autoDeref);
                 model.recordMember(expr, member);
                 model.recordResolvedField(expr, field);
-                return field.type();
+                return resultType;
             }
 
             Optional<CompositeSemanticType.PropertyInfo> propOpt = composite.resolvePropertyInHierarchy(memberName);
@@ -369,20 +388,13 @@ final class SemanticMemberResolver {
                 if (!sa.validatePropertyAccess(prop, composite, !prop.isStatic(), expr.identifier().pos(), context, expr, onThis)) {
                     return ErrorType.INSTANCE;
                 }
-                if (expr.safe() && !prop.type().isNullable()) {
-                    model.diagnostics().error(
-                            "E3068",
-                            expr.identifier().pos(),
-                            "Safe navigation '?.' cannot produce non-nullable type '" + prop.type().displayName() + "'."
-                    );
-                    return ErrorType.INSTANCE;
-                }
+                SemanticType resultType = expr.safe() ? safeWrapType(prop.type()) : prop.type();
                 ResolvedMember member = new ResolvedMember(
-                        MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), autoDeref
+                        MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter() || viaConstRef, autoDeref
                 );
                 model.recordMember(expr, member);
                 model.recordResolvedProperty(expr, prop);
-                return prop.type();
+                return resultType;
             }
 
             if (!userMethods.isEmpty() || !genericMethods.isEmpty()) {
@@ -423,12 +435,10 @@ final class SemanticMemberResolver {
                     model.diagnostics().error("E3067", expr.identifier().pos(), "Dummy method '" + memberName + "' must be called with '()'.");
                     return ErrorType.INSTANCE;
                 }
-                if (expr.safe() && !staticDummyMem.isMethod() && !staticDummyMem.type().isNullable()) {
-                    model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + staticDummyMem.type().displayName() + "'.");
-                    return ErrorType.INSTANCE;
-                }
+                SemanticType resultType = (expr.safe() && !staticDummyMem.isMethod())
+                        ? safeWrapType(staticDummyMem.type()) : staticDummyMem.type();
                 model.recordMember(expr, staticDummyMem);
-                return staticDummyMem.type();
+                return resultType;
             }
         }
 
@@ -461,17 +471,9 @@ final class SemanticMemberResolver {
             return ErrorType.INSTANCE;
         }
 
-        if (expr.safe() && !member.isMethod() && !member.type().isNullable()) {
-            model.diagnostics().error(
-                    "E3068",
-                    expr.identifier().pos(),
-                    "Safe navigation '?.' cannot produce non-nullable type '" + member.type().displayName() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
-
+        SemanticType resultType = (expr.safe() && !member.isMethod()) ? safeWrapType(member.type()) : member.type();
         model.recordMember(expr, member);
-        return member.type();
+        return resultType;
     }
 
     private SemanticType resolveGenericHasMemberAccess(
@@ -480,14 +482,7 @@ final class SemanticMemberResolver {
             boolean autoDeref,
             AnalysisContext context
     ) {
-        if (expr.safe() && !ghb.attributeType().isNullable()) {
-            model.diagnostics().error(
-                    "E3068",
-                    expr.identifier().pos(),
-                    "Safe navigation '?.' cannot produce non-nullable type '" + ghb.attributeType().displayName() + "'."
-            );
-            return ErrorType.INSTANCE;
-        }
+        SemanticType resultType = expr.safe() ? safeWrapType(ghb.attributeType()) : ghb.attributeType();
         HasResolution res = ghb.resolution();
         boolean readOnly = !ghb.writable();
         if (readOnly && context.isWriteOnlyTarget()) {
@@ -531,7 +526,7 @@ final class SemanticMemberResolver {
         );
         model.recordMember(expr, member);
         model.recordGenericHasTarget(expr, ghb);
-        return ghb.attributeType();
+        return resultType;
     }
 
     private ResolvedMember resolveStaticDummyReflectionMember(CompositeSemanticType owner, String memberName, boolean autoDeref) {
@@ -745,12 +740,9 @@ final class SemanticMemberResolver {
                     }
                     // If NOT called with '()', allow dynamic field of the same name (e.g. d.get = 5)
                 } else {
-                    if (expr.safe() && !refl.type().isNullable()) {
-                        model.diagnostics().error("E3068", expr.identifier().pos(), "Safe navigation '?.' cannot produce non-nullable type '" + refl.type().displayName() + "'.");
-                        return ErrorType.INSTANCE;
-                    }
+                    SemanticType resultType = expr.safe() ? safeWrapType(refl.type()) : refl.type();
                     model.recordMember(expr, refl);
-                    return refl.type();
+                    return resultType;
                 }
             }
         }
@@ -1075,6 +1067,13 @@ final class SemanticMemberResolver {
                 "Type '" + owner.name() + "' has no static member named '" + memberName + "'."
         );
         return ErrorType.INSTANCE;
+    }
+
+    static SemanticType safeWrapType(SemanticType type) {
+        if (type == null || type.isError() || type.isVoid() || type.isNullable()) {
+            return type;
+        }
+        return new OptionalSemanticType(QualifiedSemanticType.unwrap(type));
     }
 
     ResolvedMember resolveBuiltInMember(SemanticType baseType, String memberName, boolean autoDeref) {

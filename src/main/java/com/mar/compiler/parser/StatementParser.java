@@ -15,6 +15,7 @@ import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import lombok.AllArgsConstructor;
 
@@ -119,14 +120,18 @@ public class StatementParser {
         MarType declaredType = parser.parseType();
         Token name = tokens.consume(TokenType.IDENTIFIER, "Expected identifier after type.");
 
+        boolean isFnDecl = !typeParameters.isEmpty() || tokens.check(TokenType.OPEN_PAREN);
+        Set<TokenType> effMods = modifiers.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(modifiers);
+        declaredType = reconcileTypeQualifiers(effMods, declaredType, isFnDecl);
+
         if (!typeParameters.isEmpty()) {
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic function name '" + name.lexeme() + "'.");
-            return parseFunctionDeclarationRest(annotations, modifiers, typeParameters, declaredType, name);
+            return parseFunctionDeclarationRest(annotations, effMods, typeParameters, declaredType, name);
         }
         if (tokens.match(TokenType.OPEN_PAREN)) {
-            return parseFunctionDeclarationRest(annotations, modifiers, List.of(), declaredType, name);
+            return parseFunctionDeclarationRest(annotations, effMods, List.of(), declaredType, name);
         }
-        return parseVariableDeclarationRest(annotations, modifiers, declaredType, name, false);
+        return parseVariableDeclarationRest(annotations, effMods, declaredType, name, false);
     }
 
     private Statement parseImport() throws SyntaxException {
@@ -321,17 +326,20 @@ public class StatementParser {
                 : List.of();
         MarType memberType = parser.parseType();
         Token memberName = tokens.consume(TokenType.IDENTIFIER, "Expected member name.");
+        boolean isMethodDecl = !typeParameters.isEmpty() || tokens.check(TokenType.OPEN_PAREN);
+        Set<TokenType> effMods = mods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(mods);
+        memberType = reconcileTypeQualifiers(effMods, memberType, isMethodDecl);
         if (!typeParameters.isEmpty()) {
             tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after generic method name '" + memberName.lexeme() + "'.");
-            return parseFunctionDeclarationRest(memberAnnos, mods, typeParameters, memberType, memberName);
+            return parseFunctionDeclarationRest(memberAnnos, effMods, typeParameters, memberType, memberName);
         }
         if (tokens.match(TokenType.OPEN_PAREN)) {
-            return parseFunctionDeclarationRest(memberAnnos, mods, List.of(), memberType, memberName);
+            return parseFunctionDeclarationRest(memberAnnos, effMods, List.of(), memberType, memberName);
         }
         if (tokens.check(TokenType.OPEN_BRACE) || tokens.check(TokenType.THICK_ARROW)) {
-            return parsePropertyDeclarationRest(memberAnnos, mods, memberType, memberName);
+            return parsePropertyDeclarationRest(memberAnnos, effMods, memberType, memberName);
         }
-        return parseVariableDeclarationRest(memberAnnos, mods, memberType, memberName, false);
+        return parseVariableDeclarationRest(memberAnnos, effMods, memberType, memberName, false);
     }
 
     private Statement parsePropertyDeclarationRest(
@@ -485,6 +493,59 @@ public class StatementParser {
                 && isFunctionDeclarationHeader(modOffset + 1);
     }
 
+    private static MarType reconcileTypeQualifiers(Set<TokenType> modifiers, MarType parsedType, boolean isFunctionReturn) {
+        boolean trailingConst = false;
+        boolean trailingWeak = false;
+        MarType core = parsedType;
+        if (core instanceof QualifiedType qt) {
+            trailingConst = qt.isConst();
+            trailingWeak = qt.isWeak();
+            core = qt.baseType();
+        }
+
+        boolean leadingConst = modifiers.contains(TokenType.KW_CONST);
+        boolean leadingWeak = modifiers.contains(TokenType.KW_WEAK);
+
+        if (leadingConst && pushesConstIntoInner(core)) {
+            modifiers.remove(TokenType.KW_CONST);
+            core = applyInnerQualifier(core, true, false);
+        }
+        if (leadingWeak && pushesWeakIntoInner(core)) {
+            modifiers.remove(TokenType.KW_WEAK);
+            core = applyInnerQualifier(core, false, true);
+        }
+
+        if (!isFunctionReturn) {
+            if (trailingConst) modifiers.add(TokenType.KW_CONST);
+            if (trailingWeak) modifiers.add(TokenType.KW_WEAK);
+        } else if (trailingConst || trailingWeak) {
+            core = new QualifiedType(core, trailingConst, trailingWeak, core.pos());
+        }
+        return core;
+    }
+
+    private static boolean pushesConstIntoInner(MarType type) {
+        return type instanceof PointerType
+                || (type instanceof ArrayType arr && !arr.isFixedSize())
+                || type instanceof ManagedReferenceType;
+    }
+
+    private static boolean pushesWeakIntoInner(MarType type) {
+        return type instanceof ArrayType;
+    }
+
+    private static MarType applyInnerQualifier(MarType type, boolean addConst, boolean addWeak) {
+        return switch (type) {
+            case PointerType p -> new PointerType(applyInnerQualifier(p.baseType(), addConst, addWeak));
+            case ArrayType a -> a.isFixedSize()
+                    ? new ArrayType(applyInnerQualifier(a.baseType(), addConst, addWeak), a.sizeToken(), a.closeBracketToken())
+                    : new ArrayType(applyInnerQualifier(a.baseType(), addConst, addWeak));
+            case ManagedReferenceType m -> new ManagedReferenceType(applyInnerQualifier(m.baseType(), addConst, addWeak));
+            case QualifiedType q -> new QualifiedType(q.baseType(), q.isConst() || addConst, q.isWeak() || addWeak, q.pos());
+            default -> new QualifiedType(type, addConst, addWeak, type.pos());
+        };
+    }
+
     private boolean isDeclarationStart() {
         TokenStream tokens = parser.getTokens();
         int modOffset = parser.getModifierParser().skipModifiers();
@@ -579,8 +640,9 @@ public class StatementParser {
                     if (skipDestructureParam(0) > 0) {
                         parameters.add(parseDestructureParameter(paramAnnos, parameters.size()));
                     } else {
-                        Set<TokenType> paramMods = parser.parseModifiers();
-                        MarType paramType = parser.parseType();
+                        Set<TokenType> rawParamMods = parser.parseModifiers();
+                        Set<TokenType> paramMods = rawParamMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawParamMods);
+                        MarType paramType = reconcileTypeQualifiers(paramMods, parser.parseType(), false);
                         boolean variadic = tokens.match(TokenType.ELLIPSIS);
                         Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected parameter name.");
                         parameters.add(new Parameter(paramAnnos, paramMods, paramType, paramName, variadic));
@@ -800,8 +862,9 @@ public class StatementParser {
             }
             while (!tokens.check(TokenType.CLOSE_PAREN) && !tokens.isAtEnd()) {
                 List<AnnotationUse> resAnnos = parser.getModifierParser().parseAnnotations();
-                Set<TokenType> resMods = parser.parseModifiers();
-                MarType resType = parser.parseType();
+                Set<TokenType> rawResMods = parser.parseModifiers();
+                Set<TokenType> resMods = rawResMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawResMods);
+                MarType resType = reconcileTypeQualifiers(resMods, parser.parseType(), false);
                 Token resName = tokens.consume(TokenType.IDENTIFIER, "Expected resource variable name in 'try (...)'.");
                 tokens.consume(TokenType.ASSIGN, "Expected '=' to initialize resource '" + resName.lexeme() + "' in 'try (...)'.");
                 Expression resInit = parser.parseExpression();
@@ -1006,8 +1069,9 @@ public class StatementParser {
         Statement initializer = null;
         if (!tokens.match(TokenType.SEMICOLON)) {
             if (isDeclarationStart()) {
-                Set<TokenType> modifiers = parser.parseModifiers();
-                MarType type = parser.parseType();
+                Set<TokenType> rawMods = parser.parseModifiers();
+                Set<TokenType> modifiers = rawMods.isEmpty() ? EnumSet.noneOf(TokenType.class) : EnumSet.copyOf(rawMods);
+                MarType type = reconcileTypeQualifiers(modifiers, parser.parseType(), false);
                 Token name = tokens.consume(TokenType.IDENTIFIER, "Expected variable name.");
                 initializer = parseVariableDeclarationRest(List.of(), modifiers, type, name, true);
             } else {

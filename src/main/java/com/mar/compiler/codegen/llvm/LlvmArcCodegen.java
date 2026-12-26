@@ -52,6 +52,9 @@ final class LlvmArcCodegen {
     private final Map<String, StructuralDummyType> pendingStructuralDrops = new LinkedHashMap<>();
     private final Set<String> emittedStructuralDrops = new HashSet<>();
 
+    private final Map<String, OptionalSemanticType> pendingOptionalDrops = new LinkedHashMap<>();
+    private final Set<String> emittedOptionalDrops = new HashSet<>();
+
     LlvmArcCodegen(LlvmCodeGenerator cg) {
         this.cg = cg;
         this.model = cg.model;
@@ -74,6 +77,8 @@ final class LlvmArcCodegen {
             case ObjectSemanticType _, DummySemanticType _, ManagedRefSemanticType _,
                  StringSemanticType _, SliceSemanticType _, SliceViewSemanticType _,
                  DynamicValueType _ -> true;
+            case QualifiedSemanticType q -> needsArc(q.innerType(), visiting);
+            case OptionalSemanticType opt -> needsArc(opt.innerType(), visiting);
             case FixedArraySemanticType fa -> needsArc(fa.elementType(), visiting);
             case CompositeSemanticType c -> {
                 if (c.isClass() || c.isInterface() || c.isDummy()) {
@@ -196,6 +201,18 @@ final class LlvmArcCodegen {
         return "@" + name;
     }
 
+    String getOptionalDropFnOperand(OptionalSemanticType opt) {
+        if (!needsArc(opt.innerType())) {
+            return "null";
+        }
+        runtime.requireArcRuntime();
+        String name = NameMangler.mangleOptionalDropFunction(opt);
+        if (!emittedOptionalDrops.contains(name)) {
+            pendingOptionalDrops.putIfAbsent(name, opt);
+        }
+        return "@" + name;
+    }
+
     String getStructuralDropFnOperand(StructuralDummyType sd) {
         runtime.requireArcRuntime();
         String name = NameMangler.mangleStructuralDropFunction(sd);
@@ -233,6 +250,12 @@ final class LlvmArcCodegen {
         }
         if (type instanceof CompositeSemanticType c && c.isStruct()) {
             return getDropFnOperand(c);
+        }
+        if (type instanceof QualifiedSemanticType q) {
+            return getSlotReleaseFnOperand(q.innerType(), isWeak || q.isWeak());
+        }
+        if (type instanceof OptionalSemanticType opt) {
+            return getOptionalDropFnOperand(opt);
         }
         if (type instanceof StructuralDummyType sd) {
             return getStructuralDropFnOperand(sd);
@@ -317,6 +340,17 @@ final class LlvmArcCodegen {
             for (var entry : batch.entrySet()) {
                 if (emittedStructuralDrops.add(entry.getKey())) {
                     emitStructuralDropFunction(entry.getKey(), entry.getValue());
+                    emittedAny = true;
+                }
+            }
+        }
+
+        if (!pendingOptionalDrops.isEmpty()) {
+            Map<String, OptionalSemanticType> batch = new LinkedHashMap<>(pendingOptionalDrops);
+            pendingOptionalDrops.clear();
+            for (var entry : batch.entrySet()) {
+                if (emittedOptionalDrops.add(entry.getKey())) {
+                    emitOptionalDropFunction(entry.getKey(), entry.getValue());
                     emittedAny = true;
                 }
             }
@@ -452,7 +486,7 @@ final class LlvmArcCodegen {
             fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + dataPtr + ", i64 " + i);
             LlvmValue ev = cg.loadSlot(ep, elemType, "elem", fn);
             cg.emitStore(ev.llvmType(), LlvmTypeMapper.zeroValue(elemType), ep, false, fn);
-            emitReleaseValue(ev.operand(), elemType, false, fn);
+            emitReleaseValue(ev.operand(), elemType, QualifiedSemanticType.isWeak(elemType), fn);
             String ni = fn.nextTemp("ni");
             fn.emit(ni + " = add i64 " + i + ", 1");
             fn.emit("store i64 " + ni + ", ptr " + idxSlot);
@@ -504,7 +538,7 @@ final class LlvmArcCodegen {
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr %buf, i64 " + i);
         LlvmValue ev = cg.loadSlot(ep, elemType, "elem", fn);
         cg.emitStore(ev.llvmType(), LlvmTypeMapper.zeroValue(elemType), ep, false, fn);
-        emitReleaseValue(ev.operand(), elemType, false, fn);
+        emitReleaseValue(ev.operand(), elemType, QualifiedSemanticType.isWeak(elemType), fn);
         String ni = fn.nextTemp("ni");
         fn.emit(ni + " = add i64 " + i + ", 1");
         fn.emit("store i64 " + ni + ", ptr " + idxSlot);
@@ -545,7 +579,7 @@ final class LlvmArcCodegen {
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr %arrSlot, i64 " + i);
         LlvmValue ev = cg.loadSlot(ep, fa.elementType(), "elem", fn);
         cg.emitStore(ev.llvmType(), LlvmTypeMapper.zeroValue(fa.elementType()), ep, false, fn);
-        emitReleaseValue(ev.operand(), fa.elementType(), false, fn);
+        emitReleaseValue(ev.operand(), fa.elementType(), QualifiedSemanticType.isWeak(fa.elementType()), fn);
         String ni = fn.nextTemp("ni");
         fn.emit(ni + " = add i64 " + i + ", 1");
         fn.emit("store i64 " + ni + ", ptr " + idxSlot);
@@ -626,7 +660,7 @@ final class LlvmArcCodegen {
             fn.emit(sp + " = getelementptr " + elemLlvm + ", ptr %srcBuf, i64 " + i);
             fn.emit(dp + " = getelementptr " + elemLlvm + ", ptr " + dstBuf + ", i64 " + i);
             LlvmValue ev = cg.loadSlot(sp, elemType, "ev", fn);
-            emitRetainValue(ev.operand(), elemType, false, fn);
+            emitRetainValue(ev.operand(), elemType, QualifiedSemanticType.isWeak(elemType), fn);
             cg.emitStore(ev.llvmType(), ev.operand(), dp, false, fn);
             String ni = fn.nextTemp("ni");
             fn.emit(ni + " = add i64 " + i + ", 1");
@@ -637,6 +671,32 @@ final class LlvmArcCodegen {
             String packed = LlvmRuntimeEmitter.packSlice(fn, dstBuf, "%len", "cln");
             fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
         }
+        module.addFunction(fn);
+    }
+
+    private void emitOptionalDropFunction(String mangled, OptionalSemanticType opt) {
+        runtime.requireArcRuntime();
+        String optLlvm = LlvmTypeMapper.map(opt);
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("void", mangled, "ptr %slot", false, true, false)
+        );
+        String cur = fn.nextTemp("opt.cur");
+        String hv = fn.nextTemp("opt.hv");
+        String relLbl = fn.nextLabel("opt.rel");
+        String doneLbl = fn.nextLabel("opt.done");
+        fn.emit(cur + " = load " + optLlvm + ", ptr %slot");
+        fn.emit("store " + optLlvm + " zeroinitializer, ptr %slot");
+        fn.emit(hv + " = extractvalue " + optLlvm + " " + cur + ", 0");
+        fn.emitTerminator("br i1 " + hv + ", label %" + relLbl + ", label %" + doneLbl);
+
+        fn.startBlock(relLbl);
+        String innerVal = fn.nextTemp("opt.v");
+        fn.emit(innerVal + " = extractvalue " + optLlvm + " " + cur + ", 1");
+        emitReleaseValue(innerVal, opt.innerType(), false, fn);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        fn.emitTerminator("ret void");
         module.addFunction(fn);
     }
 
@@ -676,6 +736,25 @@ final class LlvmArcCodegen {
         runtime.requireArcRuntime();
         String ptrOp = isWeak ? LlvmRuntimeEmitter.ARC_WEAK_RETAIN_FN : LlvmRuntimeEmitter.ARC_RETAIN_FN;
 
+        if (type instanceof QualifiedSemanticType q) {
+            emitRetainValue(operand, q.innerType(), isWeak || q.isWeak(), fn);
+            return;
+        }
+        if (type instanceof OptionalSemanticType opt) {
+            String optLlvm = LlvmTypeMapper.map(opt);
+            String hv = fn.nextTemp("arc.ohv");
+            String doLbl = fn.nextLabel("arc.or.do");
+            String doneLbl = fn.nextLabel("arc.or.done");
+            fn.emit(hv + " = extractvalue " + optLlvm + " " + operand + ", 0");
+            fn.emitTerminator("br i1 " + hv + ", label %" + doLbl + ", label %" + doneLbl);
+            fn.startBlock(doLbl);
+            String iv = fn.nextTemp("arc.oiv");
+            fn.emit(iv + " = extractvalue " + optLlvm + " " + operand + ", 1");
+            emitRetainValue(iv, opt.innerType(), isWeak, fn);
+            fn.emitTerminator("br label %" + doneLbl);
+            fn.startBlock(doneLbl);
+            return;
+        }
         if (type == DynamicValueType.INSTANCE) {
             runtime.requireArcDynVal();
             fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_DYNVAL_FN + "("
@@ -726,7 +805,7 @@ final class LlvmArcCodegen {
             String ep = fn.nextTemp("ep");
             fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + tmpSlot + ", i64 " + i);
             LlvmValue ev = cg.loadSlot(ep, fa.elementType(), "fe", fn);
-            emitRetainValue(ev.operand(), fa.elementType(), isWeak, fn);
+            emitRetainValue(ev.operand(), fa.elementType(), isWeak || QualifiedSemanticType.isWeak(fa.elementType()), fn);
             String ni = fn.nextTemp("ni");
             fn.emit(ni + " = add i64 " + i + ", 1");
             fn.emit("store i64 " + ni + ", ptr " + idxSlot);
@@ -778,6 +857,25 @@ final class LlvmArcCodegen {
         runtime.requireArcRuntime();
         String ptrOp = isWeak ? LlvmRuntimeEmitter.ARC_WEAK_RELEASE_FN : LlvmRuntimeEmitter.ARC_RELEASE_FN;
 
+        if (type instanceof QualifiedSemanticType q) {
+            emitReleaseValue(operand, q.innerType(), isWeak || q.isWeak(), fn);
+            return;
+        }
+        if (type instanceof OptionalSemanticType opt) {
+            String optLlvm = LlvmTypeMapper.map(opt);
+            String hv = fn.nextTemp("arc.odhv");
+            String doLbl = fn.nextLabel("arc.od.do");
+            String doneLbl = fn.nextLabel("arc.od.done");
+            fn.emit(hv + " = extractvalue " + optLlvm + " " + operand + ", 0");
+            fn.emitTerminator("br i1 " + hv + ", label %" + doLbl + ", label %" + doneLbl);
+            fn.startBlock(doLbl);
+            String iv = fn.nextTemp("arc.odiv");
+            fn.emit(iv + " = extractvalue " + optLlvm + " " + operand + ", 1");
+            emitReleaseValue(iv, opt.innerType(), isWeak, fn);
+            fn.emitTerminator("br label %" + doneLbl);
+            fn.startBlock(doneLbl);
+            return;
+        }
         if (type == DynamicValueType.INSTANCE) {
             runtime.requireArcDynVal();
             fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RELEASE_DYNVAL_FN + "("
@@ -828,7 +926,7 @@ final class LlvmArcCodegen {
             String ep = fn.nextTemp("ep");
             fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + tmpSlot + ", i64 " + i);
             LlvmValue ev = cg.loadSlot(ep, fa.elementType(), "fe", fn);
-            emitReleaseValue(ev.operand(), fa.elementType(), isWeak, fn);
+            emitReleaseValue(ev.operand(), fa.elementType(), isWeak || QualifiedSemanticType.isWeak(fa.elementType()), fn);
             String ni = fn.nextTemp("ni");
             fn.emit(ni + " = add i64 " + i + ", 1");
             fn.emit("store i64 " + ni + ", ptr " + idxSlot);

@@ -307,9 +307,10 @@ final class LlvmBuiltInCodegen {
         LlvmValue obj = cg.eval(mem.object(), ctx);
 
         if (mem.safe()) {
-            SemanticType retType = ((FunctionSemanticType) member.type()).returnType();
+            SemanticType retType = cg.exprType(call);
             return cg.emitSafeNullGuard(obj, retType, "safe.call", fn, () -> {
-                LlvmValue recv = autoDerefIfNeeded(obj, member, fn);
+                LlvmValue unwrapped = cg.unwrapOptionalIfPresent(obj, fn);
+                LlvmValue recv = autoDerefIfNeeded(unwrapped, member, fn);
                 return invokeBuiltInMethod(call, recv, member.kind(), arguments, ctx);
             });
         }
@@ -949,6 +950,26 @@ final class LlvmBuiltInCodegen {
             fn.emit(mixed + " = xor i64 " + emitMix64(fi, fn) + ", " + emitMix64(ei, fn));
             return new LlvmValue("i64", mixed, PrimitiveType.LONG);
         }
+        if (type instanceof OptionalSemanticType(SemanticType inner)) {
+            String hv = fn.nextTemp("oh.hv");
+            String someLbl = fn.nextLabel("oh.some");
+            String doneLbl = fn.nextLabel("oh.done");
+            String startBlock = fn.currentBlock();
+            fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
+            fn.emitTerminator("br i1 " + hv + ", label %" + someLbl + ", label %" + doneLbl);
+
+            fn.startBlock(someLbl);
+            String iv = fn.nextTemp("oh.v");
+            fn.emit(iv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+            LlvmValue innerHash = emitHashCode(new LlvmValue(LlvmTypeMapper.map(inner), iv, inner), fn);
+            String endBlock = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("oh");
+            fn.emit(phi + " = phi i64 [ 0, %" + startBlock + " ], [ " + innerHash.operand() + ", %" + endBlock + " ]");
+            return new LlvmValue("i64", phi, PrimitiveType.LONG);
+        }
         if (type instanceof ManagedRefSemanticType(SemanticType target)) {
             String isNull = fn.nextTemp("rh.isnull");
             String nonNullLbl = fn.nextLabel("rh.nonnull");
@@ -1285,6 +1306,32 @@ final class LlvmBuiltInCodegen {
             String res = fn.nextTemp("dstr");
             fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.PTR_TO_STR_FN + "(ptr " + f + ")");
             return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        if (type instanceof OptionalSemanticType(SemanticType inner)) {
+            StringGlobal nul = module.internString("null");
+            String hv = fn.nextTemp("os.hv");
+            String nullLbl = fn.nextLabel("os.null");
+            String someLbl = fn.nextLabel("os.some");
+            String doneLbl = fn.nextLabel("os.done");
+            fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
+            fn.emitTerminator("br i1 " + hv + ", label %" + someLbl + ", label %" + nullLbl);
+
+            fn.startBlock(nullLbl);
+            LlvmValue nulStr = LlvmRuntimeEmitter.buildConstantStringValue(nul, fn);
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(someLbl);
+            String iv = fn.nextTemp("os.v");
+            fn.emit(iv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+            LlvmValue innerStr = emitToString(new LlvmValue(LlvmTypeMapper.map(inner), iv, inner), fn);
+            String endBlock = fn.currentBlock();
+            fn.emitTerminator("br label %" + doneLbl);
+
+            fn.startBlock(doneLbl);
+            String phi = fn.nextTemp("ostr");
+            fn.emit(phi + " = phi " + LlvmTypeMapper.SLICE_LLVM_TYPE + " [ " + nulStr.operand() + ", %" + nullLbl
+                    + " ], [ " + innerStr.operand() + ", %" + endBlock + " ]");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, phi, StringSemanticType.INSTANCE);
         }
         if (type instanceof ManagedRefSemanticType(SemanticType target)) {
             StringGlobal nul = module.internString("null");

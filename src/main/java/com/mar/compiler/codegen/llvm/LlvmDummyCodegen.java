@@ -492,6 +492,8 @@ final class LlvmDummyCodegen {
                 case VOID -> 0;
             };
             case StringSemanticType _ -> 7;
+            case QualifiedSemanticType q -> staticDummyFieldTag(q.innerType());
+            case OptionalSemanticType _ -> 10;
             case PointerSemanticType _, FunctionSemanticType _, DummySemanticType _, ObjectSemanticType _, TypeSemanticType _ -> 8;
             case ManagedRefSemanticType r -> r.target() instanceof FunctionSemanticType ? 9 : 8;
             case SliceSemanticType _ -> 9;

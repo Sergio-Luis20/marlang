@@ -1768,8 +1768,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             }
             if (expr.safe()) {
                 LlvmValue obj = eval(expr.object(), ctx);
-                return emitSafeNullGuard(obj, field.type(), "safe.nonnull", fn, () -> {
-                    LlvmValue enumVal = builtInGen.autoDerefIfNeeded(obj, member, fn);
+                return emitSafeNullGuard(obj, exprType(expr), "safe.nonnull", fn, () -> {
+                    LlvmValue enumVal = builtInGen.autoDerefIfNeeded(unwrapOptionalIfPresent(obj, fn), member, fn);
                     return enumGen.emitEnumFieldLoad(enumType, enumVal, field, fn);
                 });
             }
@@ -1794,8 +1794,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 LlvmValue obj = eval(expr.object(), ctx);
                 SemanticType rawObjType = model.getExpressionType(expr.object()).orElse(ErrorType.INSTANCE);
                 CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
-                return emitSafeNullGuard(obj, prop.type(), "safe.prop", fn, () -> {
-                    PropertyReceiver recv = receiverFromEvaluatedObject(recvOwner, obj, member.autoDereferenced(), fn);
+                return emitSafeNullGuard(obj, exprType(expr), "safe.prop", fn, () -> {
+                    LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
+                    PropertyReceiver recv = receiverFromEvaluatedObject(recvOwner, uObj, member.autoDereferenced(), fn);
                     return emitPropertyGetWithReceiver(prop, recv, fn);
                 });
             }
@@ -1822,7 +1823,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean isVolField = field.modifiers().contains(TokenType.KW_VOLATILE);
             if (expr.safe()) {
                 LlvmValue obj = eval(expr.object(), ctx);
-                return emitSafeNullGuard(obj, field.type(), "safe.nonnull", fn, () -> {
+                return emitSafeNullGuard(obj, exprType(expr), "safe.nonnull", fn, () -> {
                     String clsPtr = member.autoDereferenced() ? loadPtr(obj.operand(), fn) : obj.operand();
                     String fPtr = emitFieldPtr(clsPtr, field.owner(), field, fn);
                     return isVolField
@@ -1843,8 +1844,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean isWeakField = field.modifiers().contains(TokenType.KW_WEAK);
             if (expr.safe()) {
                 LlvmValue obj = eval(expr.object(), ctx);
-                return emitSafeNullGuard(obj, field.type(), "safe.nonnull", fn, () -> {
-                    String fPtr = emitFieldPtr(obj.operand(), field.owner(), field, fn);
+                return emitSafeNullGuard(obj, exprType(expr), "safe.nonnull", fn, () -> {
+                    LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
+                    String baseP = "ptr".equals(uObj.llvmType()) ? uObj.operand() : spillToTempSlot(uObj, fn);
+                    String fPtr = emitFieldPtr(baseP, field.owner(), field, fn);
                     return arcGen.emitLoadSlot(fPtr, field.type(), field.name(), packed, isWeakField, true, fn);
                 });
             }
@@ -1883,8 +1886,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         LlvmValue obj = eval(expr.object(), ctx);
         if (expr.safe()) {
-            return emitSafeNullGuard(obj, member.type(), "safe.nonnull", fn, () -> {
-                LlvmValue base = builtInGen.autoDerefIfNeeded(obj, member, fn);
+            return emitSafeNullGuard(obj, exprType(expr), "safe.nonnull", fn, () -> {
+                LlvmValue base = builtInGen.autoDerefIfNeeded(unwrapOptionalIfPresent(obj, fn), member, fn);
                 return builtInGen.extractBuiltInField(base, member, fn);
             });
         }
@@ -1943,7 +1946,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (recvOwner != null && recvOwner.isInterface()) {
                         if (mem.safe()) {
                             LlvmValue obj = eval(mem.object(), ctx);
-                            return emitSafeNullGuard(obj, target.signature().returnType(), "safe.call", fn, () -> {
+                            return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
                                 LlvmValue ifaceVal = member.autoDereferenced()
                                         ? loadSlot(obj.operand(), recvOwner, "iface.deref", fn)
                                         : obj;
@@ -1960,7 +1963,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (recvOwner != null && recvOwner.isClass()) {
                         if (mem.safe()) {
                             LlvmValue obj = eval(mem.object(), ctx);
-                            return emitSafeNullGuard(obj, target.signature().returnType(), "safe.call", fn, () -> {
+                            return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
                                 String clsPtr = member.autoDereferenced() ? loadPtr(obj.operand(), fn) : obj.operand();
                                 return emitClassMethodCall(recvOwner, target, clsPtr, evalArgsForSignature(call.arguments(), target.signature(), ctx), call, fn);
                             });
@@ -1974,9 +1977,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     // 2d. Struct / Union / Enum receiver
                     if (mem.safe()) {
                         LlvmValue obj = eval(mem.object(), ctx);
-                        return emitSafeNullGuard(obj, target.signature().returnType(), "safe.call", fn, () -> {
+                        return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
+                            LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
+                            String baseP = "ptr".equals(uObj.llvmType()) ? uObj.operand() : spillToTempSlot(uObj, fn);
                             List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-                            return emitValueMethodCall(recvOwner, target, obj.operand(), args, call, fn);
+                            return emitValueMethodCall(recvOwner, target, baseP, args, call, fn);
                         });
                     }
                     String recvPtr = (recvOwner != null && recvOwner.isEnum() && mem.object() instanceof ThisExpression)
@@ -2140,7 +2145,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             LlvmValue keyVal = evalConverted(expr.index(), plan.keyType(), ctx);
             return emitProtocolCall(recv, plan.getter(), List.of(keyVal), ctx.fn());
         }
-        return loadSlot(emitLValueAddress(expr, ctx), exprType(expr), "elem", ctx.fn());
+        boolean isWeakElem = isWeakLValue(expr);
+        return arcGen.emitLoadSlot(emitLValueAddress(expr, ctx), exprType(expr), "elem", false, isWeakElem, true, ctx.fn());
     }
 
     @Override
@@ -2260,6 +2266,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Null assertion '!!' failed on null value", fn);
 
         fn.startBlock(okLbl);
+        if (val.semanticType() instanceof OptionalSemanticType(SemanticType inner)) {
+            String unwrapped = fn.nextTemp("assert.val");
+            fn.emit(unwrapped + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+            return new LlvmValue(LlvmTypeMapper.map(inner), unwrapped, inner);
+        }
         return val;
     }
 
@@ -3356,6 +3367,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     @Override public LlvmValue visitSimpleType(SimpleType t, CodegenContext ctx) { return LlvmValue.VOID; }
     @Override public LlvmValue visitMemberType(MemberType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitQualifiedType(QualifiedType t, CodegenContext ctx) { return LlvmValue.VOID; }
+    @Override public LlvmValue visitOptionalType(OptionalType t, CodegenContext ctx) { return LlvmValue.VOID; }
 
     @Override public LlvmValue visitParameterizedType(ParameterizedType t, CodegenContext ctx) { return LlvmValue.VOID; }
 
@@ -5007,7 +5020,23 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, sliceType);
     }
 
+    LlvmValue unwrapOptionalIfPresent(LlvmValue val, FunctionBuilder fn) {
+        if (val.semanticType() instanceof OptionalSemanticType(SemanticType inner)) {
+            String raw = fn.nextTemp("opt.unw");
+            fn.emit(raw + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 1");
+            return new LlvmValue(LlvmTypeMapper.map(inner), raw, inner);
+        }
+        return val;
+    }
+
     String emitIsNull(LlvmValue val, FunctionBuilder fn) {
+        if (val.semanticType() instanceof OptionalSemanticType) {
+            String hv = fn.nextTemp("opt.hv");
+            String isNull = fn.nextTemp("opt.isnull");
+            fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
+            fn.emit(isNull + " = xor i1 " + hv + ", true");
+            return isNull;
+        }
         if (val.semanticType() == DynamicValueType.INSTANCE) {
             runtime.declareDummyTypes();
             String tag = fn.nextTemp("dtag");
@@ -5046,7 +5075,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
 
         fn.startBlock(nonNullLbl);
-        LlvmValue result = nonNullAction.get();
+        LlvmValue rawResult = nonNullAction.get();
+        LlvmValue result = opGen.convertValue(rawResult, resultType, fn);
         String nonNullEnd = fn.currentBlock();
         fn.emitTerminator("br label %" + doneLbl);
 
@@ -5130,6 +5160,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (sym instanceof FieldSymbol fs) return fs.modifiers().contains(TokenType.KW_WEAK);
         } else if (expr instanceof MemberAccessExpression mem) {
             return model.getResolvedField(mem).map(f -> f.modifiers().contains(TokenType.KW_WEAK)).orElse(false);
+        } else if (expr instanceof IndexExpression idx) {
+            SemanticType t = model.getExpressionType(idx.target()).orElse(ErrorType.INSTANCE);
+            if (t instanceof SliceSemanticType(SemanticType se)) return QualifiedSemanticType.isWeak(se);
+            if (t instanceof SliceViewSemanticType(SemanticType ve)) return QualifiedSemanticType.isWeak(ve);
+            if (t instanceof FixedArraySemanticType(SemanticType fe, long _)) return QualifiedSemanticType.isWeak(fe);
         }
         return false;
     }
@@ -5258,6 +5293,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     boolean isRuntimeToStringType(SemanticType type) {
+        if (type instanceof OptionalSemanticType(SemanticType inner)) {
+            return isRuntimeToStringType(inner);
+        }
+        return isRuntimeToStringTypeInner(QualifiedSemanticType.unwrap(type));
+    }
+
+    private boolean isRuntimeToStringTypeInner(SemanticType type) {
         return type instanceof PrimitiveType
                 || type instanceof PointerSemanticType
                 || type instanceof SliceSemanticType
@@ -5269,10 +5311,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private SemanticType unwrapRefOrPtr(SemanticType type) {
-        return switch (type) {
-            case ManagedRefSemanticType(SemanticType t) -> t;
-            case PointerSemanticType(SemanticType p) -> p;
-            default -> type;
+        SemanticType u = QualifiedSemanticType.unwrap(type);
+        if (u instanceof OptionalSemanticType(SemanticType inner)) u = QualifiedSemanticType.unwrap(inner);
+        return switch (u) {
+            case ManagedRefSemanticType(SemanticType t) -> QualifiedSemanticType.unwrap(t);
+            case PointerSemanticType(SemanticType p) -> QualifiedSemanticType.unwrap(p);
+            default -> u;
         };
     }
 
@@ -5404,12 +5448,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private CompositeSemanticType extractCompositeOwner(SemanticType rawType) {
-        return switch (rawType) {
-            case CompositeSemanticType c -> c;
-            case PointerSemanticType(SemanticType pointee) when pointee instanceof CompositeSemanticType c -> c;
-            case ManagedRefSemanticType(SemanticType target) when target instanceof CompositeSemanticType c -> c;
-            default -> null;
-        };
+        SemanticType u = QualifiedSemanticType.unwrap(rawType);
+        if (u instanceof OptionalSemanticType(SemanticType inner)) {
+            u = QualifiedSemanticType.unwrap(inner);
+        }
+        if (u instanceof CompositeSemanticType c) return c;
+        if (u instanceof PointerSemanticType(SemanticType p) && QualifiedSemanticType.unwrap(p) instanceof CompositeSemanticType c) return c;
+        if (u instanceof ManagedRefSemanticType(SemanticType t) && QualifiedSemanticType.unwrap(t) instanceof CompositeSemanticType c) return c;
+        return null;
     }
 
     private List<Statement> getCompositeMembers(Statement typeDecl) {

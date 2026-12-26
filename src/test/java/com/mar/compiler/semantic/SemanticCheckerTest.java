@@ -941,7 +941,9 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { var r = !1; }"), "E3012");
             assertHasError(analyze("void f() { var r = ~1.5; }"), "E3013");
             assertHasError(analyze("void f() { var p = &(1 + 2); }"), "E3014");
-            assertHasError(analyze("void f() { const int c = 1; var p = &c; }"), "E3014");
+            assertNoErrors(analyze("void f() { const int c = 1; var p = &c; }"));
+            assertHasError(analyze("void f() { const int c = 1; int* p = &c; }"), "E3048");
+            assertHasError(analyze("void f() { const int c = 1; var p = &c; *p = 2; }"), "E3030");
             assertHasError(analyze("void f() { void* vp = null; var v = *vp; }"), "E3016");
             assertHasError(analyze("void f() { var v = *42; }"), "E3017");
             assertHasError(analyze("void f() { const int c = 1; c++; }"), "E3030");
@@ -1145,8 +1147,9 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { int[] arr = int[2]; arr.length(); }"), "E3074");
             assertHasError(analyze("void f() { string s = \"a\"; var m = s.cString; }"), "E3067");
             assertHasError(analyze("void f() { string s = \"a\"; var l = s?.length; }"), "E3065");
-            assertHasError(analyze("void f() { string s = \"a\"; string* sp = &s; var l = sp?.length; }"), "E3068");
-            assertHasError(analyze("void f() { string s = \"a\"; string* sp = &s; var ok = sp?.toCReady(); }"), "E3068");
+            assertNoErrors(analyze("void f() { string s = \"a\"; string* sp = &s; ulong? l = sp?.length; }"));
+            assertNoErrors(analyze("void f() { string s = \"a\"; string* sp = &s; string? ok = sp?.toCReady(); }"));
+            assertHasError(analyze("class A { public void ping() { } } void f(A a) { a?.ping(); }"), "E3068");
             assertHasError(analyze("void f() { int[]** pp = null; var l = pp.length; }"), "E3066");
             assertHasError(analyze("void f() { string s = \"a\"; var x = s.unknown; }"), "E3066");
             assertHasError(analyze("void f() { string s = \"a\"; var x = s.c_string(); }"), "E3066");

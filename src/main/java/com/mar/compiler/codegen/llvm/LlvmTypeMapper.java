@@ -58,6 +58,8 @@ public final class LlvmTypeMapper {
                         "Annotation type cannot be lowered to LLVM IR: " + c.displayName()
                 );
             };
+            case QualifiedSemanticType q -> map(q.innerType());
+            case OptionalSemanticType opt -> "{ i1, " + map(opt.innerType()) + " }";
             case DummySemanticType _, TypeSemanticType _ -> "ptr";
             case DynamicValueType _ -> DYN_VAL_LLVM_TYPE;
             case StructuralDummyType sd -> {
@@ -93,6 +95,8 @@ public final class LlvmTypeMapper {
             case SliceSemanticType _, StringSemanticType _,
                  SliceViewSemanticType _, FixedArraySemanticType _ -> "zeroinitializer";
             case CompositeSemanticType c -> (c.isClass() || c.isDummy()) ? "null" : (c.isEnum() ? "0" : "zeroinitializer");
+            case QualifiedSemanticType q -> zeroValue(q.innerType());
+            case OptionalSemanticType _ -> "zeroinitializer";
             case DummySemanticType _, TypeSemanticType _ -> "null";
             case DynamicValueType _, StructuralDummyType _ -> "zeroinitializer";
             case ErrorType _ ->

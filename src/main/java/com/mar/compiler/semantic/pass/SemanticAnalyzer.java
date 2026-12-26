@@ -286,6 +286,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     @Override
+    public SemanticType visitQualifiedType(QualifiedType qualifiedType, AnalysisContext context) {
+        return resolver(context).resolve(qualifiedType);
+    }
+
+    @Override
+    public SemanticType visitOptionalType(OptionalType optionalType, AnalysisContext context) {
+        return resolver(context).resolve(optionalType);
+    }
+
+    @Override
     public SemanticType visitParameterizedType(ParameterizedType parameterizedType, AnalysisContext context) {
         return resolver(context).resolve(parameterizedType);
     }
@@ -2051,12 +2061,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 yield operandType;
             }
             case AMPERSAND -> {
-                if (!isAddressableLValue(operand, context, true)) {
-                    model.diagnostics().error("E3014", operand.pos(), "Cannot take address of non-addressable or 'const' expression.");
+                if (!isAddressableLValue(operand, context, false)) {
+                    model.diagnostics().error("E3014", operand.pos(), "Cannot take address of non-addressable expression.");
                     yield ErrorType.INSTANCE;
                 }
-                markTargetVariableMutated(operand, context);
-                yield new PointerSemanticType(operandType);
+                boolean isConstLValue = !isAddressableLValue(operand, context, true);
+                if (!isConstLValue) {
+                    markTargetVariableMutated(operand, context);
+                }
+                SemanticType pointeeType = isConstLValue
+                        ? QualifiedSemanticType.withConst(operandType)
+                        : QualifiedSemanticType.unwrap(operandType);
+                yield new PointerSemanticType(pointeeType);
             }
             case STAR -> switch (operandType) {
                 case PointerSemanticType ptr -> {
@@ -2064,14 +2080,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.diagnostics().error("E3016", expression.pos(), "Cannot dereference 'void*'; cast to a concrete pointer type first.");
                         yield ErrorType.INSTANCE;
                     }
-                    yield ptr.pointee();
+                    yield QualifiedSemanticType.unwrap(ptr.pointee());
                 }
                 case ManagedRefSemanticType ref -> {
                     if (ref.target() instanceof FunctionSemanticType) {
                         model.diagnostics().error("E3017", expression.pos(), "Cannot dereference managed delegate type '" + operandType.displayName() + "'.");
                         yield ErrorType.INSTANCE;
                     }
-                    yield ref.target();
+                    yield QualifiedSemanticType.unwrap(ref.target());
                 }
                 default -> {
                     model.diagnostics().error("E3017", expression.pos(), "Cannot dereference non-pointer type '" + operandType.displayName() + "'.");
@@ -2239,7 +2255,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 yield PrimitiveType.BOOLEAN;
             }
-            case DOUBLE_QUESTION -> checkNullCoalescing(expr.operator().pos(), leftType, rightType);
+            case DOUBLE_QUESTION -> checkNullCoalescing(expr.operator().pos(), leftType, rightType, expr.right());
             default -> {
                 model.diagnostics().error("E3024", expr.operator().pos(), "Unsupported binary operator '" + expr.operator().lexeme() + "'.");
                 yield ErrorType.INSTANCE;
@@ -2581,11 +2597,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return switch (targetType) {
             case SliceSemanticType slice -> {
                 if (provedSafeIndex) model.markUnchecked(expr);
-                yield slice.elementType();
+                yield QualifiedSemanticType.unwrap(slice.elementType());
             }
             case SliceViewSemanticType view -> {
                 if (provedSafeIndex) model.markUnchecked(expr);
-                yield view.elementType();
+                yield QualifiedSemanticType.unwrap(view.elementType());
             }
             case FixedArraySemanticType fa -> {
                 if (indexLit != null) {
@@ -2600,14 +2616,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     }
                 }
                 if (provedSafeIndex) model.markUnchecked(expr);
-                yield fa.elementType();
+                yield QualifiedSemanticType.unwrap(fa.elementType());
             }
             case PointerSemanticType ptr -> {
                 if (ptr.pointee().isVoid()) {
                     model.diagnostics().error("E3016", expr.pos(), "Cannot index 'void*'; cast to a typed pointer first.");
                     yield ErrorType.INSTANCE;
                 }
-                yield ptr.pointee();
+                yield QualifiedSemanticType.unwrap(ptr.pointee());
             }
             default -> {
                 model.diagnostics().error("E3053", expr.pos(), "Type '" + targetType.displayName() + "' cannot be indexed.");
@@ -2871,6 +2887,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         if (innerType == NullType.INSTANCE) {
             model.diagnostics().warning("W3002", expr.operator().pos(), "Null assertion '!!' on literal 'null' will always fail at runtime.");
+        }
+        if (innerType instanceof OptionalSemanticType(SemanticType unwrapped)) {
+            return unwrapped;
         }
         return innerType;
     }
@@ -3967,12 +3986,22 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     CompositeSemanticType extractCompositeOwner(SemanticType rawType) {
-        return switch (rawType) {
-            case CompositeSemanticType c -> c;
-            case PointerSemanticType(SemanticType pointee) when pointee instanceof CompositeSemanticType c -> c;
-            case ManagedRefSemanticType(SemanticType target) when target instanceof CompositeSemanticType c -> c;
-            default -> null;
-        };
+        SemanticType u = QualifiedSemanticType.unwrap(rawType);
+        if (u instanceof OptionalSemanticType(SemanticType inner)) {
+            u = QualifiedSemanticType.unwrap(inner);
+        }
+        if (u instanceof CompositeSemanticType comp) {
+            return comp;
+        }
+        if (u instanceof PointerSemanticType(SemanticType pointee)) {
+            SemanticType up = QualifiedSemanticType.unwrap(pointee);
+            if (up instanceof CompositeSemanticType comp) return comp;
+        }
+        if (u instanceof ManagedRefSemanticType(SemanticType target)) {
+            SemanticType ut = QualifiedSemanticType.unwrap(target);
+            if (ut instanceof CompositeSemanticType comp) return comp;
+        }
+        return null;
     }
 
     private void requireBooleanCondition(Expression condition, AnalysisContext context, String construct) {
@@ -4140,7 +4169,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkNullCoalescing(Position pos, SemanticType left, SemanticType right) {
+    private SemanticType checkNullCoalescing(Position pos, SemanticType left, SemanticType right, Expression rightExpr) {
         if (!left.isNullable()) {
             model.diagnostics().error(
                     "E3029",
@@ -4155,7 +4184,21 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (right == NullType.INSTANCE) {
             return left;
         }
-        if (TypeCompatibility.isAssignable(left, right, null, false)) {
+        BigInteger rightLit = extractIntLiteralValue(rightExpr);
+        DecodedLiteral.FloatLiteral rightFloatLit = extractFloatLiteral(rightExpr);
+        if (left instanceof OptionalSemanticType(SemanticType leftInner)) {
+            if (right instanceof OptionalSemanticType(SemanticType rightInner) && leftInner.equals(rightInner)) {
+                return left;
+            }
+            if (TypeCompatibility.isAssignable(leftInner, right, rightLit, rightFloatLit, false)) {
+                adaptFloatLiteralIfUntyped(rightExpr, leftInner);
+                return leftInner;
+            }
+            if (TypeCompatibility.isAssignable(right, leftInner, null, null, false)) {
+                return right;
+            }
+        }
+        if (TypeCompatibility.isAssignable(left, right, rightLit, rightFloatLit, false)) {
             return left;
         }
         if (TypeCompatibility.isAssignable(right, left, null, false)) {
@@ -4215,6 +4258,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return resolveCommonNumericWithLiterals(left, leftLit, right, rightLit).isPresent();
         }
         if (left.equals(right)) {
+            return true;
+        }
+        if (left instanceof OptionalSemanticType(SemanticType li) && areEqualityCompatible(li, leftLit, right, rightLit)) {
+            return true;
+        }
+        if (right instanceof OptionalSemanticType(SemanticType ri) && areEqualityCompatible(left, leftLit, ri, rightLit)) {
             return true;
         }
         if (left instanceof DummySemanticType && right instanceof DummySemanticType) {
@@ -4359,15 +4408,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     .orElse(false);
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
                     && model.getExpressionType(idx.target())
-                    .map(t -> t instanceof SliceSemanticType
-                            || t instanceof SliceViewSemanticType
-                            || (t instanceof FixedArraySemanticType && isModifiableLValue(idx.target(), context))
-                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
+                    .map(t -> (t instanceof SliceSemanticType(SemanticType se) && !QualifiedSemanticType.isConst(se))
+                            || (t instanceof SliceViewSemanticType(SemanticType ve) && !QualifiedSemanticType.isConst(ve))
+                            || (t instanceof FixedArraySemanticType(SemanticType fe, long _) && !QualifiedSemanticType.isConst(fe) && isModifiableLValue(idx.target(), context))
+                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && !QualifiedSemanticType.isConst(pointee)))
                     .orElse(false);
             case UnaryExpression unary when unary.operator().type() == TokenType.STAR ->
                     model.getExpressionType(unary.operand())
-                            .map(t -> t instanceof ManagedRefSemanticType
-                                    || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
+                            .map(t -> (t instanceof ManagedRefSemanticType(SemanticType rt) && !QualifiedSemanticType.isConst(rt))
+                                    || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && !QualifiedSemanticType.isConst(pointee)))
                             .orElse(false);
             case MemberAccessExpression mem -> model.getResolvedMember(mem)
                     .map(m -> {
@@ -4405,19 +4454,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
                     && model.getIndexProtocolPlan(idx).isEmpty()
                     && model.getExpressionType(idx.target())
-                    .map(t -> t instanceof SliceSemanticType
-                            || t instanceof SliceViewSemanticType
-                            || (t instanceof FixedArraySemanticType && isAddressableLValue(idx.target(), context, forbidConst))
-                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
+                    .map(t -> (t instanceof SliceSemanticType(SemanticType se) && (!forbidConst || !QualifiedSemanticType.isConst(se)))
+                            || (t instanceof SliceViewSemanticType(SemanticType ve) && (!forbidConst || !QualifiedSemanticType.isConst(ve)))
+                            || (t instanceof FixedArraySemanticType(SemanticType fe, long _) && (!forbidConst || !QualifiedSemanticType.isConst(fe)) && isAddressableLValue(idx.target(), context, forbidConst))
+                            || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && (!forbidConst || !QualifiedSemanticType.isConst(pointee))))
                     .orElse(false);
             case UnaryExpression unary when unary.operator().type() == TokenType.STAR ->
                     model.getExpressionType(unary.operand())
-                            .map(t -> t instanceof ManagedRefSemanticType
-                                    || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid()))
+                            .map(t -> (t instanceof ManagedRefSemanticType(SemanticType rt) && (!forbidConst || !QualifiedSemanticType.isConst(rt)))
+                                    || (t instanceof PointerSemanticType(SemanticType pointee) && !pointee.isVoid() && (!forbidConst || !QualifiedSemanticType.isConst(pointee))))
                             .orElse(false);
-            case MemberAccessExpression mem -> model.getResolvedMember(mem)
+            case MemberAccessExpression mem -> !mem.safe() && model.getResolvedMember(mem)
                     .map(m -> {
-                        if (m.kind() == MemberKind.PROPERTY || m.kind() == MemberKind.HAS_SET_BINDING) {
+                        boolean isAddressableKind = switch (m.kind()) {
+                            case MODULE_VARIABLE, STATIC_FIELD, CLASS_FIELD, STRUCT_FIELD, UNION_FIELD -> true;
+                            case ENUM_FIELD -> mem.object() instanceof ThisExpression;
+                            default -> false;
+                        };
+                        if (!isAddressableKind) {
                             return false;
                         }
                         if (forbidConst && m.readOnly()) {
@@ -4425,7 +4479,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         }
                         if (m.kind() == MemberKind.STATIC_FIELD
                                 || m.kind() == MemberKind.MODULE_VARIABLE
-                                || m.kind() == MemberKind.CLASS_FIELD) {
+                                || m.kind() == MemberKind.CLASS_FIELD
+                                || m.kind() == MemberKind.ENUM_FIELD) {
                             return true;
                         }
                         return m.autoDereferenced() || isAddressableLValue(mem.object(), context, forbidConst);
