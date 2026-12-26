@@ -97,6 +97,19 @@ final class SemanticAnnotationValidator {
                     validateIntrinsicStringAnnotation(use, Set.of("message", "since"), true, context);
                     return;
                 }
+                case "UnsafeCall" -> {
+                    if (target != AnnotationTarget.METHOD && target != AnnotationTarget.FUNCTION) {
+                        model.diagnostics().error(
+                                "E2067",
+                                use.pos(),
+                                "'@UnsafeCall' can only be applied to functions or methods."
+                        );
+                    }
+                    if (!use.arguments().isEmpty()) {
+                        model.diagnostics().error("E2056", use.pos(), "'@UnsafeCall' does not accept any arguments.");
+                    }
+                    return;
+                }
                 case "SuppressWarnings" -> {
                     validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
                     return;

@@ -22,7 +22,7 @@ public enum TokenType {
     KW_VAR("var"),
 
     KW_VOID("void"), KW_NULL("null"), KW_RETURN("return"), KW_NEW("new"),
-    KW_WEAK("weak"), KW_UNSAFE("unsafe"), KW_CONST("const"), KW_STATIC("static"), KW_EXTERN("extern"),
+    KW_WEAK("weak"), KW_UNSAFE("unsafe"), KW_SAFE("safe"), KW_CONST("const"), KW_STATIC("static"), KW_EXTERN("extern"),
     KW_SIZEOF("sizeof"),
     KW_CONTINUE("continue"), KW_BREAK("break"),
     KW_IF("if"), KW_ELSE("else"),
@@ -31,7 +31,7 @@ public enum TokenType {
     KW_TRY("try"), KW_CATCH("catch"), KW_FINALLY("finally"),
     KW_WITH("with"),
     KW_THROW("throw"), KW_THROWS("throws"),
-    KW_SYNCHRONIZED("synchronized"), KW_SWAP("swap"),
+    KW_SYNCHRONIZED("synchronized"), KW_SWAP("swap"), KW_ASYNC("async"), KW_AWAIT("await"),
     KW_IS("is"), KW_HAS("has"), KW_DEFER("defer"),
     KW_STRUCT("struct"), KW_UNION("union"),
     KW_CLASS("class"), KW_INTERFACE("interface"), KW_ENUM("enum"), KW_RECORD("record"), KW_ANNOTATION("annotation"),

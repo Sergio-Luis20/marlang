@@ -67,6 +67,13 @@ public final class GenericInstantiator {
         return Optional.ofNullable(fnCache.get(new FnSpecKey(template, List.copyOf(typeArgs))));
     }
 
+    private void queueNestedLayouts(CompositeSemanticType owner) {
+        for (TypeSymbol nt : model.getDirectNestedTypes(owner)) {
+            pendingLayoutTypes.add(nt.type());
+            queueNestedLayouts(nt.type());
+        }
+    }
+
     private void flushPendingLayouts() {
         List<CompositeSemanticType> batch = new ArrayList<>(pendingLayoutTypes);
         pendingLayoutTypes.clear();
@@ -174,9 +181,10 @@ public final class GenericInstantiator {
             model.recordSpecializationHasBindings(clonedAst, hasBindings);
             model.recordTypeHasBindings(concrete, hasBindings);
 
-            DeclarationCollector collector = new DeclarationCollector(model, new TypeResolver(model, bindings));
+            DeclarationCollector collector = new DeclarationCollector(model, new TypeResolver(model, bindings, concrete));
             collector.populateSpecializedTypeMembers(concrete, clonedAst);
             pendingLayoutTypes.add(concrete);
+            queueNestedLayouts(concrete);
 
             model.recordTypeSpecialization(new GenericSpecialization.TypeSpecialization(
                     template, typeArgs, concrete, clonedAst, bindings
@@ -791,6 +799,10 @@ public final class GenericInstantiator {
                 && BuiltinTypes.satisfiesBuiltInArrayProtocol(arg, bc)) {
             return true;
         }
+        if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
+                && BuiltinTypes.isSamConvertible(bc, arg)) {
+            return true;
+        }
         return false;
     }
 
@@ -963,6 +975,14 @@ public final class GenericInstantiator {
                     }
                     yield false;
                 }
+                FunctionSemanticType fnActForSam = switch (actual) {
+                    case FunctionSemanticType fn -> fn;
+                    case ManagedRefSemanticType(SemanticType inner) when inner instanceof FunctionSemanticType fn -> fn;
+                    default -> null;
+                };
+                if (fnActForSam != null && targetTpl.kind() == CompositeSemanticType.Kind.INTERFACE) {
+                    yield unifySamTemplateWithFunction(pt, targetTpl, fnActForSam, inferParams, inferred, resolver);
+                }
                 CompositeSemanticType actualComp = switch (actual) {
                     case CompositeSemanticType c -> c;
                     case ManagedRefSemanticType(SemanticType inner) when inner instanceof CompositeSemanticType c -> c;
@@ -983,6 +1003,229 @@ public final class GenericInstantiator {
                 yield true;
             }
             default -> true;
+        };
+    }
+
+    public Optional<AnalysisContext.LambdaTargetHint> inferLambdaTargetHint(
+            List<GenericFunctionTemplate> templates,
+            List<SemanticType> explicitTypeArgs,
+            List<OverloadResolver.CallArgument> partialArgs,
+            int totalArgCount,
+            int lambdaArgIndex,
+            int lambdaParamCount,
+            SemanticType expectedReturnType,
+            TypeResolver callerResolver
+    ) {
+        for (GenericFunctionTemplate tpl : templates) {
+            if (!explicitTypeArgs.isEmpty() && explicitTypeArgs.size() != tpl.explicitTypeParamCount()) {
+                continue;
+            }
+            if (!arityMatchesCall(tpl.declarationAst().parameters(), totalArgCount)) {
+                continue;
+            }
+            List<TypeParameter> allTps = tpl.typeParameters();
+            Set<String> inferSet = new LinkedHashSet<>();
+            Map<String, SemanticType> inferred = new LinkedHashMap<>();
+            for (int i = 0; i < allTps.size(); i++) {
+                String tpName = allTps.get(i).name().lexeme();
+                if (i < explicitTypeArgs.size()) {
+                    inferred.put(tpName, explicitTypeArgs.get(i));
+                } else {
+                    inferSet.add(tpName);
+                }
+            }
+            TypeResolver unifiedResolver = callerResolver.withBindings(
+                    mergeMaps(tpl.enclosingTypeBindings(), inferred)
+            );
+            List<Parameter> params = tpl.declarationAst().parameters();
+            int fixedCount = (!params.isEmpty() && params.getLast().variadic()) ? params.size() - 1 : params.size();
+            for (int i = 0; i < fixedCount && i < partialArgs.size(); i++) {
+                OverloadResolver.CallArgument pa = partialArgs.get(i);
+                if (pa != null) {
+                    unifyType(params.get(i).type(), pa.type(), inferSet, inferred, unifiedResolver);
+                }
+            }
+            if (expectedReturnType != null && !expectedReturnType.isError()) {
+                unifyType(tpl.declarationAst().returnType(), expectedReturnType, inferSet, inferred, unifiedResolver);
+            }
+
+            MarType targetParamAst = lambdaArgIndex < fixedCount
+                    ? params.get(lambdaArgIndex).type()
+                    : params.getLast().type();
+            Map<String, SemanticType> knownBindings = mergeMaps(tpl.enclosingTypeBindings(), inferred);
+            Optional<AnalysisContext.LambdaTargetHint> hint = extractLambdaHintFromAstType(
+                    targetParamAst, knownBindings, lambdaParamCount, callerResolver
+            );
+            if (hint.isPresent()) {
+                return hint;
+            }
+        }
+        return Optional.empty();
+    }
+
+    private Optional<AnalysisContext.LambdaTargetHint> extractLambdaHintFromAstType(
+            MarType paramAst,
+            Map<String, SemanticType> knownBindings,
+            int lambdaParamCount,
+            TypeResolver callerResolver
+    ) {
+        MarType unwrapped = paramAst;
+        if (unwrapped instanceof ManagedReferenceType mref && mref.baseType() instanceof FunctionType) {
+            unwrapped = mref.baseType();
+        }
+        if (unwrapped instanceof FunctionType fnAst) {
+            if (fnAst.parameterTypes().size() != lambdaParamCount) {
+                return Optional.empty();
+            }
+            List<SemanticType> resolvedParams = new ArrayList<>(lambdaParamCount);
+            for (MarType pAst : fnAst.parameterTypes()) {
+                resolvedParams.add(tryResolvePartially(pAst, knownBindings, callerResolver));
+            }
+            SemanticType resolvedRet = tryResolvePartially(fnAst.returnType(), knownBindings, callerResolver);
+            return Optional.of(new AnalysisContext.LambdaTargetHint(resolvedParams, resolvedRet));
+        }
+        if (unwrapped instanceof SimpleType st) {
+            SemanticType resolved = tryResolvePartially(st, knownBindings, callerResolver);
+            if (resolved instanceof CompositeSemanticType comp && comp.isInterface()) {
+                Optional<FunctionSymbol> samOpt = BuiltinTypes.findSamMethod(comp);
+                if (samOpt.isPresent() && samOpt.get().signature().parameterTypes().size() == lambdaParamCount) {
+                    FunctionSemanticType sig = samOpt.get().signature();
+                    return Optional.of(new AnalysisContext.LambdaTargetHint(sig.parameterTypes(), sig.returnType()));
+                }
+            }
+            return Optional.empty();
+        }
+        if (unwrapped instanceof ParameterizedType pt && pt.baseType() instanceof SimpleType baseSimple) {
+            Optional<GenericTypeTemplate> tplOpt = callerResolver.resolveGenericTypeTemplate(baseSimple);
+            if (tplOpt.isEmpty() || tplOpt.get().kind() != CompositeSemanticType.Kind.INTERFACE) {
+                return Optional.empty();
+            }
+            GenericTypeTemplate ifaceTpl = tplOpt.get();
+            Optional<FunctionDeclarationStatement> samAstOpt = findTemplateSamAstMethod(ifaceTpl);
+            if (samAstOpt.isEmpty() || samAstOpt.get().parameters().size() != lambdaParamCount) {
+                return Optional.empty();
+            }
+            FunctionDeclarationStatement samAst = samAstOpt.get();
+            Map<String, MarType> subst = buildAstSubstitution(ifaceTpl, pt);
+            List<SemanticType> resolvedParams = new ArrayList<>(lambdaParamCount);
+            for (Parameter sp : samAst.parameters()) {
+                MarType subbed = substituteAstType(sp.type(), subst);
+                resolvedParams.add(tryResolvePartially(subbed, knownBindings, callerResolver));
+            }
+            MarType subbedRet = substituteAstType(samAst.returnType(), subst);
+            SemanticType resolvedRet = tryResolvePartially(subbedRet, knownBindings, callerResolver);
+            return Optional.of(new AnalysisContext.LambdaTargetHint(resolvedParams, resolvedRet));
+        }
+        return Optional.empty();
+    }
+
+    private SemanticType tryResolvePartially(MarType astType, Map<String, SemanticType> bindings, TypeResolver baseResolver) {
+        if (astType == null || containsUnboundTypeVar(astType, bindings, baseResolver)) {
+            return null;
+        }
+        SemanticType res = baseResolver.withBindings(bindings).resolve(astType);
+        return res.isError() ? null : res;
+    }
+
+    private boolean containsUnboundTypeVar(MarType ast, Map<String, SemanticType> bindings, TypeResolver baseResolver) {
+        return switch (ast) {
+            case SimpleType st -> {
+                if (st.isPrimitive() || st.isQualified()) yield false;
+                String name = st.type().lexeme();
+                if (bindings.containsKey(name)) yield false;
+                if ("string".equals(name) || "object".equals(name) || "dummy".equals(name)) yield false;
+                boolean knownType = model.moduleScope().resolveType(name).isPresent()
+                        || !model.resolveImportedTypes(name).isEmpty()
+                        || model.resolveLocalGenericType(name).isPresent()
+                        || model.resolveBuiltinGenericType(name).isPresent();
+                yield !knownType;
+            }
+            case PointerType p -> containsUnboundTypeVar(p.baseType(), bindings, baseResolver);
+            case ManagedReferenceType m -> containsUnboundTypeVar(m.baseType(), bindings, baseResolver);
+            case ArrayType a -> containsUnboundTypeVar(a.baseType(), bindings, baseResolver);
+            case ParameterizedType pt -> pt.parameterTypes().stream()
+                    .anyMatch(a -> containsUnboundTypeVar(a, bindings, baseResolver));
+            case MemberType mt -> containsUnboundTypeVar(mt.owner(), bindings, baseResolver);
+            case FunctionType ft -> containsUnboundTypeVar(ft.returnType(), bindings, baseResolver)
+                    || ft.parameterTypes().stream().anyMatch(p -> containsUnboundTypeVar(p, bindings, baseResolver));
+            default -> false;
+        };
+    }
+
+    private boolean unifySamTemplateWithFunction(
+            ParameterizedType pt,
+            GenericTypeTemplate targetTpl,
+            FunctionSemanticType fnAct,
+            Set<String> inferParams,
+            Map<String, SemanticType> inferred,
+            TypeResolver resolver
+    ) {
+        Optional<FunctionDeclarationStatement> samAstOpt = findTemplateSamAstMethod(targetTpl);
+        if (samAstOpt.isEmpty()) {
+            return false;
+        }
+        FunctionDeclarationStatement samAst = samAstOpt.get();
+        if (samAst.parameters().size() != fnAct.parameterTypes().size()) {
+            return false;
+        }
+        Map<String, MarType> subst = buildAstSubstitution(targetTpl, pt);
+        for (int i = 0; i < samAst.parameters().size(); i++) {
+            MarType patParam = substituteAstType(samAst.parameters().get(i).type(), subst);
+            if (!unifyType(patParam, fnAct.parameterTypes().get(i), inferParams, inferred, resolver)) {
+                return false;
+            }
+        }
+        MarType patRet = substituteAstType(samAst.returnType(), subst);
+        return unifyType(patRet, fnAct.returnType(), inferParams, inferred, resolver);
+    }
+
+    private static Optional<FunctionDeclarationStatement> findTemplateSamAstMethod(GenericTypeTemplate tpl) {
+        if (!(tpl.declarationAst() instanceof InterfaceDeclarationStatement iface)
+                || !iface.extendedInterfaces().isEmpty()) {
+            return Optional.empty();
+        }
+        List<FunctionDeclarationStatement> abstracts = new ArrayList<>();
+        for (Statement m : iface.members()) {
+            if (m instanceof FunctionDeclarationStatement fn
+                    && !fn.modifiers().contains(TokenType.KW_STATIC)
+                    && !fn.modifiers().contains(TokenType.KW_PRIVATE)
+                    && !fn.modifiers().contains(TokenType.KW_DEFAULT)
+                    && fn.body() == null) {
+                abstracts.add(fn);
+            }
+        }
+        return abstracts.size() == 1 ? Optional.of(abstracts.getFirst()) : Optional.empty();
+    }
+
+    private static Map<String, MarType> buildAstSubstitution(GenericTypeTemplate tpl, ParameterizedType pt) {
+        Map<String, MarType> map = new LinkedHashMap<>();
+        int n = Math.min(tpl.typeParameters().size(), pt.parameterTypes().size());
+        for (int i = 0; i < n; i++) {
+            map.put(tpl.typeParameters().get(i).name().lexeme(), pt.parameterTypes().get(i));
+        }
+        return map;
+    }
+
+    private static MarType substituteAstType(MarType ast, Map<String, MarType> subst) {
+        return switch (ast) {
+            case SimpleType st when !st.isPrimitive() && !st.isQualified() && subst.containsKey(st.type().lexeme()) ->
+                    subst.get(st.type().lexeme());
+            case PointerType p -> new PointerType(substituteAstType(p.baseType(), subst));
+            case ManagedReferenceType m -> new ManagedReferenceType(substituteAstType(m.baseType(), subst));
+            case ArrayType a -> a.isFixedSize()
+                    ? new ArrayType(substituteAstType(a.baseType(), subst), a.sizeToken())
+                    : new ArrayType(substituteAstType(a.baseType(), subst));
+            case ParameterizedType pt -> new ParameterizedType(
+                    pt.baseType(),
+                    pt.parameterTypes().stream().map(a -> substituteAstType(a, subst)).toList()
+            );
+            case MemberType mt -> new MemberType(substituteAstType(mt.owner(), subst), mt.name());
+            case FunctionType ft -> new FunctionType(
+                    substituteAstType(ft.returnType(), subst),
+                    ft.parameterTypes().stream().map(p -> substituteAstType(p, subst)).toList(),
+                    ft.variadic()
+            );
+            default -> ast;
         };
     }
 

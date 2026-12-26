@@ -114,20 +114,13 @@ final class SemanticMemberResolver {
             }
         }
 
-        // Caso 0b: acesso encadeado sobre qualificador de módulo (ex.: v.Point.origin(), v.globalPt.x).
-        if (expr.object() instanceof MemberAccessExpression objMem
-                && objMem.object() instanceof IdentifierExpression(Token token)
-                && !sa.isValueIdentifierInScope(token.lexeme(), context)
-                && model.getImportedModuleAlias(token.lexeme()).isPresent()) {
-            SemanticType objType = sa.visitExpression(objMem, context.withoutCalleeAndExpectedType());
-            if (model.getResolvedMember(objMem).map(m -> m.kind() == MemberKind.MODULE_TYPE).orElse(false)
-                    && model.getSymbol(objMem).orElse(null) instanceof TypeSymbol typeSym) {
-                return resolveStaticTypeMemberAccess(expr, null, typeSym, context);
-            }
-            return finishMemberAccessOnValue(expr, objType, context);
-        }
-
+        // Caso 0b: acesso encadeado sobre qualificador de módulo ou tipo aninhado (ex.: v.Point.origin(), Outer.Inner.x, Box<int>.Node.create()).
         SemanticType rawObjectType = sa.visitExpression(expr.object(), context.withoutCalleeAndExpectedType());
+        if (expr.object() instanceof MemberAccessExpression objMem
+                && model.getResolvedMember(objMem).map(m -> m.kind() == MemberKind.MODULE_TYPE).orElse(false)
+                && model.getSymbol(objMem).orElse(null) instanceof TypeSymbol typeSym) {
+            return resolveStaticTypeMemberAccess(expr, null, typeSym, context);
+        }
         return finishMemberAccessOnValue(expr, rawObjectType, context);
     }
 
@@ -184,6 +177,7 @@ final class SemanticMemberResolver {
             }
             MemberKind kind = field.isStatic() ? MemberKind.STATIC_FIELD : MemberKind.CLASS_FIELD;
             ResolvedMember member = new ResolvedMember(kind, memberName, field.type(), false, field.isConst(), false);
+            sa.checkDeprecated(field, "Field", field.owner().name() + "." + memberName, expr.identifier().pos());
             model.recordMember(expr, member);
             model.recordResolvedField(expr, field);
             return field.type();
@@ -206,6 +200,7 @@ final class SemanticMemberResolver {
                 return ErrorType.INSTANCE;
             }
             ResolvedMember member = new ResolvedMember(MemberKind.PROPERTY, memberName, prop.type(), false, !prop.hasSetter(), false);
+            sa.checkDeprecated(prop, "Property", prop.owner().name() + "." + memberName, expr.identifier().pos());
             model.recordMember(expr, member);
             model.recordResolvedProperty(expr, prop);
             return prop.type();
@@ -966,6 +961,7 @@ final class SemanticMemberResolver {
         if (owner.isEnum()) {
             Optional<CompositeSemanticType.EnumVariantInfo> variantOpt = owner.resolveEnumVariant(memberName);
             if (variantOpt.isPresent()) {
+                sa.checkDeprecated(variantOpt.get(), "Enum variant", owner.name() + "." + memberName, expr.identifier().pos());
                 ResolvedMember member = new ResolvedMember(
                         MemberKind.ENUM_VARIANT, memberName, owner, false, true, false
                 );
@@ -973,6 +969,29 @@ final class SemanticMemberResolver {
                 model.recordResolvedEnumVariant(expr, variantOpt.get());
                 return owner;
             }
+        }
+        Optional<TypeSymbol> nestedTypeOpt = model.resolveNestedTypeInHierarchy(owner, memberName);
+        if (nestedTypeOpt.isPresent()) {
+            TypeSymbol nestedSym = nestedTypeOpt.get();
+            CompositeSemanticType nested = nestedSym.type();
+            CompositeSemanticType declOwner = model.getEnclosingType(nested).orElse(owner);
+            if (!sa.isMemberAccessible(nested.modifiers(), declOwner, owner, false, context)) {
+                sa.reportInaccessibleMember(expr.identifier().pos(), "Nested type", memberName, declOwner);
+                return ErrorType.INSTANCE;
+            }
+            sa.checkDeprecated(nested, "Type", nested.displayName(), expr.identifier().pos());
+            model.recordSymbol(expr, nestedSym);
+            model.recordMember(expr, new ResolvedMember(
+                    MemberKind.MODULE_TYPE, memberName, nested, false, true, false
+            ));
+            return nested;
+        }
+        Optional<GenericTypeTemplate> nestedGenOpt = model.resolveNestedGenericTypeInHierarchy(owner, memberName);
+        if (nestedGenOpt.isPresent()) {
+            model.recordMember(expr, new ResolvedMember(
+                    MemberKind.MODULE_TYPE, memberName, ErrorType.INSTANCE, false, true, false
+            ));
+            return ErrorType.INSTANCE;
         }
         Optional<FieldSymbol> fieldOpt = owner.resolveFieldInHierarchy(memberName);
         if (fieldOpt.isPresent()) {
@@ -1419,9 +1438,29 @@ final class SemanticMemberResolver {
                 .filter(g -> g.isVisibleTo(model.moduleId()))
                 .toList();
 
-        List<OverloadResolver.CallArgument> callArgs = sa.callPass.evalCallArguments(rawArgs, context);
-
         if (call.hasExplicitTypeArguments()) {
+            if (call.diamond()) {
+                sa.callPass.visitArguments(rawArgs, context);
+                model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on function call '" + fnName + "'.");
+                return ErrorType.INSTANCE;
+            }
+            if (visibleGen.isEmpty()) {
+                sa.callPass.visitArguments(rawArgs, context);
+                model.diagnostics().error("E1010", mem.identifier().pos(), "Function '" + modId.token().lexeme() + "." + fnName + "' is not generic.");
+                return ErrorType.INSTANCE;
+            }
+            List<SemanticType> explicitTypeArgs = sa.callPass.resolveExplicitTypeArguments(call, context);
+            List<OverloadResolver.CallArgument> genCallArgs = sa.callPass.evalCallArgumentsForGenericCandidates(
+                    rawArgs, visibleGen, explicitTypeArgs, context
+            );
+            return sa.callPass.resolveGenericFunctionCallWithArgs(call, null, mem, visibleGen, explicitTypeArgs, genCallArgs, context);
+        }
+
+        List<OverloadResolver.CallArgument> callArgs = visible.isEmpty() && !visibleGen.isEmpty()
+                ? sa.callPass.evalCallArgumentsForGenericCandidates(rawArgs, visibleGen, List.of(), context)
+                : sa.callPass.evalCallArgumentsWithCandidates(rawArgs, visible, context);
+
+        if (false) {
             if (call.diamond()) {
                 model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on function call '" + fnName + "'.");
                 return ErrorType.INSTANCE;
@@ -1445,6 +1484,9 @@ final class SemanticMemberResolver {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
+                if (context.isUnsafeContext()) {
+                    target = targetModel.moduleScope().findLocalUnsafeVariant(target).orElse(target);
+                }
                 model.registerExternalSymbol(target, targetModel.moduleId());
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
@@ -1479,6 +1521,12 @@ final class SemanticMemberResolver {
     }
 
     Optional<TypeSymbol> resolveTypeSymbol(String name, Position pos, AnalysisContext context) {
+        for (CompositeSemanticType cur = context.currentType(); cur != null; cur = model.getEnclosingType(cur).orElse(null)) {
+            Optional<TypeSymbol> nested = model.resolveNestedTypeInHierarchy(cur, name);
+            if (nested.isPresent()) {
+                return nested;
+            }
+        }
         Optional<TypeSymbol> local = context.scope().resolveType(name);
         if (local.isPresent()) {
             return local;

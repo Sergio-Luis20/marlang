@@ -174,6 +174,8 @@ public final class CompositeSemanticType implements SemanticType {
     private final List<FunctionSymbol> constructors = new ArrayList<>();
     private final Map<String, List<FunctionSymbol>> instanceMethods = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> staticMethods = new LinkedHashMap<>();
+    private final Map<String, List<FunctionSymbol>> unsafeInstanceMethods = new LinkedHashMap<>();
+    private final Map<String, List<FunctionSymbol>> unsafeStaticMethods = new LinkedHashMap<>();
     private final Map<String, List<GenericFunctionTemplate>> genericInstanceMethods = new LinkedHashMap<>();
     private final Map<String, List<GenericFunctionTemplate>> genericStaticMethods = new LinkedHashMap<>();
     private GenericTypeTemplate genericTemplate;
@@ -584,7 +586,9 @@ public final class CompositeSemanticType implements SemanticType {
     }
 
     public boolean addMethod(FunctionSymbol method, boolean isStatic) {
-        Map<String, List<FunctionSymbol>> target = isStatic ? staticMethods : instanceMethods;
+        Map<String, List<FunctionSymbol>> target = method.isUnsafeCall()
+                ? (isStatic ? unsafeStaticMethods : unsafeInstanceMethods)
+                : (isStatic ? staticMethods : instanceMethods);
         List<FunctionSymbol> overloads = target.computeIfAbsent(method.name(), _ -> new ArrayList<>());
         for (FunctionSymbol existing : overloads) {
             if (existing.hasSameParameterSignature(method)) {
@@ -593,6 +597,129 @@ public final class CompositeSemanticType implements SemanticType {
         }
         overloads.add(method);
         return true;
+    }
+
+    public List<FunctionSymbol> resolveUnsafeInstanceMethods(String methodName) {
+        List<FunctionSymbol> list = unsafeInstanceMethods.get(methodName);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<FunctionSymbol> resolveUnsafeStaticMethods(String methodName) {
+        List<FunctionSymbol> list = unsafeStaticMethods.get(methodName);
+        return list == null ? List.of() : List.copyOf(list);
+    }
+
+    public List<FunctionSymbol> allDeclaredUnsafeInstanceMethods() {
+        List<FunctionSymbol> all = new ArrayList<>();
+        for (List<FunctionSymbol> overloads : unsafeInstanceMethods.values()) {
+            all.addAll(overloads);
+        }
+        return Collections.unmodifiableList(all);
+    }
+
+    public List<FunctionSymbol> allDeclaredUnsafeStaticMethods() {
+        List<FunctionSymbol> all = new ArrayList<>();
+        for (List<FunctionSymbol> overloads : unsafeStaticMethods.values()) {
+            all.addAll(overloads);
+        }
+        return Collections.unmodifiableList(all);
+    }
+
+    public Optional<FunctionSymbol> findOwnUnsafeVariant(FunctionSymbol safeMethod, boolean isStatic) {
+        List<FunctionSymbol> list = isStatic
+                ? resolveUnsafeStaticMethods(safeMethod.name())
+                : resolveUnsafeInstanceMethods(safeMethod.name());
+        for (FunctionSymbol m : list) {
+            if (m.hasSameParameterSignature(safeMethod)) {
+                return Optional.of(m);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Resolves a direct (non-virtual) {@code @UnsafeCall} counterpart of {@code safeMethod} in this type's hierarchy.
+     * Stops at the first concrete safe declaration so a subclass that overrides only the safe method never inherits
+     * a stale superclass {@code @UnsafeCall} variant.
+     */
+    public Optional<FunctionSymbol> findUnsafeVariantInHierarchy(FunctionSymbol safeMethod, boolean isStatic) {
+        if (isStatic) {
+            CompositeSemanticType cur = this;
+            Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            while (cur != null && visited.add(cur)) {
+                Optional<FunctionSymbol> ownUnsafe = cur.findOwnUnsafeVariant(safeMethod, true);
+                if (ownUnsafe.isPresent()) {
+                    return ownUnsafe;
+                }
+                for (FunctionSymbol m : cur.resolveStaticMethods(safeMethod.name())) {
+                    if (m.hasSameParameterSignature(safeMethod)) {
+                        return Optional.empty();
+                    }
+                }
+                cur = cur.superClass;
+            }
+            return Optional.empty();
+        }
+
+        if (isInterface()) {
+            Optional<FunctionSymbol> ownUnsafe = findOwnUnsafeVariant(safeMethod, false);
+            if (ownUnsafe.isPresent()) {
+                return ownUnsafe;
+            }
+            for (InterfaceMethodCandidate cand : findMaximallySpecificInterfaceUnsafeMethods(safeMethod)) {
+                return Optional.of(cand.method());
+            }
+            return Optional.empty();
+        }
+
+        CompositeSemanticType cur = this;
+        Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        while (cur != null && visited.add(cur)) {
+            Optional<FunctionSymbol> ownUnsafe = cur.findOwnUnsafeVariant(safeMethod, false);
+            if (ownUnsafe.isPresent()) {
+                return ownUnsafe;
+            }
+            for (FunctionSymbol m : cur.resolveInstanceMethods(safeMethod.name())) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE)
+                        && !m.modifiers().contains(TokenType.KW_ABSTRACT)
+                        && m.hasSameParameterSignature(safeMethod)) {
+                    return Optional.empty();
+                }
+            }
+            cur = cur.superClass;
+        }
+        for (InterfaceMethodCandidate cand : findMaximallySpecificInterfaceUnsafeMethods(safeMethod)) {
+            if (!cand.method().modifiers().contains(TokenType.KW_ABSTRACT)) {
+                return Optional.of(cand.method());
+            }
+        }
+        return Optional.empty();
+    }
+
+    public List<InterfaceMethodCandidate> findMaximallySpecificInterfaceUnsafeMethods(FunctionSymbol signature) {
+        List<InterfaceMethodCandidate> declaring = new ArrayList<>();
+        for (CompositeSemanticType iface : allSuperInterfaces()) {
+            for (FunctionSymbol m : iface.resolveUnsafeInstanceMethods(signature.name())) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE) && m.hasSameParameterSignature(signature)) {
+                    declaring.add(new InterfaceMethodCandidate(iface, m));
+                }
+            }
+        }
+        List<InterfaceMethodCandidate> maxSpecific = new ArrayList<>();
+        for (InterfaceMethodCandidate cand : declaring) {
+            boolean shadowed = false;
+            for (InterfaceMethodCandidate other : declaring) {
+                if (other.declaringInterface() != cand.declaringInterface()
+                        && other.declaringInterface().isSubtypeOf(cand.declaringInterface())) {
+                    shadowed = true;
+                    break;
+                }
+            }
+            if (!shadowed) {
+                maxSpecific.add(cand);
+            }
+        }
+        return Collections.unmodifiableList(maxSpecific);
     }
 
     public List<FunctionSymbol> resolveInstanceMethods(String methodName) {

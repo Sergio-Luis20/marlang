@@ -9,6 +9,11 @@ import java.util.*;
 /**
  * Computes deterministic, declaration-order-independent vtable and itable layouts directly
  * from {@link CompositeSemanticType} metadata so separate modules agree on slot indices.
+ * <p>
+ * Every logical virtual/interface method occupies a paired slot in the emitted LLVM array:
+ * {@code 1 + 2*k} for the safe implementation and {@code 1 + 2*k + 1} for the {@code @UnsafeCall}
+ * implementation (automatically falling back to the safe implementation when no concrete
+ * {@code @UnsafeCall} variant is provided, without requiring interfaces to declare {@code @UnsafeCall}).
  */
 final class OoLayoutBuilder {
 
@@ -16,10 +21,17 @@ final class OoLayoutBuilder {
             FunctionSymbol slotSignature,
             FunctionSymbol implementation,
             CompositeSemanticType implOwner,
-            boolean isInterfaceDefault
+            boolean isInterfaceDefault,
+            FunctionSymbol unsafeImplementation,
+            CompositeSemanticType unsafeImplOwner,
+            boolean unsafeIsInterfaceDefault
     ) {
         boolean isAbstract() {
             return implementation == null || implementation.modifiers().contains(TokenType.KW_ABSTRACT);
+        }
+
+        boolean isUnsafeAbstract() {
+            return unsafeImplementation == null || unsafeImplementation.modifiers().contains(TokenType.KW_ABSTRACT);
         }
     }
 
@@ -33,10 +45,6 @@ final class OoLayoutBuilder {
     private OoLayoutBuilder() {
     }
 
-    /**
-     * Returns the ordered virtual method slots of a class (1-based in the LLVM vtable array,
-     * because slot 0 holds the class's {@code %__mar_typeinfo*} pointer).
-     */
     static List<VtableSlot> computeClassVtable(CompositeSemanticType cls) {
         if (!cls.isClass()) {
             return List.of();
@@ -46,21 +54,30 @@ final class OoLayoutBuilder {
             slots.addAll(computeClassVtable(cls.superClass().get()));
         }
 
-        // Apply overrides and append new non-private virtual methods declared by this class.
         for (FunctionSymbol method : cls.allDeclaredInstanceMethods()) {
             if (method.modifiers().contains(TokenType.KW_PRIVATE)) {
                 continue;
             }
+            Optional<FunctionSymbol> ownUnsafe = cls.findOwnUnsafeVariant(method, false)
+                    .filter(u -> !u.modifiers().contains(TokenType.KW_PRIVATE) && !u.modifiers().contains(TokenType.KW_ABSTRACT));
+            FunctionSymbol unsafeImpl = ownUnsafe.orElse(method);
             int existingIdx = findMatchingSlotIndex(slots, method);
             if (existingIdx >= 0) {
                 VtableSlot prev = slots.get(existingIdx);
-                slots.set(existingIdx, new VtableSlot(prev.slotSignature(), method, cls, false));
+                slots.set(existingIdx, new VtableSlot(
+                        prev.slotSignature(),
+                        method, cls, false,
+                        unsafeImpl, cls, false
+                ));
             } else {
-                slots.add(new VtableSlot(method, method, cls, false));
+                slots.add(new VtableSlot(
+                        method,
+                        method, cls, false,
+                        unsafeImpl, cls, false
+                ));
             }
         }
 
-        // Resolve interface default methods using maximal subinterface specificity (order-independent).
         List<FunctionSymbol> ifaceSignatures = new ArrayList<>();
         for (CompositeSemanticType iface : cls.allSuperInterfaces()) {
             for (FunctionSymbol ifaceMethod : iface.allDeclaredInstanceMethods()) {
@@ -85,33 +102,42 @@ final class OoLayoutBuilder {
                 continue;
             }
             CompositeSemanticType.InterfaceMethodCandidate best = bestDefault.get();
+            FunctionSymbol unsafeDef = best.declaringInterface()
+                    .findOwnUnsafeVariant(best.method(), false)
+                    .filter(u -> !u.modifiers().contains(TokenType.KW_ABSTRACT))
+                    .orElse(best.method());
             int existingIdx = findMatchingSlotIndex(slots, sig);
             if (existingIdx >= 0) {
                 VtableSlot prev = slots.get(existingIdx);
                 if (prev.isAbstract() || prev.isInterfaceDefault()) {
-                    slots.set(existingIdx, new VtableSlot(prev.slotSignature(), best.method(), best.declaringInterface(), true));
+                    slots.set(existingIdx, new VtableSlot(
+                            prev.slotSignature(),
+                            best.method(), best.declaringInterface(), true,
+                            unsafeDef, best.declaringInterface(), true
+                    ));
                 }
             } else {
-                slots.add(new VtableSlot(best.method(), best.method(), best.declaringInterface(), true));
+                slots.add(new VtableSlot(
+                        best.method(),
+                        best.method(), best.declaringInterface(), true,
+                        unsafeDef, best.declaringInterface(), true
+                ));
             }
         }
 
         return Collections.unmodifiableList(slots);
     }
 
-    /**
-     * Returns the 1-based LLVM vtable array index for {@code target} in {@code cls}, or -1 if not virtual.
-     */
-    static int findClassVtableSlotIndex(CompositeSemanticType cls, FunctionSymbol target) {
+    static int findClassVtableSlotIndex(CompositeSemanticType cls, FunctionSymbol target, boolean unsafeCall) {
         List<VtableSlot> slots = computeClassVtable(cls);
         int idx = findMatchingSlotIndex(slots, target);
-        return idx < 0 ? -1 : idx + 1;
+        return idx < 0 ? -1 : (1 + idx * 2 + (unsafeCall ? 1 : 0));
     }
 
-    /**
-     * Returns the ordered instance method slots of an interface (1-based in the LLVM itable array,
-     * because slot 0 holds the concrete type's {@code %__mar_typeinfo*} pointer).
-     */
+    static int findClassVtableSlotIndex(CompositeSemanticType cls, FunctionSymbol target) {
+        return findClassVtableSlotIndex(cls, target, target.isUnsafeCall());
+    }
+
     static List<FunctionSymbol> computeInterfaceSlots(CompositeSemanticType iface) {
         if (!iface.isInterface()) {
             return List.of();
@@ -142,24 +168,65 @@ final class OoLayoutBuilder {
         }
     }
 
-    /**
-     * Returns the 1-based LLVM itable array index for {@code target} in {@code iface}, or -1 if not found.
-     */
-    static int findInterfaceSlotIndex(CompositeSemanticType iface, FunctionSymbol target) {
+    static int findInterfaceSlotIndex(CompositeSemanticType iface, FunctionSymbol target, boolean unsafeCall) {
         List<FunctionSymbol> slots = computeInterfaceSlots(iface);
         int idx = findMatchingMethodIndex(slots, target);
-        return idx < 0 ? -1 : idx + 1;
+        return idx < 0 ? -1 : (1 + idx * 2 + (unsafeCall ? 1 : 0));
     }
 
-    /**
-     * Resolves the concrete method implementation of {@code requiredMethod} for {@code concreteType}:
-     * concrete class/value methods always win over interfaces; otherwise selects the maximally specific
-     * superinterface default method (order-independent).
-     */
+    static int findInterfaceSlotIndex(CompositeSemanticType iface, FunctionSymbol target) {
+        return findInterfaceSlotIndex(iface, target, target.isUnsafeCall());
+    }
+
     static Optional<ResolvedImpl> resolveConcreteImplementation(
             CompositeSemanticType concreteType,
             FunctionSymbol requiredMethod
     ) {
+        return resolveConcreteImplementation(concreteType, requiredMethod, false);
+    }
+
+    static Optional<ResolvedImpl> resolveConcreteImplementation(
+            CompositeSemanticType concreteType,
+            FunctionSymbol requiredMethod,
+            boolean unsafeCall
+    ) {
+        if (unsafeCall) {
+            CompositeSemanticType cur = concreteType;
+            Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+            while (cur != null && visited.add(cur)) {
+                for (FunctionSymbol cand : cur.resolveUnsafeInstanceMethods(requiredMethod.name())) {
+                    if (!cand.modifiers().contains(TokenType.KW_PRIVATE)
+                            && !cand.modifiers().contains(TokenType.KW_ABSTRACT)
+                            && cand.hasSameParameterSignature(requiredMethod)) {
+                        return Optional.of(new ResolvedImpl(cand, cur, false));
+                    }
+                }
+                for (FunctionSymbol safeCand : cur.resolveInstanceMethods(requiredMethod.name())) {
+                    if (!safeCand.modifiers().contains(TokenType.KW_PRIVATE)
+                            && !safeCand.modifiers().contains(TokenType.KW_ABSTRACT)
+                            && safeCand.hasSameParameterSignature(requiredMethod)) {
+                        return Optional.of(new ResolvedImpl(safeCand, cur, false));
+                    }
+                }
+                cur = cur.superClass().orElse(null);
+            }
+
+            if (concreteType.isEnum() && concreteType.hasVariantOverrideFor(requiredMethod)) {
+                return Optional.of(new ResolvedImpl(requiredMethod, concreteType, false));
+            }
+
+            return concreteType.findMaximallySpecificInterfaceMethods(requiredMethod).stream()
+                    .filter(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT))
+                    .findFirst()
+                    .map(c -> {
+                        FunctionSymbol unsafeDef = c.declaringInterface()
+                                .findOwnUnsafeVariant(c.method(), false)
+                                .filter(u -> !u.modifiers().contains(TokenType.KW_ABSTRACT))
+                                .orElse(c.method());
+                        return new ResolvedImpl(unsafeDef, c.declaringInterface(), true);
+                    });
+        }
+
         CompositeSemanticType cur = concreteType;
         Set<CompositeSemanticType> visited = Collections.newSetFromMap(new IdentityHashMap<>());
         while (cur != null && visited.add(cur)) {

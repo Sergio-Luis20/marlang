@@ -15,7 +15,8 @@ public record FunctionSymbol(
         Set<TokenType> modifiers,
         Position declarationPos,
         boolean hasBody,
-        List<CompositeSemanticType> thrownTypes
+        List<CompositeSemanticType> thrownTypes,
+        boolean unsafeCall
 ) implements Symbol {
 
     public FunctionSymbol {
@@ -32,7 +33,23 @@ public record FunctionSymbol(
             Position declarationPos,
             boolean hasBody
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of());
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of(), false);
+    }
+
+    public FunctionSymbol(
+            String name,
+            FunctionSemanticType signature,
+            List<String> parameterNames,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            boolean hasBody,
+            List<CompositeSemanticType> thrownTypes
+    ) {
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, false);
+    }
+
+    public boolean isUnsafeCall() {
+        return unsafeCall;
     }
 
     @Override

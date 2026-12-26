@@ -6,7 +6,12 @@ import com.mar.compiler.ast.MarType;
 
 import java.util.List;
 
-public record FunctionType(MarType returnType, List<MarType> parameterTypes) implements MarType {
+public record FunctionType(MarType returnType, List<MarType> parameterTypes, boolean variadic) implements MarType {
+
+    public FunctionType(MarType returnType, List<MarType> parameterTypes) {
+        this(returnType, parameterTypes, false);
+    }
+
     @Override
     public Position pos() {
         return returnType.pos();

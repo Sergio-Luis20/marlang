@@ -6,6 +6,9 @@ import com.mar.compiler.ast.concrete.type.*;
 
 public interface ASTVisitor<R, C> {
     R visitSimpleType(SimpleType simpleType, C context);
+    default R visitMemberType(MemberType memberType, C context) {
+        throw new UnsupportedOperationException("visitMemberType is not implemented in " + getClass().getSimpleName());
+    }
     R visitParameterizedType(ParameterizedType parameterizedType, C context);
     R visitPointerType(PointerType pointerType, C context);
     R visitArrayType(ArrayType arrayType, C context);
@@ -31,6 +34,9 @@ public interface ASTVisitor<R, C> {
     R visitPipelineExpression(PipelineExpression pipelineExpression, C context);
     R visitAsmExpression(AsmExpression asmExpression, C context);
     R visitSwapExpression(SwapExpression swapExpression, C context);
+    default R visitLambdaExpression(LambdaExpression lambdaExpression, C context) {
+        throw new UnsupportedOperationException("visitLambdaExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitDummyExpression(DummyExpression dummyExpression, C context);
     default R visitInitializerExpression(InitializerExpression initializerExpression, C context) {
         throw new UnsupportedOperationException("visitInitializerExpression is not implemented in " + getClass().getSimpleName());
@@ -39,6 +45,9 @@ public interface ASTVisitor<R, C> {
         throw new UnsupportedOperationException("visitDummyLiteralExpression is not implemented in " + getClass().getSimpleName());
     }
     R visitBlockExpression(BlockExpression blockExpression, C context);
+    default R visitSafetyBlockExpression(SafetyBlockExpression safetyBlockExpression, C context) {
+        throw new UnsupportedOperationException("visitSafetyBlockExpression is not implemented in " + getClass().getSimpleName());
+    }
     R visitNewObjectExpression(NewObjectExpression newObjectExpression, C context);
     default R visitNewBraceExpression(NewBraceExpression newBraceExpression, C context) {
         throw new UnsupportedOperationException("visitNewBraceExpression is not implemented in " + getClass().getSimpleName());
@@ -59,6 +68,12 @@ public interface ASTVisitor<R, C> {
 
     R visitExpressionStatement(ExpressionStatement expressionStatement, C context);
     R visitBlockStatement(BlockStatement blockStatement, C context);
+    default R visitDeferStatement(DeferStatement deferStatement, C context) {
+        throw new UnsupportedOperationException("visitDeferStatement is not implemented in " + getClass().getSimpleName());
+    }
+    default R visitSafetyBlockStatement(SafetyBlockStatement safetyBlockStatement, C context) {
+        throw new UnsupportedOperationException("visitSafetyBlockStatement is not implemented in " + getClass().getSimpleName());
+    }
     R visitVariableDeclarationStatement(VariableDeclarationStatement variableDeclarationStatement, C context);
     R visitIfStatement(IfStatement ifStatement, C context);
     R visitWhileStatement(WhileStatement whileStatement, C context);

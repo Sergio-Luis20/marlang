@@ -4,6 +4,7 @@ import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.DeferStatement;
 import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.TryStatement;
 import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
@@ -43,6 +44,24 @@ public final class SemanticModel {
     private final Map<InitializerExpression, FixedArrayInitPlan> fixedArrayInitPlans = new IdentityHashMap<>();
     private final Map<IndexExpression, IndexProtocolPlan> indexProtocolPlans = new IdentityHashMap<>();
     private final Map<SliceExpression, SliceProtocolPlan> sliceProtocolPlans = new IdentityHashMap<>();
+    private final Set<ASTNode> uncheckedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<FunctionSymbol, FunctionSymbol> unsafeFunctionVariants = new IdentityHashMap<>();
+    private final Map<LambdaExpression, LambdaPlan> lambdaPlans = new IdentityHashMap<>();
+    private final Map<SwapExpression, SwapPlan> swapPlans = new IdentityHashMap<>();
+    private final Map<DeferStatement, DeferPlan> deferPlans = new IdentityHashMap<>();
+    private final Map<CompositeSemanticType, Map<String, TypeSymbol>> nestedTypes = new IdentityHashMap<>();
+    private final Map<CompositeSemanticType, Map<String, GenericTypeTemplate>> nestedGenericTypes = new IdentityHashMap<>();
+    private final Map<CompositeSemanticType, CompositeSemanticType> enclosingTypes = new IdentityHashMap<>();
+    private final Map<CompositeSemanticType, String> nestedSimpleNames = new IdentityHashMap<>();
+    private final Map<Object, DeprecatedInfo> deprecatedSymbols = new IdentityHashMap<>();
+    private final Map<CastExpression, CallExpression> reinterpretedCastCalls = new IdentityHashMap<>();
+    private int nextSwapId = 0;
+    private int nextDeferId = 0;
+    private final Set<VariableSymbol> capturedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> mutatedVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> mutatedInsideLambdaVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> forLoopHeaderVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private int nextLambdaId = 0;
     private final Map<DummyLiteralExpression, DummyLiteralPlan> dummyLiteralPlans = new IdentityHashMap<>();
     private final Map<BlockExpression, SemanticType> emptyBraceTargets = new IdentityHashMap<>();
     private final Map<Parameter, DestructureBinding> destructureBindings = new IdentityHashMap<>();
@@ -102,6 +121,63 @@ public final class SemanticModel {
             FunctionSymbol sliceMethod,
             FunctionSymbol sizeMethod
     ) {
+    }
+
+    public record DeprecatedInfo(String message, String since) {
+        public String formatSuffix() {
+            StringBuilder sb = new StringBuilder();
+            if (since != null && !since.isEmpty()) sb.append(" (since ").append(since).append(')');
+            if (message != null && !message.isEmpty()) sb.append(": ").append(message);
+            return sb.toString();
+        }
+    }
+
+    public record DeferPlan(
+            DeferStatement ast,
+            List<VariableSymbol> capturedVariables,
+            boolean capturesThis,
+            CompositeSemanticType capturedThisOwner,
+            boolean capturedThisIsEnumStorage,
+            String uniqueId
+    ) {
+        public DeferPlan {
+            capturedVariables = List.copyOf(capturedVariables);
+        }
+    }
+
+    public record SwapPlan(
+            SwapExpression ast,
+            SemanticType resultType,
+            List<VariableSymbol> capturedVariables,
+            boolean capturesThis,
+            CompositeSemanticType capturedThisOwner,
+            boolean capturedThisIsEnumStorage,
+            String uniqueId
+    ) {
+        public SwapPlan {
+            capturedVariables = List.copyOf(capturedVariables);
+        }
+    }
+
+    public record LambdaPlan(
+            LambdaExpression ast,
+            FunctionSemanticType signature,
+            List<VariableSymbol> parameterSymbols,
+            List<VariableSymbol> capturedVariables,
+            boolean capturesThis,
+            CompositeSemanticType capturedThisOwner,
+            boolean capturedThisIsEnumStorage,
+            boolean isDelegate,
+            String uniqueId
+    ) {
+        public LambdaPlan {
+            parameterSymbols = List.copyOf(parameterSymbols);
+            capturedVariables = List.copyOf(capturedVariables);
+        }
+
+        public boolean hasCaptures() {
+            return !capturedVariables.isEmpty() || capturesThis;
+        }
     }
 
     public record DummyLiteralPlan(SemanticType targetType, List<DummyFieldPlan> fields) {
@@ -341,6 +417,189 @@ public final class SemanticModel {
 
     public Optional<SliceProtocolPlan> getSliceProtocolPlan(SliceExpression expr) {
         return Optional.ofNullable(sliceProtocolPlans.get(expr));
+    }
+
+    public void markUnchecked(ASTNode node) {
+        uncheckedNodes.add(node);
+    }
+
+    public boolean isUnchecked(ASTNode node) {
+        return uncheckedNodes.contains(node);
+    }
+
+    public void recordUnsafeFunctionVariant(FunctionSymbol safeFn, FunctionSymbol unsafeFn) {
+        unsafeFunctionVariants.put(safeFn, unsafeFn);
+    }
+
+    public String allocateDeferId() { return "D" + (nextDeferId++); }
+    public void recordDeferPlan(DeferStatement stmt, DeferPlan plan) { deferPlans.put(stmt, plan); }
+    public Optional<DeferPlan> getDeferPlan(DeferStatement stmt) { return Optional.ofNullable(deferPlans.get(stmt)); }
+
+    public boolean declareNestedType(CompositeSemanticType enclosing, String simpleName, TypeSymbol nestedSym) {
+        Map<String, TypeSymbol> map = nestedTypes.computeIfAbsent(enclosing, k -> new LinkedHashMap<>());
+        if (map.containsKey(simpleName) || nestedGenericTypes.getOrDefault(enclosing, Map.of()).containsKey(simpleName)) {
+            return false;
+        }
+        map.put(simpleName, nestedSym);
+        enclosingTypes.put(nestedSym.type(), enclosing);
+        nestedSimpleNames.put(nestedSym.type(), simpleName);
+        return true;
+    }
+
+    public boolean declareNestedGenericType(CompositeSemanticType enclosing, String simpleName, GenericTypeTemplate tpl) {
+        Map<String, GenericTypeTemplate> map = nestedGenericTypes.computeIfAbsent(enclosing, k -> new LinkedHashMap<>());
+        if (map.containsKey(simpleName) || nestedTypes.getOrDefault(enclosing, Map.of()).containsKey(simpleName)) {
+            return false;
+        }
+        map.put(simpleName, tpl);
+        return true;
+    }
+
+    public Optional<TypeSymbol> resolveDirectNestedType(CompositeSemanticType enclosing, String simpleName) {
+        Map<String, TypeSymbol> map = nestedTypes.get(enclosing);
+        return map == null ? Optional.empty() : Optional.ofNullable(map.get(simpleName));
+    }
+
+    public Optional<TypeSymbol> resolveNestedTypeInHierarchy(CompositeSemanticType enclosing, String simpleName) {
+        if (enclosing == null) return Optional.empty();
+        for (CompositeSemanticType cur = enclosing; cur != null; cur = cur.superClass().orElse(null)) {
+            Optional<TypeSymbol> found = resolveDirectNestedType(cur, simpleName);
+            if (found.isPresent()) return found;
+        }
+        for (CompositeSemanticType supIface : enclosing.allSuperInterfaces()) {
+            Optional<TypeSymbol> found = resolveDirectNestedType(supIface, simpleName);
+            if (found.isPresent()) return found;
+        }
+        return Optional.empty();
+    }
+
+    public Optional<GenericTypeTemplate> resolveNestedGenericTypeInHierarchy(CompositeSemanticType enclosing, String simpleName) {
+        if (enclosing == null) return Optional.empty();
+        for (CompositeSemanticType cur = enclosing; cur != null; cur = cur.superClass().orElse(null)) {
+            Map<String, GenericTypeTemplate> map = nestedGenericTypes.get(cur);
+            if (map != null && map.containsKey(simpleName)) return Optional.of(map.get(simpleName));
+        }
+        for (CompositeSemanticType supIface : enclosing.allSuperInterfaces()) {
+            Map<String, GenericTypeTemplate> map = nestedGenericTypes.get(supIface);
+            if (map != null && map.containsKey(simpleName)) return Optional.of(map.get(simpleName));
+        }
+        return Optional.empty();
+    }
+
+    public Optional<CompositeSemanticType> getEnclosingType(CompositeSemanticType nested) {
+        return Optional.ofNullable(enclosingTypes.get(nested));
+    }
+
+    public String getSimpleTypeName(CompositeSemanticType type) {
+        String s = nestedSimpleNames.get(type);
+        if (s != null) return s;
+        String n = type.name();
+        int idx = n.lastIndexOf('$');
+        return idx >= 0 ? n.substring(idx + 1) : n;
+    }
+
+    public CompositeSemanticType getTopLevelEnclosingType(CompositeSemanticType type) {
+        CompositeSemanticType cur = type;
+        while (enclosingTypes.containsKey(cur)) cur = enclosingTypes.get(cur);
+        return cur;
+    }
+
+    public boolean areNestmates(CompositeSemanticType a, CompositeSemanticType b) {
+        return a != null && b != null && getTopLevelEnclosingType(a) == getTopLevelEnclosingType(b);
+    }
+
+    public Collection<TypeSymbol> getDirectNestedTypes(CompositeSemanticType enclosing) {
+        Map<String, TypeSymbol> map = nestedTypes.get(enclosing);
+        return map == null ? List.of() : Collections.unmodifiableCollection(map.values());
+    }
+
+    public void recordDeprecated(Object key, String message, String since) {
+        if (key != null) deprecatedSymbols.put(key, new DeprecatedInfo(message, since));
+    }
+
+    public Optional<DeprecatedInfo> getDeprecatedInfo(Object key) {
+        return key == null ? Optional.empty() : Optional.ofNullable(deprecatedSymbols.get(key));
+    }
+
+    public void recordReinterpretedCastCall(CastExpression cast, CallExpression synthCall) {
+        reinterpretedCastCalls.put(cast, synthCall);
+    }
+
+    public Optional<CallExpression> getReinterpretedCastCall(CastExpression cast) {
+        return Optional.ofNullable(reinterpretedCastCalls.get(cast));
+    }
+
+    public String allocateSwapId() {
+        return "S" + (nextSwapId++);
+    }
+
+    public void recordSwapPlan(SwapExpression expr, SwapPlan plan) {
+        swapPlans.put(expr, plan);
+    }
+
+    public Optional<SwapPlan> getSwapPlan(SwapExpression expr) {
+        return Optional.ofNullable(swapPlans.get(expr));
+    }
+
+    public String allocateLambdaId() {
+        return "L" + (nextLambdaId++);
+    }
+
+    public void recordLambdaPlan(LambdaExpression expr, LambdaPlan plan) {
+        lambdaPlans.put(expr, plan);
+    }
+
+    public Optional<LambdaPlan> getLambdaPlan(LambdaExpression expr) {
+        return Optional.ofNullable(lambdaPlans.get(expr));
+    }
+
+    public void markVariableCaptured(VariableSymbol var) {
+        if (var != null && !var.isGlobal()) {
+            capturedVariables.add(var);
+        }
+    }
+
+    public void markVariableMutated(VariableSymbol var, boolean insideLambda) {
+        if (var != null && !var.isGlobal()) {
+            mutatedVariables.add(var);
+            if (insideLambda) {
+                mutatedInsideLambdaVariables.add(var);
+            }
+        }
+    }
+
+    public void markForLoopHeaderVariable(VariableSymbol var) {
+        if (var != null && !var.isGlobal()) {
+            forLoopHeaderVariables.add(var);
+        }
+    }
+
+    public boolean isBoxedCaptureVariable(VariableSymbol var) {
+        if (var == null || var.isGlobal() || !capturedVariables.contains(var)) {
+            return false;
+        }
+        if (mutatedInsideLambdaVariables.contains(var)) {
+            return true;
+        }
+        return mutatedVariables.contains(var) && !forLoopHeaderVariables.contains(var);
+    }
+
+    public Optional<FunctionSymbol> findUnsafeFunctionVariant(FunctionSymbol safeFn) {
+        FunctionSymbol direct = unsafeFunctionVariants.get(safeFn);
+        if (direct != null) {
+            return Optional.of(direct);
+        }
+        Optional<FunctionSymbol> local = moduleScope.findLocalUnsafeVariant(safeFn);
+        if (local.isPresent()) {
+            return local;
+        }
+        for (SemanticModel imported : importedModuleAliases.values()) {
+            Optional<FunctionSymbol> found = imported.moduleScope().findLocalUnsafeVariant(safeFn);
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
     }
 
     public void recordDummyLiteralPlan(DummyLiteralExpression expr, DummyLiteralPlan plan) {
@@ -857,6 +1116,20 @@ public final class SemanticModel {
         }
         for (CompositeSemanticType.PropertyInfo prop : composite.allDeclaredProperties()) {
             registerNestedComposites(prop.type(), sourceModel);
+        }
+        if (sourceModel != null) {
+            sourceModel.getDeprecatedInfo(composite).ifPresent(d -> deprecatedSymbols.put(composite, d));
+            for (TypeSymbol nt : sourceModel.getDirectNestedTypes(composite)) {
+                String sn = sourceModel.getSimpleTypeName(nt.type());
+                declareNestedType(composite, sn, nt);
+                registerImportedComposite(nt.type(), sourceModel);
+            }
+            Map<String, GenericTypeTemplate> srcNestedGen = sourceModel.nestedGenericTypes.get(composite);
+            if (srcNestedGen != null) {
+                for (var entry : srcNestedGen.entrySet()) {
+                    declareNestedGenericType(composite, entry.getKey(), entry.getValue());
+                }
+            }
         }
     }
 

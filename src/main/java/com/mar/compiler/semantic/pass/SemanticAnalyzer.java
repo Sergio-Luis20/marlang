@@ -9,6 +9,7 @@ import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
 import com.mar.compiler.ast.concrete.subnodes.Parameter;
@@ -16,6 +17,7 @@ import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
@@ -112,6 +114,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     final Map<Scope, Map<HasSetKey, HasSetBinding>> scopeHasSetBindings = new IdentityHashMap<>();
 
     private final Deque<List<SemanticModel.GenericHasBinding>> activeGenericHasBindings = new ArrayDeque<>();
+    private final Deque<Set<String>> activeSuppressedWarnings = new ArrayDeque<>();
+    private final Set<VariableSymbol> uninitializedLocals = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public SemanticAnalyzer(SemanticModel model) {
         this.model = model;
@@ -190,7 +194,56 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     TypeResolver resolver(AnalysisContext context) {
-        return typeResolver.withBindings(context.typeBindings());
+        return typeResolver.withBindings(context.typeBindings()).withEnclosingType(context.currentType());
+    }
+
+    private void pushLocalSuppressed(List<AnnotationUse> annotations) {
+        Set<String> keys = new HashSet<>();
+        if (annotations != null) {
+            for (AnnotationUse use : annotations) {
+                if (use.nameSegments().size() == 1 && "SuppressWarnings".equals(use.simpleName())) {
+                    for (AnnotationUse.AnnotationArgument arg : use.arguments()) {
+                        if (arg.value() instanceof LiteralExpression lit && lit.token().type() == TokenType.STRING_LIT) {
+                            DiagnosticBag tmp = new DiagnosticBag();
+                            LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(lit.token(), tmp);
+                            if (!tmp.hasErrors() && dec.decoded() instanceof DecodedLiteral.StringLiteral sl) {
+                                keys.add(sl.value().toLowerCase(java.util.Locale.ROOT));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        activeSuppressedWarnings.push(keys);
+    }
+
+    private void popLocalSuppressed() {
+        if (!activeSuppressedWarnings.isEmpty()) {
+            activeSuppressedWarnings.pop();
+        }
+    }
+
+    boolean isLocalWarningSuppressed(String code, String alias) {
+        String c = code.toLowerCase(java.util.Locale.ROOT);
+        String a = alias.toLowerCase(java.util.Locale.ROOT);
+        for (Set<String> frame : activeSuppressedWarnings) {
+            if (frame.contains("all") || frame.contains(c) || frame.contains(a)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void checkDeprecated(Object key, String kind, String name, Position pos) {
+        if (key == null || isLocalWarningSuppressed("W2012", "deprecated")) {
+            return;
+        }
+        model.getDeprecatedInfo(key).ifPresent(info -> model.diagnostics().warning(
+                "W2012",
+                pos,
+                kind + " '" + name + "' is deprecated" + info.formatSuffix()
+                        + " (suppress with @SuppressWarnings(\"deprecated\"))."
+        ));
     }
 
     Optional<SemanticModel.GenericHasBinding> resolveGenericHasBinding(
@@ -223,6 +276,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitSimpleType(SimpleType simpleType, AnalysisContext context) {
         return resolver(context).resolve(simpleType);
+    }
+
+    @Override
+    public SemanticType visitMemberType(MemberType memberType, AnalysisContext context) {
+        return resolver(context).resolve(memberType);
     }
 
     @Override
@@ -260,9 +318,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
             analyzeCompositeDeclaration(stmt, stmt.members(), context);
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -273,9 +333,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
             analyzeCompositeDeclaration(stmt, stmt.members(), context);
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -286,6 +348,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
             Optional<Symbol> maybeSym = model.getSymbol(stmt);
             if (maybeSym.isPresent() && maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner)) {
@@ -295,6 +358,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             analyzeCompositeDeclaration(stmt, stmt.members(), context);
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -305,9 +369,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (stmt.isGeneric()) return PrimitiveType.VOID;
         annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
             analyzeCompositeDeclaration(stmt, stmt.members(), context);
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -322,6 +388,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
             // Analisa campos, construtores e métodos do corpo do enum.
             analyzeCompositeDeclaration(stmt, stmt.members(), context);
@@ -417,6 +484,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
             }
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -591,7 +659,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
-        // Depois analisa construtores, métodos e properties.
+        // Depois analisa construtores, métodos, properties e tipos aninhados.
         for (Statement member : members) {
             if (member instanceof ConstructorDeclarationStatement ctor) {
                 ctor.accept(this, typeCtx);
@@ -599,6 +667,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 method.accept(this, typeCtx);
             } else if (member instanceof PropertyDeclarationStatement prop) {
                 prop.accept(this, typeCtx);
+            } else if ((member instanceof StructDeclarationStatement s && !s.isGeneric())
+                    || (member instanceof UnionDeclarationStatement u && !u.isGeneric())
+                    || (member instanceof ClassDeclarationStatement c && !c.isGeneric())
+                    || (member instanceof InterfaceDeclarationStatement i && !i.isGeneric())
+                    || member instanceof EnumDeclarationStatement
+                    || member instanceof DummyDeclarationStatement
+                    || member instanceof AnnotationDeclarationStatement) {
+                member.accept(this, typeCtx);
             }
         }
     }
@@ -622,6 +698,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         List<Statement> stmts = stmt.body().statements();
 
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         excPass.pushHandled(ctorSym.thrownTypes());
         try {
             int startIdx = 0;
@@ -645,6 +722,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         } finally {
             excPass.popHandled();
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -793,11 +871,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Scope functionScope = new Scope(ScopeKind.FUNCTION, model.moduleScope());
         declareParametersIntoScope(stmt.parameters(), fnSym.signature().parameterTypes(), functionScope, context);
 
-        AnalysisContext fnContext = ownerOpt.isPresent()
+        AnalysisContext fnContext = (ownerOpt.isPresent()
                 ? context.forMemberFunction(functionScope, fnSym, ownerOpt.get(), !model.isStaticMethod(fnSym))
-                : context.forFunction(functionScope, fnSym);
+                : context.forFunction(functionScope, fnSym))
+                .withUnsafeContext(fnSym.isUnsafeCall());
 
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         excPass.pushHandled(fnSym.thrownTypes());
         try {
             for (Statement bodyStmt : stmt.body().statements()) {
@@ -805,6 +885,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         } finally {
             excPass.popHandled();
+            popLocalSuppressed();
             excPass.popSuppressed();
         }
         return PrimitiveType.VOID;
@@ -878,6 +959,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 context
         );
         excPass.pushSuppressed(stmt.annotations());
+        pushLocalSuppressed(stmt.annotations());
         try {
 
             boolean isVar = DeclarationCollector.isVarType(stmt);
@@ -991,6 +1073,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.diagnostics().error("E3047", name.pos(), "Variable '" + name.lexeme() + "' is already declared in this scope.");
                     } else {
                         model.recordVariableDeclaration(declarator, sym);
+                        if (init == null && !isConst) {
+                            uninitializedLocals.add(sym);
+                        }
                     }
                 }
 
@@ -1021,7 +1106,64 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             return PrimitiveType.VOID;
         } finally {
+            popLocalSuppressed();
             excPass.popSuppressed();
+        }
+    }
+
+    @Override
+    public SemanticType visitDeferStatement(DeferStatement stmt, AnalysisContext context) {
+        Scope deferScope = new Scope(ScopeKind.BLOCK, context.scope());
+        AnalysisContext.DeferFrame frame = new AnalysisContext.DeferFrame(deferScope, context.deferFrame());
+        AnalysisContext deferCtx = context.enterDefer(deferScope, frame);
+        if (stmt.body() instanceof BlockStatement bs) {
+            for (Statement inner : bs.statements()) {
+                visitStatement(inner, deferCtx);
+            }
+        } else {
+            visitStatement(stmt.body(), deferCtx);
+        }
+        boolean capturesThis = frame.capturesThis();
+        CompositeSemanticType thisOwner = capturesThis ? context.currentType() : null;
+        boolean thisIsEnumStorage = capturesThis && thisOwner != null && thisOwner.isEnum();
+        model.recordDeferPlan(stmt, new SemanticModel.DeferPlan(
+                stmt,
+                frame.capturedVariables(),
+                capturesThis,
+                thisOwner,
+                thisIsEnumStorage,
+                model.allocateDeferId()
+        ));
+        return PrimitiveType.VOID;
+    }
+
+    @Override
+    public SemanticType visitSafetyBlockStatement(SafetyBlockStatement stmt, AnalysisContext context) {
+        checkRedundantSafetyBlock(stmt.isUnsafe(), stmt.pos(), context);
+        Scope blockScope = new Scope(ScopeKind.BLOCK, context.scope());
+        AnalysisContext innerCtx = context.withScope(blockScope).withUnsafeContext(stmt.isUnsafe());
+        for (Statement inner : stmt.body().statements()) {
+            visitStatement(inner, innerCtx);
+        }
+        return PrimitiveType.VOID;
+    }
+
+    private void checkRedundantSafetyBlock(boolean isUnsafe, Position pos, AnalysisContext context) {
+        if (excPass.isWarningSuppressed("W2011")) {
+            return;
+        }
+        if (isUnsafe && context.isUnsafeContext()) {
+            model.diagnostics().warning(
+                    "W2011",
+                    pos,
+                    "Redundant \'unsafe\' block inside an already unsafe context (suppress with @SuppressWarnings(\"unsafe\"))."
+            );
+        } else if (!isUnsafe && !context.isUnsafeContext()) {
+            model.diagnostics().warning(
+                    "W2011",
+                    pos,
+                    "Redundant \'safe\' block outside of an unsafe context (suppress with @SuppressWarnings(\"safe\"))."
+            );
         }
     }
 
@@ -1047,14 +1189,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         FlowBindings condFlow = flowOf(ifStatement.condition());
 
         var beforeSnap = dummyPass.snapshotSchemas();
+        Set<VariableSymbol> uninitBefore = Collections.newSetFromMap(new IdentityHashMap<>());
+        uninitBefore.addAll(uninitializedLocals);
         visitStatement(ifStatement.thenBranch(), withBindings(context, condFlow.whenTrue(), condFlow.hasSetWhenTrue()));
         var thenSnap = dummyPass.snapshotSchemas();
+        Set<VariableSymbol> uninitAfterThen = Collections.newSetFromMap(new IdentityHashMap<>());
+        uninitAfterThen.addAll(uninitializedLocals);
         dummyPass.restoreSchemas(beforeSnap);
+        uninitializedLocals.clear();
+        uninitializedLocals.addAll(uninitBefore);
         if (ifStatement.elseBranch() != null) {
             visitStatement(ifStatement.elseBranch(), withBindings(context, condFlow.whenFalse(), condFlow.hasSetWhenFalse()));
         }
         var elseSnap = dummyPass.snapshotSchemas();
         dummyPass.mergeSchemas(thenSnap, elseSnap);
+        boolean thenComp = canStatementCompleteNormally(ifStatement.thenBranch());
+        boolean elseComp = ifStatement.elseBranch() == null || canStatementCompleteNormally(ifStatement.elseBranch());
+        if (thenComp && elseComp) {
+            uninitializedLocals.addAll(uninitAfterThen);
+        } else if (thenComp) {
+            uninitializedLocals.clear();
+            uninitializedLocals.addAll(uninitAfterThen);
+        }
 
         boolean thenCompletes = canStatementCompleteNormally(ifStatement.thenBranch());
         boolean elseCompletes = ifStatement.elseBranch() == null
@@ -1116,6 +1272,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         if (forStatement.initializer() != null) {
             visitStatement(forStatement.initializer(), loopCtx);
+            if (forStatement.initializer() instanceof VariableDeclarationStatement initVd) {
+                for (VariableDeclarator d : initVd.declarators()) {
+                    model.getVariableDeclaration(d).ifPresent(model::markForLoopHeaderVariable);
+                }
+            }
         }
         dummyPass.invalidateSchemasForLoop();
         FlowBindings condFlow = FlowBindings.EMPTY;
@@ -1127,8 +1288,189 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         for (Expression update : forStatement.updates()) {
             visitExpression(update, bodyCtx);
         }
+        bodyCtx = detectForLoopBoundsForBce(forStatement, bodyCtx);
         visitStatement(forStatement.body(), bodyCtx);
         return PrimitiveType.VOID;
+    }
+
+    private AnalysisContext detectForLoopBoundsForBce(ForStatement forStmt, AnalysisContext bodyCtx) {
+        if (!(forStmt.initializer() instanceof VariableDeclarationStatement initDecl)
+                || initDecl.declarators().size() != 1) {
+            return bodyCtx;
+        }
+        VariableDeclarator decl = initDecl.declarators().getFirst();
+        if (decl.initializer() == null) {
+            return bodyCtx;
+        }
+        BigInteger initVal = extractIntLiteralValue(decl.initializer());
+        if (initVal == null || initVal.signum() != 0) {
+            return bodyCtx;
+        }
+        Optional<VariableSymbol> idxSymOpt = model.getVariableDeclaration(decl);
+        if (idxSymOpt.isEmpty() || !idxSymOpt.get().type().isInteger()) {
+            return bodyCtx;
+        }
+        VariableSymbol idxSym = idxSymOpt.get();
+
+        if (forStmt.updates().size() != 1 || !isUnitIncrementOf(forStmt.updates().getFirst(), idxSym)) {
+            return bodyCtx;
+        }
+
+        if (!(forStmt.condition() instanceof BinaryExpression condBin)
+                || condBin.operator().type() != TokenType.LT) {
+            return bodyCtx;
+        }
+        if (!(condBin.left() instanceof IdentifierExpression leftId)
+                || model.getSymbol(leftId).orElse(null) != idxSym) {
+            return bodyCtx;
+        }
+
+        if (isVarMutatedOrAddressTaken(forStmt.body(), idxSym.name())) {
+            return bodyCtx;
+        }
+
+        Expression boundExpr = condBin.right();
+        BigInteger constBound = extractIntLiteralValue(boundExpr);
+        if (constBound != null && constBound.signum() > 0
+                && constBound.compareTo(BigInteger.valueOf(Long.MAX_VALUE)) <= 0) {
+            return bodyCtx.withBoundedLoopLimit(idxSym, constBound.longValue());
+        }
+
+        IdentifierExpression arrId = null;
+        if (boundExpr instanceof MemberAccessExpression mem
+                && "length".equals(mem.identifier().lexeme())
+                && mem.object() instanceof IdentifierExpression id) {
+            arrId = id;
+        } else if (boundExpr instanceof CallExpression call
+                && call.arguments().isEmpty()
+                && call.callee() instanceof MemberAccessExpression mem
+                && "size".equals(mem.identifier().lexeme())
+                && mem.object() instanceof IdentifierExpression id) {
+            arrId = id;
+        }
+
+        if (arrId != null && model.getSymbol(arrId).orElse(null) instanceof VariableSymbol arrSym) {
+            SemanticType arrType = arrSym.type();
+            if (arrType instanceof FixedArraySemanticType fa) {
+                return bodyCtx.withBoundedLoopArray(idxSym, arrSym).withBoundedLoopLimit(idxSym, fa.length());
+            }
+            if ((arrType instanceof SliceSemanticType || arrType instanceof SliceViewSemanticType)
+                    && !isVarMutatedOrAddressTaken(forStmt.body(), arrSym.name())) {
+                return bodyCtx.withBoundedLoopArray(idxSym, arrSym);
+            }
+        }
+        return bodyCtx;
+    }
+
+    private boolean isUnitIncrementOf(Expression update, VariableSymbol idxSym) {
+        if (update instanceof UnaryExpression u
+                && u.operator().type() == TokenType.INC
+                && u.operand() instanceof IdentifierExpression id) {
+            return model.getSymbol(id).orElse(null) == idxSym;
+        }
+        if (update instanceof AssignmentExpression a
+                && a.target() instanceof IdentifierExpression id
+                && model.getSymbol(id).orElse(null) == idxSym) {
+            if (a.operator().type() == TokenType.PLUS_EQ) {
+                BigInteger v = extractIntLiteralValue(a.value());
+                return v != null && v.equals(BigInteger.ONE);
+            }
+            if (a.operator().type() == TokenType.ASSIGN
+                    && a.value() instanceof BinaryExpression bin
+                    && bin.operator().type() == TokenType.PLUS) {
+                if (bin.left() instanceof IdentifierExpression lid && model.getSymbol(lid).orElse(null) == idxSym) {
+                    BigInteger rv = extractIntLiteralValue(bin.right());
+                    return rv != null && rv.equals(BigInteger.ONE);
+                }
+                if (bin.right() instanceof IdentifierExpression rid && model.getSymbol(rid).orElse(null) == idxSym) {
+                    BigInteger lv = extractIntLiteralValue(bin.left());
+                    return lv != null && lv.equals(BigInteger.ONE);
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVarMutatedOrAddressTaken(Statement stmt, String varName) {
+        if (stmt == null) return false;
+        return switch (stmt) {
+            case BlockStatement b -> b.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName));
+            case SafetyBlockStatement sb -> isVarMutatedOrAddressTaken(sb.body(), varName);
+            case DeferStatement df -> isVarMutatedOrAddressTaken(df.body(), varName);
+            case ExpressionStatement es -> isVarMutatedInExpr(es.expression(), varName);
+            case VariableDeclarationStatement vd -> vd.declarators().stream()
+                    .anyMatch(d -> isVarMutatedInExpr(d.initializer(), varName));
+            case IfStatement i -> isVarMutatedInExpr(i.condition(), varName)
+                    || isVarMutatedOrAddressTaken(i.thenBranch(), varName)
+                    || isVarMutatedOrAddressTaken(i.elseBranch(), varName);
+            case WhileStatement w -> isVarMutatedInExpr(w.condition(), varName)
+                    || isVarMutatedOrAddressTaken(w.body(), varName)
+                    || isVarMutatedOrAddressTaken(w.elseBody(), varName);
+            case DoWhileStatement dw -> isVarMutatedOrAddressTaken(dw.body(), varName)
+                    || isVarMutatedInExpr(dw.condition(), varName);
+            case ForStatement f -> isVarMutatedOrAddressTaken(f.initializer(), varName)
+                    || isVarMutatedInExpr(f.condition(), varName)
+                    || f.updates().stream().anyMatch(e -> isVarMutatedInExpr(e, varName))
+                    || isVarMutatedOrAddressTaken(f.body(), varName);
+            case SwitchStatement sw -> isVarMutatedInExpr(sw.condition(), varName)
+                    || sw.cases().stream().anyMatch(c -> c.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName)));
+            case ReturnStatement r -> isVarMutatedInExpr(r.value(), varName);
+            case YieldStatement y -> isVarMutatedInExpr(y.expression(), varName);
+            case ThrowStatement t -> isVarMutatedInExpr(t.expression(), varName);
+            case LabeledStatement l -> isVarMutatedOrAddressTaken(l.statement(), varName);
+            case TryStatement tr -> tr.resources().stream().anyMatch(r -> isVarMutatedOrAddressTaken(r, varName))
+                    || isVarMutatedOrAddressTaken(tr.tryBlock(), varName)
+                    || tr.catchClauses().stream().anyMatch(c -> isVarMutatedOrAddressTaken(c.body(), varName))
+                    || isVarMutatedOrAddressTaken(tr.finallyBlock(), varName);
+            default -> false;
+        };
+    }
+
+    private static boolean isVarMutatedInExpr(Expression expr, String varName) {
+        if (expr == null) return false;
+        return switch (expr) {
+            case AssignmentExpression a -> (a.target() instanceof IdentifierExpression id && varName.equals(id.token().lexeme()))
+                    || isVarMutatedInExpr(a.target(), varName)
+                    || isVarMutatedInExpr(a.value(), varName);
+            case UnaryExpression u -> {
+                TokenType op = u.operator().type();
+                if ((op == TokenType.INC || op == TokenType.DEC || op == TokenType.AMPERSAND)
+                        && u.operand() instanceof IdentifierExpression id
+                        && varName.equals(id.token().lexeme())) {
+                    yield true;
+                }
+                yield isVarMutatedInExpr(u.operand(), varName);
+            }
+            case BinaryExpression b -> isVarMutatedInExpr(b.left(), varName) || isVarMutatedInExpr(b.right(), varName);
+            case TernaryExpression t -> isVarMutatedInExpr(t.condition(), varName)
+                    || isVarMutatedInExpr(t.thenBranch(), varName) || isVarMutatedInExpr(t.elseBranch(), varName);
+            case CallExpression c -> isVarMutatedInExpr(c.callee(), varName)
+                    || c.arguments().stream().anyMatch(a -> isVarMutatedInExpr(a, varName));
+            case MemberAccessExpression m -> isVarMutatedInExpr(m.object(), varName);
+            case IndexExpression i -> isVarMutatedInExpr(i.target(), varName) || isVarMutatedInExpr(i.index(), varName);
+            case SliceExpression s -> isVarMutatedInExpr(s.target(), varName)
+                    || isVarMutatedInExpr(s.start(), varName) || isVarMutatedInExpr(s.end(), varName);
+            case CastExpression c -> isVarMutatedInExpr(c.expression(), varName);
+            case NullAssertionExpression n -> isVarMutatedInExpr(n.expression(), varName);
+            case PipelineExpression p -> isVarMutatedInExpr(p.left(), varName) || isVarMutatedInExpr(p.right(), varName);
+            case BlockExpression b -> b.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName));
+            case SafetyBlockExpression sb -> sb.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName));
+            case LambdaExpression le -> le.isBlockBody()
+                    ? isVarMutatedOrAddressTaken(le.blockBody(), varName)
+                    : isVarMutatedInExpr(le.expressionBody(), varName);
+            case SwapExpression sw -> isVarMutatedInExpr(sw.executor(), varName)
+                    || (sw.isArrowExpression()
+                    ? isVarMutatedInExpr(sw.arrowExpression(), varName)
+                    : isVarMutatedOrAddressTaken(sw.body(), varName));
+            case NewObjectExpression no -> no.arguments().stream().anyMatch(a -> isVarMutatedInExpr(a, varName));
+            case NewArrayExpression na -> isVarMutatedInExpr(na.size(), varName);
+            case NewValueExpression nv -> isVarMutatedInExpr(nv.value(), varName);
+            case NewBraceExpression nb -> isVarMutatedInExpr(nb.initializer(), varName);
+            case InitializerExpression in -> in.fields().stream().anyMatch(f -> isVarMutatedInExpr(f.value(), varName));
+            case DummyLiteralExpression dl -> dl.fields().stream().anyMatch(f -> isVarMutatedInExpr(f.value(), varName));
+            case StringInterpolationExpression si -> si.expressions().stream().anyMatch(e -> isVarMutatedInExpr(e, varName));
+            default -> false;
+        };
     }
 
     @Override
@@ -1244,6 +1586,25 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitReturnStatement(ReturnStatement returnStatement, AnalysisContext context) {
+        if (context.deferFrame() != null && context.currentFunction() == null) {
+            model.diagnostics().error("E3093", returnStatement.pos(), "'return' cannot cross a 'defer' boundary.");
+            return PrimitiveType.VOID;
+        }
+        if (context.swapFrame() != null && (context.lambdaFrame() == null
+                || context.currentFunction() == null)) {
+            model.diagnostics().error("E3093", returnStatement.pos(), "'return' cannot cross a 'swap' boundary; use 'yield' to produce a value from 'swap'.");
+            return PrimitiveType.VOID;
+        }
+        if (context.lambdaFrame() != null && context.lambdaFrame().expectedReturnType() == null) {
+            Expression value = returnStatement.value();
+            if (value == null) {
+                context.lambdaFrame().recordReturn(PrimitiveType.VOID, null, returnStatement.pos());
+            } else {
+                SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType());
+                context.lambdaFrame().recordReturn(actual, extractIntLiteralValue(value), value.pos());
+            }
+            return PrimitiveType.VOID;
+        }
         FunctionSymbol fn = context.currentFunction();
         if (fn == null) {
             model.diagnostics().error("E3093", returnStatement.pos(), "'return' can only be used inside a function.");
@@ -1309,6 +1670,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     "'this' can only be used inside an instance method or constructor."
             );
             return ErrorType.INSTANCE;
+        }
+        if (context.lambdaFrame() != null) {
+            context.lambdaFrame().markCapturesThis();
+        }
+        if (context.swapFrame() != null) {
+            context.swapFrame().markCapturesThis();
+        }
+        if (context.deferFrame() != null) {
+            context.deferFrame().markCapturesThis();
         }
         CompositeSemanticType owner = context.currentType();
         if (owner.isReferenceType() || owner.isEnum()) {
@@ -1391,6 +1761,26 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Optional<VariableSymbol> localVar = resolveNonModuleVariable(context.scope(), name);
         if (localVar.isPresent()) {
             VariableSymbol sym = localVar.get();
+            if (context.lambdaFrame() != null) {
+                context.lambdaFrame().recordCaptureIfExternal(sym, context.scope());
+            }
+            if (context.swapFrame() != null) {
+                context.swapFrame().recordCaptureIfExternal(sym, context.scope());
+            }
+            if (context.deferFrame() != null) {
+                context.deferFrame().recordCaptureIfExternal(sym, context.scope());
+            }
+            if (!context.isWriteOnlyTarget()
+                    && context.deferFrame() == null
+                    && uninitializedLocals.contains(sym)
+                    && !isLocalWarningSuppressed("W3011", "uninitialized")) {
+                model.diagnostics().warning(
+                        "W3011",
+                        token.pos(),
+                        "Local variable \'" + name + "\' may be read before being initialized (suppress with @SuppressWarnings(\"uninitialized\"))."
+                );
+                uninitializedLocals.remove(sym);
+            }
             model.recordSymbol(identifierExpression, sym);
             return sym.type();
         }
@@ -1437,6 +1827,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     reportInaccessibleMember(token.pos(), "Field", name, field.owner());
                     return ErrorType.INSTANCE;
                 }
+                if (!field.isStatic() && context.lambdaFrame() != null) {
+                    context.lambdaFrame().markCapturesThis();
+                }
+                if (!field.isStatic() && context.swapFrame() != null) {
+                    context.swapFrame().markCapturesThis();
+                }
+                if (!field.isStatic() && context.deferFrame() != null) {
+                    context.deferFrame().markCapturesThis();
+                }
+                checkDeprecated(field, "Field", field.owner().name() + "." + name, token.pos());
                 model.recordSymbol(identifierExpression, field);
                 return field.type();
             }
@@ -1455,6 +1855,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (!validatePropertyAccess(prop, context.currentType(), !prop.isStatic(), token.pos(), context, identifierExpression, true)) {
                     return ErrorType.INSTANCE;
                 }
+                if (!prop.isStatic() && context.lambdaFrame() != null) {
+                    context.lambdaFrame().markCapturesThis();
+                }
+                if (!prop.isStatic() && context.swapFrame() != null) {
+                    context.swapFrame().markCapturesThis();
+                }
+                if (!prop.isStatic() && context.deferFrame() != null) {
+                    context.deferFrame().markCapturesThis();
+                }
+                checkDeprecated(prop, "Property", prop.owner().name() + "." + name, token.pos());
                 model.recordResolvedProperty(identifierExpression, prop);
                 return prop.type();
             }
@@ -1464,6 +1874,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Optional<VariableSymbol> globalVar = model.moduleScope().resolveLocalVariable(name);
         if (globalVar.isPresent()) {
             VariableSymbol sym = globalVar.get();
+            checkDeprecated(sym, "Variable", sym.name(), token.pos());
             model.recordSymbol(identifierExpression, sym);
             return sym.type();
         }
@@ -1473,6 +1884,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (!funcs.isEmpty()) {
             FunctionSymbol selected = callPass.selectFunctionValue(funcs, context.expectedType(), token.pos(), name);
             if (selected != null) {
+                checkDeprecated(selected, "Function", selected.name(), token.pos());
                 model.recordSymbol(identifierExpression, selected);
                 return selected.signature();
             }
@@ -1546,6 +1958,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return ErrorType.INSTANCE;
         }
 
+        if (op == TokenType.AMPERSAND) {
+            markRootLocalInitialized(operand, context);
+        }
         SemanticType operandType = visitExpression(operand, context.withoutCalleeAndExpectedType());
         if (operandType.isError()) {
             return ErrorType.INSTANCE;
@@ -1586,6 +2001,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     model.diagnostics().error("E3014", operand.pos(), "Cannot take address of non-addressable or 'const' expression.");
                     yield ErrorType.INSTANCE;
                 }
+                markTargetVariableMutated(operand, context);
                 yield new PointerSemanticType(operandType);
             }
             case STAR -> switch (operandType) {
@@ -1629,6 +2045,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 } else if (!isModifiableLValue(operand, context)) {
                     model.diagnostics().error("E3030", operand.pos(), "Operand of '" + expression.operator().lexeme() + "' must be a modifiable lvalue.");
                     yield ErrorType.INSTANCE;
+                } else {
+                    markTargetVariableMutated(operand, context);
                 }
                 if (operandType.isNumeric()) {
                     yield operandType;
@@ -1645,7 +2063,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
 
             case KW_DEFER -> {
-                model.diagnostics().error("E3021", expression.pos(), "'defer' is not supported yet.");
+                model.diagnostics().error("E3021", expression.pos(), "'defer' can only be used as a statement, not as an expression.");
                 yield ErrorType.INSTANCE;
             }
             default -> {
@@ -1809,6 +2227,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitAssignmentExpression(AssignmentExpression expr, AnalysisContext context) {
         TokenType op = expr.operator().type();
+        if (op == TokenType.ASSIGN) {
+            markRootLocalInitialized(expr.target(), context);
+        }
         AnalysisContext targetCtx = op == TokenType.ASSIGN
                 ? context.withWriteOnlyTarget(true)
                 : context.withoutCalleeAndExpectedType();
@@ -1836,6 +2257,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         } else if (!isModifiableLValue(expr.target(), context) && !targetType.isError()) {
             model.diagnostics().error("E3030", expr.target().pos(), "Left-hand side of assignment is not a modifiable lvalue.");
+        } else {
+            markTargetVariableMutated(expr.target(), context);
         }
         SemanticType valueType = visitExpression(expr.value(), context.withExpectedType(targetType));
         if (targetType.isError() || valueType.isError()) {
@@ -1847,7 +2270,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         if (op == TokenType.ASSIGN) {
             if (valueType == NullType.INSTANCE && TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, true)) {
-                model.markZeroInitialized(expr);
+                model.markZeroInitialized(expr.value());
                 return targetType;
             }
             if (!TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, true)) {
@@ -2087,17 +2510,42 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
         }
 
-        return switch (targetType) {
-            case SliceSemanticType slice -> slice.elementType();
-            case SliceViewSemanticType view -> view.elementType();
-            case FixedArraySemanticType fa -> {
-                if (indexLit != null && indexLit.compareTo(BigInteger.valueOf(fa.length())) >= 0) {
-                    model.diagnostics().error(
-                            "E3051",
-                            expr.index().pos(),
-                            "Index " + indexLit + " is out of bounds for fixed array '" + fa.displayName() + "'."
-                    );
+        boolean provedSafeIndex = context.isUnsafeContext();
+        if (!provedSafeIndex && expr.index() instanceof IdentifierExpression idxId
+                && model.getSymbol(idxId).orElse(null) instanceof VariableSymbol idxSym) {
+            if (expr.target() instanceof IdentifierExpression arrId
+                    && model.getSymbol(arrId).orElse(null) instanceof VariableSymbol arrSym
+                    && context.isBoundedForArray(idxSym, arrSym)) {
+                provedSafeIndex = true;
+            } else if (targetType instanceof FixedArraySemanticType fa) {
+                Optional<Long> lim = context.getBoundedUpperLimit(idxSym);
+                if (lim.isPresent() && lim.get() <= fa.length()) {
+                    provedSafeIndex = true;
                 }
+            }
+        }
+        return switch (targetType) {
+            case SliceSemanticType slice -> {
+                if (provedSafeIndex) model.markUnchecked(expr);
+                yield slice.elementType();
+            }
+            case SliceViewSemanticType view -> {
+                if (provedSafeIndex) model.markUnchecked(expr);
+                yield view.elementType();
+            }
+            case FixedArraySemanticType fa -> {
+                if (indexLit != null) {
+                    if (indexLit.compareTo(BigInteger.valueOf(fa.length())) >= 0) {
+                        model.diagnostics().error(
+                                "E3051",
+                                expr.index().pos(),
+                                "Index " + indexLit + " is out of bounds for fixed array '" + fa.displayName() + "'."
+                        );
+                    } else if (indexLit.signum() >= 0) {
+                        provedSafeIndex = true;
+                    }
+                }
+                if (provedSafeIndex) model.markUnchecked(expr);
                 yield fa.elementType();
             }
             case PointerSemanticType ptr -> {
@@ -2139,6 +2587,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return ErrorType.INSTANCE;
         }
 
+        if (context.isUnsafeContext()) {
+            model.markUnchecked(expr);
+        }
         return switch (targetType) {
             case SliceSemanticType slice -> new SliceViewSemanticType(slice.elementType());
             case SliceViewSemanticType view -> view;
@@ -2273,6 +2724,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 ? comp.findExactInstanceMethod("set", List.of(keyType, valType)).orElse(null)
                 : null;
 
+        // Non-virtual value types redirect directly; classes and interfaces dispatch via paired [safe, unsafe] slots
+        if (context.isUnsafeContext() && comp.isValueType()) {
+            getter = comp.findUnsafeVariantInHierarchy(getter, false).orElse(getter);
+            if (setter != null) {
+                setter = comp.findUnsafeVariantInHierarchy(setter, false).orElse(setter);
+            }
+        }
         SemanticType effectiveValueType = getter.signature().returnType();
         model.recordIndexProtocolPlan(expr, new SemanticModel.IndexProtocolPlan(
                 comp, autoDeref, keyType, effectiveValueType, getter, setter
@@ -2291,6 +2749,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (sliceMethod == null || sizeMethod == null) {
             model.diagnostics().error("E3054", expr.pos(), "Type '" + comp.displayName() + "' does not provide 'slice(ulong, ulong)' and 'size()'.");
             return ErrorType.INSTANCE;
+        }
+        if (context.isUnsafeContext() && comp.isValueType()) {
+            sliceMethod = comp.findUnsafeVariantInHierarchy(sliceMethod, false).orElse(sliceMethod);
         }
         model.recordSliceProtocolPlan(expr, new SemanticModel.SliceProtocolPlan(comp, autoDeref, sliceMethod, sizeMethod));
         return sliceMethod.signature().returnType();
@@ -2334,7 +2795,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         "Type '" + owner.name() + "' implements both 'Sliceable<" + elemType.displayName()
                                 + ">' and 'WritableIndexable<ulong, " + elemType.displayName()
                                 + ">' separately; consider implementing 'WritableSliceable<" + elemType.displayName()
-                                + ">' instead (or suppress with @SuppressWarnings(\"writable-sliceable\"))."
+                                + ">\' instead (or suppress with @SuppressWarnings(\"writable-sliceable\"))."
                 );
             }
         }
@@ -2358,6 +2819,38 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             model.diagnostics().warning("W3002", expr.operator().pos(), "Null assertion '!!' on literal 'null' will always fail at runtime.");
         }
         return innerType;
+    }
+
+    @Override
+    public SemanticType visitSafetyBlockExpression(SafetyBlockExpression expr, AnalysisContext context) {
+        checkRedundantSafetyBlock(expr.isUnsafe(), expr.pos(), context);
+        Scope blockScope = new Scope(ScopeKind.BLOCK_EXPRESSION, context.scope());
+        AnalysisContext.YieldCollector collector = new AnalysisContext.YieldCollector();
+        AnalysisContext blockCtx = context.enterBlockExpression(blockScope, collector).withUnsafeContext(expr.isUnsafe());
+
+        for (Statement stmt : expr.statements()) {
+            visitStatement(stmt, blockCtx);
+        }
+
+        if (collector.isEmpty()) {
+            return PrimitiveType.VOID;
+        }
+        if (!FlowValidator.definitelyYields(expr.statements())) {
+            model.diagnostics().error(
+                    "E3087",
+                    expr.pos(),
+                    "'" + expr.keyword().lexeme() + "' block expression with 'yield' must yield a value on all control-flow paths."
+            );
+        }
+        List<AnalysisContext.YieldEntry> entries = collector.entries();
+        SemanticType current = entries.getFirst().type();
+        BigInteger currentLit = entries.getFirst().intLiteralValue();
+        for (int i = 1; i < entries.size(); i++) {
+            AnalysisContext.YieldEntry next = entries.get(i);
+            current = unifyBranchTypes(expr.pos(), current, currentLit, next.type(), next.intLiteralValue());
+            currentLit = null;
+        }
+        return current;
     }
 
     @Override
@@ -2558,6 +3051,30 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitCastExpression(CastExpression expr, AnalysisContext context) {
+        if (expr.targetType() instanceof SimpleType st && !st.isPrimitive() && !st.isQualified()) {
+            String ident = st.type().lexeme();
+            boolean isKnownType = context.typeBindings().containsKey(ident)
+                    || memRes.resolveTypeSymbol(ident, st.type().pos(), context).isPresent()
+                    || model.resolveLocalGenericType(ident).isPresent();
+            if (!isKnownType) {
+                boolean isCallableIdent = isValueIdentifierInScope(ident, context)
+                        || !context.scope().resolveFunctions(ident).isEmpty()
+                        || !model.resolveImportedFunctions(ident).isEmpty()
+                        || (context.currentType() != null && (!context.currentType().resolveInstanceMethodsInHierarchy(ident).isEmpty()
+                        || !context.currentType().resolveStaticMethodsInHierarchy(ident).isEmpty()));
+                if (isCallableIdent) {
+                    CallExpression synthCall = new CallExpression(
+                            new IdentifierExpression(st.type()),
+                            List.of(expr.expression()),
+                            st.type()
+                    );
+                    SemanticType callRet = callPass.analyzeCall(synthCall, context);
+                    model.recordExpressionType(synthCall, callRet);
+                    model.recordReinterpretedCastCall(expr, synthCall);
+                    return callRet;
+                }
+            }
+        }
         SemanticType targetType = resolver(context).resolve(expr.targetType());
         AnalysisContext castExprCtx = context.withoutCalleeAndExpectedType();
         if (!targetType.isError() && (expr.expression() instanceof InitializerExpression
@@ -2691,21 +3208,403 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitAsmExpression(AsmExpression expr, AnalysisContext context) {
-        for (Expression instruction : expr.instructionBlocks()) {
-            visitExpression(instruction, context.withoutCalleeAndExpectedType());
+        if (expr.dialect() != null) {
+            SemanticType dType = visitExpression(expr.dialect(), context.withExpectedType(StringSemanticType.INSTANCE));
+            String dialectVal = extractCompileTimeStringConstant(expr.dialect(), context);
+            if (!dType.isError()) {
+                if (dialectVal == null) {
+                    model.diagnostics().error("E3101", expr.dialect().pos(), "Inline \'asm\' dialect must be a compile-time constant string (\"intel\" or \"att\").");
+                } else if (!"intel".equals(dialectVal) && !"att".equals(dialectVal)) {
+                    model.diagnostics().error("E3101", expr.dialect().pos(), "Unsupported inline \'asm\' dialect \'" + dialectVal + "\'; expected \"intel\" or \"att\".");
+                }
+            }
         }
+
+        Set<String> declaredBindings = new HashSet<>();
         for (AsmBinding binding : expr.bindings()) {
+            String pname = binding.placeholder().lexeme();
+            if (!declaredBindings.add(pname)) {
+                model.diagnostics().error("E3101", binding.placeholder().pos(), "Duplicate 'asm' placeholder binding '" + pname + "'.");
+            }
             visitExpression(binding.expression(), context.withoutCalleeAndExpectedType());
+        }
+
+        for (Expression instruction : expr.instructionBlocks()) {
+            SemanticType iType = visitExpression(instruction, context.withoutCalleeAndExpectedType());
+            if (iType.isError()) continue;
+            if (iType != StringSemanticType.INSTANCE) {
+                model.diagnostics().error("E3101", instruction.pos(), "Inline 'asm' instruction block must be a 'string' constant (got '" + iType.displayName() + "').");
+                continue;
+            }
+            String text = extractCompileTimeStringConstant(instruction, context);
+            if (text == null && instruction instanceof IdentifierExpression idExpr) {
+                Optional<Symbol> symOpt = model.getSymbol(idExpr);
+                boolean isConstStr = symOpt.map(s -> (s instanceof VariableSymbol v && v.isConst())
+                        || (s instanceof FieldSymbol f && f.isConst())).orElse(false);
+                if (!isConstStr) {
+                    model.diagnostics().error("E3101", instruction.pos(), "Inline 'asm' instruction identifier '" + idExpr.token().lexeme() + "' must be a 'const' string.");
+                }
+            } else if (text != null) {
+                int idx = 0;
+                while ((idx = text.indexOf('{', idx)) >= 0) {
+                    int end = text.indexOf('}', idx + 1);
+                    if (end < 0) break;
+                    String ph = text.substring(idx + 1, end).trim();
+                    if (!ph.isEmpty() && ph.chars().allMatch(ch -> Character.isLetterOrDigit(ch) || ch == '_')) {
+                        if (!declaredBindings.contains(ph)) {
+                            model.diagnostics().error("E3101", instruction.pos(), "Undefined 'asm' placeholder '{" + ph + "}' missing from 'with' clause.");
+                        }
+                    }
+                    idx = end + 1;
+                }
+            }
         }
         return expr.outputRegister() != null ? PrimitiveType.ULONG : PrimitiveType.VOID;
     }
 
+    private String extractCompileTimeStringConstant(Expression expr, AnalysisContext context) {
+        if (expr instanceof LiteralExpression lit && lit.token().type() == TokenType.STRING_LIT) {
+            DiagnosticBag tmp = new DiagnosticBag();
+            LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(lit.token(), tmp);
+            if (!tmp.hasErrors() && dec.decoded() instanceof DecodedLiteral.StringLiteral sl) {
+                return sl.value();
+            }
+        }
+        return null;
+    }
+
+    private void markRootLocalInitialized(Expression target, AnalysisContext context) {
+        Expression cur = target;
+        while (cur != null) {
+            if (cur instanceof IdentifierExpression id) {
+                resolveNonModuleVariable(context.scope(), id.token().lexeme())
+                        .ifPresent(uninitializedLocals::remove);
+                return;
+            }
+            if (cur instanceof MemberAccessExpression mem) {
+                cur = mem.object();
+            } else if (cur instanceof IndexExpression idx) {
+                cur = idx.target();
+            } else {
+                return;
+            }
+        }
+    }
+
+    private void markTargetVariableMutated(Expression target, AnalysisContext context) {
+        if (target == null) {
+            return;
+        }
+        boolean insideLambda = context.lambdaFrame() != null;
+        Expression cur = target;
+        while (true) {
+            if (cur instanceof IdentifierExpression id) {
+                if (model.getSymbol(id).orElse(null) instanceof VariableSymbol sym && !sym.isGlobal()) {
+                    model.markVariableMutated(sym, insideLambda);
+                }
+                return;
+            }
+            if (cur instanceof MemberAccessExpression mem) {
+                SemanticType objType = model.getExpressionType(mem.object()).orElse(null);
+                if (objType instanceof CompositeSemanticType comp && comp.isValueType()) {
+                    cur = mem.object();
+                    continue;
+                }
+                return;
+            }
+            if (cur instanceof IndexExpression idx) {
+                SemanticType objType = model.getExpressionType(idx.target()).orElse(null);
+                if (objType instanceof FixedArraySemanticType) {
+                    cur = idx.target();
+                    continue;
+                }
+                return;
+            }
+            return;
+        }
+    }
+
+    @Override
+    public SemanticType visitLambdaExpression(LambdaExpression expr, AnalysisContext context) {
+        List<SemanticType> expectedParamTypes = null;
+        SemanticType expectedRetType = null;
+
+        if (context.lambdaTargetHint() != null) {
+            expectedParamTypes = context.lambdaTargetHint().parameterTypes();
+            expectedRetType = context.lambdaTargetHint().returnType();
+        } else if (context.expectedType() != null && !context.expectedType().isError()) {
+            SemanticType exp = context.expectedType();
+            if (exp instanceof FunctionSemanticType fn) {
+                expectedParamTypes = fn.parameterTypes();
+                expectedRetType = fn.returnType();
+            } else if (exp instanceof ManagedRefSemanticType(SemanticType refT) && refT instanceof FunctionSemanticType fn) {
+                expectedParamTypes = fn.parameterTypes();
+                expectedRetType = fn.returnType();
+            } else if (exp instanceof CompositeSemanticType comp && comp.isInterface()) {
+                Optional<FunctionSymbol> samOpt = BuiltinTypes.findSamMethod(comp);
+                if (samOpt.isPresent()) {
+                    expectedParamTypes = samOpt.get().signature().parameterTypes();
+                    expectedRetType = samOpt.get().signature().returnType();
+                }
+            }
+        }
+
+        List<LambdaExpression.LambdaParameter> rawParams = expr.parameters();
+        if (expectedParamTypes != null && expectedParamTypes.size() != rawParams.size()) {
+            model.diagnostics().error(
+                    "E3075",
+                    expr.pos(),
+                    "Lambda expects " + rawParams.size() + " parameter(s), but target type expects "
+                            + expectedParamTypes.size() + "."
+            );
+            expectedParamTypes = null;
+        }
+
+        Scope lambdaScope = new Scope(ScopeKind.FUNCTION, context.scope());
+        List<SemanticType> resolvedParamTypes = new ArrayList<>(rawParams.size());
+        List<String> paramNames = new ArrayList<>(rawParams.size());
+        List<VariableSymbol> paramSymbols = new ArrayList<>(rawParams.size());
+        TypeResolver res = resolver(context);
+        boolean paramError = false;
+
+        for (int i = 0; i < rawParams.size(); i++) {
+            LambdaExpression.LambdaParameter lp = rawParams.get(i);
+            SemanticType pType;
+            if (lp.hasExplicitType()) {
+                pType = res.resolve(lp.explicitType());
+                if (pType.isVoid()) {
+                    model.diagnostics().error("E2007", lp.explicitType().pos(), "Lambda parameter '" + lp.name().lexeme() + "' cannot have type 'void'.");
+                    pType = ErrorType.INSTANCE;
+                }
+                if (expectedParamTypes != null && expectedParamTypes.get(i) != null
+                        && !pType.isError() && !expectedParamTypes.get(i).isError()
+                        && !pType.equals(expectedParamTypes.get(i))) {
+                    model.diagnostics().error(
+                            "E3099",
+                            lp.explicitType().pos(),
+                            "Incompatible lambda parameter type '" + pType.displayName()
+                                    + "' for parameter '" + lp.name().lexeme() + "' (expected '"
+                                    + expectedParamTypes.get(i).displayName() + "')."
+                    );
+                }
+            } else if (expectedParamTypes != null && expectedParamTypes.get(i) != null && !expectedParamTypes.get(i).isError()) {
+                pType = expectedParamTypes.get(i);
+            } else {
+                model.diagnostics().error(
+                        "E3099",
+                        lp.name().pos(),
+                        "Cannot infer type for lambda parameter '" + lp.name().lexeme()
+                                + "'; specify parameter types explicitly or provide a target function/interface type."
+                );
+                pType = ErrorType.INSTANCE;
+                paramError = true;
+            }
+            VariableSymbol pSym = new VariableSymbol(lp.name().lexeme(), pType, Set.of(), lp.name().pos(), false, true, false);
+            if (!lambdaScope.declareVariable(pSym)) {
+                model.diagnostics().error("E3047", lp.name().pos(), "Duplicate lambda parameter '" + lp.name().lexeme() + "'.");
+            }
+            resolvedParamTypes.add(pType);
+            paramNames.add(lp.name().lexeme());
+            paramSymbols.add(pSym);
+        }
+
+        AnalysisContext.LambdaFrame frame = new AnalysisContext.LambdaFrame(lambdaScope, context.lambdaFrame(), expectedRetType);
+        SemanticType placeholderRet = expectedRetType != null ? expectedRetType : PrimitiveType.VOID;
+        FunctionSymbol synthFn = new FunctionSymbol(
+                "<lambda>",
+                new FunctionSemanticType(placeholderRet, resolvedParamTypes),
+                paramNames,
+                Set.of(),
+                expr.pos(),
+                true
+        );
+        AnalysisContext lambdaCtx = context.enterLambda(lambdaScope, synthFn, frame);
+
+        SemanticType finalReturnType;
+        if (!expr.isBlockBody()) {
+            Expression bodyExpr = expr.expressionBody();
+            if (expectedRetType == PrimitiveType.VOID) {
+                visitExpression(bodyExpr, lambdaCtx.withoutCalleeAndExpectedType());
+                finalReturnType = PrimitiveType.VOID;
+            } else {
+                AnalysisContext bodyCtx = expectedRetType != null
+                        ? lambdaCtx.withExpectedType(expectedRetType)
+                        : lambdaCtx.withoutCalleeAndExpectedType();
+                SemanticType bodyType = visitExpression(bodyExpr, bodyCtx);
+                if (expectedRetType != null) {
+                    if (!bodyType.isError() && !expectedRetType.isError()) {
+                        BigInteger lit = extractIntLiteralValue(bodyExpr);
+                        DecodedLiteral.FloatLiteral flit = extractFloatLiteral(bodyExpr);
+                        if (!TypeCompatibility.isAssignable(expectedRetType, bodyType, lit, flit, false)) {
+                            model.diagnostics().error(
+                                    "E3094",
+                                    bodyExpr.pos(),
+                                    "Lambda body of type '" + bodyType.displayName()
+                                            + "' is not assignable to expected return type '"
+                                            + expectedRetType.displayName() + "'."
+                            );
+                        } else {
+                            adaptFloatLiteralIfUntyped(bodyExpr, expectedRetType);
+                        }
+                    }
+                    finalReturnType = expectedRetType;
+                } else {
+                    finalReturnType = bodyType;
+                }
+            }
+        } else {
+            for (Statement s : expr.blockBody().statements()) {
+                visitStatement(s, lambdaCtx);
+            }
+            if (expectedRetType != null) {
+                if (!expectedRetType.isVoid() && !expectedRetType.isError()
+                        && !FlowValidator.definitelyReturns(expr.blockBody().statements())) {
+                    model.diagnostics().error(
+                            "E4001",
+                            expr.pos(),
+                            "Lambda body may exit without returning a value of type '" + expectedRetType.displayName() + "'."
+                    );
+                }
+                finalReturnType = expectedRetType;
+            } else {
+                List<AnalysisContext.LambdaFrame.ReturnEntry> rets = frame.returnEntries();
+                if (rets.isEmpty()) {
+                    finalReturnType = PrimitiveType.VOID;
+                } else {
+                    boolean allVoid = rets.stream().allMatch(r -> r.type().isVoid());
+                    boolean anyVoid = rets.stream().anyMatch(r -> r.type().isVoid());
+                    if (allVoid) {
+                        finalReturnType = PrimitiveType.VOID;
+                    } else if (anyVoid) {
+                        model.diagnostics().error("E3094", expr.pos(), "Inconsistent return statements in lambda: mixing 'void' and value returns.");
+                        finalReturnType = ErrorType.INSTANCE;
+                    } else {
+                        SemanticType cur = rets.getFirst().type();
+                        BigInteger curLit = rets.getFirst().intLiteralValue();
+                        for (int i = 1; i < rets.size(); i++) {
+                            var nxt = rets.get(i);
+                            cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
+                            curLit = null;
+                        }
+                        if (!cur.isError() && !FlowValidator.definitelyReturns(expr.blockBody().statements())) {
+                            model.diagnostics().error(
+                                    "E4001",
+                                    expr.pos(),
+                                    "Lambda body may exit without returning a value of type '" + cur.displayName() + "'."
+                            );
+                        }
+                        finalReturnType = cur;
+                    }
+                }
+            }
+        }
+
+        if (paramError || finalReturnType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+
+        List<VariableSymbol> captured = frame.capturedVariables();
+        for (VariableSymbol cap : captured) {
+            model.markVariableCaptured(cap);
+        }
+        boolean capturesThis = frame.capturesThis();
+        boolean isDelegate = !captured.isEmpty() || capturesThis;
+        FunctionSemanticType fnSig = new FunctionSemanticType(finalReturnType, resolvedParamTypes);
+        CompositeSemanticType thisOwner = capturesThis ? context.currentType() : null;
+        boolean thisIsEnumStorage = capturesThis && thisOwner != null && thisOwner.isEnum();
+
+        SemanticModel.LambdaPlan plan = new SemanticModel.LambdaPlan(
+                expr, fnSig, paramSymbols, captured, capturesThis, thisOwner, thisIsEnumStorage,
+                isDelegate, model.allocateLambdaId()
+        );
+        model.recordLambdaPlan(expr, plan);
+        return isDelegate ? new ManagedRefSemanticType(fnSig) : fnSig;
+    }
+
     @Override
     public SemanticType visitSwapExpression(SwapExpression expr, AnalysisContext context) {
-        visitExpression(expr.executor(), context.withoutCalleeAndExpectedType());
-        visitStatement(expr.body(), context.withoutCalleeAndExpectedType());
-        model.diagnostics().warning("W3005", expr.pos(), "Semantic validation for 'swap' is not implemented yet.");
-        return PrimitiveType.VOID;
+        SemanticType execType = visitExpression(
+                expr.executor(),
+                context.withoutCalleeAndExpectedType().withExpectedType(BuiltinTypes.EXECUTOR)
+        );
+        if (!execType.isError()
+                && !TypeCompatibility.isAssignable(BuiltinTypes.EXECUTOR, execType, null, null, false)) {
+            model.diagnostics().error(
+                    "E3100",
+                    expr.executor().pos(),
+                    "'swap' target expression must implement 'Executor' (got '" + execType.displayName() + "')."
+            );
+        }
+
+        Scope swapScope = new Scope(ScopeKind.BLOCK_EXPRESSION, context.scope());
+        AnalysisContext.YieldCollector collector = new AnalysisContext.YieldCollector();
+        AnalysisContext.SwapFrame frame = new AnalysisContext.SwapFrame(swapScope, context.swapFrame());
+        AnalysisContext swapCtx = context.enterSwap(swapScope, collector, frame);
+
+        SemanticType resultType;
+        if (expr.isArrowExpression()) {
+            Expression arrowExpr = expr.arrowExpression();
+            AnalysisContext arrowCtx = context.expectedType() != null
+                    ? swapCtx.withExpectedType(context.expectedType())
+                    : swapCtx.withoutCalleeAndExpectedType();
+            resultType = visitExpression(arrowExpr, arrowCtx);
+            if (context.expectedType() != null && !resultType.isError() && !context.expectedType().isError()) {
+                BigInteger lit = extractIntLiteralValue(arrowExpr);
+                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(arrowExpr);
+                if (TypeCompatibility.isAssignable(context.expectedType(), resultType, lit, flit, false)) {
+                    adaptFloatLiteralIfUntyped(arrowExpr, context.expectedType());
+                }
+            }
+        } else {
+            Statement body = expr.body();
+            if (body instanceof BlockStatement bs) {
+                for (Statement s : bs.statements()) {
+                    visitStatement(s, swapCtx);
+                }
+            } else {
+                visitStatement(body, swapCtx);
+            }
+
+            if (collector.isEmpty()) {
+                resultType = PrimitiveType.VOID;
+            } else {
+                List<Statement> flowStmts = (body instanceof BlockStatement bs) ? bs.statements() : List.of(body);
+                if (!FlowValidator.definitelyYields(flowStmts)) {
+                    model.diagnostics().error(
+                            "E3087",
+                            expr.pos(),
+                            "'swap' expression with 'yield' must yield a value on all control-flow paths."
+                    );
+                }
+                List<AnalysisContext.YieldEntry> entries = collector.entries();
+                SemanticType cur = entries.getFirst().type();
+                BigInteger curLit = entries.getFirst().intLiteralValue();
+                for (int i = 1; i < entries.size(); i++) {
+                    AnalysisContext.YieldEntry next = entries.get(i);
+                    cur = unifyBranchTypes(expr.pos(), cur, curLit, next.type(), next.intLiteralValue());
+                    curLit = null;
+                }
+                resultType = cur;
+            }
+        }
+
+        if (resultType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+
+        boolean capturesThis = frame.capturesThis();
+        CompositeSemanticType thisOwner = capturesThis ? context.currentType() : null;
+        boolean thisIsEnumStorage = capturesThis && thisOwner != null && thisOwner.isEnum();
+        model.recordSwapPlan(expr, new SemanticModel.SwapPlan(
+                expr,
+                resultType,
+                frame.capturedVariables(),
+                capturesThis,
+                thisOwner,
+                thisIsEnumStorage,
+                model.allocateSwapId()
+        ));
+        return resultType;
     }
 
     @Override
@@ -2741,7 +3640,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             AnalysisContext context
     ) {
         CompositeSemanticType callerType = context.currentType();
-        if (callerType == declaringOwner) {
+        if (callerType == declaringOwner || model.areNestmates(callerType, declaringOwner)) {
             return true;
         }
         if (memberModifiers.contains(TokenType.KW_PRIVATE)) {

@@ -55,18 +55,22 @@ final class LlvmArcRuntimeEmitter {
         cg.requireBuiltinType(BuiltinTypes.ALLOCATION_EXCEPTION);
         cg.requireBuiltinType(BuiltinTypes.ERROR);
 
-        // Shared cross-module ARC registry and scope stack globals
+        // Shared cross-module ARC registry (protected by atomic spinlock) and thread-local scope stack
+        cg.addGlobalDef(ARC_LOCK_GLOBAL, true, false, "global i32 0");
         cg.addGlobalDef(ARC_ENTRIES_GLOBAL, true, false, "global ptr null");
         cg.addGlobalDef(ARC_CAP_GLOBAL, true, false, "global i64 0");
         cg.addGlobalDef(ARC_USED_GLOBAL, true, false, "global i64 0");
         cg.addGlobalDef(ARC_LIVE_GLOBAL, true, false, "global i64 0");
         cg.addGlobalDef(ARC_HEADERS_GLOBAL, true, false, "global i64 0");
-        cg.addGlobalDef(ARC_TOP_GLOBAL, true, false, "global ptr null");
+        cg.addGlobalDef(ARC_TOP_GLOBAL, true, false, "thread_local global ptr null");
 
+        emitArcLockHelpers();
+        emitTableFindSlotUnlockedHelper();
         emitTableFindSlotHelper();
         emitTableRehashHelper();
         emitTableInsertHelper();
         emitTableRemoveHelper();
+        emitTakeDropFnHelper();
         emitGetAuxHelper();
 
         emitTryAllocAuxHelper();
@@ -172,9 +176,53 @@ final class LlvmArcRuntimeEmitter {
         return idx;
     }
 
+    private void emitArcLockHelpers() {
+        // Acquire spinlock with acquire ordering (establishes happens-before with previous unlock)
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", ARC_LOCK_ACQUIRE_FN, "", false, true, false)
+            );
+            String loopLbl = fn.nextLabel("alock.spin");
+            String doneLbl = fn.nextLabel("alock.ok");
+            fn.emitTerminator("br label %" + loopLbl);
+
+            fn.startBlock(loopLbl);
+            String cas = fn.nextTemp("cas");
+            String ok = fn.nextTemp("ok");
+            fn.emit(cas + " = cmpxchg ptr @" + ARC_LOCK_GLOBAL + ", i32 0, i32 1 acquire monotonic, align 4");
+            fn.emit(ok + " = extractvalue { i32, i1 } " + cas + ", 1");
+            fn.emitTerminator("br i1 " + ok + ", label %" + doneLbl + ", label %" + loopLbl);
+
+            fn.startBlock(doneLbl);
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+        // Release spinlock with release ordering
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", ARC_LOCK_RELEASE_FN, "", false, true, false)
+            );
+            fn.emit("store atomic i32 0, ptr @" + ARC_LOCK_GLOBAL + " release, align 4");
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+    }
+
     private void emitTableFindSlotHelper() {
         FunctionBuilder fn = new FunctionBuilder(
                 cg.buildFunctionHeader("i64", ARC_TABLE_FIND_FN, "ptr %p", false, true, false)
+        );
+        fn.emit("call void @" + ARC_LOCK_ACQUIRE_FN + "()");
+        String slot = fn.nextTemp("slot");
+        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_UNLOCKED_FN + "(ptr %p)");
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
+        fn.emitTerminator("ret i64 " + slot);
+        module.addFunction(fn);
+    }
+
+    private void emitTableFindSlotUnlockedHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i64", ARC_TABLE_FIND_UNLOCKED_FN, "ptr %p", false, true, false)
         );
         String idxSlot = fn.emitEntryAlloca("i64", "idx");
         String cntSlot = fn.emitEntryAlloca("i64", "cnt");
@@ -301,6 +349,7 @@ final class LlvmArcRuntimeEmitter {
         fn.emitTerminator("br i1 " + allocFail + ", label %" + failLbl + ", label %" + copyInitLbl);
 
         fn.startBlock(failLbl);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
         fn.emitTerminator("ret i1 false");
 
         fn.startBlock(copyInitLbl);
@@ -427,6 +476,7 @@ final class LlvmArcRuntimeEmitter {
         String storeReuse = fn.nextLabel("ai.sr");
         String stepLbl = fn.nextLabel("ai.st");
 
+        fn.emit("call void @" + ARC_LOCK_ACQUIRE_FN + "()");
         fn.emit(cap0 + " = load i64, ptr @" + ARC_CAP_GLOBAL);
         fn.emit(used0 + " = load i64, ptr @" + ARC_USED_GLOBAL);
         fn.emit(capZero + " = icmp eq i64 " + cap0 + ", 0");
@@ -505,6 +555,7 @@ final class LlvmArcRuntimeEmitter {
         fn.emit("store ptr %dropFn, ptr " + dp);
         fn.emit(ap + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + ep + ", i32 0, i32 2");
         fn.emit("store i64 %aux, ptr " + ap);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
         fn.emitTerminator("ret i1 true");
         module.addFunction(fn);
     }
@@ -513,12 +564,13 @@ final class LlvmArcRuntimeEmitter {
         FunctionBuilder fn = new FunctionBuilder(
                 cg.buildFunctionHeader("void", ARC_TABLE_REMOVE_FN, "ptr %p", false, true, false)
         );
+        fn.emit("call void @" + ARC_LOCK_ACQUIRE_FN + "()");
         String slot = fn.nextTemp("slot");
         String found = fn.nextTemp("found");
         String remLbl = fn.nextLabel("arm.rem");
         String doneLbl = fn.nextLabel("arm.done");
 
-        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_FN + "(ptr %p)");
+        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_UNLOCKED_FN + "(ptr %p)");
         fn.emit(found + " = icmp sge i64 " + slot + ", 0");
         fn.emitTerminator("br i1 " + found + ", label %" + remLbl + ", label %" + doneLbl);
 
@@ -539,7 +591,41 @@ final class LlvmArcRuntimeEmitter {
         fn.emitTerminator("br label %" + doneLbl);
 
         fn.startBlock(doneLbl);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
         fn.emitTerminator("ret void");
+        module.addFunction(fn);
+    }
+
+    private void emitTakeDropFnHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("ptr", ARC_TAKE_DROP_FN, "ptr %p", false, true, false)
+        );
+        fn.emit("call void @" + ARC_LOCK_ACQUIRE_FN + "()");
+        String slot = fn.nextTemp("slot");
+        String found = fn.nextTemp("found");
+        String hitLbl = fn.nextLabel("atd.hit");
+        String missLbl = fn.nextLabel("atd.miss");
+
+        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_UNLOCKED_FN + "(ptr %p)");
+        fn.emit(found + " = icmp sge i64 " + slot + ", 0");
+        fn.emitTerminator("br i1 " + found + ", label %" + hitLbl + ", label %" + missLbl);
+
+        fn.startBlock(hitLbl);
+        String entries = fn.nextTemp("ents");
+        String ep = fn.nextTemp("ep");
+        String dp = fn.nextTemp("dp");
+        String dropFn = fn.nextTemp("dfn");
+        fn.emit(entries + " = load ptr, ptr @" + ARC_ENTRIES_GLOBAL);
+        fn.emit(ep + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + entries + ", i64 " + slot);
+        fn.emit(dp + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + ep + ", i32 0, i32 1");
+        fn.emit(dropFn + " = load ptr, ptr " + dp);
+        fn.emit("store ptr null, ptr " + dp);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
+        fn.emitTerminator("ret ptr " + dropFn);
+
+        fn.startBlock(missLbl);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
+        fn.emitTerminator("ret ptr null");
         module.addFunction(fn);
     }
 
@@ -547,12 +633,13 @@ final class LlvmArcRuntimeEmitter {
         FunctionBuilder fn = new FunctionBuilder(
                 cg.buildFunctionHeader("i64", ARC_GET_AUX_FN, "ptr %p", false, true, false)
         );
+        fn.emit("call void @" + ARC_LOCK_ACQUIRE_FN + "()");
         String slot = fn.nextTemp("slot");
         String found = fn.nextTemp("found");
         String hitLbl = fn.nextLabel("aux.hit");
         String missLbl = fn.nextLabel("aux.miss");
 
-        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_FN + "(ptr %p)");
+        fn.emit(slot + " = call i64 @" + ARC_TABLE_FIND_UNLOCKED_FN + "(ptr %p)");
         fn.emit(found + " = icmp sge i64 " + slot + ", 0");
         fn.emitTerminator("br i1 " + found + ", label %" + hitLbl + ", label %" + missLbl);
 
@@ -565,9 +652,11 @@ final class LlvmArcRuntimeEmitter {
         fn.emit(ep + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + entries + ", i64 " + slot);
         fn.emit(ap + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + ep + ", i32 0, i32 2");
         fn.emit(val + " = load i64, ptr " + ap);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
         fn.emitTerminator("ret i64 " + val);
 
         fn.startBlock(missLbl);
+        fn.emit("call void @" + ARC_LOCK_RELEASE_FN + "()");
         fn.emitTerminator("ret i64 0");
         module.addFunction(fn);
     }
@@ -617,8 +706,8 @@ final class LlvmArcRuntimeEmitter {
         fn.startBlock(okLbl);
         String oldLive = fn.nextTemp("olive");
         String oldHdrs = fn.nextTemp("ohdrs");
-        fn.emit(oldLive + " = atomicrmw add ptr @" + ARC_LIVE_GLOBAL + ", i64 1 monotonic, align 8");
-        fn.emit(oldHdrs + " = atomicrmw add ptr @" + ARC_HEADERS_GLOBAL + ", i64 1 monotonic, align 8");
+        fn.emit(oldLive + " = atomicrmw add ptr @" + ARC_LIVE_GLOBAL + ", i64 1 acq_rel, align 8");
+        fn.emit(oldHdrs + " = atomicrmw add ptr @" + ARC_HEADERS_GLOBAL + ", i64 1 acq_rel, align 8");
         fn.emitTerminator("ret ptr " + payload);
 
         fn.startBlock(failLbl);
@@ -841,7 +930,7 @@ final class LlvmArcRuntimeEmitter {
 
         fn.startBlock(freeLbl);
         String oldHdrs = fn.nextTemp("ohdrs");
-        fn.emit(oldHdrs + " = atomicrmw sub ptr @" + ARC_HEADERS_GLOBAL + ", i64 1 monotonic, align 8");
+        fn.emit(oldHdrs + " = atomicrmw sub ptr @" + ARC_HEADERS_GLOBAL + ", i64 1 acq_rel, align 8");
         fn.emit("call void @" + ARC_TABLE_REMOVE_FN + "(ptr %p)");
         fn.emit("call void @free(ptr " + hdr + ")");
         fn.emitTerminator("br label %" + doneLbl);
@@ -906,18 +995,11 @@ final class LlvmArcRuntimeEmitter {
         fn.emitTerminator("br i1 " + wasOne + ", label %" + dropLbl + ", label %" + doneLbl);
 
         fn.startBlock(dropLbl);
-        String entries = fn.nextTemp("ents");
-        String ep = fn.nextTemp("ep");
-        String dp = fn.nextTemp("dp");
+        String oldLive = fn.nextTemp("olive");
         String dropFn = fn.nextTemp("dfn");
         String hasDrop = fn.nextTemp("hdfn");
-        String oldLive = fn.nextTemp("olive");
-        fn.emit(oldLive + " = atomicrmw sub ptr @" + ARC_LIVE_GLOBAL + ", i64 1 monotonic, align 8");
-        fn.emit(entries + " = load ptr, ptr @" + ARC_ENTRIES_GLOBAL);
-        fn.emit(ep + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + entries + ", i64 " + slot);
-        fn.emit(dp + " = getelementptr " + ARC_ENTRY_LLVM_TYPE + ", ptr " + ep + ", i32 0, i32 1");
-        fn.emit(dropFn + " = load ptr, ptr " + dp);
-        fn.emit("store ptr null, ptr " + dp);
+        fn.emit(oldLive + " = atomicrmw sub ptr @" + ARC_LIVE_GLOBAL + ", i64 1 acq_rel, align 8");
+        fn.emit(dropFn + " = call ptr @" + ARC_TAKE_DROP_FN + "(ptr %p)");
         fn.emit(hasDrop + " = icmp ne ptr " + dropFn + ", null");
         fn.emitTerminator("br i1 " + hasDrop + ", label %" + callDropLbl + ", label %" + relWeakLbl);
 
@@ -1021,7 +1103,7 @@ final class LlvmArcRuntimeEmitter {
                 cg.buildFunctionHeader("i64", ARC_LIVE_COUNT_FN, "", false, true, false)
         );
         String v = fn.nextTemp("live");
-        fn.emit(v + " = load atomic i64, ptr @" + ARC_LIVE_GLOBAL + " monotonic, align 8");
+        fn.emit(v + " = load atomic i64, ptr @" + ARC_LIVE_GLOBAL + " acquire, align 8");
         fn.emitTerminator("ret i64 " + v);
         module.addFunction(fn);
     }
@@ -1031,7 +1113,7 @@ final class LlvmArcRuntimeEmitter {
                 cg.buildFunctionHeader("i64", ARC_HEADER_COUNT_FN, "", false, true, false)
         );
         String v = fn.nextTemp("hdrs");
-        fn.emit(v + " = load atomic i64, ptr @" + ARC_HEADERS_GLOBAL + " monotonic, align 8");
+        fn.emit(v + " = load atomic i64, ptr @" + ARC_HEADERS_GLOBAL + " acquire, align 8");
         fn.emitTerminator("ret i64 " + v);
         module.addFunction(fn);
     }

@@ -764,22 +764,24 @@ final class LlvmOperatorCodegen {
                     : LlvmTypeMapper.SLICE_LLVM_TYPE;
             String srcBuf = fn.nextTemp("s2f.buf");
             String srcLen = fn.nextTemp("s2f.len");
-            String lenOk = fn.nextTemp("s2f.ok");
-            String errLbl = fn.nextLabel("s2f.err");
-            String copyLbl = fn.nextLabel("s2f.copy");
             fn.emit(srcBuf + " = extractvalue " + srcLlvm + " " + val.operand() + ", 0");
             fn.emit(srcLen + " = extractvalue " + srcLlvm + " " + val.operand() + ", 1");
-            fn.emit(lenOk + " = icmp eq i64 " + srcLen + ", " + fa.length());
-            fn.emitTerminator("br i1 " + lenOk + ", label %" + copyLbl + ", label %" + errLbl);
+            if (!cg.isCurrentlyUnsafe()) {
+                String lenOk = fn.nextTemp("s2f.ok");
+                String errLbl = fn.nextLabel("s2f.err");
+                String copyLbl = fn.nextLabel("s2f.copy");
+                fn.emit(lenOk + " = icmp eq i64 " + srcLen + ", " + fa.length());
+                fn.emitTerminator("br i1 " + lenOk + ", label %" + copyLbl + ", label %" + errLbl);
 
-            fn.startBlock(errLbl);
-            runtime.emitThrowBuiltin(
-                    BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION,
-                    "Slice length does not match fixed array length " + fa.length(),
-                    fn
-            );
+                fn.startBlock(errLbl);
+                runtime.emitThrowBuiltin(
+                        BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION,
+                        "Slice length does not match fixed array length " + fa.length(),
+                        fn
+                );
 
-            fn.startBlock(copyLbl);
+                fn.startBlock(copyLbl);
+            }
             if (fa.length() == 0) {
                 return new LlvmValue(dstLlvm, "zeroinitializer", fa);
             }
@@ -827,6 +829,47 @@ final class LlvmOperatorCodegen {
 
         // OO conversions involving Interface / Class / Object / Implementing Struct / Built-in Arrays & Slices
         if (targetType instanceof CompositeSemanticType tc && tc.isInterface()) {
+            // SAM conversion: Ret(P...) or Ret(P...)^ -> SAM interface (Runnable, Consumer, Predicate, Function, Supplier, or custom)
+            if (BuiltinTypes.isSamConvertible(tc, srcType)) {
+                runtime.requireArcRuntime();
+                boolean isDel = TypeCompatibility.isDelegateType(srcType);
+                String itable = cg.ooMeta.ensureSamItable(srcType, tc);
+                String fnCheck;
+                if (isDel) {
+                    String fp = fn.nextTemp("sam.fp");
+                    fn.emit(fp + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + val.operand() + ", 0");
+                    fnCheck = fp;
+                } else {
+                    fnCheck = val.operand();
+                }
+                String isNull = fn.nextTemp("sam.null");
+                String nonNullLbl = fn.nextLabel("sam.box");
+                String doneLbl = fn.nextLabel("sam.done");
+                String startBlock = fn.currentBlock();
+                fn.emit(isNull + " = icmp eq ptr " + fnCheck + ", null");
+                fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
+
+                fn.startBlock(nonNullLbl);
+                String box = fn.nextTemp("sambox");
+                if (isDel) {
+                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                            + "(i64 16, ptr @" + LlvmRuntimeEmitter.ARC_SLOT_RELEASE_FAT1_FN + ")");
+                    cg.arcGen.emitRetainValue(val, fn);
+                    fn.emit("store " + val.typed() + ", ptr " + box);
+                } else {
+                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 8, ptr null)");
+                    fn.emit("store ptr " + val.operand() + ", ptr " + box);
+                }
+                String packed = LlvmRuntimeEmitter.packInterface(fn, box, itable, "samif");
+                String boxEnd = fn.currentBlock();
+                fn.emitTerminator("br label %" + doneLbl);
+
+                fn.startBlock(doneLbl);
+                String phi = fn.nextTemp("sam.res");
+                fn.emit(phi + " = phi " + LlvmTypeMapper.IFACE_LLVM_TYPE
+                        + " [ zeroinitializer, %" + startBlock + " ], [ " + packed + ", %" + boxEnd + " ]");
+                return cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, phi, tc), fn);
+            }
             // Built-in T[], Slice<T>, T[N] -> Indexable / WritableIndexable / Sliceable / WritableSliceable
             if (BuiltinTypes.satisfiesBuiltInArrayProtocol(srcType, tc)) {
                 runtime.requireArcRuntime();

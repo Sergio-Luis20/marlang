@@ -52,6 +52,9 @@ public final class NameMangler {
         sb.append(moduleId.manglePrefix());
         sb.append(MangleCodec.encodeIdent(fn.name()));
         appendParamSignature(sb, fn.signature());
+        if (fn.isUnsafeCall()) {
+            sb.append("__unsafe");
+        }
         return sb.toString();
     }
 
@@ -73,6 +76,9 @@ public final class NameMangler {
             sb.append(MangleCodec.encodeIdent(fn.name()));
         }
         appendParamSignature(sb, fn.signature());
+        if (fn.isUnsafeCall()) {
+            sb.append("__unsafe");
+        }
         return sb.toString();
     }
 
@@ -147,6 +153,9 @@ public final class NameMangler {
         sb.append("__").append(iface.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(iface.name()));
         sb.append("__").append(MangleCodec.encodeIdent(method.name()));
         appendParamSignature(sb, method.signature());
+        if (method.isUnsafeCall()) {
+            sb.append("__unsafe");
+        }
         sb.append("__R").append(encodeType(slotReturnType));
         return sb.toString();
     }
@@ -160,6 +169,9 @@ public final class NameMangler {
         sb.append(concrete.ownerModule().manglePrefix()).append(MangleCodec.encodeIdent(concrete.name()));
         sb.append("__").append(MangleCodec.encodeIdent(implMethod.name()));
         appendParamSignature(sb, implMethod.signature());
+        if (implMethod.isUnsafeCall()) {
+            sb.append("__unsafe");
+        }
         sb.append("__R").append(encodeType(expectedReturnType));
         return sb.toString();
     }
@@ -293,6 +305,46 @@ public final class NameMangler {
     ) {
         return "__mar_arrp_" + opName + "_" + encodeType(arrayType)
                 + (retIface != null ? "_" + encodeType(retIface) : "");
+    }
+
+    public static String mangleSamTypeInfo(SemanticType callableType, CompositeSemanticType targetIface) {
+        return "__mar_ti_sam_" + encodeType(callableType) + "__" + encodeType(targetIface);
+    }
+
+    public static String mangleSamIfaceEntries(SemanticType callableType, CompositeSemanticType targetIface) {
+        return "__mar_ifentries_sam_" + encodeType(callableType) + "__" + encodeType(targetIface);
+    }
+
+    public static String mangleSamItable(
+            SemanticType callableType,
+            CompositeSemanticType targetIface,
+            CompositeSemanticType slotIface
+    ) {
+        return "__mar_itable_sam_" + encodeType(callableType)
+                + "__" + encodeType(targetIface)
+                + "__" + encodeType(slotIface);
+    }
+
+    public static String mangleSamThunk(SemanticType callableType, CompositeSemanticType targetIface) {
+        return "__mar_sam_call_" + encodeType(callableType) + "__" + encodeType(targetIface);
+    }
+
+    public static String mangleSamDefaultBridge(
+            SemanticType callableType,
+            CompositeSemanticType targetIface,
+            CompositeSemanticType ifaceOwner,
+            FunctionSymbol defaultMethod,
+            SemanticType slotRet
+    ) {
+        StringBuilder sb = new StringBuilder("__mar_sam_bridge_");
+        sb.append(encodeType(callableType)).append("__").append(encodeType(targetIface));
+        sb.append("__").append(encodeType(ifaceOwner)).append("__").append(MangleCodec.encodeIdent(defaultMethod.name()));
+        appendParamSignature(sb, defaultMethod.signature());
+        if (defaultMethod.isUnsafeCall()) {
+            sb.append("__unsafe");
+        }
+        sb.append("__R").append(encodeType(slotRet));
+        return sb.toString();
     }
 
     // ==================== Dynamic 'has' & Delegate Symbols ====================

@@ -24,24 +24,29 @@ public final class TypeResolver {
 
     private final SemanticModel model;
     private final Map<String, SemanticType> typeBindings;
+    private final CompositeSemanticType enclosingType;
 
-    public TypeResolver(SemanticModel model) {
-        this(model, Map.of());
-    }
-
-    public TypeResolver(SemanticModel model, Map<String, SemanticType> typeBindings) {
+    public TypeResolver(SemanticModel model) { this(model, Map.of(), null); }
+    public TypeResolver(SemanticModel model, Map<String, SemanticType> typeBindings) { this(model, typeBindings, null); }
+    public TypeResolver(SemanticModel model, Map<String, SemanticType> typeBindings, CompositeSemanticType enclosingType) {
         this.model = model;
         this.typeBindings = (typeBindings == null || typeBindings.isEmpty())
                 ? Map.of()
                 : Collections.unmodifiableMap(new LinkedHashMap<>(typeBindings));
+        this.enclosingType = enclosingType;
     }
 
     public TypeResolver withBindings(Map<String, SemanticType> newBindings) {
-        if ((newBindings == null || newBindings.isEmpty()) && this.typeBindings.isEmpty()) {
-            return this;
-        }
-        return new TypeResolver(model, newBindings);
+        if ((newBindings == null || newBindings.isEmpty()) && this.typeBindings.isEmpty()) return this;
+        return new TypeResolver(model, newBindings, enclosingType);
     }
+
+    public TypeResolver withEnclosingType(CompositeSemanticType newEnclosing) {
+        if (this.enclosingType == newEnclosing) return this;
+        return new TypeResolver(model, typeBindings, newEnclosing);
+    }
+
+    public CompositeSemanticType enclosingType() { return enclosingType; }
 
     public Map<String, SemanticType> typeBindings() {
         return typeBindings;
@@ -61,6 +66,7 @@ public final class TypeResolver {
     private SemanticType resolveInternal(MarType marType, boolean allowAnnotation) {
         SemanticType resolved = switch (marType) {
             case SimpleType simple -> resolveSimple(simple, allowAnnotation);
+            case MemberType member -> resolveMemberType(member, allowAnnotation);
             case PointerType ptr -> resolvePointer(ptr);
             case ManagedReferenceType ref -> resolveManagedRef(ref);
             case ArrayType arr -> resolveSlice(arr);
@@ -88,40 +94,64 @@ public final class TypeResolver {
         return resolved;
     }
 
+    public Optional<GenericTypeTemplate> resolveGenericTypeTemplate(MarType baseType) {
+        if (baseType instanceof SimpleType simple) return resolveGenericTypeTemplate(simple);
+        if (baseType instanceof MemberType mt) {
+            SemanticType ownerType = resolve(mt.owner());
+            if (ownerType instanceof CompositeSemanticType comp) {
+                Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(comp, mt.name().lexeme());
+                if (nestedGen.isPresent()) {
+                    if (!isNestedTypeAccessible(nestedGen.get().modifiers(), comp)) {
+                        model.diagnostics().error("E2103", mt.name().pos(),
+                                "Nested generic type '" + mt.name().lexeme() + "' in '" + comp.name() + "' is not accessible.");
+                        return Optional.empty();
+                    }
+                    return nestedGen;
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
     public Optional<GenericTypeTemplate> resolveGenericTypeTemplate(SimpleType simple) {
         Token token = simple.type();
         if (simple.isQualified()) {
             String aliasName = simple.qualifier().lexeme();
             String typeName = token.lexeme();
             Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(aliasName);
-            if (targetOpt.isEmpty()) {
-                model.diagnostics().error(
-                        "E1004",
-                        simple.qualifier().pos(),
-                        "Unknown module qualifier '" + aliasName + "'."
-                );
+            if (targetOpt.isPresent()) {
+                SemanticModel targetModel = targetOpt.get();
+                Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(typeName);
+                if (tplOpt.isEmpty()) return Optional.empty();
+                GenericTypeTemplate tpl = tplOpt.get();
+                if (!tpl.isVisibleTo(model.moduleId())) {
+                    model.diagnostics().error("E2103", token.pos(),
+                            "Generic type '" + typeName + "' in module '" + targetModel.moduleId().qualifiedName()
+                                    + "' is not accessible from '" + model.moduleId().qualifiedName() + "'.");
+                    return Optional.empty();
+                }
+                return Optional.of(tpl);
+            }
+            Optional<CompositeSemanticType> ownerOpt = resolveEnclosingOrGlobalType(aliasName);
+            if (ownerOpt.isPresent()) {
+                Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(ownerOpt.get(), typeName);
+                if (nestedGen.isPresent()) {
+                    if (!isNestedTypeAccessible(nestedGen.get().modifiers(), ownerOpt.get())) {
+                        model.diagnostics().error("E2103", token.pos(),
+                                "Nested generic type '" + typeName + "' in '" + ownerOpt.get().name() + "' is not accessible.");
+                        return Optional.empty();
+                    }
+                    return nestedGen;
+                }
                 return Optional.empty();
             }
-            SemanticModel targetModel = targetOpt.get();
-            Optional<GenericTypeTemplate> tplOpt = targetModel.resolveLocalGenericType(typeName);
-            if (tplOpt.isEmpty()) {
-                return Optional.empty();
-            }
-            GenericTypeTemplate tpl = tplOpt.get();
-            if (!tpl.isVisibleTo(model.moduleId())) {
-                model.diagnostics().error(
-                        "E2103",
-                        token.pos(),
-                        "Generic type '" + typeName + "' in module '" + targetModel.moduleId().qualifiedName()
-                                + "' is not accessible from '" + model.moduleId().qualifiedName() + "'."
-                );
-                return Optional.empty();
-            }
-            return Optional.of(tpl);
-        }
-
-        if (token.type() != TokenType.IDENTIFIER) {
+            model.diagnostics().error("E1004", simple.qualifier().pos(), "Unknown module or type qualifier '" + aliasName + "'.");
             return Optional.empty();
+        }
+        if (token.type() != TokenType.IDENTIFIER) return Optional.empty();
+        for (CompositeSemanticType cur = enclosingType; cur != null; cur = model.getEnclosingType(cur).orElse(null)) {
+            Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(cur, token.lexeme());
+            if (nestedGen.isPresent()) return nestedGen;
         }
         Optional<GenericTypeTemplate> local = model.resolveLocalGenericType(token.lexeme());
         if (local.isPresent()) {
@@ -152,15 +182,24 @@ public final class TypeResolver {
             return ErrorType.INSTANCE;
         }
 
+        if (param.baseType() instanceof MemberType mt) {
+            Optional<GenericTypeTemplate> tplOpt = resolveGenericTypeTemplate((MarType) mt);
+            if (tplOpt.isEmpty()) {
+                boolean alreadyReported = model.diagnostics().errors().stream()
+                        .anyMatch(d -> d.pos().equals(mt.name().pos()) || d.pos().equals(mt.pos()));
+                if (!alreadyReported) {
+                    model.diagnostics().error("E1004", mt.name().pos(), "Unknown generic nested type '" + mt.name().lexeme() + "'.");
+                }
+                return ErrorType.INSTANCE;
+            }
+            List<SemanticType> resolvedArgs = new ArrayList<>(param.parameterTypes().size());
+            for (MarType argAst : param.parameterTypes()) resolvedArgs.add(resolve(argAst));
+            return model.genericInstantiator().instantiateType(tplOpt.get(), resolvedArgs, param.pos());
+        }
         if (!(param.baseType() instanceof SimpleType baseSimple)) {
-            model.diagnostics().error(
-                    "E1010",
-                    param.pos(),
-                    "Invalid generic base type."
-            );
+            model.diagnostics().error("E1010", param.pos(), "Invalid generic base type.");
             return ErrorType.INSTANCE;
         }
-
         Optional<GenericTypeTemplate> tplOpt = resolveGenericTypeTemplate(baseSimple);
         if (tplOpt.isEmpty()
                 && !baseSimple.isQualified()
@@ -272,11 +311,9 @@ public final class TypeResolver {
             String typeName = simple.type().lexeme();
             Optional<SemanticModel> targetOpt = model.getImportedModuleAlias(aliasName);
             if (targetOpt.isEmpty()) {
-                model.diagnostics().error(
-                        "E1004",
-                        simple.qualifier().pos(),
-                        "Unknown module qualifier '" + aliasName + "'."
-                );
+                Optional<CompositeSemanticType> ownerOpt = resolveEnclosingOrGlobalType(aliasName);
+                if (ownerOpt.isPresent()) return resolveNestedTypeOn(ownerOpt.get(), simple.type(), allowAnnotation);
+                model.diagnostics().error("E1004", simple.qualifier().pos(), "Unknown module or type qualifier '" + aliasName + "'.");
                 return ErrorType.INSTANCE;
             }
             SemanticModel targetModel = targetOpt.get();
@@ -320,6 +357,16 @@ public final class TypeResolver {
         }
 
         if (tokenType == TokenType.IDENTIFIER) {
+            for (CompositeSemanticType cur = enclosingType; cur != null; cur = model.getEnclosingType(cur).orElse(null)) {
+                Optional<TypeSymbol> nestedOpt = model.resolveNestedTypeInHierarchy(cur, token.lexeme());
+                if (nestedOpt.isPresent()) return validateAnnotationUsage(nestedOpt.get().type(), token.pos(), allowAnnotation);
+                Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(cur, token.lexeme());
+                if (nestedGen.isPresent()) {
+                    model.diagnostics().error("E1010", token.pos(),
+                            "Generic type '" + token.lexeme() + "' requires " + nestedGen.get().arity() + " type argument(s).");
+                    return ErrorType.INSTANCE;
+                }
+            }
             Optional<TypeSymbol> localType = model.moduleScope().resolveType(token.lexeme());
             if (localType.isPresent()) {
                 return validateAnnotationUsage(localType.get().type(), token.pos(), allowAnnotation);
@@ -371,6 +418,67 @@ public final class TypeResolver {
                 "Unknown type '" + token.lexeme() + "'."
         );
         return ErrorType.INSTANCE;
+    }
+
+    private SemanticType resolveMemberType(MemberType mt, boolean allowAnnotation) {
+        SemanticType ownerType = resolve(mt.owner());
+        if (ownerType.isError()) return ErrorType.INSTANCE;
+        if (!(ownerType instanceof CompositeSemanticType comp)) {
+            model.diagnostics().error("E1004", mt.name().pos(),
+                    "Type '" + ownerType.displayName() + "' cannot contain nested type '" + mt.name().lexeme() + "'.");
+            return ErrorType.INSTANCE;
+        }
+        return resolveNestedTypeOn(comp, mt.name(), allowAnnotation);
+    }
+
+    private SemanticType resolveNestedTypeOn(CompositeSemanticType owner, Token nameToken, boolean allowAnnotation) {
+        String memberName = nameToken.lexeme();
+        Optional<TypeSymbol> nestedOpt = model.resolveNestedTypeInHierarchy(owner, memberName);
+        if (nestedOpt.isPresent()) {
+            CompositeSemanticType nested = nestedOpt.get().type();
+            if (!isNestedTypeAccessible(nested.modifiers(), model.getEnclosingType(nested).orElse(owner))) {
+                model.diagnostics().error("E2103", nameToken.pos(),
+                        "Nested type '" + memberName + "' in '" + owner.name() + "' is not accessible.");
+                return ErrorType.INSTANCE;
+            }
+            return validateAnnotationUsage(nested, nameToken.pos(), allowAnnotation);
+        }
+        Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(owner, memberName);
+        if (nestedGen.isPresent()) {
+            model.diagnostics().error("E1010", nameToken.pos(),
+                    "Generic nested type '" + memberName + "' requires " + nestedGen.get().arity() + " type argument(s).");
+            return ErrorType.INSTANCE;
+        }
+        model.diagnostics().error("E1004", nameToken.pos(),
+                "Type '" + owner.name() + "' has no nested type named '" + memberName + "'.");
+        return ErrorType.INSTANCE;
+    }
+
+    private Optional<CompositeSemanticType> resolveEnclosingOrGlobalType(String name) {
+        if (typeBindings.containsKey(name) && typeBindings.get(name) instanceof CompositeSemanticType bound) {
+            return Optional.of(bound);
+        }
+        for (CompositeSemanticType cur = enclosingType; cur != null; cur = model.getEnclosingType(cur).orElse(null)) {
+            if (model.getSimpleTypeName(cur).equals(name)) return Optional.of(cur);
+            Optional<TypeSymbol> nested = model.resolveNestedTypeInHierarchy(cur, name);
+            if (nested.isPresent()) return Optional.of(nested.get().type());
+        }
+        Optional<TypeSymbol> local = model.moduleScope().resolveType(name);
+        if (local.isPresent()) return Optional.of(local.get().type());
+        List<TypeSymbol> imported = model.resolveImportedTypes(name);
+        if (imported.size() == 1) return Optional.of(imported.getFirst().type());
+        return Optional.empty();
+    }
+
+    private boolean isNestedTypeAccessible(java.util.Set<TokenType> mods, CompositeSemanticType declaringOwner) {
+        if (enclosingType != null && (enclosingType == declaringOwner || model.areNestmates(enclosingType, declaringOwner))) return true;
+        if (mods.contains(TokenType.KW_PRIVATE)) return false;
+        boolean sameOrChildDir = declaringOwner.ownerModule().isInternalVisibleTo(model.moduleId());
+        if (mods.contains(TokenType.KW_INTERNAL)) return sameOrChildDir;
+        boolean isSubclass = enclosingType != null && enclosingType.isSubtypeOf(declaringOwner);
+        if (mods.contains(TokenType.KW_PROTECTED)) return isSubclass;
+        if (mods.contains(TokenType.KW_FAMILY)) return sameOrChildDir || isSubclass;
+        return true;
     }
 
     private SemanticType validateAnnotationUsage(CompositeSemanticType type, Position pos, boolean allowAnnotation) {
@@ -479,6 +587,6 @@ public final class TypeResolver {
             params.add(paramType);
         }
 
-        return hasError ? ErrorType.INSTANCE : new FunctionSemanticType(returnType, params, false);
+        return hasError ? ErrorType.INSTANCE : new FunctionSemanticType(returnType, params, fn.variadic());
     }
 }

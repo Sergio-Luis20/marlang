@@ -24,6 +24,8 @@ final class LlvmOoMetadataEmitter {
     private final LlvmRuntimeEmitter runtime;
     private final Set<String> emittedBuiltInArrayTypeInfos = new HashSet<>();
     private final Set<String> emittedBuiltInArrayItables = new HashSet<>();
+    private final Set<String> emittedSamTypeInfos = new HashSet<>();
+    private final Set<String> emittedSamItables = new HashSet<>();
 
     LlvmOoMetadataEmitter(LlvmCodeGenerator cg) {
         this.cg = cg;
@@ -127,18 +129,29 @@ final class LlvmOoMetadataEmitter {
             elems.append("ptr ").append(typeInfoName);
             for (FunctionSymbol req : ifaceSlots) {
                 elems.append(", ");
-                Optional<OoLayoutBuilder.ResolvedImpl> implOpt =
-                        OoLayoutBuilder.resolveConcreteImplementation(owner, req);
-                if (implOpt.isEmpty()) {
+                Optional<OoLayoutBuilder.ResolvedImpl> safeOpt =
+                        OoLayoutBuilder.resolveConcreteImplementation(owner, req, false);
+                if (safeOpt.isEmpty()) {
                     elems.append("ptr null");
                 } else {
-                    OoLayoutBuilder.ResolvedImpl impl = implOpt.get();
+                    OoLayoutBuilder.ResolvedImpl impl = safeOpt.get();
+                    elems.append("ptr ").append(resolveDispatchEntryPointer(
+                            owner, req, impl.method(), impl.owner(), impl.isInterfaceDefault()
+                    ));
+                }
+                elems.append(", ");
+                Optional<OoLayoutBuilder.ResolvedImpl> unsafeOpt =
+                        OoLayoutBuilder.resolveConcreteImplementation(owner, req, true);
+                if (unsafeOpt.isEmpty()) {
+                    elems.append("ptr null");
+                } else {
+                    OoLayoutBuilder.ResolvedImpl impl = unsafeOpt.get();
                     elems.append("ptr ").append(resolveDispatchEntryPointer(
                             owner, req, impl.method(), impl.owner(), impl.isInterfaceDefault()
                     ));
                 }
             }
-            int arrayLen = 1 + ifaceSlots.size();
+            int arrayLen = 1 + ifaceSlots.size() * 2;
             cg.addGlobalDef(itableRaw, isLinkonce, isPrivate, "constant [" + arrayLen + " x ptr] [ " + elems + " ]");
 
             ensureIfaceIdDeclared(iface);
@@ -199,8 +212,20 @@ final class LlvmOoMetadataEmitter {
                             slot.isInterfaceDefault()
                     ));
                 }
+                elems.append(", ");
+                if (slot.isUnsafeAbstract()) {
+                    elems.append("ptr null");
+                } else {
+                    elems.append("ptr ").append(resolveDispatchEntryPointer(
+                            owner,
+                            slot.slotSignature(),
+                            slot.unsafeImplementation(),
+                            slot.unsafeImplOwner(),
+                            slot.unsafeIsInterfaceDefault()
+                    ));
+                }
             }
-            int vtLen = 1 + slots.size();
+            int vtLen = 1 + slots.size() * 2;
             String vtRaw = NameMangler.mangleVtable(owner);
             cg.addGlobalDef(vtRaw, isLinkonce, isPrivate, "constant [" + vtLen + " x ptr] [ " + elems + " ]");
         }
@@ -336,7 +361,7 @@ final class LlvmOoMetadataEmitter {
             return;
         }
         String name = "@" + NameMangler.mangleVtable(cls);
-        int len = cls.isDummy() ? 2 : (1 + OoLayoutBuilder.computeClassVtable(cls).size());
+        int len = cls.isDummy() ? 2 : (1 + OoLayoutBuilder.computeClassVtable(cls).size() * 2);
         module.declareExtern(name, name + " = external constant [" + len + " x ptr]");
     }
 
@@ -377,7 +402,7 @@ final class LlvmOoMetadataEmitter {
             return;
         }
         String name = "@" + NameMangler.mangleItable(concrete, iface);
-        int len = 1 + OoLayoutBuilder.computeInterfaceSlots(iface).size();
+        int len = 1 + OoLayoutBuilder.computeInterfaceSlots(iface).size() * 2;
         module.declareExtern(name, name + " = external constant [" + len + " x ptr]");
     }
 
@@ -448,23 +473,33 @@ final class LlvmOoMetadataEmitter {
         StringBuilder elems = new StringBuilder();
         elems.append("ptr ").append(tiName);
         for (FunctionSymbol req : slots) {
-            elems.append(", ptr @");
             switch (req.name()) {
-                case "get" -> elems.append(emitBuiltInArrayGetThunk(arrayType, elemType));
-                case "size" -> elems.append(emitBuiltInArraySizeThunk(arrayType));
-                case "set" -> elems.append(emitBuiltInArraySetThunk(arrayType, elemType));
-                case "slice" -> elems.append(emitBuiltInArraySliceThunk(
-                        arrayType, elemType, (CompositeSemanticType) req.signature().returnType()
-                ));
+                case "get" -> {
+                    elems.append(", ptr @").append(emitBuiltInArrayGetThunk(arrayType, elemType, false));
+                    elems.append(", ptr @").append(emitBuiltInArrayGetThunk(arrayType, elemType, true));
+                }
+                case "size" -> {
+                    String sz = emitBuiltInArraySizeThunk(arrayType);
+                    elems.append(", ptr @").append(sz).append(", ptr @").append(sz);
+                }
+                case "set" -> {
+                    elems.append(", ptr @").append(emitBuiltInArraySetThunk(arrayType, elemType, false));
+                    elems.append(", ptr @").append(emitBuiltInArraySetThunk(arrayType, elemType, true));
+                }
+                case "slice" -> {
+                    CompositeSemanticType retIf = (CompositeSemanticType) req.signature().returnType();
+                    elems.append(", ptr @").append(emitBuiltInArraySliceThunk(arrayType, elemType, retIf, false));
+                    elems.append(", ptr @").append(emitBuiltInArraySliceThunk(arrayType, elemType, retIf, true));
+                }
                 default -> throw new IllegalStateException("Unexpected protocol method on built-in array: " + req.name());
             }
         }
-        cg.addGlobalDef(itRaw, true, false, "constant [" + (1 + slots.size()) + " x ptr] [ " + elems + " ]");
+        cg.addGlobalDef(itRaw, true, false, "constant [" + (1 + slots.size() * 2) + " x ptr] [ " + elems + " ]");
         return itRaw;
     }
 
-    private String emitBuiltInArrayGetThunk(SemanticType arrayType, SemanticType elemType) {
-        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "get", null);
+    private String emitBuiltInArrayGetThunk(SemanticType arrayType, SemanticType elemType, boolean unchecked) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, unchecked ? "get_u" : "get", null);
         if (!cg.emittedThunks.add(fnName)) {
             return fnName;
         }
@@ -488,16 +523,18 @@ final class LlvmOoMetadataEmitter {
             fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + raw + ", 0");
             fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + raw + ", 1");
         }
-        String oob = fn.nextTemp("oob");
-        String oobLbl = fn.nextLabel("ag.oob");
-        String okLbl = fn.nextLabel("ag.ok");
-        fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String oob = fn.nextTemp("oob");
+            String oobLbl = fn.nextLabel("ag.oob");
+            String okLbl = fn.nextLabel("ag.ok");
+            fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String ep = fn.nextTemp("ep");
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %idx");
         LlvmValue val = cg.loadSlot(ep, elemType, "ev", fn);
@@ -528,8 +565,8 @@ final class LlvmOoMetadataEmitter {
         return fnName;
     }
 
-    private String emitBuiltInArraySetThunk(SemanticType arrayType, SemanticType elemType) {
-        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "set", null);
+    private String emitBuiltInArraySetThunk(SemanticType arrayType, SemanticType elemType, boolean unchecked) {
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, unchecked ? "set_u" : "set", null);
         if (!cg.emittedThunks.add(fnName)) {
             return fnName;
         }
@@ -553,16 +590,18 @@ final class LlvmOoMetadataEmitter {
             fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + raw + ", 0");
             fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + raw + ", 1");
         }
-        String oob = fn.nextTemp("oob");
-        String oobLbl = fn.nextLabel("as.oob");
-        String okLbl = fn.nextLabel("as.ok");
-        fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String oob = fn.nextTemp("oob");
+            String oobLbl = fn.nextLabel("as.oob");
+            String okLbl = fn.nextLabel("as.ok");
+            fn.emit(oob + " = icmp uge i64 %idx, " + lenOp);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String ep = fn.nextTemp("ep");
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %idx");
         cg.arcGen.emitStoreManagedSlot(ep, elemType, new LlvmValue(elemLlvm, "%val", elemType), false, false, true, fn);
@@ -574,9 +613,10 @@ final class LlvmOoMetadataEmitter {
     private String emitBuiltInArraySliceThunk(
             SemanticType arrayType,
             SemanticType elemType,
-            CompositeSemanticType retIface
+            CompositeSemanticType retIface,
+            boolean unchecked
     ) {
-        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, "slice", retIface);
+        String fnName = NameMangler.mangleBuiltInArrayProtocolThunk(arrayType, unchecked ? "slice_u" : "slice", retIface);
         if (!cg.emittedThunks.add(fnName)) {
             return fnName;
         }
@@ -614,18 +654,20 @@ final class LlvmOoMetadataEmitter {
             ownerPtr = basePtr;
         }
 
-        String bs = fn.nextTemp("bs"), be = fn.nextTemp("be"), oob = fn.nextTemp("oob");
-        String oobLbl = fn.nextLabel("asl.oob");
-        String okLbl = fn.nextLabel("asl.ok");
-        fn.emit(bs + " = icmp ugt i64 %start, %end");
-        fn.emit(be + " = icmp ugt i64 %end, " + lenOp);
-        fn.emit(oob + " = or i1 " + bs + ", " + be);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String bs = fn.nextTemp("bs"), be = fn.nextTemp("be"), oob = fn.nextTemp("oob");
+            String oobLbl = fn.nextLabel("asl.oob");
+            String okLbl = fn.nextLabel("asl.ok");
+            fn.emit(bs + " = icmp ugt i64 %start, %end");
+            fn.emit(be + " = icmp ugt i64 %end, " + lenOp);
+            fn.emit(oob + " = or i1 " + bs + ", " + be);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String subPtr = fn.nextTemp("subp");
         String subLen = fn.nextTemp("subl");
         String viewBox = fn.nextTemp("vbox");
@@ -640,5 +682,221 @@ final class LlvmOoMetadataEmitter {
         fn.emitTerminator("ret " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + packedIface);
         module.addFunction(fn);
         return fnName;
+    }
+
+    // ==================== SAM Interface Itables (Raw Function Pointers & Delegates -> SAM Interfaces) ====================
+
+    String ensureSamItable(SemanticType callableType, CompositeSemanticType targetIface) {
+        runtime.declareOoTypes();
+        FunctionSymbol samMethod = BuiltinTypes.findSamMethod(targetIface).orElseThrow(
+                () -> new IllegalStateException("Interface '" + targetIface.name() + "' is not a SAM interface.")
+        );
+        String tiRaw = NameMangler.mangleSamTypeInfo(callableType, targetIface);
+        String tiName = "@" + tiRaw;
+
+        Set<CompositeSemanticType> allIfaces = new LinkedHashSet<>();
+        allIfaces.add(targetIface);
+        allIfaces.addAll(targetIface.allSuperInterfaces());
+
+        List<String> ifaceEntries = new ArrayList<>(allIfaces.size());
+        for (CompositeSemanticType slotIface : allIfaces) {
+            ensureIfaceIdDeclared(slotIface);
+            String itRaw = emitSingleSamItable(callableType, targetIface, slotIface, samMethod, tiName);
+            ifaceEntries.add(LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE
+                    + " { ptr @" + NameMangler.mangleIfaceId(slotIface) + ", ptr @" + itRaw + " }");
+        }
+
+        if (emittedSamTypeInfos.add(tiRaw)) {
+            String entriesPtr = "null";
+            if (!ifaceEntries.isEmpty()) {
+                String entriesRaw = NameMangler.mangleSamIfaceEntries(callableType, targetIface);
+                cg.addGlobalDef(entriesRaw, true, false,
+                        "constant [" + ifaceEntries.size() + " x " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + "] [ "
+                                + String.join(", ", ifaceEntries) + " ]");
+                entriesPtr = "@" + entriesRaw;
+            }
+            StringGlobal nameStr = module.internString(targetIface.name() + "$lambda");
+            cg.addGlobalDef(
+                    tiRaw, true, false,
+                    "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr null"
+                            + ", i64 " + ifaceEntries.size()
+                            + ", ptr " + entriesPtr
+                            + ", i64 0, ptr null }"
+            );
+        }
+
+        return "@" + NameMangler.mangleSamItable(callableType, targetIface, targetIface);
+    }
+
+    private String emitSingleSamItable(
+            SemanticType callableType,
+            CompositeSemanticType targetIface,
+            CompositeSemanticType slotIface,
+            FunctionSymbol samMethod,
+            String tiName
+    ) {
+        String itRaw = NameMangler.mangleSamItable(callableType, targetIface, slotIface);
+        if (!emittedSamItables.add(itRaw)) {
+            return itRaw;
+        }
+        List<FunctionSymbol> slots = OoLayoutBuilder.computeInterfaceSlots(slotIface);
+        StringBuilder elems = new StringBuilder();
+        elems.append("ptr ").append(tiName);
+        for (FunctionSymbol req : slots) {
+            if (req.name().equals(samMethod.name()) && req.hasSameParameterSignature(samMethod)) {
+                String thunk = emitSamInvokeThunk(callableType, targetIface, samMethod, req.signature().returnType());
+                elems.append(", ptr @").append(thunk).append(", ptr @").append(thunk);
+            } else {
+                // Default interface method on targetIface or superinterface
+                Optional<OoLayoutBuilder.ResolvedImpl> safeDef = resolveSamDefault(targetIface, req, false);
+                Optional<OoLayoutBuilder.ResolvedImpl> unsafeDef = resolveSamDefault(targetIface, req, true);
+                if (safeDef.isEmpty()) {
+                    elems.append(", ptr null");
+                } else {
+                    String br = emitSamDefaultBridge(callableType, targetIface, safeDef.get().owner(), safeDef.get().method(), req.signature().returnType());
+                    elems.append(", ptr @").append(br);
+                }
+                if (unsafeDef.isEmpty()) {
+                    elems.append(", ptr null");
+                } else {
+                    String br = emitSamDefaultBridge(callableType, targetIface, unsafeDef.get().owner(), unsafeDef.get().method(), req.signature().returnType());
+                    elems.append(", ptr @").append(br);
+                }
+            }
+        }
+        cg.addGlobalDef(itRaw, true, false, "constant [" + (1 + slots.size() * 2) + " x ptr] [ " + elems + " ]");
+        return itRaw;
+    }
+
+    private Optional<OoLayoutBuilder.ResolvedImpl> resolveSamDefault(
+            CompositeSemanticType targetIface,
+            FunctionSymbol req,
+            boolean unsafeCall
+    ) {
+        for (FunctionSymbol own : targetIface.resolveInstanceMethods(req.name())) {
+            if (!own.modifiers().contains(TokenType.KW_PRIVATE)
+                    && !own.modifiers().contains(TokenType.KW_ABSTRACT)
+                    && own.hasSameParameterSignature(req)) {
+                FunctionSymbol chosen = unsafeCall
+                        ? targetIface.findOwnUnsafeVariant(own, false).filter(u -> !u.modifiers().contains(TokenType.KW_ABSTRACT)).orElse(own)
+                        : own;
+                return Optional.of(new OoLayoutBuilder.ResolvedImpl(chosen, targetIface, true));
+            }
+        }
+        return targetIface.findMaximallySpecificInterfaceMethods(req).stream()
+                .filter(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT))
+                .findFirst()
+                .map(c -> {
+                    FunctionSymbol chosen = unsafeCall
+                            ? c.declaringInterface().findOwnUnsafeVariant(c.method(), false).filter(u -> !u.modifiers().contains(TokenType.KW_ABSTRACT)).orElse(c.method())
+                            : c.method();
+                    return new OoLayoutBuilder.ResolvedImpl(chosen, c.declaringInterface(), true);
+                });
+    }
+
+    private String emitSamDefaultBridge(
+            SemanticType callableType,
+            CompositeSemanticType targetIface,
+            CompositeSemanticType ifaceOwner,
+            FunctionSymbol defaultMethod,
+            SemanticType slotReturnType
+    ) {
+        String bridgeName = NameMangler.mangleSamDefaultBridge(callableType, targetIface, ifaceOwner, defaultMethod, slotReturnType);
+        if (!cg.emittedThunks.add(bridgeName)) {
+            return bridgeName;
+        }
+        cg.ensureMemberFunctionDeclared(ifaceOwner, defaultMethod, false, false);
+        FunctionSemanticType sig = defaultMethod.signature();
+        String slotRetLlvm = LlvmTypeMapper.map(slotReturnType);
+        String implRetLlvm = LlvmTypeMapper.map(sig.returnType());
+
+        StringBuilder headerParams = new StringBuilder("ptr %box");
+        StringBuilder callArgs = new StringBuilder();
+        List<String> paramLlvmTypes = llvmParamTypes(sig);
+        for (int i = 0; i < paramLlvmTypes.size(); i++) {
+            String pType = paramLlvmTypes.get(i);
+            headerParams.append(", ").append(pType).append(" %p").append(i);
+            callArgs.append(", ").append(pType).append(" %p").append(i);
+        }
+
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader(slotRetLlvm, bridgeName, headerParams.toString(), false, true, false)
+        );
+        String itableRef = "@" + NameMangler.mangleSamItable(callableType, targetIface, ifaceOwner);
+        String ifacePacked = LlvmRuntimeEmitter.packInterface(fn, "%box", itableRef, "sam.iface");
+        String implMangled = NameMangler.mangleMemberFunction(ifaceOwner, defaultMethod, false, false);
+
+        if (sig.returnType().isVoid()) {
+            fn.emit("call void @" + implMangled + "(" + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + ifacePacked + callArgs + ")");
+            fn.emitTerminator("ret void");
+        } else {
+            String raw = fn.nextTemp("raw");
+            fn.emit(raw + " = call " + implRetLlvm + " @" + implMangled
+                    + "(" + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + ifacePacked + callArgs + ")");
+            LlvmValue conv = cg.opGen.convertValue(new LlvmValue(implRetLlvm, raw, sig.returnType()), slotReturnType, fn);
+            fn.emitTerminator("ret " + conv.typed());
+        }
+        module.addFunction(fn);
+        return bridgeName;
+    }
+
+    private String emitSamInvokeThunk(
+            SemanticType callableType,
+            CompositeSemanticType targetIface,
+            FunctionSymbol samMethod,
+            SemanticType slotReturnType
+    ) {
+        String thunkName = NameMangler.mangleSamThunk(callableType, targetIface)
+                + "__R" + NameMangler.encodeType(slotReturnType);
+        if (!cg.emittedThunks.add(thunkName)) {
+            return thunkName;
+        }
+        boolean isDelegate = TypeCompatibility.isDelegateType(callableType);
+        FunctionSemanticType sig = samMethod.signature();
+        String implRetLlvm = LlvmTypeMapper.map(sig.returnType());
+        String slotRetLlvm = LlvmTypeMapper.map(slotReturnType);
+
+        StringBuilder headerParams = new StringBuilder("ptr %box");
+        StringBuilder callArgs = new StringBuilder();
+        List<String> paramLlvmTypes = llvmParamTypes(sig);
+        for (int i = 0; i < paramLlvmTypes.size(); i++) {
+            String pType = paramLlvmTypes.get(i);
+            headerParams.append(", ").append(pType).append(" %p").append(i);
+            if (!callArgs.isEmpty()) callArgs.append(", ");
+            callArgs.append(pType).append(" %p").append(i);
+        }
+
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader(slotRetLlvm, thunkName, headerParams.toString(), false, true, false)
+        );
+        String fnPtr;
+        String finalArgs;
+        if (isDelegate) {
+            String del = fn.nextTemp("sdel");
+            fnPtr = fn.nextTemp("sfn");
+            String envPtr = fn.nextTemp("senv");
+            fn.emit(del + " = load " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + ", ptr %box");
+            fn.emit(fnPtr + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + del + ", 0");
+            fn.emit(envPtr + " = extractvalue " + LlvmTypeMapper.DELEGATE_LLVM_TYPE + " " + del + ", 1");
+            finalArgs = callArgs.isEmpty() ? ("ptr " + envPtr) : ("ptr " + envPtr + ", " + callArgs);
+        } else {
+            fnPtr = fn.nextTemp("sfn");
+            fn.emit(fnPtr + " = load ptr, ptr %box");
+            finalArgs = callArgs.toString();
+        }
+
+        if (sig.returnType().isVoid()) {
+            fn.emit("call void " + fnPtr + "(" + finalArgs + ")");
+            fn.emitTerminator("ret void");
+        } else {
+            String raw = fn.nextTemp("sret");
+            fn.emit(raw + " = call " + implRetLlvm + " " + fnPtr + "(" + finalArgs + ")");
+            LlvmValue conv = cg.opGen.convertValue(new LlvmValue(implRetLlvm, raw, sig.returnType()), slotReturnType, fn);
+            fn.emitTerminator("ret " + conv.typed());
+        }
+        module.addFunction(fn);
+        return thunkName;
     }
 }

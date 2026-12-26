@@ -3,8 +3,11 @@ package com.mar.compiler.parser;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.Position;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
+import com.mar.compiler.ast.concrete.type.*;
+import com.mar.compiler.ast.concrete.statement.BlockStatement;
 import com.mar.compiler.ast.concrete.subnodes.AsmBinding;
 import com.mar.compiler.ast.MarType;
 import lombok.AllArgsConstructor;
@@ -18,6 +21,21 @@ public class ExpressionParser {
 
     private final Parser parser;
 
+    private static final ThreadLocal<Integer> SWITCH_CASE_HEADER_DEPTH = ThreadLocal.withInitial(() -> 0);
+
+    static void enterSwitchCaseHeader() {
+        SWITCH_CASE_HEADER_DEPTH.set(SWITCH_CASE_HEADER_DEPTH.get() + 1);
+    }
+
+    static void exitSwitchCaseHeader() {
+        int next = SWITCH_CASE_HEADER_DEPTH.get() - 1;
+        if (next <= 0) {
+            SWITCH_CASE_HEADER_DEPTH.remove();
+        } else {
+            SWITCH_CASE_HEADER_DEPTH.set(next);
+        }
+    }
+
     public Expression parseExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token token = tokens.peek();
@@ -28,6 +46,92 @@ public class ExpressionParser {
         };
     }
 
+    private boolean isLambdaStart() {
+        TokenStream tokens = parser.getTokens();
+        Token first = tokens.peek(0);
+        if (first.type() == TokenType.IDENTIFIER && tokens.peek(1).type() == TokenType.ARROW) {
+            return true;
+        }
+        if (first.type() != TokenType.OPEN_PAREN) {
+            return false;
+        }
+        if (tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
+            return tokens.peek(2).type() == TokenType.ARROW;
+        }
+        int offset = 1;
+        while (true) {
+            int typeLen = parser.getTypeParser().skipType(offset);
+            if (typeLen > 0
+                    && tokens.peek(offset + typeLen).type() == TokenType.IDENTIFIER
+                    && (tokens.peek(offset + typeLen + 1).type() == TokenType.COMMA
+                    || tokens.peek(offset + typeLen + 1).type() == TokenType.CLOSE_PAREN)) {
+                offset += typeLen + 1;
+            } else if (tokens.peek(offset).type() == TokenType.IDENTIFIER
+                    && (tokens.peek(offset + 1).type() == TokenType.COMMA
+                    || tokens.peek(offset + 1).type() == TokenType.CLOSE_PAREN)) {
+                offset += 1;
+            } else {
+                return false;
+            }
+            if (tokens.peek(offset).type() == TokenType.COMMA) {
+                offset++;
+            } else {
+                break;
+            }
+        }
+        return tokens.peek(offset).type() == TokenType.CLOSE_PAREN
+                && tokens.peek(offset + 1).type() == TokenType.ARROW;
+    }
+
+    private LambdaExpression parseLambdaExpression() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Position startPos = tokens.peek().pos();
+        List<LambdaExpression.LambdaParameter> params = new ArrayList<>();
+
+        if (tokens.check(TokenType.IDENTIFIER)) {
+            Token name = tokens.advance();
+            params.add(new LambdaExpression.LambdaParameter(null, name));
+        } else {
+            tokens.consume(TokenType.OPEN_PAREN, "Expected '(' at start of lambda parameter list.");
+            if (!tokens.check(TokenType.CLOSE_PAREN)) {
+                boolean sawTyped = false;
+                boolean sawUntyped = false;
+                do {
+                    int typeLen = parser.getTypeParser().skipType(0);
+                    if (typeLen > 0
+                            && tokens.peek(typeLen).type() == TokenType.IDENTIFIER
+                            && (tokens.peek(typeLen + 1).type() == TokenType.COMMA
+                            || tokens.peek(typeLen + 1).type() == TokenType.CLOSE_PAREN)) {
+                        MarType paramType = parser.parseType();
+                        Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected lambda parameter name.");
+                        params.add(new LambdaExpression.LambdaParameter(paramType, paramName));
+                        sawTyped = true;
+                    } else {
+                        Token paramName = tokens.consume(TokenType.IDENTIFIER, "Expected lambda parameter name.");
+                        params.add(new LambdaExpression.LambdaParameter(null, paramName));
+                        sawUntyped = true;
+                    }
+                } while (tokens.match(TokenType.COMMA));
+
+                if (sawTyped && sawUntyped) {
+                    throw new SyntaxException(startPos, "Cannot mix explicitly typed and inferred parameters in a lambda expression.");
+                }
+            }
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after lambda parameters.");
+        }
+
+        Token arrow = tokens.consume(TokenType.ARROW, "Expected '->' in lambda expression.");
+        if (tokens.check(TokenType.OPEN_BRACE)) {
+            Statement bodyStmt = parser.parseStatement();
+            if (!(bodyStmt instanceof BlockStatement blockBody)) {
+                throw new SyntaxException(bodyStmt.pos(), "Expected block statement for lambda body.");
+            }
+            return new LambdaExpression(startPos, params, arrow, null, blockBody);
+        }
+        Expression exprBody = parseExpression();
+        return new LambdaExpression(startPos, params, arrow, exprBody, null);
+    }
+
     private SwapExpression parseSwapExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token swapKeyword = tokens.advance(); // consume 'swap'
@@ -36,14 +140,23 @@ public class ExpressionParser {
         Expression executor = parseExpression();
         tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after executor.");
 
-        Statement body = parser.parseStatement();
+        if (tokens.match(TokenType.ARROW)) {
+            Expression arrowExpr = parseExpression();
+            return new SwapExpression(swapKeyword, executor, null, arrowExpr);
+        }
 
-        return new SwapExpression(swapKeyword, executor, body);
+        Statement body = parser.parseStatement();
+        return new SwapExpression(swapKeyword, executor, body, null);
     }
 
     private AsmExpression parseAsmExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        Token asmKeyword = tokens.advance(); // consume 'asm'
+        Token asmKeyword = tokens.advance();
+        Expression dialect = null;
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            dialect = parseExpression();
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after asm dialect.");
+        }
         boolean isVolatile = tokens.match(TokenType.KW_VOLATILE);
 
         tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after 'asm'.");
@@ -88,17 +201,20 @@ public class ExpressionParser {
             tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after 'with' block.");
         }
 
-        return new AsmExpression(asmKeyword, isVolatile, instructions, bindings, outputRegister);
+        return new AsmExpression(asmKeyword, dialect, isVolatile, instructions, bindings, outputRegister);
     }
 
     private Expression parseAssignment() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        if (SWITCH_CASE_HEADER_DEPTH.get() == 0 && isLambdaStart()) {
+            return parseLambdaExpression();
+        }
         Expression expr = parsePipe();
 
         Token token = tokens.peek();
         if (token.type().isAssignmentOperator()) {
             Token operator = tokens.advance();
-            Expression value = parseAssignment();
+            Expression value = parseExpression();
             return new AssignmentExpression(expr, operator, value);
         }
 
@@ -216,6 +332,7 @@ public class ExpressionParser {
 
     private Expression parsePostfix() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        boolean wasParenthesized = tokens.check(TokenType.OPEN_PAREN);
         Expression expr = parsePrimary();
 
         while (true) {
@@ -262,6 +379,12 @@ public class ExpressionParser {
                 Token operator = tokens.advance();
                 expr = new NullAssertionExpression(expr, operator);
             } else if (tokens.match(TokenType.OPEN_BRACKET)) {
+                if (!wasParenthesized && expr instanceof NewObjectExpression) {
+                    throw new SyntaxException(
+                            tokens.previous().pos(),
+                            "Cannot index or slice directly on 'new Type(...)'; wrap it in parentheses: '(new Type(...))[...]'."
+                    );
+                }
                 if (tokens.check(TokenType.DOT_DOT)) {
                     Token dotDot = tokens.advance();
                     Expression end = tokens.check(TokenType.CLOSE_BRACKET) ? null : parseExpression();
@@ -298,6 +421,14 @@ public class ExpressionParser {
             Expression expr = parseExpression();
             tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after expression.");
             return expr;
+        } else if ((token.type() == TokenType.KW_UNSAFE || token.type() == TokenType.KW_SAFE)
+                && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+            Token kw = tokens.advance();
+            boolean isUnsafe = (kw.type() == TokenType.KW_UNSAFE);
+            tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after '" + kw.lexeme() + "'.");
+            List<Statement> stmts = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
+            tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after '" + kw.lexeme() + "' block.");
+            return new SafetyBlockExpression(kw, isUnsafe, stmts);
         } else if (tokens.check(TokenType.OPEN_BRACE)) {
             return parseBraceExpression();
         } else if (token.type() == TokenType.KW_NEW) {
@@ -418,7 +549,7 @@ public class ExpressionParser {
         return switch (type) {
             case KW_IF, KW_WHILE, KW_DO, KW_FOR, KW_SWITCH,
                  KW_BREAK, KW_CONTINUE, KW_YIELD, KW_RETURN,
-                 KW_TRY, KW_THROW,
+                 KW_TRY, KW_THROW, KW_UNSAFE, KW_SAFE,
                  KW_IMPORT, KW_STRUCT, KW_UNION, KW_CLASS,
                  KW_INTERFACE, KW_ANNOTATION, KW_ENUM, AT -> true;
             default -> false;
@@ -535,6 +666,10 @@ public class ExpressionParser {
 
         MarType targetType = parser.parseNonFunctionType();
 
+        if (tokens.check(TokenType.OPEN_PAREN) && isNewFunctionArraySuffix()) {
+            targetType = parseNewFunctionTypeSuffix(targetType);
+        }
+
         if (tokens.check(TokenType.OPEN_BRACE)) {
             Expression init = parseBraceExpression();
             return new NewBraceExpression(keyword, targetType, init);
@@ -550,6 +685,77 @@ public class ExpressionParser {
         List<Expression> arguments = parseArgumentList();
         Token closeParen = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
         return new NewObjectExpression(keyword, targetType, arguments, closeParen);
+    }
+
+    private boolean isNewFunctionArraySuffix() {
+        TokenStream tokens = parser.getTokens();
+        if (!tokens.check(TokenType.OPEN_PAREN)) {
+            return false;
+        }
+        int offset = 1;
+        if (tokens.peek(offset).type() == TokenType.CLOSE_PAREN) {
+            offset++;
+        } else if (tokens.peek(offset).type() == TokenType.KW_VOID
+                && tokens.peek(offset + 1).type() == TokenType.CLOSE_PAREN) {
+            offset += 2;
+        } else {
+            while (true) {
+                int pLen = parser.getTypeParser().skipType(offset);
+                if (pLen == 0) {
+                    return false;
+                }
+                offset += pLen;
+                if (tokens.peek(offset).type() == TokenType.ELLIPSIS) {
+                    offset++;
+                    break;
+                }
+                if (tokens.peek(offset).type() == TokenType.COMMA) {
+                    offset++;
+                } else {
+                    break;
+                }
+            }
+            if (tokens.peek(offset).type() != TokenType.CLOSE_PAREN) {
+                return false;
+            }
+            offset++;
+        }
+        while (tokens.peek(offset).type() == TokenType.XOR || tokens.peek(offset).type() == TokenType.STAR) {
+            offset++;
+        }
+        return tokens.peek(offset).type() == TokenType.OPEN_BRACKET;
+    }
+
+    private MarType parseNewFunctionTypeSuffix(MarType baseType) throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' in function type.");
+        List<MarType> paramTypes = new ArrayList<>();
+        boolean variadic = false;
+        if (!tokens.check(TokenType.CLOSE_PAREN)) {
+            if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
+                tokens.advance();
+            } else {
+                do {
+                    paramTypes.add(parser.parseType());
+                    if (tokens.match(TokenType.ELLIPSIS)) {
+                        variadic = true;
+                        break;
+                    }
+                } while (tokens.match(TokenType.COMMA));
+            }
+        }
+        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function parameter types.");
+        MarType type = new FunctionType(baseType, paramTypes, variadic);
+        while (true) {
+            if (tokens.match(TokenType.XOR)) {
+                type = new ManagedReferenceType(type);
+            } else if (tokens.match(TokenType.STAR)) {
+                type = new PointerType(type);
+            } else {
+                break;
+            }
+        }
+        return type;
     }
 
     private SizeofExpression parseSizeofExpression() throws SyntaxException {
@@ -639,8 +845,29 @@ public class ExpressionParser {
             return (after.isUnaryOperator() && after != TokenType.KW_DEFER) || canStartPrimary(after);
         }
 
-        // Single identifier inside '(', e.g. (Foo) x vs (a) - b, (a) * b, (a) & b
+        // Single identifier inside '(', e.g. (Foo) x vs (a) - b, (a) * b, (a) & b, (fn)(), (fn)(a, b)
+        if (after == TokenType.OPEN_PAREN && isEmptyOrMultiArgParenList(closeParenOffset + 1)) {
+            return false;
+        }
         return canStartUnambiguousCastOperand(after);
+    }
+
+    private boolean isEmptyOrMultiArgParenList(int openParenOffset) {
+        TokenStream tokens = parser.getTokens();
+        if (tokens.peek(openParenOffset).type() != TokenType.OPEN_PAREN) return false;
+        if (tokens.peek(openParenOffset + 1).type() == TokenType.CLOSE_PAREN) return true;
+        int depth = 0;
+        int off = openParenOffset + 1;
+        while (true) {
+            TokenType t = tokens.peek(off).type();
+            if (t == TokenType.EOF) return false;
+            if (t == TokenType.OPEN_PAREN || t == TokenType.OPEN_BRACKET || t == TokenType.OPEN_BRACE) depth++;
+            else if (t == TokenType.CLOSE_PAREN || t == TokenType.CLOSE_BRACKET || t == TokenType.CLOSE_BRACE) {
+                if (depth == 0) return false;
+                depth--;
+            } else if (t == TokenType.COMMA && depth == 0) return true;
+            off++;
+        }
     }
 
     private boolean canStartPrimary(TokenType type) {
@@ -654,6 +881,8 @@ public class ExpressionParser {
                 || type == TokenType.OPEN_BRACE
                 || type == TokenType.KW_NEW
                 || type == TokenType.KW_SIZEOF
+                || type == TokenType.KW_UNSAFE
+                || type == TokenType.KW_SAFE
                 || (type.isTypeKeyword() && type != TokenType.KW_VOID);
     }
 

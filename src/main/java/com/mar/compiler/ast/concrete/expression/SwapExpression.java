@@ -6,7 +6,25 @@ import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 
-public record SwapExpression(Token keyword, Expression executor, Statement body) implements Expression {
+/**
+ * Synchronous execution context switch onto an {@code Executor}:
+ * {@code swap (exec) { ... }}, {@code swap (exec) stmt}, or {@code swap (exec) -> expr}.
+ */
+public record SwapExpression(
+        Token keyword,
+        Expression executor,
+        Statement body,
+        Expression arrowExpression
+) implements Expression {
+
+    public SwapExpression(Token keyword, Expression executor, Statement body) {
+        this(keyword, executor, body, null);
+    }
+
+    public boolean isArrowExpression() {
+        return arrowExpression != null;
+    }
+
     @Override
     public Position pos() {
         return keyword.pos();
@@ -19,6 +37,6 @@ public record SwapExpression(Token keyword, Expression executor, Statement body)
 
     @Override
     public boolean requiresSemicolonInExprStmt() {
-        return false;
+        return arrowExpression != null;
     }
 }

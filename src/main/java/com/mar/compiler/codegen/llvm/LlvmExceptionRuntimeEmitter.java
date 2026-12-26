@@ -85,9 +85,9 @@ final class LlvmExceptionRuntimeEmitter {
         cg.requireBuiltinType(BuiltinTypes.THROWABLE);
         cg.requireBuiltinType(BuiltinTypes.NULL_POINTER_EXCEPTION);
 
-        // Shared globals across modules (linkonce_odr + comdat on non-macOS)
-        cg.addGlobalDef(LlvmRuntimeEmitter.EX_TOP_GLOBAL, true, false, "global ptr null");
-        cg.addGlobalDef(LlvmRuntimeEmitter.EX_CURRENT_GLOBAL, true, false, "global ptr null");
+        // Thread-local exception stacks so every OS thread maintains an independent try/catch chain
+        cg.addGlobalDef(LlvmRuntimeEmitter.EX_TOP_GLOBAL, true, false, "thread_local global ptr null");
+        cg.addGlobalDef(LlvmRuntimeEmitter.EX_CURRENT_GLOBAL, true, false, "thread_local global ptr null");
 
         emitExPushHelper();
         emitExPopHelper();

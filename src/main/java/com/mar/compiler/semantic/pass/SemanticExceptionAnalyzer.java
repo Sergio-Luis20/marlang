@@ -64,7 +64,10 @@ final class SemanticExceptionAnalyzer {
                     || ("W3010".equals(warningCode)
                     && (frame.contains("throws") || frame.contains("unhandled-exception") || frame.contains("unchecked")))
                     || ("W2010".equals(warningCode)
-                    && (frame.contains("writable-sliceable") || frame.contains("sliceable")))) {
+                    && (frame.contains("writable-sliceable") || frame.contains("sliceable")))
+                    || ("W2011".equals(warningCode)
+                    && (frame.contains("unsafe") || frame.contains("safe")
+                    || frame.contains("redundant-unsafe") || frame.contains("redundant-safe")))) {
                 return true;
             }
         }

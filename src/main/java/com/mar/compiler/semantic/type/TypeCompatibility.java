@@ -79,6 +79,15 @@ public final class TypeCompatibility {
                 && BuiltinTypes.satisfiesBuiltInArrayProtocol(source, tc)) {
             return true;
         }
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.isSamConvertible(tc, source)) {
+            return true;
+        }
+        // SAM conversion: raw function pointer Ret(P...) or managed delegate Ret(P...)^ -> SAM interface
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.isSamConvertible(tc, source)) {
+            return true;
+        }
 
         // Raw function pointer Ret(P...) implicitly promotes to managed delegate Ret(P...)^
         if (target instanceof ManagedRefSemanticType(SemanticType tgtTarget)

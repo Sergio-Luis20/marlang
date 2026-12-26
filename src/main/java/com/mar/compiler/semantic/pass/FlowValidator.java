@@ -2,7 +2,10 @@ package com.mar.compiler.semantic.pass;
 
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.concrete.expression.LiteralExpression;
+import com.mar.compiler.semantic.type.PrimitiveType;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
 import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
@@ -80,6 +83,8 @@ public final class FlowValidator {
                 analyzeStatement(ctor.body(), true);
             } else if (member instanceof PropertyDeclarationStatement prop) {
                 validateProperty(prop);
+            } else {
+                validateTopLevelOrSpecialized(member);
             }
         }
     }
@@ -137,35 +142,99 @@ public final class FlowValidator {
         return analyzeSequenceStatic(statements) == FlowOutcome.RETURNS;
     }
 
+    public static boolean definitelyReturns(List<Statement> statements) {
+        return analyzeReturnsStatic(statements) == FlowOutcome.RETURNS;
+    }
+
+    private static FlowOutcome analyzeReturnsStatic(List<Statement> statements) {
+        for (Statement stmt : statements) {
+            FlowOutcome out = switch (stmt) {
+                case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
+                case TryStatement tryStmt -> {
+                    FlowOutcome tryOut = analyzeReturnsStatic(tryStmt.tryBlock().statements());
+                    boolean allRet = (tryOut == FlowOutcome.RETURNS);
+                    for (TryStatement.CatchClause c : tryStmt.catchClauses()) {
+                        if (analyzeReturnsStatic(c.body().statements()) != FlowOutcome.RETURNS) {
+                            allRet = false;
+                        }
+                    }
+                    if (tryStmt.finallyBlock() != null) {
+                        FlowOutcome finOut = analyzeReturnsStatic(tryStmt.finallyBlock().statements());
+                        if (finOut != FlowOutcome.CONTINUES) {
+                            yield finOut;
+                        }
+                    }
+                    yield allRet ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
+                case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
+                case BlockStatement block -> analyzeReturnsStatic(block.statements());
+                case SafetyBlockStatement sb -> analyzeReturnsStatic(sb.body().statements());
+                case LabeledStatement labeled -> analyzeLabeledReturnsStatic(labeled);
+                case WhileStatement whileStmt -> isAlwaysTrue(whileStmt.condition())
+                        && !containsBreakTargeting(whileStmt.body(), null, 0)
+                        ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                case ForStatement forStmt -> isAlwaysTrue(forStmt.condition())
+                        && !containsBreakTargeting(forStmt.body(), null, 0)
+                        ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                case DoWhileStatement doWhile -> {
+                    FlowOutcome bodyOut = analyzeReturnsStatic(List.of(doWhile.body()));
+                    boolean infinite = isAlwaysTrue(doWhile.condition()) && !containsBreakTargeting(doWhile.body(), null, 0);
+                    yield (infinite || (bodyOut == FlowOutcome.RETURNS && !containsBreakTargeting(doWhile.body(), null, 0)))
+                            ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
+                case IfStatement ifStmt -> {
+                    FlowOutcome thenOut = analyzeReturnsStatic(List.of(ifStmt.thenBranch()));
+                    if (ifStmt.elseBranch() == null) {
+                        yield FlowOutcome.CONTINUES;
+                    }
+                    FlowOutcome elseOut = analyzeReturnsStatic(List.of(ifStmt.elseBranch()));
+                    yield (thenOut == FlowOutcome.RETURNS && elseOut == FlowOutcome.RETURNS)
+                            ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
+                case SwitchStatement switchStmt -> {
+                    boolean hasDefault = false;
+                    boolean allRet = true;
+                    List<SwitchCase> cases = switchStmt.cases();
+                    for (int i = 0; i < cases.size(); i++) {
+                        SwitchCase c = cases.get(i);
+                        if (c.isDefault()) {
+                            hasDefault = true;
+                        }
+                        if (!c.isArrow() && c.statements().isEmpty() && i + 1 < cases.size()) {
+                            continue;
+                        }
+                        if (analyzeReturnsStatic(c.statements()) != FlowOutcome.RETURNS) {
+                            allRet = false;
+                        }
+                    }
+                    yield hasDefault && allRet ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+                }
+                default -> FlowOutcome.CONTINUES;
+            };
+            if (out != FlowOutcome.CONTINUES) {
+                return out;
+            }
+        }
+        return FlowOutcome.CONTINUES;
+    }
+
     private FlowOutcome analyzeStatement(Statement stmt, boolean emitWarnings) {
         return switch (stmt) {
             case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
             case TryStatement tryStmt -> analyzeTry(tryStmt, emitWarnings);
             case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
             case BlockStatement block -> analyzeSequence(block.statements(), emitWarnings);
+            case SafetyBlockStatement sb -> analyzeSequence(sb.body().statements(), emitWarnings);
             case IfStatement ifStmt -> analyzeIf(ifStmt, emitWarnings);
             case SwitchStatement switchStmt -> analyzeSwitch(switchStmt, emitWarnings);
-            case DoWhileStatement doWhile -> {
-                FlowOutcome bodyOutcome = analyzeStatement(doWhile.body(), emitWarnings);
-                yield bodyOutcome == FlowOutcome.RETURNS && !containsBreak(doWhile.body())
-                        ? FlowOutcome.RETURNS
-                        : FlowOutcome.CONTINUES;
-            }
-            case LabeledStatement labeled -> {
-                FlowOutcome inner = analyzeStatement(labeled.statement(), emitWarnings);
-                yield inner == FlowOutcome.RETURNS ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
-            }
-            case WhileStatement whileStmt -> {
-                analyzeStatement(whileStmt.body(), emitWarnings);
-                if (whileStmt.elseBody() != null) {
-                    analyzeStatement(whileStmt.elseBody(), emitWarnings);
-                }
+            case DeferStatement deferStmt -> {
+                analyzeStatement(deferStmt.body(), emitWarnings);
                 yield FlowOutcome.CONTINUES;
             }
-            case ForStatement forStmt -> {
-                analyzeStatement(forStmt.body(), emitWarnings);
-                yield FlowOutcome.CONTINUES;
-            }
+            case DoWhileStatement doWhile -> analyzeDoWhile(doWhile, null, emitWarnings);
+            case LabeledStatement labeled -> analyzeLabeled(labeled, emitWarnings);
+            case WhileStatement whileStmt -> analyzeWhile(whileStmt, null, emitWarnings);
+            case ForStatement forStmt -> analyzeFor(forStmt, null, emitWarnings);
             default -> FlowOutcome.CONTINUES;
         };
     }
@@ -258,7 +327,7 @@ public final class FlowValidator {
             }
         }
 
-        boolean exhaustive = hasDefault || isEnumSwitchExhaustive(switchStmt);
+        boolean exhaustive = hasDefault || isEnumSwitchExhaustive(switchStmt) || isBooleanSwitchExhaustive(switchStmt);
         return exhaustive && allBranchesReturn ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
     }
 
@@ -305,6 +374,7 @@ public final class FlowValidator {
                 }
                 case BreakStatement _, ContinueStatement _ -> FlowOutcome.JUMPS;
                 case BlockStatement block -> analyzeSequenceStatic(block.statements());
+                case SafetyBlockStatement sb -> analyzeSequenceStatic(sb.body().statements());
                 case IfStatement ifStmt -> {
                     FlowOutcome thenOut = analyzeSequenceStatic(List.of(ifStmt.thenBranch()));
                     if (ifStmt.elseBranch() == null) {
@@ -342,16 +412,104 @@ public final class FlowValidator {
         return FlowOutcome.CONTINUES;
     }
 
-    private static boolean containsBreak(Statement stmt) {
+    private FlowOutcome analyzeWhile(WhileStatement whileStmt, String label, boolean emitWarnings) {
+        analyzeStatement(whileStmt.body(), emitWarnings);
+        if (whileStmt.elseBody() != null) analyzeStatement(whileStmt.elseBody(), emitWarnings);
+        return (isAlwaysTrue(whileStmt.condition()) && !containsBreakTargeting(whileStmt.body(), label, 0))
+                ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private FlowOutcome analyzeFor(ForStatement forStmt, String label, boolean emitWarnings) {
+        analyzeStatement(forStmt.body(), emitWarnings);
+        return (isAlwaysTrue(forStmt.condition()) && !containsBreakTargeting(forStmt.body(), label, 0))
+                ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private FlowOutcome analyzeDoWhile(DoWhileStatement doWhile, String label, boolean emitWarnings) {
+        FlowOutcome bodyOutcome = analyzeStatement(doWhile.body(), emitWarnings);
+        boolean noBreak = !containsBreakTargeting(doWhile.body(), label, 0);
+        return (noBreak && (bodyOutcome == FlowOutcome.RETURNS || isAlwaysTrue(doWhile.condition())))
+                ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private FlowOutcome analyzeLabeled(LabeledStatement labeled, boolean emitWarnings) {
+        String lbl = labeled.label().lexeme();
+        Statement inner = labeled.statement();
+        if (inner instanceof WhileStatement w) return analyzeWhile(w, lbl, emitWarnings);
+        if (inner instanceof ForStatement f) return analyzeFor(f, lbl, emitWarnings);
+        if (inner instanceof DoWhileStatement d) return analyzeDoWhile(d, lbl, emitWarnings);
+        FlowOutcome out = analyzeStatement(inner, emitWarnings);
+        return out == FlowOutcome.RETURNS && !containsBreakTargeting(inner, lbl, 0)
+                ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private static FlowOutcome analyzeLabeledReturnsStatic(LabeledStatement labeled) {
+        String lbl = labeled.label().lexeme();
+        Statement inner = labeled.statement();
+        if (inner instanceof WhileStatement w) {
+            return isAlwaysTrue(w.condition()) && !containsBreakTargeting(w.body(), lbl, 0)
+                    ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+        }
+        if (inner instanceof ForStatement f) {
+            return isAlwaysTrue(f.condition()) && !containsBreakTargeting(f.body(), lbl, 0)
+                    ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+        }
+        if (inner instanceof DoWhileStatement d) {
+            FlowOutcome bodyOut = analyzeReturnsStatic(List.of(d.body()));
+            boolean noBreak = !containsBreakTargeting(d.body(), lbl, 0);
+            return noBreak && (bodyOut == FlowOutcome.RETURNS || isAlwaysTrue(d.condition()))
+                    ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+        }
+        FlowOutcome out = analyzeReturnsStatic(List.of(inner));
+        return out == FlowOutcome.RETURNS && !containsBreakTargeting(inner, lbl, 0)
+                ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
+    }
+
+    private boolean isBooleanSwitchExhaustive(SwitchStatement switchStmt) {
+        Optional<SemanticType> condTypeOpt = model.getExpressionType(switchStmt.condition());
+        if (condTypeOpt.isEmpty() || condTypeOpt.get() != PrimitiveType.BOOLEAN) return false;
+        boolean sawTrue = false, sawFalse = false;
+        for (SwitchCase sc : switchStmt.cases()) {
+            if (sc.isDefault()) return true;
+            for (Expression e : sc.expressions()) {
+                if (e instanceof LiteralExpression lit && lit.token().type() == TokenType.BOOLEAN_LIT) {
+                    if ("true".equals(lit.token().lexeme())) sawTrue = true;
+                    else if ("false".equals(lit.token().lexeme())) sawFalse = true;
+                }
+            }
+        }
+        return sawTrue && sawFalse;
+    }
+
+    private static boolean isAlwaysTrue(Expression cond) {
+        if (cond == null) return true;
+        return cond instanceof LiteralExpression lit
+                && lit.token().type() == TokenType.BOOLEAN_LIT
+                && "true".equals(lit.token().lexeme());
+    }
+
+    private static boolean containsBreakTargeting(Statement stmt, String targetLabel, int innerLoopDepth) {
+        if (stmt == null) return false;
         return switch (stmt) {
-            case BreakStatement _ -> true;
-            case BlockStatement block -> block.statements().stream().anyMatch(FlowValidator::containsBreak);
-            case IfStatement ifStmt -> containsBreak(ifStmt.thenBranch())
-                    || (ifStmt.elseBranch() != null && containsBreak(ifStmt.elseBranch()));
-            case LabeledStatement labeled -> containsBreak(labeled.statement());
-            case TryStatement tryStmt -> containsBreak(tryStmt.tryBlock())
-                    || tryStmt.catchClauses().stream().anyMatch(c -> containsBreak(c.body()))
-                    || (tryStmt.finallyBlock() != null && containsBreak(tryStmt.finallyBlock()));
+            case BreakStatement br -> br.label() != null
+                    ? (targetLabel != null && targetLabel.equals(br.label().lexeme()))
+                    : innerLoopDepth == 0;
+            case BlockStatement block -> block.statements().stream()
+                    .anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth));
+            case SafetyBlockStatement sb -> sb.body().statements().stream()
+                    .anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth));
+            case IfStatement ifStmt -> containsBreakTargeting(ifStmt.thenBranch(), targetLabel, innerLoopDepth)
+                    || (ifStmt.elseBranch() != null && containsBreakTargeting(ifStmt.elseBranch(), targetLabel, innerLoopDepth));
+            case LabeledStatement labeled -> containsBreakTargeting(labeled.statement(), targetLabel, innerLoopDepth);
+            case WhileStatement w -> containsBreakTargeting(w.body(), targetLabel, innerLoopDepth + 1)
+                    || (w.elseBody() != null && containsBreakTargeting(w.elseBody(), targetLabel, innerLoopDepth));
+            case DoWhileStatement d -> containsBreakTargeting(d.body(), targetLabel, innerLoopDepth + 1);
+            case ForStatement f -> containsBreakTargeting(f.body(), targetLabel, innerLoopDepth + 1);
+            case SwitchStatement sw -> sw.cases().stream().anyMatch(c ->
+                    c.statements().stream().anyMatch(s -> containsBreakTargeting(s, targetLabel, innerLoopDepth + 1)));
+            case TryStatement tryStmt -> containsBreakTargeting(tryStmt.tryBlock(), targetLabel, innerLoopDepth)
+                    || tryStmt.catchClauses().stream().anyMatch(c -> containsBreakTargeting(c.body(), targetLabel, innerLoopDepth))
+                    || (tryStmt.finallyBlock() != null && containsBreakTargeting(tryStmt.finallyBlock(), targetLabel, innerLoopDepth));
             default -> false;
         };
     }

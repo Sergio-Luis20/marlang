@@ -286,20 +286,21 @@ final class LlvmBuiltInCodegen {
         if (!mem.safe() && (member.kind() == MemberKind.SLICE_SET || member.kind() == MemberKind.SLICE_SLICE)) {
             SemanticType rawObjType = cg.exprType(mem.object());
             SemanticType baseObjType = member.autoDereferenced()
-                    ? (rawObjType instanceof PointerSemanticType p ? p.pointee()
-                       : (rawObjType instanceof ManagedRefSemanticType r ? r.target() : rawObjType))
+                    ? (rawObjType instanceof PointerSemanticType(SemanticType pointee) ? pointee
+                       : (rawObjType instanceof ManagedRefSemanticType(SemanticType target) ? target : rawObjType))
                     : rawObjType;
-            if (baseObjType instanceof FixedArraySemanticType fa) {
+            if (baseObjType instanceof FixedArraySemanticType(SemanticType elementType, long length)) {
                 String basePtr = member.autoDereferenced()
                         ? cg.eval(mem.object(), ctx).operand()
                         : (cg.isAddressableForCodegen(mem.object())
                            ? cg.emitLValueAddress(mem.object(), ctx)
                            : cg.spillToTempSlot(cg.eval(mem.object(), ctx), fn));
+                boolean unchecked = ctx.inUnsafe || model.isUnchecked(call);
                 if (member.kind() == MemberKind.SLICE_SET) {
-                    emitArraySetOnPtr(basePtr, Long.toString(fa.length()), fa.elementType(), arguments, ctx);
+                    emitArraySetOnPtr(basePtr, Long.toString(length), elementType, arguments, unchecked, ctx);
                     return LlvmValue.VOID;
                 }
-                return emitArraySliceOnPtr(basePtr, Long.toString(fa.length()), "null", fa.elementType(), arguments, ctx);
+                return emitArraySliceOnPtr(basePtr, Long.toString(length), "null", elementType, arguments, unchecked, ctx);
             }
         }
 
@@ -365,12 +366,12 @@ final class LlvmBuiltInCodegen {
             }
             case SLICE_CLONE -> emitSliceClone(recv, fn);
             case SLICE_TO_ARRAY -> emitSliceToArray(recv, fn);
-            case SLICE_GET -> emitArrayGetMethod(recv, arguments, ctx);
+            case SLICE_GET -> emitArrayGetMethod(recv, arguments, ctx.inUnsafe || model.isUnchecked(call), ctx);
             case SLICE_SET -> {
-                emitArraySetMethod(recv, arguments, ctx);
+                emitArraySetMethod(recv, arguments, ctx.inUnsafe || model.isUnchecked(call), ctx);
                 yield LlvmValue.VOID;
             }
-            case SLICE_SLICE -> emitArraySliceMethod(recv, arguments, ctx);
+            case SLICE_SLICE -> emitArraySliceMethod(recv, arguments, ctx.inUnsafe || model.isUnchecked(call), ctx);
             case LENGTH_INT -> {
                 runtime.requireLenToInt();
                 String len = extractLengthOperand(recv, fn);
@@ -517,12 +518,12 @@ final class LlvmBuiltInCodegen {
         SemanticType elemType;
         String srcBuf;
         String len;
-        if (recv.semanticType() instanceof FixedArraySemanticType fa) {
-            elemType = fa.elementType();
+        if (recv.semanticType() instanceof FixedArraySemanticType(SemanticType elementType, long length)) {
+            elemType = elementType;
             srcBuf = cg.spillToTempSlot(recv, fn);
-            len = Long.toString(fa.length());
-        } else if (recv.semanticType() instanceof SliceViewSemanticType sv) {
-            elemType = sv.elementType();
+            len = Long.toString(length);
+        } else if (recv.semanticType() instanceof SliceViewSemanticType(SemanticType elementType)) {
+            elemType = elementType;
             srcBuf = fn.nextTemp("ta.buf");
             len = fn.nextTemp("ta.len");
             fn.emit(srcBuf + " = extractvalue " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + recv.operand() + ", 0");
@@ -563,7 +564,7 @@ final class LlvmBuiltInCodegen {
         return emitSliceToArray(recv, fn);
     }
 
-    private LlvmValue emitArrayGetMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+    private LlvmValue emitArrayGetMethod(LlvmValue recv, List<Expression> arguments, boolean unchecked, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
         String elemLlvm = LlvmTypeMapper.map(elemType);
@@ -581,16 +582,18 @@ final class LlvmBuiltInCodegen {
             fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
         }
         LlvmValue idx = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), PrimitiveType.ULONG, fn);
-        String oob = fn.nextTemp("ag.oob");
-        String oobLbl = fn.nextLabel("ag.oob");
-        String okLbl = fn.nextLabel("ag.ok");
-        fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String oob = fn.nextTemp("ag.is_oob");
+            String oobLbl = fn.nextLabel("ag.oob");
+            String okLbl = fn.nextLabel("ag.ok");
+            fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String ep = fn.nextTemp("ag.ep");
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + idx.operand());
         LlvmValue val = cg.loadSlot(ep, elemType, "ag.v", fn);
@@ -598,7 +601,7 @@ final class LlvmBuiltInCodegen {
         return val;
     }
 
-    private void emitArraySetMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+    private void emitArraySetMethod(LlvmValue recv, List<Expression> arguments, boolean unchecked, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
         String basePtr;
@@ -614,7 +617,7 @@ final class LlvmBuiltInCodegen {
             fn.emit(basePtr + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 0");
             fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + recv.operand() + ", 1");
         }
-        emitArraySetOnPtr(basePtr, lenOp, elemType, arguments, ctx);
+        emitArraySetOnPtr(basePtr, lenOp, elemType, arguments, unchecked, ctx);
     }
 
     private void emitArraySetOnPtr(
@@ -622,28 +625,31 @@ final class LlvmBuiltInCodegen {
             String lenOp,
             SemanticType elemType,
             List<Expression> arguments,
+            boolean unchecked,
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
         String elemLlvm = LlvmTypeMapper.map(elemType);
         LlvmValue idx = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), PrimitiveType.ULONG, fn);
         LlvmValue val = cg.evalConverted(arguments.get(1), elemType, ctx);
-        String oob = fn.nextTemp("as.oob");
-        String oobLbl = fn.nextLabel("as.oob");
-        String okLbl = fn.nextLabel("as.ok");
-        fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String oob = fn.nextTemp("as.is_oob");
+            String oobLbl = fn.nextLabel("as.oob");
+            String okLbl = fn.nextLabel("as.ok");
+            fn.emit(oob + " = icmp uge i64 " + idx.operand() + ", " + lenOp);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Array index out of bounds", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String ep = fn.nextTemp("as.ep");
         fn.emit(ep + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + idx.operand());
         cg.arcGen.emitStoreManagedSlot(ep, elemType, val, false, false, true, fn);
     }
 
-    private LlvmValue emitArraySliceMethod(LlvmValue recv, List<Expression> arguments, CodegenContext ctx) {
+    private LlvmValue emitArraySliceMethod(LlvmValue recv, List<Expression> arguments, boolean unchecked, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         SemanticType elemType = BuiltinTypes.builtInArrayElementType(recv.semanticType()).orElseThrow();
         String basePtr;
@@ -667,7 +673,7 @@ final class LlvmBuiltInCodegen {
             fn.emit(lenOp + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + recv.operand() + ", 1");
             ownerPtr = basePtr;
         }
-        return emitArraySliceOnPtr(basePtr, lenOp, ownerPtr, elemType, arguments, ctx);
+        return emitArraySliceOnPtr(basePtr, lenOp, ownerPtr, elemType, arguments, unchecked, ctx);
     }
 
     private LlvmValue emitArraySliceOnPtr(
@@ -676,24 +682,27 @@ final class LlvmBuiltInCodegen {
             String ownerPtr,
             SemanticType elemType,
             List<Expression> arguments,
+            boolean unchecked,
             CodegenContext ctx
     ) {
         FunctionBuilder fn = ctx.fn();
         String elemLlvm = LlvmTypeMapper.map(elemType);
         LlvmValue start = cg.opGen.convertValue(cg.eval(arguments.get(0), ctx), PrimitiveType.ULONG, fn);
         LlvmValue end = cg.opGen.convertValue(cg.eval(arguments.get(1), ctx), PrimitiveType.ULONG, fn);
-        String bs = fn.nextTemp("asl.bs"), be = fn.nextTemp("asl.be"), oob = fn.nextTemp("asl.oob");
-        String oobLbl = fn.nextLabel("asl.oob");
-        String okLbl = fn.nextLabel("asl.ok");
-        fn.emit(bs + " = icmp ugt i64 " + start.operand() + ", " + end.operand());
-        fn.emit(be + " = icmp ugt i64 " + end.operand() + ", " + lenOp);
-        fn.emit(oob + " = or i1 " + bs + ", " + be);
-        fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
+        if (!unchecked) {
+            String bs = fn.nextTemp("asl.bs"), be = fn.nextTemp("asl.be"), oob = fn.nextTemp("asl.is_oob");
+            String oobLbl = fn.nextLabel("asl.oob");
+            String okLbl = fn.nextLabel("asl.ok");
+            fn.emit(bs + " = icmp ugt i64 " + start.operand() + ", " + end.operand());
+            fn.emit(be + " = icmp ugt i64 " + end.operand() + ", " + lenOp);
+            fn.emit(oob + " = or i1 " + bs + ", " + be);
+            fn.emitTerminator("br i1 " + oob + ", label %" + oobLbl + ", label %" + okLbl);
 
-        fn.startBlock(oobLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
+            fn.startBlock(oobLbl);
+            runtime.emitThrowBuiltin(BuiltinTypes.INDEX_OUT_OF_BOUNDS_EXCEPTION, "Slice bounds out of range", fn);
 
-        fn.startBlock(okLbl);
+            fn.startBlock(okLbl);
+        }
         String subPtr = fn.nextTemp("asl.sp");
         String subLen = fn.nextTemp("asl.sl");
         fn.emit(subPtr + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 " + start.operand());
@@ -844,11 +853,6 @@ final class LlvmBuiltInCodegen {
                         String b64 = fn.nextTemp("fb64");
                         fn.emit(b64 + " = bitcast double " + canon + " to i64");
                         yield b64;
-                    }
-                    case DECIMAL -> {
-                        String b128 = fn.nextTemp("fb128");
-                        fn.emit(b128 + " = bitcast fp128 " + canon + " to i128");
-                        yield fold128To64(b128, fn);
                     }
                     default -> throw new IllegalStateException();
                 };

@@ -170,6 +170,23 @@ public class TypeParser {
             type = new ParameterizedType(type, genericParams);
         }
 
+        while (!isPrimitive && pendingClosingAngles == 0
+                && tokens.check(TokenType.DOT) && tokens.peek(1).type() == TokenType.IDENTIFIER) {
+            tokens.advance();
+            Token nestedName = tokens.advance();
+            type = new MemberType(type, nestedName);
+            if (tokens.match(TokenType.LT)) {
+                List<MarType> nestedArgs = new ArrayList<>();
+                if (!checkClosingAngle(tokens)) {
+                    do {
+                        nestedArgs.add(parseTypeArgument());
+                    } while (pendingClosingAngles == 0 && tokens.match(TokenType.COMMA));
+                }
+                consumeClosingAngle(tokens, "Expected '>' after generic type parameters.");
+                type = new ParameterizedType(type, nestedArgs);
+            }
+        }
+
         while (pendingClosingAngles == 0) {
             if (tokens.match(TokenType.STAR)) {
                 type = new PointerType(type);
@@ -193,17 +210,28 @@ public class TypeParser {
                 }
             } else if (allowFunctionType && tokens.match(TokenType.OPEN_PAREN)) {
                 List<MarType> paramTypes = new ArrayList<>();
+                boolean variadic = false;
                 if (!tokens.check(TokenType.CLOSE_PAREN)) {
                     if (tokens.check(TokenType.KW_VOID) && tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
-                        tokens.advance(); // consume 'void'
+                        tokens.advance();
                     } else {
                         do {
-                            paramTypes.add(parseTypeInternal(true));
+                            MarType pType = parseTypeInternal(true);
+                            boolean paramVar = tokens.match(TokenType.ELLIPSIS);
+                            paramTypes.add(pType);
+                            if (paramVar) {
+                                variadic = true;
+                                if (tokens.check(TokenType.COMMA)) {
+                                    throw new SyntaxException(tokens.peek().pos(),
+                                            "Variadic '...' is only allowed on the last parameter of a function type.");
+                                }
+                                break;
+                            }
                         } while (tokens.match(TokenType.COMMA));
                     }
                 }
                 tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after function type parameters.");
-                type = new FunctionType(type, paramTypes);
+                type = new FunctionType(type, paramTypes, variadic);
             } else {
                 break;
             }
@@ -430,26 +458,46 @@ public class TypeParser {
         }
 
         if (tokens.peek(offset).type() == TokenType.LT) {
-            offset++; // consume '<'
+            offset++;
             if (!isClosingAngle(tokens, offset, pendingGt)) {
                 while (true) {
                     int argLen = skipTypeArgument(offset, pendingGt);
-                    if (argLen == 0) {
-                        return 0;
-                    }
+                    if (argLen == 0) return 0;
                     offset += argLen;
                     if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
-                        offset++; // consume ','
+                        offset++;
                     } else {
                         break;
                     }
                 }
             }
             int closeOffset = advanceClosingAngle(tokens, offset, pendingGt);
-            if (closeOffset < 0) {
-                return 0;
-            }
+            if (closeOffset < 0) return 0;
             offset = closeOffset;
+        }
+
+        while (!current.type().isTypeKeyword() && pendingGt[0] == 0
+                && tokens.peek(offset).type() == TokenType.DOT
+                && tokens.peek(offset + 1).type() == TokenType.IDENTIFIER) {
+            offset += 2;
+            if (tokens.peek(offset).type() == TokenType.LT) {
+                offset++;
+                if (!isClosingAngle(tokens, offset, pendingGt)) {
+                    while (true) {
+                        int argLen = skipTypeArgument(offset, pendingGt);
+                        if (argLen == 0) return 0;
+                        offset += argLen;
+                        if (pendingGt[0] == 0 && tokens.peek(offset).type() == TokenType.COMMA) {
+                            offset++;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                int closeOffset = advanceClosingAngle(tokens, offset, pendingGt);
+                if (closeOffset < 0) return 0;
+                offset = closeOffset;
+            }
         }
 
         while (pendingGt[0] == 0) {
@@ -535,6 +583,10 @@ public class TypeParser {
                         return 0;
                     }
                     offset += paramLen;
+                    if (tokens.peek(offset).type() == TokenType.ELLIPSIS) {
+                        offset++;
+                        break;
+                    }
                     if (tokens.peek(offset).type() == TokenType.COMMA) {
                         offset++;
                     } else {

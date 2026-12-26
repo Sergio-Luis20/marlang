@@ -18,7 +18,9 @@ import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.semantic.model.GenericFunctionTemplate;
 import com.mar.compiler.semantic.model.GenericTypeTemplate;
+import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.model.BuiltinTypes;
+import com.mar.compiler.semantic.model.DecodedLiteral;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -61,7 +63,7 @@ public final class DeclarationCollector {
     );
 
     private final SemanticModel model;
-    private final TypeResolver typeResolver;
+    private TypeResolver typeResolver;
     private final Map<FunctionSymbol, Position> overrideMarkedMethods = new IdentityHashMap<>();
 
     public DeclarationCollector(SemanticModel model) {
@@ -78,16 +80,39 @@ public final class DeclarationCollector {
      * Layout computation is coordinated by {@link GenericInstantiator} once the full specialization wave settles.
      */
     void populateSpecializedTypeMembers(CompositeSemanticType concrete, Statement clonedAst) {
-        resolveTypeHierarchy(clonedAst);
-        List<Statement> members = switch (clonedAst) {
-            case StructDeclarationStatement s -> s.members();
-            case UnionDeclarationStatement u -> u.members();
-            case ClassDeclarationStatement c -> c.members();
-            case InterfaceDeclarationStatement i -> i.members();
-            default -> List.of();
-        };
-        collectCompositeMembers(clonedAst, members);
-        validateTypeContracts(clonedAst);
+        List<Statement> nestedTypeDecls = new ArrayList<>();
+        List<Statement> members = extractTypeMembers(clonedAst);
+        for (Statement m : members) {
+            if (isTypeDeclarationStatement(m)) {
+                collectTypeHeader(m, concrete, nestedTypeDecls);
+            }
+        }
+        TypeResolver prevResolver = this.typeResolver;
+        this.typeResolver = prevResolver.withEnclosingType(concrete);
+        try {
+            resolveTypeHierarchy(clonedAst);
+            for (Statement nt : nestedTypeDecls) {
+                CompositeSemanticType ntOwner = getRegisteredComposite(nt).orElse(concrete);
+                this.typeResolver = prevResolver.withEnclosingType(ntOwner);
+                resolveTypeHierarchy(nt);
+            }
+            this.typeResolver = prevResolver.withEnclosingType(concrete);
+            collectCompositeMembers(clonedAst, members);
+            for (Statement nt : nestedTypeDecls) {
+                CompositeSemanticType ntOwner = getRegisteredComposite(nt).orElse(concrete);
+                this.typeResolver = prevResolver.withEnclosingType(ntOwner);
+                collectTypeBodyFor(nt);
+            }
+            this.typeResolver = prevResolver.withEnclosingType(concrete);
+            validateTypeContracts(clonedAst);
+            for (Statement nt : nestedTypeDecls) {
+                CompositeSemanticType ntOwner = getRegisteredComposite(nt).orElse(concrete);
+                this.typeResolver = prevResolver.withEnclosingType(ntOwner);
+                validateTypeContracts(nt);
+            }
+        } finally {
+            this.typeResolver = prevResolver;
+        }
     }
 
     void computeLayoutsFor(Collection<CompositeSemanticType> composites) {
@@ -101,82 +126,36 @@ public final class DeclarationCollector {
         List<Statement> typeDecls = new ArrayList<>();
         model.genericInstantiator().setDeferLayoutToCollectionPass(true);
         try {
-            // Passo 1: registra todos os nomes de tipos (struct, union, class, interface, annotation, enum) e templates genéricos.
+            // Passo 1: registra todos os nomes de tipos (incluindo tipos aninhados) e templates genéricos.
             for (Statement stmt : topLevelDeclarations) {
-                switch (stmt) {
-                    case StructDeclarationStatement s -> {
-                        if (s.isGeneric()) {
-                            registerGenericTypeTemplate(s, s.modifiers(), s.name(), s.typeParameters(), CompositeSemanticType.Kind.STRUCT);
-                        } else {
-                            registerCompositeHeader(s, s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT);
-                            typeDecls.add(s);
-                        }
-                    }
-                    case UnionDeclarationStatement u -> {
-                        if (u.isGeneric()) {
-                            registerGenericTypeTemplate(u, u.modifiers(), u.name(), u.typeParameters(), CompositeSemanticType.Kind.UNION);
-                        } else {
-                            registerCompositeHeader(u, u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION);
-                            typeDecls.add(u);
-                        }
-                    }
-                    case ClassDeclarationStatement c -> {
-                        if (c.isGeneric()) {
-                            registerGenericTypeTemplate(c, c.modifiers(), c.name(), c.typeParameters(), CompositeSemanticType.Kind.CLASS);
-                        } else {
-                            registerCompositeHeader(c, c.modifiers(), c.name(), CompositeSemanticType.Kind.CLASS);
-                            typeDecls.add(c);
-                        }
-                    }
-                    case InterfaceDeclarationStatement i -> {
-                        if (i.isGeneric()) {
-                            registerGenericTypeTemplate(i, i.modifiers(), i.name(), i.typeParameters(), CompositeSemanticType.Kind.INTERFACE);
-                        } else {
-                            registerCompositeHeader(i, i.modifiers(), i.name(), CompositeSemanticType.Kind.INTERFACE);
-                            typeDecls.add(i);
-                        }
-                    }
-                    case AnnotationDeclarationStatement a -> {
-                        registerCompositeHeader(a, a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION);
-                        typeDecls.add(a);
-                    }
-                    case EnumDeclarationStatement e -> {
-                        registerCompositeHeader(e, e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM);
-                        typeDecls.add(e);
-                    }
-                    case DummyDeclarationStatement d -> {
-                        registerCompositeHeader(d, d.modifiers(), d.name(), CompositeSemanticType.Kind.DUMMY);
-                        typeDecls.add(d);
-                    }
-                    default -> {
-                    }
+                if (isTypeDeclarationStatement(stmt)) {
+                    collectTypeHeader(stmt, null, typeDecls);
                 }
             }
 
-            // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
-            for (Statement stmt : typeDecls) {
-                resolveTypeHierarchy(stmt);
-            }
-            validateSealedHierarchies(typeDecls);
-
-            // Passo 2: coleta campos, construtores e métodos de cada tipo.
-            for (Statement stmt : typeDecls) {
-                switch (stmt) {
-                    case StructDeclarationStatement s -> collectCompositeMembers(s, s.members());
-                    case UnionDeclarationStatement u -> collectCompositeMembers(u, u.members());
-                    case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
-                    case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
-                    case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
-                    case EnumDeclarationStatement e -> collectEnumDeclaration(e);
-                    case DummyDeclarationStatement d -> collectDummyFields(d);
-                    default -> {
-                    }
+            TypeResolver baseResolver = this.typeResolver;
+            try {
+                // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
+                for (Statement stmt : typeDecls) {
+                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                    resolveTypeHierarchy(stmt);
                 }
-            }
+                this.typeResolver = baseResolver;
+                validateSealedHierarchies(typeDecls);
 
-            // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
-            for (Statement stmt : typeDecls) {
-                validateTypeContracts(stmt);
+                // Passo 2: coleta campos, construtores e métodos de cada tipo.
+                for (Statement stmt : typeDecls) {
+                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                    collectTypeBodyFor(stmt);
+                }
+
+                // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
+                for (Statement stmt : typeDecls) {
+                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                    validateTypeContracts(stmt);
+                }
+            } finally {
+                this.typeResolver = baseResolver;
             }
 
             // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
@@ -206,18 +185,150 @@ public final class DeclarationCollector {
                 );
             }
         }
+        validateTopLevelUnsafeCallSiblings();
     }
 
     // ==================== Passo 1: Headers ====================
+
+    private static boolean isTypeDeclarationStatement(Statement stmt) {
+        return stmt instanceof StructDeclarationStatement
+                || stmt instanceof UnionDeclarationStatement
+                || stmt instanceof ClassDeclarationStatement
+                || stmt instanceof InterfaceDeclarationStatement
+                || stmt instanceof AnnotationDeclarationStatement
+                || stmt instanceof EnumDeclarationStatement
+                || stmt instanceof DummyDeclarationStatement;
+    }
+
+    private static List<Statement> extractTypeMembers(Statement stmt) {
+        return switch (stmt) {
+            case StructDeclarationStatement s -> s.members();
+            case UnionDeclarationStatement u -> u.members();
+            case ClassDeclarationStatement c -> c.members();
+            case InterfaceDeclarationStatement i -> i.members();
+            case EnumDeclarationStatement e -> e.members();
+            default -> List.of();
+        };
+    }
+
+    private void collectTypeBodyFor(Statement stmt) {
+        switch (stmt) {
+            case StructDeclarationStatement s -> collectCompositeMembers(s, s.members());
+            case UnionDeclarationStatement u -> collectCompositeMembers(u, u.members());
+            case ClassDeclarationStatement c -> collectCompositeMembers(c, c.members());
+            case InterfaceDeclarationStatement i -> collectCompositeMembers(i, i.members());
+            case AnnotationDeclarationStatement a -> collectAnnotationFields(a);
+            case EnumDeclarationStatement e -> collectEnumDeclaration(e);
+            case DummyDeclarationStatement d -> collectDummyFields(d);
+            default -> { }
+        }
+    }
+
+    private void collectTypeHeader(Statement stmt, CompositeSemanticType enclosingOwner, List<Statement> typeDecls) {
+        CompositeSemanticType registered = null;
+        switch (stmt) {
+            case StructDeclarationStatement s -> {
+                if (s.isGeneric()) {
+                    registerGenericTypeTemplate(s, s.modifiers(), s.name(), s.typeParameters(), CompositeSemanticType.Kind.STRUCT, enclosingOwner);
+                } else {
+                    registered = registerCompositeHeader(s, s.annotations(), s.modifiers(), s.name(), CompositeSemanticType.Kind.STRUCT, enclosingOwner);
+                    if (registered != null) typeDecls.add(s);
+                }
+            }
+            case UnionDeclarationStatement u -> {
+                if (u.isGeneric()) {
+                    registerGenericTypeTemplate(u, u.modifiers(), u.name(), u.typeParameters(), CompositeSemanticType.Kind.UNION, enclosingOwner);
+                } else {
+                    registered = registerCompositeHeader(u, u.annotations(), u.modifiers(), u.name(), CompositeSemanticType.Kind.UNION, enclosingOwner);
+                    if (registered != null) typeDecls.add(u);
+                }
+            }
+            case ClassDeclarationStatement c -> {
+                if (c.isGeneric()) {
+                    registerGenericTypeTemplate(c, c.modifiers(), c.name(), c.typeParameters(), CompositeSemanticType.Kind.CLASS, enclosingOwner);
+                } else {
+                    registered = registerCompositeHeader(c, c.annotations(), c.modifiers(), c.name(), CompositeSemanticType.Kind.CLASS, enclosingOwner);
+                    if (registered != null) typeDecls.add(c);
+                }
+            }
+            case InterfaceDeclarationStatement i -> {
+                if (i.isGeneric()) {
+                    registerGenericTypeTemplate(i, i.modifiers(), i.name(), i.typeParameters(), CompositeSemanticType.Kind.INTERFACE, enclosingOwner);
+                } else {
+                    registered = registerCompositeHeader(i, i.annotations(), i.modifiers(), i.name(), CompositeSemanticType.Kind.INTERFACE, enclosingOwner);
+                    if (registered != null) typeDecls.add(i);
+                }
+            }
+            case AnnotationDeclarationStatement a -> {
+                registered = registerCompositeHeader(a, a.annotations(), a.modifiers(), a.name(), CompositeSemanticType.Kind.ANNOTATION, enclosingOwner);
+                if (registered != null) typeDecls.add(a);
+            }
+            case EnumDeclarationStatement e -> {
+                registered = registerCompositeHeader(e, e.annotations(), e.modifiers(), e.name(), CompositeSemanticType.Kind.ENUM, enclosingOwner);
+                if (registered != null) typeDecls.add(e);
+            }
+            case DummyDeclarationStatement d -> {
+                registered = registerCompositeHeader(d, d.annotations(), d.modifiers(), d.name(), CompositeSemanticType.Kind.DUMMY, enclosingOwner);
+                if (registered != null) typeDecls.add(d);
+            }
+            default -> { }
+        }
+        if (registered != null) {
+            for (Statement member : extractTypeMembers(stmt)) {
+                if (isTypeDeclarationStatement(member)) {
+                    collectTypeHeader(member, registered, typeDecls);
+                }
+            }
+        }
+    }
+
+    private void recordDeprecatedIfPresent(Object targetKey, List<AnnotationUse> annotations) {
+        if (targetKey == null || annotations == null || annotations.isEmpty()) {
+            return;
+        }
+        for (AnnotationUse use : annotations) {
+            if (use.nameSegments().size() == 1 && "Deprecated".equals(use.simpleName())) {
+                String msg = "";
+                String since = "";
+                for (AnnotationUse.AnnotationArgument arg : use.arguments()) {
+                    String val = extractSimpleStringLiteral(arg.value());
+                    if (val == null) continue;
+                    if (!arg.isNamed() || "message".equals(arg.name().lexeme())) {
+                        msg = val;
+                    } else if ("since".equals(arg.name().lexeme())) {
+                        since = val;
+                    }
+                }
+                model.recordDeprecated(targetKey, msg, since);
+                return;
+            }
+        }
+    }
+
+    private static String extractSimpleStringLiteral(Expression expr) {
+        if (expr instanceof LiteralExpression lit && lit.token().type() == TokenType.STRING_LIT) {
+            DiagnosticBag tmp = new DiagnosticBag();
+            LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(lit.token(), tmp);
+            if (!tmp.hasErrors() && dec.decoded() instanceof DecodedLiteral.StringLiteral sl) {
+                return sl.value();
+            }
+        }
+        return null;
+    }
 
     private void registerGenericTypeTemplate(
             Statement declNode,
             Set<TokenType> modifiers,
             Token nameToken,
             List<TypeParameter> typeParameters,
-            CompositeSemanticType.Kind kind
+            CompositeSemanticType.Kind kind,
+            CompositeSemanticType enclosingOwner
     ) {
-        validateTopLevelModifiers(modifiers, nameToken.pos(), false);
+        if (enclosingOwner != null) {
+            validateMemberAccessModifiers(modifiers, nameToken.pos());
+        } else {
+            validateTopLevelModifiers(modifiers, nameToken.pos(), false);
+        }
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
@@ -245,14 +356,23 @@ public final class DeclarationCollector {
             }
         }
         validateTypeParameterDeclarations(typeParameters, nameToken.lexeme());
+        String fullTemplateName = enclosingOwner != null
+                ? enclosingOwner.name() + "$" + nameToken.lexeme()
+                : nameToken.lexeme();
+        GenericTypeTemplate template = new GenericTypeTemplate(
+                fullTemplateName, kind, modifiers, nameToken.pos(), typeParameters, declNode, model.moduleId(), model
+        );
+        if (enclosingOwner != null) {
+            if (!model.declareNestedGenericType(enclosingOwner, nameToken.lexeme(), template)) {
+                model.diagnostics().error("E2030", nameToken.pos(), "Nested type '" + nameToken.lexeme() + "' is already declared in '" + enclosingOwner.name() + "'.");
+            }
+            return;
+        }
         if (model.moduleScope().resolveLocalType(nameToken.lexeme()).isPresent()
                 || model.resolveLocalGenericType(nameToken.lexeme()).isPresent()) {
             model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
             return;
         }
-        GenericTypeTemplate template = new GenericTypeTemplate(
-                nameToken.lexeme(), kind, modifiers, nameToken.pos(), typeParameters, declNode, model.moduleId(), model
-        );
         model.declareGenericType(template);
     }
 
@@ -282,13 +402,19 @@ public final class DeclarationCollector {
         }
     }
 
-    private void registerCompositeHeader(
+    private CompositeSemanticType registerCompositeHeader(
             Statement declNode,
+            List<AnnotationUse> annotations,
             Set<TokenType> modifiers,
             Token nameToken,
-            CompositeSemanticType.Kind kind
+            CompositeSemanticType.Kind kind,
+            CompositeSemanticType enclosingOwner
     ) {
-        validateTopLevelModifiers(modifiers, nameToken.pos(), false);
+        if (enclosingOwner != null) {
+            validateMemberAccessModifiers(modifiers, nameToken.pos());
+        } else {
+            validateTopLevelModifiers(modifiers, nameToken.pos(), false);
+        }
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
@@ -343,16 +469,26 @@ public final class DeclarationCollector {
             }
         }
 
-        CompositeSemanticType composite = new CompositeSemanticType(nameToken.lexeme(), kind, modifiers, nameToken.pos());
+        String fullName = enclosingOwner != null
+                ? enclosingOwner.name() + "$" + nameToken.lexeme()
+                : nameToken.lexeme();
+        CompositeSemanticType composite = new CompositeSemanticType(fullName, kind, modifiers, nameToken.pos());
         composite.setOwnerModule(model.moduleId());
         TypeSymbol sym = new TypeSymbol(composite);
-        if (model.resolveLocalGenericType(nameToken.lexeme()).isPresent()
+        if (enclosingOwner != null) {
+            if (!model.declareNestedType(enclosingOwner, nameToken.lexeme(), sym)) {
+                model.diagnostics().error("E2030", nameToken.pos(), "Nested type '" + nameToken.lexeme() + "' is already declared in '" + enclosingOwner.name() + "'.");
+                return null;
+            }
+        } else if (model.resolveLocalGenericType(nameToken.lexeme()).isPresent()
                 || !model.moduleScope().declareType(sym)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Type '" + nameToken.lexeme() + "' is already declared.");
-            return;
+            return null;
         }
         model.recordSymbol(declNode, sym);
         model.registerDeclaredType(composite);
+        recordDeprecatedIfPresent(composite, annotations);
+        return composite;
     }
 
     // ==================== Passo 1.5: Hierarchy & Sealed ====================
@@ -683,6 +819,7 @@ public final class DeclarationCollector {
                     );
                 } else {
                     model.recordFieldDeclaration(declarator, field);
+                    recordDeprecatedIfPresent(field, fieldDecl.annotations());
                     Optional<AnnotationUse> exposeAnno = findAnnotation(fieldDecl.annotations(), "Expose");
                     if (exposeAnno.isPresent()) {
                         owner.markExposedField(field);
@@ -813,6 +950,7 @@ public final class DeclarationCollector {
             CompositeSemanticType.EnumVariantInfo info = new CompositeSemanticType.EnumVariantInfo(
                     variant.name().lexeme(), i, value, variant.pos()
             );
+            recordDeprecatedIfPresent(info, variant.annotations());
             if (!owner.addEnumVariant(info)) {
                 model.diagnostics().error(
                         "E2031",
@@ -829,11 +967,11 @@ public final class DeclarationCollector {
                 case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
                 case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
                 case PropertyDeclarationStatement propDecl -> collectCompositeProperty(owner, propDecl);
-                default -> model.diagnostics().error(
-                        "E2036",
-                        member.pos(),
-                        "Nested type declarations inside '" + owner.name() + "' are not supported yet."
-                );
+                default -> {
+                    if (!isTypeDeclarationStatement(member)) {
+                        model.diagnostics().error("E2036", member.pos(), "Unsupported member declaration inside '" + owner.name() + "'.");
+                    }
+                }
             }
         }
 
@@ -1181,11 +1319,11 @@ public final class DeclarationCollector {
                 case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
                 case FunctionDeclarationStatement methodDecl -> collectCompositeMethod(owner, methodDecl);
                 case PropertyDeclarationStatement propDecl -> collectCompositeProperty(owner, propDecl);
-                default -> model.diagnostics().error(
-                        "E2036",
-                        member.pos(),
-                        "Nested type declarations inside '" + owner.name() + "' are not supported yet."
-                );
+                default -> {
+                    if (!isTypeDeclarationStatement(member)) {
+                        model.diagnostics().error("E2036", member.pos(), "Unsupported member declaration inside '" + owner.name() + "'.");
+                    }
+                }
             }
         }
 
@@ -1575,6 +1713,7 @@ public final class DeclarationCollector {
         }
         owner.addProperty(propInfo);
         model.recordPropertyDeclaration(propDecl, propInfo);
+        recordDeprecatedIfPresent(propInfo, propDecl.annotations());
     }
 
     private Set<TokenType> computeEffectiveAccessorModifiers(
@@ -1655,6 +1794,8 @@ public final class DeclarationCollector {
             return false;
         }
         return switch (stmt) {
+            case SafetyBlockStatement sb -> stmtUsesContextualField(sb.body(), shadowed);
+            case DeferStatement d -> stmtUsesContextualField(d.body(), shadowed);
             case BlockStatement b -> {
                 boolean localShadow = false;
                 for (Statement s : b.statements()) {
@@ -1813,6 +1954,14 @@ public final class DeclarationCollector {
                 yield false;
             }
             case BlockExpression be -> stmtUsesContextualField(new BlockStatement(be.pos(), be.statements()), false);
+            case SafetyBlockExpression sbe -> stmtUsesContextualField(new BlockStatement(sbe.pos(), sbe.statements()), false);
+            case LambdaExpression le -> le.isBlockBody()
+                    ? stmtUsesContextualField(le.blockBody(), false)
+                    : exprUsesContextualField(le.expressionBody());
+            case SwapExpression sw -> exprUsesContextualField(sw.executor())
+                    || (sw.isArrowExpression()
+                    ? exprUsesContextualField(sw.arrowExpression())
+                    : stmtUsesContextualField(sw.body(), false));
             default -> false;
         };
     }
@@ -1828,6 +1977,14 @@ public final class DeclarationCollector {
         if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
                 || modifiers.contains(TokenType.KW_ABSTRACT)) {
             model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern', 'inline', or 'abstract'.");
+        }
+        if (modifiers.contains(TokenType.KW_VOLATILE)) {
+            if (isConst) {
+                model.diagnostics().error("E2031", decl.pos(), "Field cannot be declared both 'const' and 'volatile'.");
+            }
+            if (!isStatic && owner.isPacked()) {
+                model.diagnostics().error("E2031", decl.pos(), "'volatile' instance field cannot be declared inside a 'pack' type.");
+            }
         }
         if (modifiers.contains(TokenType.KW_SEALED) || modifiers.contains(TokenType.KW_NONSEALED)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
@@ -1942,6 +2099,7 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordFieldDeclaration(declarator, field);
+                recordDeprecatedIfPresent(field, decl.annotations());
                 if (isRecordComponent) {
                     owner.setRecordComponentAccessorModifiers(field, recordAccessorMods);
                 }
@@ -2026,6 +2184,7 @@ public final class DeclarationCollector {
 
         model.recordSymbol(ctor, symbol);
         model.recordConstructorOwner(symbol, owner);
+        recordDeprecatedIfPresent(symbol, ctor.annotations());
     }
 
     private void collectCompositeMethod(CompositeSemanticType owner, FunctionDeclarationStatement method) {
@@ -2157,6 +2316,34 @@ public final class DeclarationCollector {
                     "Overridden 'toString()' in enum '" + owner.name() + "' must return 'string'."
             );
         }
+        Optional<AnnotationUse> unsafeCallAnno = findAnnotation(method.annotations(), "UnsafeCall");
+        boolean isUnsafeCall = unsafeCallAnno.isPresent();
+        if (isUnsafeCall && isAbstract) {
+            if (owner.isInterface()) {
+                model.diagnostics().error(
+                        "E2067",
+                        unsafeCallAnno.get().pos(),
+                        "Interface method '" + owner.name() + "." + name
+                                + "' cannot be annotated with '@UnsafeCall' unless it is a 'default' method; only implementations may declare '@UnsafeCall'."
+                );
+            } else {
+                model.diagnostics().error(
+                        "E2067",
+                        unsafeCallAnno.get().pos(),
+                        "Abstract method '" + owner.name() + "." + name + "' cannot be annotated with '@UnsafeCall'."
+                );
+            }
+            return;
+        }
+        if (isUnsafeCall && owner.isInterface() && !isStatic && !isDefault) {
+            model.diagnostics().error(
+                    "E2067",
+                    unsafeCallAnno.get().pos(),
+                    "Interface method '" + owner.name() + "." + name
+                            + "' cannot be annotated with '@UnsafeCall' unless it is declared 'default'."
+            );
+            return;
+        }
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(method.thrownTypes());
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
@@ -2165,7 +2352,8 @@ public final class DeclarationCollector {
                 effectiveMods,
                 namePos,
                 hasBody || isBodylessDefault,
-                thrownTypes
+                thrownTypes,
+                isUnsafeCall
         );
 
         Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
@@ -2176,18 +2364,27 @@ public final class DeclarationCollector {
                         overrideAnno.get().pos(),
                         "'@Override' cannot be applied to static method '" + name + "'."
                 );
-            } else {
+            } else if (!isUnsafeCall) {
                 overrideMarkedMethods.put(symbol, overrideAnno.get().pos());
             }
         }
 
         if (!owner.addMethod(symbol, isStatic)) {
-            model.diagnostics().error(
-                    "E2010",
-                    namePos,
-                    "Method '" + name + "' with signature '" + signature.displayName()
-                            + "' is already declared in '" + owner.name() + "'."
-            );
+            if (isUnsafeCall) {
+                model.diagnostics().error(
+                        "E2070",
+                        namePos,
+                        "Duplicate '@UnsafeCall' method '" + name + "' with signature '" + signature.displayName()
+                                + "' in '" + owner.name() + "'."
+                );
+            } else {
+                model.diagnostics().error(
+                        "E2010",
+                        namePos,
+                        "Method '" + name + "' with signature '" + signature.displayName()
+                                + "' is already declared in '" + owner.name() + "'."
+                );
+            }
             return;
         }
 
@@ -2201,6 +2398,7 @@ public final class DeclarationCollector {
         }
         model.recordSymbol(method, symbol);
         model.recordMethodOwner(symbol, owner, isStatic);
+        recordDeprecatedIfPresent(symbol, method.annotations());
     }
 
     // ==================== Passo 2.5: Override & Abstract Contract Checks ====================
@@ -2388,6 +2586,97 @@ public final class DeclarationCollector {
 
         // 5. Valida unicidade de '@Expose' por tipo de atributo dentro do mesmo tipo (E2066).
         validateUniqueExposeAnnotations(owner);
+
+        // 6. Valida que todo método '@UnsafeCall' possui irmão seguro com mesma assinatura, retorno e visibilidade.
+        validateTypeUnsafeCallSiblings(owner);
+    }
+
+    private void validateTypeUnsafeCallSiblings(CompositeSemanticType owner) {
+        validateUnsafeMethodList(owner, owner.allDeclaredUnsafeInstanceMethods(), false);
+        validateUnsafeMethodList(owner, owner.allDeclaredUnsafeStaticMethods(), true);
+    }
+
+    private void validateUnsafeMethodList(
+            CompositeSemanticType owner,
+            List<FunctionSymbol> unsafeMethods,
+            boolean isStatic
+    ) {
+        for (FunctionSymbol um : unsafeMethods) {
+            List<FunctionSymbol> safeList = isStatic
+                    ? owner.resolveStaticMethods(um.name())
+                    : owner.resolveInstanceMethods(um.name());
+            FunctionSymbol sibling = null;
+            for (FunctionSymbol cand : safeList) {
+                if (cand.hasSameParameterSignature(um)) {
+                    sibling = cand;
+                    break;
+                }
+            }
+            if (sibling == null) {
+                model.diagnostics().error(
+                        "E2068",
+                        um.declarationPos(),
+                        "Method '" + owner.name() + "." + um.name() + "' annotated with '@UnsafeCall' requires a matching safe sibling with the exact same signature in '" + owner.name() + "'."
+                );
+                continue;
+            }
+            if (!um.signature().returnType().isError() && !sibling.signature().returnType().isError()
+                    && !um.signature().returnType().equals(sibling.signature().returnType())) {
+                model.diagnostics().error(
+                        "E2068",
+                        um.declarationPos(),
+                        "Method '" + owner.name() + "." + um.name() + "' annotated with '@UnsafeCall' must have the same return type '"
+                                + sibling.signature().returnType().displayName() + "' as its safe sibling (got '"
+                                + um.signature().returnType().displayName() + "')."
+                );
+            }
+            if (accessLevelRank(um.modifiers()) != accessLevelRank(sibling.modifiers())) {
+                model.diagnostics().error(
+                        "E2069",
+                        um.declarationPos(),
+                        "Method '" + owner.name() + "." + um.name() + "' annotated with '@UnsafeCall' must have the same visibility as its safe sibling."
+                );
+            }
+        }
+    }
+
+    private void validateTopLevelUnsafeCallSiblings() {
+        for (FunctionSymbol um : model.moduleScope().localUnsafeFunctions()) {
+            List<FunctionSymbol> safeList = model.moduleScope().resolveLocalFunctions(um.name());
+            FunctionSymbol sibling = null;
+            for (FunctionSymbol cand : safeList) {
+                if (cand.hasSameParameterSignature(um)) {
+                    sibling = cand;
+                    break;
+                }
+            }
+            if (sibling == null) {
+                model.diagnostics().error(
+                        "E2068",
+                        um.declarationPos(),
+                        "Function '" + um.name() + "' annotated with '@UnsafeCall' requires a matching safe sibling with the exact same signature."
+                );
+                continue;
+            }
+            if (!um.signature().returnType().isError() && !sibling.signature().returnType().isError()
+                    && !um.signature().returnType().equals(sibling.signature().returnType())) {
+                model.diagnostics().error(
+                        "E2068",
+                        um.declarationPos(),
+                        "Function '" + um.name() + "' annotated with '@UnsafeCall' must have the same return type '"
+                                + sibling.signature().returnType().displayName() + "' as its safe sibling (got '"
+                                + um.signature().returnType().displayName() + "')."
+                );
+            }
+            if (accessLevelRank(um.modifiers()) != accessLevelRank(sibling.modifiers())) {
+                model.diagnostics().error(
+                        "E2069",
+                        um.declarationPos(),
+                        "Function '" + um.name() + "' annotated with '@UnsafeCall' must have the same visibility as its safe sibling."
+                );
+            }
+            model.recordUnsafeFunctionVariant(sibling, um);
+        }
     }
 
     private void validateUniqueExposeAnnotations(CompositeSemanticType owner) {
@@ -2646,6 +2935,17 @@ public final class DeclarationCollector {
             );
         }
 
+        Optional<AnnotationUse> unsafeCallAnno = findAnnotation(fn.annotations(), "UnsafeCall");
+        boolean isUnsafeCall = unsafeCallAnno.isPresent();
+        if (isUnsafeCall && isExtern) {
+            model.diagnostics().error("E2067", unsafeCallAnno.get().pos(), "'@UnsafeCall' cannot be applied to extern function '" + name + "'.");
+            return;
+        }
+        if (isUnsafeCall && "main".equals(name)) {
+            model.diagnostics().error("E2067", unsafeCallAnno.get().pos(), "'@UnsafeCall' cannot be applied to entry point 'main'.");
+            return;
+        }
+
         ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(fn.thrownTypes());
@@ -2656,7 +2956,8 @@ public final class DeclarationCollector {
                 modifiers,
                 namePos,
                 fn.body() != null,
-                thrownTypes
+                thrownTypes,
+                isUnsafeCall
         );
 
         List<FunctionSymbol> existing = model.moduleScope().resolveLocalFunctions(name);
@@ -2702,15 +3003,24 @@ public final class DeclarationCollector {
         }
 
         if (!model.moduleScope().declareFunction(symbol)) {
-            model.diagnostics().error(
-                    "E2010",
-                    namePos,
-                    "Function '" + name + "' with signature '" + signature.displayName() + "' is already declared."
-            );
+            if (isUnsafeCall) {
+                model.diagnostics().error(
+                        "E2070",
+                        namePos,
+                        "Duplicate '@UnsafeCall' function '" + name + "' with signature '" + signature.displayName() + "'."
+                );
+            } else {
+                model.diagnostics().error(
+                        "E2010",
+                        namePos,
+                        "Function '" + name + "' with signature '" + signature.displayName() + "' is already declared."
+                );
+            }
             return;
         }
 
         model.recordSymbol(fn, symbol);
+        recordDeprecatedIfPresent(symbol, fn.annotations());
     }
 
     private record ResolvedParams(List<SemanticType> types, List<String> names, boolean variadic) {
@@ -2797,6 +3107,9 @@ public final class DeclarationCollector {
         if (isInline) {
             model.diagnostics().error("E2014", decl.pos(), "Variables cannot be declared 'inline'.");
         }
+        if (modifiers.contains(TokenType.KW_VOLATILE) && isConst && !isExtern) {
+            model.diagnostics().error("E2031", decl.pos(), "Variable cannot be declared both 'const' and 'volatile'.");
+        }
 
         if (isVarType(decl)) {
             if (isExtern) {
@@ -2859,6 +3172,7 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.recordVariableDeclaration(declarator, symbol);
+                recordDeprecatedIfPresent(symbol, decl.annotations());
             }
         }
     }

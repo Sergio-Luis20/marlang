@@ -861,7 +861,7 @@ class SemanticCheckerTest {
             for (int i = 0; i < 6; i++) {
                 assertTrue(model.isZeroInitialized(bodyVarInit(stmts, 0, i)));
             }
-            assertTrue(model.isZeroInitialized(bodyExpr(stmts, 0, 6)));
+            assertTrue(model.isZeroInitialized(((AssignmentExpression) bodyExpr(stmts, 0, 6)).value()));
         }
 
         @Test
@@ -947,7 +947,9 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { const int c = 1; c++; }"), "E3030");
             assertHasError(analyze("void f() { boolean b = true; b++; }"), "E3018");
             assertHasError(analyze("void f() { void* vp = null; vp++; }"), "E3018");
-            assertHasError(analyze("void f() { int x = 0; defer x; }"), "E3021");
+            assertNoErrors(analyze("void f() { int x = 0; defer x++; }"));
+            assertHasError(analyze("void f() { int x = 0; var r = defer x; }"), "E3021");
+            assertHasError(analyze("void f() { defer { return; } }"), "E3093");
         }
 
         @Test
@@ -1508,22 +1510,22 @@ class SemanticCheckerTest {
         }
 
         @Test
-        @DisplayName("AsmExpression returns ULONG with output register, VOID without; SwapExpression emits W3005")
+        @DisplayName("AsmExpression returns ULONG with output register, VOID without; SwapExpression accepts Executor")
         void asmAndSwap() throws Exception {
             String src = """
-                    void f() {
+                    void f(Executor exec) {
                         asm { "nop" }
                         var out = asm { "mov rax, 1" } with { -> rax };
-                        swap (out) { out++; }
+                        swap (exec) { out++; }
                     }
                     """;
             List<Statement> stmts = parseProgram(src);
             SemanticModel model = analyzeStatements(stmts);
             assertNoErrors(model);
-            assertHasWarning(model, "W3005");
 
             assertEquals(PrimitiveType.VOID, model.getExpressionType(bodyExpr(stmts, 0, 0)).orElseThrow());
             assertEquals(PrimitiveType.ULONG, model.getExpressionType(bodyVarInit(stmts, 0, 1)).orElseThrow());
+            assertEquals(PrimitiveType.VOID, model.getExpressionType(bodyExpr(stmts, 0, 2)).orElseThrow());
         }
     }
 }

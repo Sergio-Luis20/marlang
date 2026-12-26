@@ -31,6 +31,12 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType CLOSEABLE;
     public static final FunctionSymbol CLOSEABLE_CLOSE;
 
+    public static final CompositeSemanticType RUNNABLE;
+    public static final FunctionSymbol RUNNABLE_RUN;
+
+    public static final CompositeSemanticType EXECUTOR;
+    public static final FunctionSymbol EXECUTOR_EXECUTE;
+
     public static final CompositeSemanticType THROWABLE;
     public static final FieldSymbol THROWABLE_MESSAGE_FIELD;
     public static final FieldSymbol THROWABLE_CAUSE_FIELD;
@@ -58,6 +64,10 @@ public final class BuiltinTypes {
     public static final GenericTypeTemplate WRITABLE_INDEXABLE_TEMPLATE;
     public static final GenericTypeTemplate SLICEABLE_TEMPLATE;
     public static final GenericTypeTemplate WRITABLE_SLICEABLE_TEMPLATE;
+    public static final GenericTypeTemplate CONSUMER_TEMPLATE;
+    public static final GenericTypeTemplate PREDICATE_TEMPLATE;
+    public static final GenericTypeTemplate FUNCTION_TEMPLATE;
+    public static final GenericTypeTemplate SUPPLIER_TEMPLATE;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
@@ -81,6 +91,36 @@ public final class BuiltinTypes {
         );
         CLOSEABLE.addMethod(CLOSEABLE_CLOSE, false);
         TargetLayout.DEFAULT_64BIT.computeCompositeLayout(CLOSEABLE);
+
+        // 1b. interface Runnable { void run(); }
+        RUNNABLE = new CompositeSemanticType("Runnable", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
+        RUNNABLE.setOwnerModule(ModuleId.ANONYMOUS);
+        RUNNABLE.markBuiltin();
+        RUNNABLE_RUN = new FunctionSymbol(
+                "run",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
+                List.of(),
+                pubAbsMod,
+                SYNTHETIC_POS,
+                false
+        );
+        RUNNABLE.addMethod(RUNNABLE_RUN, false);
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(RUNNABLE);
+
+        // 1c. interface Executor { void execute(Runnable task); }
+        EXECUTOR = new CompositeSemanticType("Executor", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
+        EXECUTOR.setOwnerModule(ModuleId.ANONYMOUS);
+        EXECUTOR.markBuiltin();
+        EXECUTOR_EXECUTE = new FunctionSymbol(
+                "execute",
+                new FunctionSemanticType(PrimitiveType.VOID, List.of(RUNNABLE)),
+                List.of("task"),
+                pubAbsMod,
+                SYNTHETIC_POS,
+                false
+        );
+        EXECUTOR.addMethod(EXECUTOR_EXECUTE, false);
+        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(EXECUTOR);
 
         // 2. class Throwable
         THROWABLE = new CompositeSemanticType("Throwable", CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
@@ -184,6 +224,8 @@ public final class BuiltinTypes {
 
         ALL_BUILTIN_TYPES = List.of(
                 CLOSEABLE,
+                RUNNABLE,
+                EXECUTOR,
                 THROWABLE,
                 ERROR,
                 EXCEPTION,
@@ -196,29 +238,45 @@ public final class BuiltinTypes {
                 INDEX_OUT_OF_BOUNDS_EXCEPTION
         );
 
-        // 4. Built-in generic ISP protocols: Indexable, WritableIndexable, Sliceable, WritableSliceable
+        // 4. Built-in generic ISP protocols & functional interfaces (no redundant 'public' on interface methods)
         List<GenericTypeTemplate> protocolTemplates = parseBuiltinProtocolTemplates();
         INDEXABLE_TEMPLATE = protocolTemplates.get(0);
         WRITABLE_INDEXABLE_TEMPLATE = protocolTemplates.get(1);
         SLICEABLE_TEMPLATE = protocolTemplates.get(2);
         WRITABLE_SLICEABLE_TEMPLATE = protocolTemplates.get(3);
+        CONSUMER_TEMPLATE = protocolTemplates.get(4);
+        PREDICATE_TEMPLATE = protocolTemplates.get(5);
+        FUNCTION_TEMPLATE = protocolTemplates.get(6);
+        SUPPLIER_TEMPLATE = protocolTemplates.get(7);
         ALL_BUILTIN_GENERIC_TYPES = List.copyOf(protocolTemplates);
     }
 
     private static List<GenericTypeTemplate> parseBuiltinProtocolTemplates() {
         String source = """
                 public interface Indexable<K, V> {
-                    public V get(K index);
-                    public ulong size();
+                    V get(K index);
+                    ulong size();
                 }
                 public interface WritableIndexable<K, V> extends Indexable<K, V> {
-                    public void set(K index, V value);
+                    void set(K index, V value);
                 }
                 public interface Sliceable<T> extends Indexable<ulong, T> {
-                    public Sliceable<T> slice(ulong start, ulong end);
+                    Sliceable<T> slice(ulong start, ulong end);
                 }
                 public interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T> {
-                    public WritableSliceable<T> slice(ulong start, ulong end);
+                    WritableSliceable<T> slice(ulong start, ulong end);
+                }
+                public interface Consumer<T> {
+                    void accept(T value);
+                }
+                public interface Predicate<T> {
+                    boolean test(T value);
+                }
+                public interface Function<A, B> {
+                    B apply(A value);
+                }
+                public interface Supplier<T> {
+                    T get();
                 }
                 """;
         try (Lexer lexer = new Lexer(source)) {
@@ -339,6 +397,80 @@ public final class BuiltinTypes {
             return args.get(0).equals(elem);
         }
         return false;
+    }
+
+    public static Optional<FunctionSymbol> findSamMethod(CompositeSemanticType iface) {
+        if (iface == null || !iface.isInterface()) {
+            return Optional.empty();
+        }
+        List<FunctionSymbol> allMethods = new ArrayList<>();
+        for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
+            if (!m.modifiers().contains(TokenType.KW_PRIVATE)) {
+                addUniqueSignature(allMethods, m);
+            }
+        }
+        for (CompositeSemanticType sup : iface.allSuperInterfaces()) {
+            for (FunctionSymbol m : sup.allDeclaredInstanceMethods()) {
+                if (!m.modifiers().contains(TokenType.KW_PRIVATE)) {
+                    addUniqueSignature(allMethods, m);
+                }
+            }
+        }
+        List<FunctionSymbol> abstracts = new ArrayList<>();
+        for (FunctionSymbol sig : allMethods) {
+            boolean ownConcrete = iface.resolveInstanceMethods(sig.name()).stream()
+                    .anyMatch(m -> !m.modifiers().contains(TokenType.KW_PRIVATE)
+                            && !m.modifiers().contains(TokenType.KW_ABSTRACT)
+                            && m.hasSameParameterSignature(sig));
+            if (ownConcrete) {
+                continue;
+            }
+            boolean superConcrete = iface.findMaximallySpecificInterfaceMethods(sig).stream()
+                    .anyMatch(c -> !c.method().modifiers().contains(TokenType.KW_ABSTRACT));
+            if (superConcrete) {
+                continue;
+            }
+            FunctionSymbol mostSpecific = iface.resolveInstanceMethods(sig.name()).stream()
+                    .filter(m -> !m.modifiers().contains(TokenType.KW_PRIVATE) && m.hasSameParameterSignature(sig))
+                    .findFirst()
+                    .orElseGet(() -> iface.findMaximallySpecificInterfaceMethods(sig).stream()
+                            .findFirst()
+                            .map(CompositeSemanticType.InterfaceMethodCandidate::method)
+                            .orElse(sig));
+            abstracts.add(mostSpecific);
+        }
+        if (abstracts.size() != 1) {
+            return Optional.empty();
+        }
+        FunctionSymbol sam = abstracts.getFirst();
+        return sam.isVariadic() ? Optional.empty() : Optional.of(sam);
+    }
+
+    private static void addUniqueSignature(List<FunctionSymbol> list, FunctionSymbol cand) {
+        for (FunctionSymbol existing : list) {
+            if (existing.name().equals(cand.name()) && existing.hasSameParameterSignature(cand)) {
+                return;
+            }
+        }
+        list.add(cand);
+    }
+
+    public static boolean isSamConvertible(CompositeSemanticType targetIface, SemanticType source) {
+        if (targetIface == null || !targetIface.isInterface() || source == null || source.isError()) {
+            return false;
+        }
+        FunctionSemanticType srcSig = null;
+        if (source instanceof FunctionSemanticType fn) {
+            srcSig = fn;
+        } else if (source instanceof ManagedRefSemanticType(SemanticType refT)
+                && refT instanceof FunctionSemanticType fn) {
+            srcSig = fn;
+        }
+        if (srcSig == null || srcSig.variadic()) {
+            return false;
+        }
+        Optional<FunctionSymbol> samOpt = findSamMethod(targetIface);
+        return samOpt.isPresent() && samOpt.get().signature().equals(srcSig);
     }
 
     public static boolean isThrowable(SemanticType type) {

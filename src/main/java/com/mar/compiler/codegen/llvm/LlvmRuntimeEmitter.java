@@ -105,6 +105,11 @@ final class LlvmRuntimeEmitter {
     static final String ARC_HEADER_LLVM_TYPE = "%__mar_arc_header";
     static final String ARC_ENTRY_LLVM_TYPE = "%__mar_arc_entry";
     static final String ARC_NODE_LLVM_TYPE = "%__mar_arc_node";
+    static final String ARC_LOCK_GLOBAL = "__mar_arc_lock";
+    static final String ARC_LOCK_ACQUIRE_FN = "__mar_arc_lock_acquire";
+    static final String ARC_LOCK_RELEASE_FN = "__mar_arc_lock_release";
+    static final String ARC_TABLE_FIND_UNLOCKED_FN = "__mar_arc_table_find_slot_unlocked";
+    static final String ARC_TAKE_DROP_FN = "__mar_arc_take_drop_fn";
     static final String ARC_ENTRIES_GLOBAL = "__mar_arc_entries";
     static final String ARC_CAP_GLOBAL = "__mar_arc_cap";
     static final String ARC_USED_GLOBAL = "__mar_arc_used";
@@ -142,6 +147,10 @@ final class LlvmRuntimeEmitter {
     static final String ARC_RELEASE_DYNVAL_FN = "__mar_arc_release_dynval";
     static final String ARC_SLOT_RELEASE_DYNVAL_FN = "__mar_arc_slot_release_dynval";
 
+    static final String SWAP_SYNC_LLVM_TYPE = "%__mar_swap_sync";
+    static final String SWAP_SIGNAL_FN = "__mar_swap_signal";
+    static final String SWAP_WAIT_FN = "__mar_swap_wait";
+
     private final IrModuleBuilder module;
     private final LlvmOoRuntimeEmitter ooEmitter;
     private final LlvmStringRuntimeEmitter stringEmitter;
@@ -150,6 +159,7 @@ final class LlvmRuntimeEmitter {
     private final LlvmDummyRuntimeEmitter dummyEmitter;
     private final LlvmExceptionRuntimeEmitter exceptionEmitter;
     private final LlvmArcRuntimeEmitter arcEmitter;
+    private final LlvmSwapRuntimeEmitter swapEmitter;
 
     private boolean emittedOoTypes = false;
     private boolean emittedDummyTypes = false;
@@ -210,6 +220,7 @@ final class LlvmRuntimeEmitter {
     private boolean emittedExceptionRuntime = false;
     private boolean needArcRuntime = false;
     private boolean needArcDynVal = false;
+    private boolean needSwapRuntime = false;
 
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
@@ -220,6 +231,7 @@ final class LlvmRuntimeEmitter {
         this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this, cg);
         this.exceptionEmitter = new LlvmExceptionRuntimeEmitter(module, this, cg);
         this.arcEmitter = new LlvmArcRuntimeEmitter(module, this, cg);
+        this.swapEmitter = new LlvmSwapRuntimeEmitter(module, cg);
     }
 
     // ==================== Shared Slice, Interface & String IR Helpers ====================
@@ -508,6 +520,11 @@ final class LlvmRuntimeEmitter {
     void declareFflush() { module.declareExtern("fflush", "declare i32 @fflush(ptr)"); }
     void declareExit() { module.declareExtern("exit", "declare void @exit(i32) noreturn"); }
 
+    void requireSwapRuntime() {
+        swapEmitter.declareSwapTypes();
+        needSwapRuntime = true;
+    }
+
     void requireExceptionRuntime() {
         exceptionEmitter.declareExceptionFrameType();
         needExceptionRuntime = true;
@@ -606,6 +623,10 @@ final class LlvmRuntimeEmitter {
         }
         if (needArcDynVal && markOnce("arcDynVal")) {
             arcEmitter.emitArcDynValHelpers();
+            any = true;
+        }
+        if (needSwapRuntime && markOnce("swapRuntime")) {
+            swapEmitter.emitSwapRuntimeHelpers();
             any = true;
         }
         return any;

@@ -89,9 +89,14 @@ TopLevelDecl
 (*                       'has set' (at most one per attribute type within the *)
 (*                       same type declaration)                               *)
 (*   @Deprecated       : marks a declaration as deprecated (optional message/ *)
-(*                       since string arguments)                              *)
+(*                       since string arguments; emits warning W2012 on use)  *)
+(*   @UnsafeCall       : marks a function/method sibling invoked automatically*)
+(*                       inside lexical 'unsafe' contexts (paired vtable/     *)
+(*                       itable slots for zero-pollution polymorphic dispatch)*)
 (*   @SuppressWarnings : suppresses compiler warnings by key (e.g. "all",     *)
-(*                       "throws"/"W3010", "writable-sliceable"/"W2010")      *)
+(*                       "throws"/"W3010", "writable-sliceable"/"W2010",      *)
+(*                       "unsafe"/"safe"/"W2011", "deprecated"/"W2012",       *)
+(*                       "uninitialized"/"W3011")                             *)
 (*                                                                            *)
 (* Access modifier scopes:                                                    *)
 (*   public    : unrestricted access (default at top level)                   *)
@@ -127,9 +132,9 @@ Modifier
     | 'default'                    (* interface instance methods only *)
     | 'record'                     (* 'struct' and 'class' declarations only *)
     | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
-    | 'unsafe'                     (* [PLANNED] functions/methods executing in an unsafe context *)
-    | 'volatile'                   (* [PLANNED] for variables; already used in 'asm volatile' *)
+    | 'volatile'                   (* seq_cst atomic happens-before semantics on variables/fields; also in 'asm' *)
     | 'synchronized'               (* [PLANNED] *)
+    | 'async'                      (* [RESERVED] future stackless coroutines *)
     ;
 
 AccessModifier
@@ -422,8 +427,11 @@ NonFunctionType
     ;
 
 (* Empty '<>' (diamond) is allowed in object construction ('new HashMap<>()').*)
+(* Supports module-qualified and chained nested types (e.g., v.Point,         *)
+(* Outer.Mid.Leaf, LinkedList<int>.Node).                                     *)
 BaseType
     = SimpleType [ '<' [ TypeArg { ',' TypeArg } ] '>' ]
+      { '.' IDENTIFIER [ '<' [ TypeArg { ',' TypeArg } ] '>' ] }
     ;
 
 (* Wildcards ('?', '? extends T', '? super T') are allowed in function/method *)
@@ -476,7 +484,7 @@ TypeSuffix
 
 FunctionParamTypeList
     = 'void'
-    | Type [ '...' ] { ',' Type [ '...' ] }  (* '...' in FunctionType: [PLANNED] *)
+    | Type { ',' Type } [ '...' ]            (* trailing '...' marks variadic Mar function type *)
     ;
 
 
@@ -486,7 +494,8 @@ FunctionParamTypeList
 
 Statement
     = BlockStmt
-    | UnsafeStmt                   (* [PLANNED] *)
+    | SafetyBlockStmt
+    | DeferStmt
     | IfStmt
     | WhileStmt
     | DoWhileStmt
@@ -508,11 +517,16 @@ BlockStmt
     = '{' { Statement } '}'
     ;
 
-(* Disables runtime safety checks (such as array bounds checking) lexically   *)
-(* and propagates dynamic unsafe context down the call stack (queryable via   *)
-(* 'is_unsafe()' in marstdlib), with deterministic unwinding on exits/throws. *)
-UnsafeStmt                         (* [PLANNED] *)
-    = 'unsafe' BlockStmt
+(* Lexical safety context blocks: 'unsafe { ... }' disables bounds checks and *)
+(* routes calls to '@UnsafeCall' siblings; 'safe { ... }' re-enables safety.  *)
+SafetyBlockStmt
+    = ( 'unsafe' | 'safe' ) BlockStmt
+    ;
+
+(* Executes 'Statement' in strict LIFO order on scope exit (normal exit,      *)
+(* return/break/continue/yield, or exception unwinding).                      *)
+DeferStmt
+    = 'defer' Statement
     ;
 
 IfStmt
@@ -610,14 +624,14 @@ Expression
     ;
 
 (* Synchronous context switch onto an 'Executor' (blocks caller thread with   *)
-(* full happens-before barriers until the body completes on the executor).    *)
-(* Supports block, single statement ('yield expr;'), and '-> expr' [PLANNED]. *)
+(* full happens-before barriers; lock-free fast path prevents deadlock when   *)
+(* the executor runs inline on the calling thread).                           *)
 SwapExpr
     = 'swap' '(' Expression ')' ( '->' Expression | Statement )
     ;
 
 AsmExpr
-    = 'asm' [ 'volatile' ]
+    = 'asm' [ '(' Expression ')' ] [ 'volatile' ]
       '{' [ AsmInstruction { ',' AsmInstruction } ] '}'
       [ 'with' '{' [ AsmWithClause ] '}' ]
     ;
@@ -640,9 +654,26 @@ AsmOutput
     = '->' IDENTIFIER
     ;
 
-(* Level 1: Assignment (right-associative) *)
+(* Level 1: Lambda & Assignment (right-associative) *)
 AssignmentExpr
-    = PipelineExpr [ AssignOp AssignmentExpr ]
+    = LambdaExpr
+    | PipelineExpr [ AssignOp Expression ]
+    ;
+
+(* Java-style lambda expression: non-capturing produces raw 'Ret(P...)';      *)
+(* capturing produces ARC-managed delegate 'Ret(P...)^' (mutated captures     *)
+(* auto-promoted to shared ARC cells); both convert seamlessly to SAM ifaces. *)
+LambdaExpr
+    = LambdaParams '->' ( BlockStmt | Expression )
+    ;
+
+LambdaParams
+    = IDENTIFIER
+    | '(' [ LambdaParam { ',' LambdaParam } ] ')'
+    ;
+
+LambdaParam
+    = [ Type ] IDENTIFIER
     ;
 
 AssignOp
@@ -759,6 +790,7 @@ ArgumentList
 (* Level 17: Primary expressions *)
 PrimaryExpr
     = '(' Expression ')'
+    | ( 'unsafe' | 'safe' ) BlockExpr
     | BlockExpr
     | NewExpr
     | SizeofExpr
@@ -780,9 +812,12 @@ BlockExpr
 (* - 'new (expr)' explicitly boxes any sized value type T into T^ on ARC heap.*)
 (* - 'new T[n]' allocates an ARC buffer on the heap and returns T[] directly. *)
 (* - 'new [Type] { ... }' allocates a POD struct or union on ARC heap (T^).   *)
+(* Note: indexing/slicing a newly constructed object requires parentheses:    *)
+(* '(new Type(...))[i]', whereas 'new Type(...)[n]' allocates a function-     *)
+(* pointer array of size 'n'.                                                 *)
 NewExpr
     = 'new' '(' Expression ')'
-    | 'new' NonFunctionType '[' Expression ']'
+    | 'new' Type '[' Expression ']'
     | 'new' NonFunctionType '(' [ ArgumentList ] ')'
     | 'new' [ NonFunctionType ] ( InitializerExpr | '{' '}' )
     ;

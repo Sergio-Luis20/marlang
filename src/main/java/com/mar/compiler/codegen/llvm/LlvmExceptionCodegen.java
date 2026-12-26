@@ -874,6 +874,8 @@ final class LlvmExceptionCodegen {
         return switch (stmt) {
             case TryStatement _ -> true;
             case BlockStatement b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
+            case SafetyBlockStatement sb -> containsTryStatement(sb.body());
+            case DeferStatement _ -> false;
             case IfStatement i -> containsTryExpression(i.condition())
                     || containsTryStatement(i.thenBranch())
                     || containsTryStatement(i.elseBranch());
@@ -907,6 +909,8 @@ final class LlvmExceptionCodegen {
         }
         return switch (expr) {
             case BlockExpression b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
+            case SafetyBlockExpression sb -> sb.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
+            case SwapExpression sw -> containsTryExpression(sw.executor());
             case UnaryExpression u -> containsTryExpression(u.operand());
             case BinaryExpression b -> containsTryExpression(b.left()) || containsTryExpression(b.right());
             case AssignmentExpression a -> containsTryExpression(a.target()) || containsTryExpression(a.value());
@@ -932,7 +936,6 @@ final class LlvmExceptionCodegen {
             case StringInterpolationExpression si -> si.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression);
             case InitializerExpression init -> init.fields().stream().anyMatch(f -> containsTryExpression(f.value()));
             case DummyLiteralExpression dl -> dl.fields().stream().anyMatch(f -> containsTryExpression(f.value()));
-            case SwapExpression sw -> containsTryExpression(sw.executor()) || containsTryStatement(sw.body());
             default -> false;
         };
     }

@@ -8,6 +8,7 @@ public final class Scope {
     private final Scope parent;
     private final Map<String, VariableSymbol> variables = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> functions = new LinkedHashMap<>();
+    private final Map<String, List<FunctionSymbol>> unsafeFunctions = new LinkedHashMap<>();
     private final Map<String, TypeSymbol> types = new LinkedHashMap<>();
 
     public Scope(ScopeKind kind, Scope parent) {
@@ -42,7 +43,8 @@ public final class Scope {
     }
 
     public boolean declareFunction(FunctionSymbol symbol) {
-        List<FunctionSymbol> overloads = functions.computeIfAbsent(symbol.name(), _ -> new ArrayList<>());
+        Map<String, List<FunctionSymbol>> bucket = symbol.isUnsafeCall() ? unsafeFunctions : functions;
+        List<FunctionSymbol> overloads = bucket.computeIfAbsent(symbol.name(), _ -> new ArrayList<>());
         for (FunctionSymbol existing : overloads) {
             if (existing.hasSameParameterSignature(symbol)) {
                 return false;
@@ -50,6 +52,37 @@ public final class Scope {
         }
         overloads.add(symbol);
         return true;
+    }
+
+    public Optional<FunctionSymbol> findLocalUnsafeVariant(FunctionSymbol safeFn) {
+        List<FunctionSymbol> overloads = unsafeFunctions.get(safeFn.name());
+        if (overloads == null) {
+            return Optional.empty();
+        }
+        for (FunctionSymbol cand : overloads) {
+            if (cand.hasSameParameterSignature(safeFn)) {
+                return Optional.of(cand);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public Optional<FunctionSymbol> findUnsafeVariant(FunctionSymbol safeFn) {
+        for (Scope current = this; current != null; current = current.parent) {
+            Optional<FunctionSymbol> found = current.findLocalUnsafeVariant(safeFn);
+            if (found.isPresent()) {
+                return found;
+            }
+        }
+        return Optional.empty();
+    }
+
+    public List<FunctionSymbol> localUnsafeFunctions() {
+        List<FunctionSymbol> all = new ArrayList<>();
+        for (List<FunctionSymbol> list : unsafeFunctions.values()) {
+            all.addAll(list);
+        }
+        return Collections.unmodifiableList(all);
     }
 
     public List<FunctionSymbol> resolveLocalFunctions(String name) {

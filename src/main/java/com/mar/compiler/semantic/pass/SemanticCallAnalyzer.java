@@ -55,6 +55,15 @@ final class SemanticCallAnalyzer {
             Optional<VariableSymbol> localVar = sa.resolveNonModuleVariable(context.scope(), name);
             if (localVar.isPresent()) {
                 VariableSymbol sym = localVar.get();
+                if (context.lambdaFrame() != null) {
+                    context.lambdaFrame().recordCaptureIfExternal(sym, context.scope());
+                }
+                if (context.swapFrame() != null) {
+                    context.swapFrame().recordCaptureIfExternal(sym, context.scope());
+                }
+                if (context.deferFrame() != null) {
+                    context.deferFrame().recordCaptureIfExternal(sym, context.scope());
+                }
                 model.recordSymbol(idExpr, sym);
                 model.recordExpressionType(idExpr, sym.type());
                 return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
@@ -83,6 +92,15 @@ final class SemanticCallAnalyzer {
                         visitArguments(rawArgs, context);
                         return ErrorType.INSTANCE;
                     }
+                    if (!field.isStatic() && context.lambdaFrame() != null) {
+                        context.lambdaFrame().markCapturesThis();
+                    }
+                    if (!field.isStatic() && context.swapFrame() != null) {
+                        context.swapFrame().markCapturesThis();
+                    }
+                    if (!field.isStatic() && context.deferFrame() != null) {
+                        context.deferFrame().markCapturesThis();
+                    }
                     model.recordSymbol(idExpr, field);
                     model.recordExpressionType(idExpr, field.type());
                     return checkCallableValueCall(field.type(), rawArgs, callee.pos(), context);
@@ -101,6 +119,15 @@ final class SemanticCallAnalyzer {
                         visitArguments(rawArgs, context);
                         return ErrorType.INSTANCE;
                     }
+                    if (!prop.isStatic() && context.lambdaFrame() != null) {
+                        context.lambdaFrame().markCapturesThis();
+                    }
+                    if (!prop.isStatic() && context.swapFrame() != null) {
+                        context.swapFrame().markCapturesThis();
+                    }
+                    if (!prop.isStatic() && context.deferFrame() != null) {
+                        context.deferFrame().markCapturesThis();
+                    }
                     model.recordResolvedProperty(idExpr, prop);
                     model.recordExpressionType(idExpr, prop.type());
                     return checkCallableValueCall(prop.type(), rawArgs, callee.pos(), context);
@@ -112,16 +139,27 @@ final class SemanticCallAnalyzer {
                 genMemberMethods.addAll(owner.resolveGenericStaticMethodsInHierarchy(name));
 
                 if (!memberMethods.isEmpty() || !genMemberMethods.isEmpty()) {
-                    List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, memberMethods, context);
+                    List<OverloadResolver.CallArgument> callArgs = memberMethods.isEmpty()
+                            ? evalCallArgumentsForGenericCandidates(rawArgs, genMemberMethods, List.of(), context)
+                            : evalCallArgumentsWithCandidates(rawArgs, memberMethods, context);
                     if (!memberMethods.isEmpty()) {
                         List<FunctionSymbol> accessible = sa.filterAccessibleMethods(memberMethods, owner, context);
                         List<FunctionSymbol> pool = accessible.isEmpty() ? memberMethods : accessible;
                         OverloadResolver.ResolutionResult res = OverloadResolver.resolve(pool, callArgs);
                         if (!(res instanceof OverloadResolver.NoMatch) || genMemberMethods.isEmpty()) {
-                            SemanticType ret = finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
+                            SemanticType ret = finishFunctionCallWithResult(call, idExpr, res, callArgs, call, context, owner);
                             if (model.getSymbol(call).orElse(null) instanceof FunctionSymbol resolvedFn) {
                                 CompositeSemanticType declOwner = model.getMemberOwner(resolvedFn).orElse(owner);
                                 boolean isInst = !model.isStaticMethod(resolvedFn);
+                                if (isInst && context.lambdaFrame() != null) {
+                                    context.lambdaFrame().markCapturesThis();
+                                }
+                                if (isInst && context.swapFrame() != null) {
+                                    context.swapFrame().markCapturesThis();
+                                }
+                                if (isInst && context.deferFrame() != null) {
+                                    context.deferFrame().markCapturesThis();
+                                }
                                 if (!sa.isMemberAccessible(resolvedFn.modifiers(), declOwner, owner, isInst, context)) {
                                     sa.reportInaccessibleMember(idExpr.pos(), "Method", resolvedFn.name(), declOwner);
                                     return ErrorType.INSTANCE;
@@ -130,7 +168,20 @@ final class SemanticCallAnalyzer {
                             return ret;
                         }
                     }
-                    return resolveGenericFunctionCallWithArgs(call, idExpr, null, genMemberMethods, List.of(), callArgs, context);
+                    SemanticType ret = resolveGenericFunctionCallWithArgs(call, idExpr, null, genMemberMethods, List.of(), callArgs, context);
+                    if (model.getSymbol(call).orElse(null) instanceof FunctionSymbol resolvedFn
+                            && !model.isStaticMethod(resolvedFn)) {
+                        if (context.lambdaFrame() != null) {
+                            context.lambdaFrame().markCapturesThis();
+                        }
+                        if (context.swapFrame() != null) {
+                            context.swapFrame().markCapturesThis();
+                        }
+                        if (context.deferFrame() != null) {
+                            context.deferFrame().markCapturesThis();
+                        }
+                    }
+                    return ret;
                 }
             }
 
@@ -147,18 +198,20 @@ final class SemanticCallAnalyzer {
             List<FunctionSymbol> candidates = context.scope().resolveFunctions(name);
             List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
             if (!candidates.isEmpty() || !localGenFuncs.isEmpty()) {
-                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
+                List<OverloadResolver.CallArgument> callArgs = candidates.isEmpty()
+                        ? evalCallArgumentsForGenericCandidates(rawArgs, localGenFuncs, List.of(), context)
+                        : evalCallArgumentsWithCandidates(rawArgs, candidates, context);
                 if (!candidates.isEmpty()) {
                     OverloadResolver.ResolutionResult res = OverloadResolver.resolve(candidates, callArgs);
                     if (!(res instanceof OverloadResolver.NoMatch) || localGenFuncs.isEmpty()) {
-                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
+                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call, context, null);
                     }
                 }
                 return resolveGenericFunctionCallWithArgs(call, idExpr, null, localGenFuncs, List.of(), callArgs, context);
             }
 
-            // 5. Construtor na stack (ex.: Point(1, 2) ou Point() — apenas struct/union).
-            Optional<TypeSymbol> typeOpt = context.scope().resolveType(name);
+            // 5. Construtor na stack (ex.: Point(1, 2) ou Point() — apenas struct/union, incluindo tipos aninhados).
+            Optional<TypeSymbol> typeOpt = sa.memRes.resolveTypeSymbol(name, idExpr.pos(), context);
             if (typeOpt.isPresent()) {
                 TypeSymbol typeSym = typeOpt.get();
                 CompositeSemanticType composite = typeSym.type();
@@ -190,11 +243,13 @@ final class SemanticCallAnalyzer {
                     visitArguments(rawArgs, context);
                     return ErrorType.INSTANCE;
                 }
-                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, importedFuncs, context);
+                List<OverloadResolver.CallArgument> callArgs = importedFuncs.isEmpty()
+                        ? evalCallArgumentsForGenericCandidates(rawArgs, importedGenFuncs, List.of(), context)
+                        : evalCallArgumentsWithCandidates(rawArgs, importedFuncs, context);
                 if (!importedFuncs.isEmpty()) {
                     OverloadResolver.ResolutionResult res = OverloadResolver.resolve(importedFuncs, callArgs);
                     if (!(res instanceof OverloadResolver.NoMatch) || importedGenFuncs.isEmpty()) {
-                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call);
+                        return finishFunctionCallWithResult(call, idExpr, res, callArgs, call, context, null);
                     }
                 }
                 return resolveGenericFunctionCallWithArgs(call, idExpr, null, importedGenFuncs, List.of(), callArgs, context);
@@ -342,9 +397,29 @@ final class SemanticCallAnalyzer {
         List<FunctionSymbol> accessibleCandidates = sa.filterAccessibleMethods(allCandidates, effectiveReceiver, context);
         List<FunctionSymbol> candidates = accessibleCandidates.isEmpty() ? allCandidates : accessibleCandidates;
 
-        List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsWithCandidates(rawArgs, candidates, context);
-
         if (call.hasExplicitTypeArguments()) {
+            if (call.diamond()) {
+                visitArguments(rawArgs, context);
+                model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on method call '" + member.name() + "'.");
+                return ErrorType.INSTANCE;
+            }
+            if (genericCandidates.isEmpty()) {
+                visitArguments(rawArgs, context);
+                model.diagnostics().error("E1010", mem.identifier().pos(), "Method '" + owner.name() + "." + member.name() + "' is not generic.");
+                return ErrorType.INSTANCE;
+            }
+            List<SemanticType> explicitTypeArgs = resolveExplicitTypeArguments(call, context);
+            List<OverloadResolver.CallArgument> genCallArgs = evalCallArgumentsForGenericCandidates(
+                    rawArgs, genericCandidates, explicitTypeArgs, context
+            );
+            return resolveGenericMethodCall(call, mem, member, owner, effectiveReceiver, isSuperCall, genericCandidates, explicitTypeArgs, genCallArgs, context);
+        }
+
+        List<OverloadResolver.CallArgument> callArgs = candidates.isEmpty() && !genericCandidates.isEmpty()
+                ? evalCallArgumentsForGenericCandidates(rawArgs, genericCandidates, List.of(), context)
+                : evalCallArgumentsWithCandidates(rawArgs, candidates, context);
+
+        if (false) {
             if (call.diamond()) {
                 model.diagnostics().error("E1011", mem.identifier().pos(), "Diamond '<>' cannot be used on method call '" + member.name() + "'.");
                 return ErrorType.INSTANCE;
@@ -398,8 +473,16 @@ final class SemanticCallAnalyzer {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
-                CompositeSemanticType declaringOwner = model.getMemberOwner(target).orElse(owner);
+                sa.checkDeprecated(target, "Method", owner.name() + "." + target.name(), mem.identifier().pos());
                 boolean isInst = member.kind() != MemberKind.STATIC_METHOD;
+                boolean isVirtual = isInst && !isSuperCall && (owner.isClass() || owner.isInterface())
+                        && !target.modifiers().contains(TokenType.KW_PRIVATE);
+                // Virtual class/interface calls dispatch through paired [safe, unsafe] vtable/itable slots in codegen;
+                // non-virtual calls (static, private, super, struct/union/enum) redirect directly here.
+                if (context.isUnsafeContext() && !isVirtual) {
+                    target = owner.findUnsafeVariantInHierarchy(target, !isInst).orElse(target);
+                }
+                CompositeSemanticType declaringOwner = model.getMemberOwner(target).orElse(owner);
                 if (!sa.isMemberAccessible(target.modifiers(), declaringOwner, effectiveReceiver, isInst, context)) {
                     sa.reportInaccessibleMember(mem.identifier().pos(), "Method", target.name(), declaringOwner);
                     yield ErrorType.INSTANCE;
@@ -521,6 +604,12 @@ final class SemanticCallAnalyzer {
                 && evaluatedArgTypes.size() >= 2) {
             model.recordDummySetValueType(call, evaluatedArgTypes.get(1));
         }
+        if (context.isUnsafeContext()
+                && (member.kind() == MemberKind.SLICE_GET
+                || member.kind() == MemberKind.SLICE_SET
+                || member.kind() == MemberKind.SLICE_SLICE)) {
+            model.markUnchecked(call);
+        }
         sa.dummyPass.onDummyMethodCalled(call, mem, member.kind(), rawArgs, evaluatedArgTypes, call.pos());
         return sig.returnType();
     }
@@ -533,7 +622,7 @@ final class SemanticCallAnalyzer {
             AnalysisContext context,
             boolean isSuperConstructorCall
     ) {
-        return resolveConstructorCallWithArgs(callNode, composite, evalCallArguments(rawArgs, context), pos, context, isSuperConstructorCall);
+        return resolveConstructorCallWithArgs(callNode, composite, evalCallArgumentsWithCandidates(rawArgs, composite.constructors(), context), pos, context, isSuperConstructorCall);
     }
 
     SemanticType resolveConstructorCallWithArgs(
@@ -563,6 +652,8 @@ final class SemanticCallAnalyzer {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol ctor = resolved.function();
+                sa.checkDeprecated(composite, "Type", composite.displayName(), pos);
+                sa.checkDeprecated(ctor, "Constructor", composite.displayName(), pos);
                 CompositeSemanticType receiverForAccess = isSuperConstructorCall ? context.currentType() : composite;
                 if (!sa.isMemberAccessible(ctor.modifiers(), composite, receiverForAccess, !isSuperConstructorCall, context)) {
                     sa.reportInaccessibleMember(pos, "Constructor", composite.name(), composite);
@@ -768,6 +859,10 @@ final class SemanticCallAnalyzer {
         return switch (res) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
+                sa.checkDeprecated(target, "Function", target.name(), pipeExpr.pos());
+                if (context.isUnsafeContext()) {
+                    target = model.findUnsafeFunctionVariant(target).orElse(target);
+                }
                 model.recordSymbol(pipeExpr, target);
                 if (idExpr != null) {
                     model.recordSymbol(idExpr, target);
@@ -877,6 +972,7 @@ final class SemanticCallAnalyzer {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
+                sa.checkDeprecated(target, "Function", target.name(), calleeId.pos());
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());
@@ -943,11 +1039,25 @@ final class SemanticCallAnalyzer {
             Position calleePos,
             AnalysisContext context
     ) {
-        List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-        SemanticType ret = checkCallableValueWithArgs(calleeType, callArgs, calleePos);
         FunctionSemanticType fnSig = null;
         if (calleeType instanceof FunctionSemanticType f) fnSig = f;
         else if (calleeType instanceof ManagedRefSemanticType(SemanticType rt) && rt instanceof FunctionSemanticType f) fnSig = f;
+        List<OverloadResolver.CallArgument> callArgs;
+        if (fnSig != null && fnSig.parameterTypes().size() == rawArgs.size()) {
+            callArgs = new ArrayList<>(rawArgs.size());
+            for (int i = 0; i < rawArgs.size(); i++) {
+                Expression arg = rawArgs.get(i);
+                SemanticType pType = fnSig.parameterTypes().get(i);
+                AnalysisContext argCtx = (arg instanceof LambdaExpression || arg instanceof InitializerExpression
+                        || arg instanceof DummyLiteralExpression || (arg instanceof BlockExpression b && b.statements().isEmpty()))
+                        ? context.withoutCalleeAndExpectedType().withExpectedType(pType)
+                        : context.withoutCalleeAndExpectedType();
+                callArgs.add(buildCallArgument(arg, sa.visitExpression(arg, argCtx)));
+            }
+        } else {
+            callArgs = evalCallArguments(rawArgs, context);
+        }
+        SemanticType ret = checkCallableValueWithArgs(calleeType, callArgs, calleePos);
         if (fnSig != null) {
             sa.adaptCallFloatArguments(rawArgs, fnSig);
         }
@@ -974,10 +1084,46 @@ final class SemanticCallAnalyzer {
         }
 
         List<SemanticType> params = fnType.parameterTypes();
+        if (fnType.variadic()) {
+            int fixedCount = params.size() - 1;
+            if (callArgs.size() < fixedCount) {
+                model.diagnostics().error(
+                        "E3075", calleePos,
+                        "Expected at least " + fixedCount + " argument(s) for '" + fnType.displayName() + "', got " + callArgs.size() + "."
+                );
+                return fnType.returnType();
+            }
+            for (int i = 0; i < fixedCount; i++) {
+                OverloadResolver.CallArgument arg = callArgs.get(i);
+                if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
+                    model.diagnostics().error(
+                            "E3076", calleePos,
+                            "Argument " + (i + 1) + " of type '" + arg.type().displayName()
+                                    + "' is not assignable to parameter type '" + params.get(i).displayName() + "'."
+                    );
+                }
+            }
+            SemanticType elemType = fnType.variadicElementType();
+            boolean directSlice = callArgs.size() == params.size()
+                    && callArgs.getLast().type().equals(new SliceSemanticType(elemType));
+            if (!directSlice) {
+                for (int i = fixedCount; i < callArgs.size(); i++) {
+                    OverloadResolver.CallArgument arg = callArgs.get(i);
+                    if (!TypeCompatibility.isAssignable(elemType, arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
+                        model.diagnostics().error(
+                                "E3076", calleePos,
+                                "Variadic argument " + (i + 1) + " of type '" + arg.type().displayName()
+                                        + "' is not assignable to element type '" + elemType.displayName() + "'."
+                        );
+                    }
+                }
+            }
+            return fnType.returnType();
+        }
+
         if (callArgs.size() != params.size()) {
             model.diagnostics().error(
-                    "E3075",
-                    calleePos,
+                    "E3075", calleePos,
                     "Expected " + params.size() + " argument(s) for '" + fnType.displayName() + "', got " + callArgs.size() + "."
             );
             return fnType.returnType();
@@ -987,8 +1133,7 @@ final class SemanticCallAnalyzer {
             OverloadResolver.CallArgument arg = callArgs.get(i);
             if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
                 model.diagnostics().error(
-                        "E3076",
-                        calleePos,
+                        "E3076", calleePos,
                         "Argument " + (i + 1) + " of type '" + arg.type().displayName()
                                 + "' is not assignable to parameter type '" + params.get(i).displayName() + "'."
                 );
@@ -1008,6 +1153,8 @@ final class SemanticCallAnalyzer {
             unwrappedExpectedFn = f;
         } else if (expectedType instanceof ManagedRefSemanticType(SemanticType t) && t instanceof FunctionSemanticType f) {
             unwrappedExpectedFn = f;
+        } else if (expectedType instanceof CompositeSemanticType comp) {
+            unwrappedExpectedFn = BuiltinTypes.findSamMethod(comp).map(FunctionSymbol::signature).orElse(null);
         }
         if (unwrappedExpectedFn != null) {
             FunctionSemanticType expectedFn = unwrappedExpectedFn;
@@ -1054,7 +1201,7 @@ final class SemanticCallAnalyzer {
         return callArgs;
     }
 
-    private List<OverloadResolver.CallArgument> evalCallArgumentsWithCandidates(
+    List<OverloadResolver.CallArgument> evalCallArgumentsWithCandidates(
             List<Expression> rawArgs,
             List<FunctionSymbol> candidates,
             AnalysisContext context
@@ -1074,7 +1221,9 @@ final class SemanticCallAnalyzer {
             Expression arg = rawArgs.get(i);
             AnalysisContext argCtx = context.withoutCalleeAndExpectedType();
             if (paramHints != null && (arg instanceof InitializerExpression || arg instanceof DummyLiteralExpression
-                    || (arg instanceof BlockExpression b && b.statements().isEmpty()))) {
+                    || arg instanceof LambdaExpression
+                    || (arg instanceof BlockExpression b && b.statements().isEmpty())
+                    || (arg instanceof IdentifierExpression && i < paramHints.size() && isFunctionOrSamType(paramHints.get(i))))) {
                 SemanticType hint = i < paramHints.size()
                         ? paramHints.get(i)
                         : (hintVariadic && !paramHints.isEmpty() ? paramHints.getLast() : null);
@@ -1086,6 +1235,56 @@ final class SemanticCallAnalyzer {
             callArgs.add(buildCallArgument(arg, argType));
         }
         return callArgs;
+    }
+
+    private static boolean isFunctionOrSamType(SemanticType t) {
+        if (t instanceof FunctionSemanticType || TypeCompatibility.isDelegateType(t)) {
+            return true;
+        }
+        return t instanceof CompositeSemanticType comp && BuiltinTypes.findSamMethod(comp).isPresent();
+    }
+
+    List<OverloadResolver.CallArgument> evalCallArgumentsForGenericCandidates(
+            List<Expression> rawArgs,
+            List<GenericFunctionTemplate> templates,
+            List<SemanticType> explicitTypeArgs,
+            AnalysisContext context
+    ) {
+        boolean hasLambda = rawArgs.stream().anyMatch(LambdaExpression.class::isInstance);
+        if (!hasLambda || templates.isEmpty()) {
+            return evalCallArguments(rawArgs, context);
+        }
+        OverloadResolver.CallArgument[] evaluated = new OverloadResolver.CallArgument[rawArgs.size()];
+        // Pass 1: evaluate all non-lambda arguments so type parameters can be partially inferred
+        for (int i = 0; i < rawArgs.size(); i++) {
+            Expression arg = rawArgs.get(i);
+            if (!(arg instanceof LambdaExpression)) {
+                SemanticType t = sa.visitExpression(arg, context.withoutCalleeAndExpectedType());
+                evaluated[i] = buildCallArgument(arg, t);
+            }
+        }
+        // Pass 2: evaluate lambda arguments with inferred contextual hints
+        for (int i = 0; i < rawArgs.size(); i++) {
+            Expression arg = rawArgs.get(i);
+            if (arg instanceof LambdaExpression le) {
+                Optional<AnalysisContext.LambdaTargetHint> hintOpt = model.genericInstantiator().inferLambdaTargetHint(
+                        templates,
+                        explicitTypeArgs,
+                        Arrays.asList(evaluated),
+                        rawArgs.size(),
+                        i,
+                        le.parameters().size(),
+                        context.expectedType(),
+                        sa.resolver(context)
+                );
+                AnalysisContext argCtx = hintOpt.isPresent()
+                        ? context.withoutCalleeAndExpectedType().withLambdaTargetHint(hintOpt.get())
+                        : context.withoutCalleeAndExpectedType();
+                SemanticType t = sa.visitExpression(arg, argCtx);
+                evaluated[i] = buildCallArgument(arg, t);
+            }
+        }
+        return Arrays.asList(evaluated);
     }
 
     OverloadResolver.CallArgument buildCallArgument(Expression arg, SemanticType argType) {
@@ -1167,7 +1366,7 @@ final class SemanticCallAnalyzer {
             }
             genMemberMethods.addAll(owner.resolveGenericStaticMethodsInHierarchy(name));
             if (!genMemberMethods.isEmpty()) {
-                List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsForGenericCandidates(rawArgs, genMemberMethods, explicitTypeArgs, context);
                 SemanticType ret = resolveGenericFunctionCallWithArgs(
                         call, idExpr, null, genMemberMethods, explicitTypeArgs, callArgs, context
                 );
@@ -1186,7 +1385,7 @@ final class SemanticCallAnalyzer {
         // 2. Local generic free function
         List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
         if (!localGenFuncs.isEmpty()) {
-            List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+            List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsForGenericCandidates(rawArgs, localGenFuncs, explicitTypeArgs, context);
             return resolveGenericFunctionCallWithArgs(call, idExpr, null, localGenFuncs, explicitTypeArgs, callArgs, context);
         }
 
@@ -1199,7 +1398,7 @@ final class SemanticCallAnalyzer {
         // 4. Imported generic free function
         List<GenericFunctionTemplate> importedGenFuncs = model.resolveImportedGenericFunctions(name);
         if (!importedGenFuncs.isEmpty()) {
-            List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
+            List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsForGenericCandidates(rawArgs, importedGenFuncs, explicitTypeArgs, context);
             return resolveGenericFunctionCallWithArgs(call, idExpr, null, importedGenFuncs, explicitTypeArgs, callArgs, context);
         }
 
@@ -1395,11 +1594,26 @@ final class SemanticCallAnalyzer {
             IdentifierExpression calleeId,
             OverloadResolver.ResolutionResult result,
             List<OverloadResolver.CallArgument> callArgs,
-            CallExpression callNodeForVarargs
+            CallExpression callNodeForVarargs,
+            AnalysisContext context,
+            CompositeSemanticType memberOwner
     ) {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
+                sa.checkDeprecated(target, memberOwner != null ? "Method" : "Function", target.name(), calleeId.pos());
+                if (context.isUnsafeContext()) {
+                    if (memberOwner != null) {
+                        boolean isStatic = model.isStaticMethod(target);
+                        boolean isVirtual = !isStatic && (memberOwner.isClass() || memberOwner.isInterface())
+                                && !target.modifiers().contains(TokenType.KW_PRIVATE);
+                        if (!isVirtual) {
+                            target = memberOwner.findUnsafeVariantInHierarchy(target, isStatic).orElse(target);
+                        }
+                    } else {
+                        target = model.findUnsafeFunctionVariant(target).orElse(target);
+                    }
+                }
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
                 model.recordExpressionType(calleeId, target.signature());

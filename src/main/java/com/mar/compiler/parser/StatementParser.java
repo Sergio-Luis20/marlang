@@ -4,22 +4,17 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Expression;
-import com.mar.compiler.ast.concrete.expression.*;
-import com.mar.compiler.ast.Statement;
-import com.mar.compiler.ast.concrete.statement.*;
-import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
-import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
-import com.mar.compiler.ast.concrete.subnodes.Parameter;
-import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
-import com.mar.compiler.ast.concrete.subnodes.SwitchCase;
-import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
-import com.mar.compiler.ast.concrete.type.*;
-import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
+import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.expression.AssignmentExpression;
+import com.mar.compiler.ast.concrete.expression.DummyLiteralExpression;
+import com.mar.compiler.ast.concrete.expression.InitializerExpression;
+import com.mar.compiler.ast.concrete.expression.NewBraceExpression;
+import com.mar.compiler.ast.concrete.statement.*;
+import com.mar.compiler.ast.concrete.subnodes.*;
 import lombok.AllArgsConstructor;
 
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
@@ -36,6 +31,23 @@ public class StatementParser {
         return switch (type) {
             case KW_IMPORT -> parseImport();
             case OPEN_BRACE -> parseBlock();
+            case KW_UNSAFE -> {
+                if (tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+                    Token kw = tokens.advance();
+                    yield new SafetyBlockStatement(kw, true, (BlockStatement) parseBlock());
+                }
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(List.of());
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(List.of());
+                }
+                yield parseExpressionStatement();
+            }
+            case KW_SAFE -> {
+                Token kw = tokens.advance();
+                yield new SafetyBlockStatement(kw, false, (BlockStatement) parseBlock());
+            }
             case KW_IF -> parseIf();
             case KW_WHILE -> parseWhile();
             case KW_DO -> parseDoWhile();
@@ -47,6 +59,7 @@ public class StatementParser {
             case KW_RETURN -> parseReturn();
             case KW_THROW -> parseThrow();
             case KW_TRY -> parseTry();
+            case KW_DEFER -> parseDefer();
             case AT -> {
                 List<AnnotationUse> annotations = parser.getModifierParser().parseAnnotations();
                 if (isTypeDeclarationStart()) {
@@ -730,6 +743,13 @@ public class StatementParser {
         return thrown;
     }
 
+    private Statement parseDefer() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token keyword = tokens.advance();
+        Statement body = parseStatement();
+        return new DeferStatement(keyword, body);
+    }
+
     private Statement parseThrow() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'throw'
@@ -864,9 +884,14 @@ public class StatementParser {
             List<Expression> expressions = new ArrayList<>();
 
             if (tokens.match(TokenType.KW_CASE)) {
-                do {
-                    expressions.add(parser.parseExpression());
-                } while (tokens.match(TokenType.COMMA));
+                ExpressionParser.enterSwitchCaseHeader();
+                try {
+                    do {
+                        expressions.add(parser.parseExpression());
+                    } while (tokens.match(TokenType.COMMA));
+                } finally {
+                    ExpressionParser.exitSwitchCaseHeader();
+                }
             } else if (tokens.match(TokenType.KW_DEFAULT)) {
                 isDefault = true;
             } else {
