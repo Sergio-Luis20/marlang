@@ -878,6 +878,7 @@ public final class DeclarationCollector {
             return;
         }
         CompositeSemanticType owner = ownerOpt.get();
+        extractMetaAnnotationMetadata(owner, annoDecl.annotations());
 
         for (VariableDeclarationStatement fieldDecl : annoDecl.fields()) {
             if (!PlatformFilter.isActive(fieldDecl, model.layout().platform(), model.diagnostics())) {
@@ -904,7 +905,7 @@ public final class DeclarationCollector {
                         "E2055",
                         fieldDecl.type().pos(),
                         "Annotation field type '" + fieldType.displayName()
-                                + "' is not supported; use primitives, 'string', or slices of primitives/'string'."
+                                + "' is not supported; use primitives, 'string', enums, or slices thereof."
                 );
                 fieldType = ErrorType.INSTANCE;
             }
@@ -925,6 +926,47 @@ public final class DeclarationCollector {
         }
     }
 
+    private static void extractMetaAnnotationMetadata(
+            CompositeSemanticType owner,
+            List<AnnotationUse> annotations
+    ) {
+        for (AnnotationUse use : annotations) {
+            if (use.nameSegments().size() != 1) continue;
+            String name = use.simpleName();
+            if ("Target".equals(name) && use.arguments().size() == 1) {
+                Expression val = use.arguments().getFirst().value();
+                Set<String> targets = new LinkedHashSet<>();
+                if (val instanceof InitializerExpression init && !init.designated()) {
+                    for (InitializerExpression.FieldInit fi : init.fields()) {
+                        String elem = extractEnumVariantSimpleName(fi.value());
+                        if (elem != null) targets.add(elem);
+                    }
+                } else {
+                    String elem = extractEnumVariantSimpleName(val);
+                    if (elem != null) targets.add(elem);
+                }
+                if (!targets.isEmpty()) {
+                    owner.setAnnotationTargets(targets);
+                }
+            } else if ("Retention".equals(name) && use.arguments().size() == 1) {
+                String policy = extractEnumVariantSimpleName(use.arguments().getFirst().value());
+                if (policy != null) {
+                    owner.setAnnotationRetention(policy);
+                }
+            }
+        }
+    }
+
+    private static String extractEnumVariantSimpleName(Expression expr) {
+        if (expr instanceof MemberAccessExpression mem) {
+            return mem.identifier().lexeme();
+        }
+        if (expr instanceof IdentifierExpression id) {
+            return id.token().lexeme();
+        }
+        return null;
+    }
+
     private static boolean isAllowedAnnotationFieldType(SemanticType type) {
         if (type.isError()) {
             return true;
@@ -935,8 +977,13 @@ public final class DeclarationCollector {
         if (type == StringSemanticType.INSTANCE) {
             return true;
         }
+        if (type instanceof CompositeSemanticType comp && comp.isEnum()) {
+            return true;
+        }
         if (type instanceof SliceSemanticType(SemanticType elem)) {
-            return (elem instanceof PrimitiveType p && !p.isVoid()) || elem == StringSemanticType.INSTANCE;
+            return (elem instanceof PrimitiveType p && !p.isVoid())
+                    || elem == StringSemanticType.INSTANCE
+                    || (elem instanceof CompositeSemanticType comp && comp.isEnum());
         }
         return false;
     }

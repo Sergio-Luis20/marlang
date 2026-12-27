@@ -3,17 +3,44 @@ import parent collections;
 internal class ArrayListIterator<T> implements Iterator<T> {
   private ArrayList<T> list;
   private ulong cursor;
+  private ulong expectedModCount;
 
   internal ArrayListIterator(ArrayList<T> list) {
     this.list = list;
     this.cursor = 0;
+    this.expectedModCount = list.modCount;
   }
 
+  private void checkForComodification() {
+    if (list.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("ArrayList was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor < list.size();
+  }
+
+  @UnsafeCall
   @Override
   public boolean hasNext() {
     return cursor < list.size();
   }
 
+  @Override
+  public T next() {
+    checkForComodification();
+    if (cursor >= list.size()) {
+      throw new NoSuchElementException("ArrayList iterator exhausted");
+    }
+    T item = list.get(cursor);
+    cursor++;
+    return item;
+  }
+
+  @UnsafeCall
   @Override
   public T next() {
     if (cursor >= list.size()) {
@@ -29,20 +56,22 @@ internal class ArrayListIterator<T> implements Iterator<T> {
  * Resizable contiguous array-backed `List<T>` with 1.5x geometric growth.
  *
  * Implements `WritableSliceable<T>` for native `list[i]`, `list[i] = v`, and
- * `list[a..b]` syntax, and provides `@UnsafeCall` siblings for bounds-check-free
- * `get`/`set` inside lexical `unsafe { ... }` blocks.
+ * `list[a..b]` syntax, provides fail-fast iteration in safe contexts, and exposes
+ * `@UnsafeCall` siblings for unchecked `get`/`set`/iteration inside lexical
+ * `unsafe { ... }` blocks.
  *
  * @see List
  * @see ArrayDeque
  * @since 0.1.2
  */
-class ArrayList<T> implements List<T> {
+class ArrayList<T> implements List<T>, Cloneable {
   /** Default initial capacity allocated on first growth. */
   public static const ulong DEFAULT_INITIAL_CAPACITY = 10ul;
 
   private T[] data;
   private ulong count;
   private T zeroSlot;
+  internal ulong modCount;
 
   /** Number of elements currently in this list. */
   public ulong length => count;
@@ -54,6 +83,7 @@ class ArrayList<T> implements List<T> {
   public ArrayList() {
     this.data = new T[0];
     this.count = 0;
+    this.modCount = 0ul;
   }
 
   /**
@@ -62,6 +92,7 @@ class ArrayList<T> implements List<T> {
   public ArrayList(ulong initialCapacity) {
     this.data = new T[initialCapacity];
     this.count = 0;
+    this.modCount = 0ul;
   }
 
   /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
@@ -71,6 +102,7 @@ class ArrayList<T> implements List<T> {
       this.data[i] = items[i];
     }
     this.count = items.length;
+    this.modCount = 0ul;
   }
 
   /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
@@ -80,6 +112,7 @@ class ArrayList<T> implements List<T> {
       this.data[i] = items[i];
     }
     this.count = items.length;
+    this.modCount = 0ul;
   }
 
   /**
@@ -202,6 +235,7 @@ class ArrayList<T> implements List<T> {
     ensureCapacity(count + 1);
     data[count] = value;
     count++;
+    modCount++;
     return true;
   }
 
@@ -215,6 +249,7 @@ class ArrayList<T> implements List<T> {
       data[count + i] = items[i];
     }
     count += items.length;
+    modCount++;
   }
 
   /** Appends all elements from a slice view to the end of this list. */
@@ -227,6 +262,7 @@ class ArrayList<T> implements List<T> {
       data[count + i] = items[i];
     }
     count += items.length;
+    modCount++;
   }
 
   /** Appends all elements yielded by `other` to the end of this list. */
@@ -258,6 +294,7 @@ class ArrayList<T> implements List<T> {
     }
     data[index] = value;
     count++;
+    modCount++;
   }
 
   /**
@@ -276,6 +313,7 @@ class ArrayList<T> implements List<T> {
     }
     count--;
     data[count] = zeroSlot;
+    modCount++;
     return removed;
   }
 
@@ -291,6 +329,7 @@ class ArrayList<T> implements List<T> {
     count--;
     T removed = data[count];
     data[count] = zeroSlot;
+    modCount++;
     return removed;
   }
 
@@ -310,6 +349,7 @@ class ArrayList<T> implements List<T> {
       data[index] = data[count];
     }
     data[count] = zeroSlot;
+    modCount++;
     return removed;
   }
 
@@ -327,15 +367,21 @@ class ArrayList<T> implements List<T> {
    * Removes all elements satisfying `predicate` in a single $O(n)$ compaction pass.
    *
    * @return Number of elements removed.
+   * @throws ConcurrentModificationException If `predicate` structurally modifies this list.
    */
   public ulong removeIf(Predicate<T> predicate) {
     if (predicate == null) {
       throw new NullPointerException("predicate must not be null.");
     }
+    ulong expectedModCount = modCount;
     ulong writeIdx = 0;
     for (ulong readIdx = 0; readIdx < count; readIdx++) {
       T elem = data[readIdx];
-      if (!predicate.test(elem)) {
+      boolean matches = predicate.test(elem);
+      if (modCount != expectedModCount) {
+        throw new ConcurrentModificationException("ArrayList was modified during removeIf");
+      }
+      if (!matches) {
         if (writeIdx != readIdx) {
           data[writeIdx] = elem;
         }
@@ -347,6 +393,9 @@ class ArrayList<T> implements List<T> {
       data[i] = zeroSlot;
     }
     count = writeIdx;
+    if (removed > 0ul) {
+      modCount++;
+    }
     return removed;
   }
 
@@ -388,6 +437,7 @@ class ArrayList<T> implements List<T> {
     T tmp = data[i];
     data[i] = data[j];
     data[j] = tmp;
+    modCount++;
   }
 
   /** Reverses all elements of this list in place. */
@@ -404,6 +454,7 @@ class ArrayList<T> implements List<T> {
       lo++;
       hi--;
     }
+    modCount++;
   }
 
   /**
@@ -432,6 +483,7 @@ class ArrayList<T> implements List<T> {
       data[i] = zeroSlot;
     }
     count = 0;
+    modCount++;
   }
 
   /** Returns a zero-copy `Slice<T>` view over the active elements (`0..size()`). */
@@ -465,24 +517,27 @@ class ArrayList<T> implements List<T> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
-    for (ulong i = 0; i < count; i++) {
+    ulong expectedModCount = modCount;
+    ulong n = count;
+    for (ulong i = 0; i < n; i++) {
+      if (modCount != expectedModCount) {
+        throw new ConcurrentModificationException("ArrayList was modified during forEach");
+      }
       action.accept(data[i]);
+    }
+    if (modCount != expectedModCount) {
+      throw new ConcurrentModificationException("ArrayList was modified during forEach");
     }
   }
 
+  @UnsafeCall
   @Override
-  public string toString() {
-    if (count == 0) {
-      return "[]";
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
     }
-    string out = "[";
     for (ulong i = 0; i < count; i++) {
-      if (i > 0) {
-        out += ", ";
-      }
-      out += "\{data[i]}";
+      action.accept(data[i]);
     }
-    out += "]";
-    return out;
   }
 }

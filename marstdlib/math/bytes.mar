@@ -1,5 +1,0 @@
-import parent math;
-
-byte abs(byte x) {
-  return x >= 0 ? x : -x;
-}

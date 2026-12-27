@@ -1,62 +1,80 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Generics &amp; Protocols — Mar Language Documentation</title>
-  <meta name="description" content="Monomorphized generics, extends/super/F-bounded and has/has set bounds, PECS wildcards, diamond inference, and built-in Indexable/Sliceable ISP protocols.">
-  <link rel="icon" type="image/png" href="assets/mar-icon.png">
-  <link rel="stylesheet" href="assets/style.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Generics &amp; Protocols — Mar Language Documentation</title>
+    <meta name="description"
+          content="Monomorphized generics, extends/super/F-bounded and has/has set bounds, PECS wildcards, diamond inference, and built-in Indexable/Sliceable ISP protocols.">
+    <link rel="icon" type="image/png" href="assets/mar-icon.png">
+    <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-  <header class="topbar">
+<header class="topbar">
     <div class="topbar-left">
-      <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
-      <a class="brand" href="index.html">
-        <img src="assets/mar-logo.png" alt="M" width="64" height="64">
-        <span>Mar Docs</span>
-      </a>
-      <span class="version-pill">v0.1.2-alpha</span>
+        <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
+        <a class="brand" href="index.html">
+            <img src="assets/mar-logo.png" alt="M" width="64" height="64">
+            <span>Mar Docs</span>
+        </a>
+        <span class="version-pill">v0.1.4-alpha</span>
     </div>
 
     <div class="search-wrap">
-      <input id="search-input" class="search-input" type="search" placeholder="Search documentation..." autocomplete="off" aria-label="Search documentation">
-      <span class="search-kbd">/</span>
-      <div id="search-results" class="search-results" role="listbox"></div>
+        <input id="search-input" class="search-input" type="search" placeholder="Search documentation..."
+               autocomplete="off" aria-label="Search documentation">
+        <span class="search-kbd">/</span>
+        <div id="search-results" class="search-results" role="listbox"></div>
     </div>
 
     <div class="topbar-right">
-      <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
-      <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
     </div>
-  </header>
+</header>
 
-  <div id="backdrop" class="backdrop"></div>
+<div id="backdrop" class="backdrop"></div>
 
-  <div class="layout">
+<div class="layout">
     <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
-      <div class="nav-section-label">Language Guide</div>
-      <ul class="nav-list">
-          <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a></li>
-          <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a></li>
-          <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a></li>
-          <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a></li>
-          <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a></li>
-          <li><a class="nav-link active" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
-          <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
-          <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
-      </ul>
+        <div class="nav-section-label">Language Guide</div>
+        <ul class="nav-list">
+            <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a>
+            </li>
+            <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a>
+            </li>
+            <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a>
+            </li>
+            <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a>
+            </li>
+            <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a>
+            </li>
+            <li><a class="nav-link active" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a>
+            </li>
+            <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a>
+            </li>
+            <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
+            </li>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            </li>
+        </ul>
     </nav>
 
     <main class="main">
-      <article class="content">
-        <h1>Generics &amp; ISP Protocols</h1>
-<p class="lead">Generics in Mar are compiled via full monomorphization &mdash; generating specialized native code with zero boxing overhead for primitives and structs, and full runtime type reification.</p>
+        <article class="content">
+            <h1>Generics &amp; ISP Protocols</h1>
+            <p class="lead">Generics in Mar are compiled via full monomorphization &mdash; generating specialized native
+                code with zero boxing overhead for primitives and structs, and full runtime type reification.</p>
 
-<h2 id="monomorphization">Monomorphized Generic Types &amp; Functions</h2>
-<p>Generic declarations use Java-style prefix type parameters on functions and postfix parameters on types. Specializations are emitted with LLVM <code>linkonce_odr</code> linkage so identical instantiations deduplicate cleanly across modules:</p>
-<div class="code-block"><div class="code-header"><span>Generic class, function &amp; diamond inference</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">public class Box&lt;T&gt; {
+            <h2 id="monomorphization">Monomorphized Generic Types &amp; Functions</h2>
+            <p>Generic declarations use Java-style prefix type parameters on functions and postfix parameters on types.
+                Specializations are emitted with LLVM <code>linkonce_odr</code> linkage so identical instantiations
+                deduplicate cleanly across modules:</p>
+            <div class="code-block">
+                <div class="code-header"><span>Generic class, function &amp; diamond inference</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">public class Box&lt;T&gt; {
     public T value;
     public Box(T value) {
         this.value = value;
@@ -73,16 +91,26 @@ void demo() {
     if (b is Box&lt;int&gt;) {        // Reified runtime type check!
         // ...
     }
-}</code></pre></div>
-<h2 id="bounds">Bounds, Structural Constraints &amp; PECS Wildcards</h2>
-<ul>
-  <li><strong>Upper &amp; intersection bounds:</strong> <code>&lt;T extends Base &amp; Closeable&gt;</code></li>
-  <li><strong>F-bounded polymorphism:</strong> <code>&lt;T extends Comparable&lt;T&gt;&gt;</code></li>
-  <li><strong>Lower bounds:</strong> <code>&lt;T super Derived&gt;</code></li>
-  <li><strong>Structural <code>has</code> / <code>has set</code> constraints:</strong> constrain type parameters by exposed components rather than inheritance.</li>
-  <li><strong>Wildcards (PECS):</strong> <code>?</code>, <code>? extends T</code>, and <code>? super T</code> in function/method parameters desugar to implicit monomorphized type parameters.</li>
-</ul>
-<div class="code-block"><div class="code-header"><span>Structural &#x27;has set&#x27; generic constraint &amp; wildcards</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">struct Health { public int hp; }
+}</code></pre>
+            </div>
+            <h2 id="bounds">Bounds, Structural Constraints &amp; PECS Wildcards</h2>
+            <ul>
+                <li><strong>Upper &amp; intersection bounds:</strong> <code>&lt;T extends Base &amp;
+                    Closeable&gt;</code></li>
+                <li><strong>F-bounded polymorphism:</strong> <code>&lt;T extends Comparable&lt;T&gt;&gt;</code></li>
+                <li><strong>Lower bounds:</strong> <code>&lt;T super Derived&gt;</code></li>
+                <li><strong>Structural <code>has</code> / <code>has set</code> constraints:</strong> constrain type
+                    parameters by exposed components rather than inheritance.
+                </li>
+                <li><strong>Wildcards (PECS):</strong> <code>?</code>, <code>? extends T</code>, and <code>? super
+                    T</code> in function/method parameters desugar to implicit monomorphized type parameters.
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>Structural &#x27;has set&#x27; generic constraint &amp; wildcards</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">struct Health { public int hp; }
 
 public &lt;T has set Health h&gt; void heal(T entity, int amount) {
     entity.h = Health(entity.h.hp + amount);
@@ -90,10 +118,17 @@ public &lt;T has set Health h&gt; void heal(T entity, int amount) {
 
 public void inspect(Box&lt;? extends object&gt; item) {
     // Desugared to an implicit generic parameter
-}</code></pre></div>
-<h2 id="isp-protocols">Built-in ISP Protocols (<code>[]</code> and <code>[a..b]</code>)</h2>
-<p>Mar exposes four built-in generic interfaces following the Interface Segregation Principle (ISP) that hook directly into the <code>[]</code> indexing and <code>[a..b]</code> slicing operators (including compound assignments and <code>++</code>/<code>--</code>):</p>
-<div class="code-block"><div class="code-header"><span>Built-in ISP protocol interfaces</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">interface Indexable&lt;K, V&gt; {
+}</code></pre>
+            </div>
+            <h2 id="isp-protocols">Built-in ISP Protocols (<code>[]</code> and <code>[a..b]</code>)</h2>
+            <p>Mar exposes four built-in generic interfaces following the Interface Segregation Principle (ISP) that
+                hook directly into the <code>[]</code> indexing and <code>[a..b]</code> slicing operators (including
+                compound assignments and <code>++</code>/<code>--</code>):</p>
+            <div class="code-block">
+                <div class="code-header"><span>Built-in ISP protocol interfaces</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">interface Indexable&lt;K, V&gt; {
     V get(K index);
     ulong size();
 }
@@ -108,26 +143,48 @@ interface Sliceable&lt;T&gt; extends Indexable&lt;ulong, T&gt; {
 
 interface WritableSliceable&lt;T&gt; extends Sliceable&lt;T&gt;, WritableIndexable&lt;ulong, T&gt; {
     WritableSliceable&lt;T&gt; slice(ulong start, ulong end);
-}</code></pre></div>
-<p>Native <code>T[]</code>, <code>Slice&lt;T&gt;</code>, and <code>T[N]</code> automatically satisfy all four protocols &mdash; using zero-overhead direct GEP indexing in monomorphized generics and on-demand boxed itables for polymorphic interface dispatch. Implementing <code>Sliceable&lt;T&gt;</code> and <code>WritableIndexable&lt;ulong, T&gt;</code> separately without <code>WritableSliceable&lt;T&gt;</code> emits suppressible warning <code>W2010</code>.</p>
+}</code></pre>
+            </div>
+            <p>Native <code>T[]</code>, <code>Slice&lt;T&gt;</code>, and <code>T[N]</code> automatically satisfy all
+                four protocols &mdash; using zero-overhead direct GEP indexing in monomorphized generics and on-demand
+                boxed itables for polymorphic interface dispatch. Implementing <code>Sliceable&lt;T&gt;</code> and
+                <code>WritableIndexable&lt;ulong, T&gt;</code> separately without
+                <code>WritableSliceable&lt;T&gt;</code> emits suppressible warning <code>W2010</code>.</p>
+            <h2 id="core-protocols">Numeric &amp; Core Generic Protocols</h2>
+            <p>The implicit <code>core</code> prelude defines zero-boxing numeric protocols satisfied automatically by Mar's 14 primitive numeric types inside monomorphized generic bounds, as well as core ordering and cloning contracts:</p>
+            <div class="table-wrap">
+                <table>
+                    <thead><tr><th>Protocol</th><th>Satisfied By / Purpose</th></tr></thead>
+                    <tbody>
+                    <tr><td><code>Number</code></td><td>All 14 primitive numeric types (<code>byte</code>..<code>ucent</code>, <code>half</code>..<code>decimal</code>); enables arithmetic, relational comparisons, and numeric literal adaptation.</td></tr>
+                    <tr><td><code>Integer</code></td><td>All 10 primitive integer types; additionally enables bitwise (<code>&amp;</code>, <code>|</code>, <code>^</code>, <code>~</code>) and shift operators.</td></tr>
+                    <tr><td><code>SignedNumber</code></td><td>All signed integers and floating-point types; enables unary negation (<code>-x</code>).</td></tr>
+                    <tr><td><code>Signed</code> / <code>Unsigned</code></td><td>Signed (<code>byte</code>..<code>cent</code>) and unsigned (<code>ubyte</code>..<code>ucent</code>) integer subsets.</td></tr>
+                    <tr><td><code>FloatingPoint</code></td><td>IEEE 754 floating-point types (<code>half</code>, <code>float</code>, <code>double</code>, <code>decimal</code>).</td></tr>
+                    <tr><td><code>Comparable&lt;T&gt;</code> / <code>Comparator&lt;T&gt;</code></td><td>Natural total ordering (<code>compareTo</code>) and functional custom ordering (<code>compare</code>, lambda-compatible).</td></tr>
+                    <tr><td><code>Cloneable</code></td><td>Opt-in cloning contract (<code>object clone()</code>, refined covariantly by implementing types).</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <nav class="pager" aria-label="Page navigation">
+                <a href="dummies.html"><span class="pager-label">&larr; Previous</span><span
+                        class="pager-title">Dummies</span></a>
+                <a class="pager-next" href="errors.html"><span class="pager-label">Next &rarr;</span><span
+                        class="pager-title">Error Handling</span></a>
+            </nav>
 
-        <nav class="pager" aria-label="Page navigation">
-          <a href="dummies.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">Dummies</span></a>
-          <a class="pager-next" href="errors.html"><span class="pager-label">Next &rarr;</span><span class="pager-title">Error Handling</span></a>
-        </nav>
-
-        <footer class="doc-footer">
-          Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
-        </footer>
-      </article>
+            <footer class="doc-footer">
+                Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
+            </footer>
+        </article>
     </main>
 
     <aside class="toc" aria-label="On this page">
-      <div class="toc-title">On this page</div>
-      <ul id="toc-list" class="toc-list"></ul>
+        <div class="toc-title">On this page</div>
+        <ul id="toc-list" class="toc-list"></ul>
     </aside>
-  </div>
+</div>
 
-  <script src="assets/app.js"></script>
+<script src="assets/app.js"></script>
 </body>
 </html>

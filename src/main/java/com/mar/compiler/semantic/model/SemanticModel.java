@@ -43,6 +43,7 @@ public final class SemanticModel {
     private final Map<MemberAccessExpression, PrimitiveStaticMember> primitiveStaticMembers = new IdentityHashMap<>();
     private final Map<InitializerExpression, InitializerPlan> initializerPlans = new IdentityHashMap<>();
     private final Map<InitializerExpression, FixedArrayInitPlan> fixedArrayInitPlans = new IdentityHashMap<>();
+    private final Map<InitializerExpression, SliceInitPlan> sliceInitPlans = new IdentityHashMap<>();
     private final Map<IndexExpression, IndexProtocolPlan> indexProtocolPlans = new IdentityHashMap<>();
     private final Map<SliceExpression, SliceProtocolPlan> sliceProtocolPlans = new IdentityHashMap<>();
     private final Set<ASTNode> uncheckedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -105,6 +106,12 @@ public final class SemanticModel {
 
     public record FixedArrayInitPlan(FixedArraySemanticType targetType, List<Expression> elements) {
         public FixedArrayInitPlan {
+            elements = List.copyOf(elements);
+        }
+    }
+
+    public record SliceInitPlan(SliceSemanticType targetType, List<Expression> elements) {
+        public SliceInitPlan {
             elements = List.copyOf(elements);
         }
     }
@@ -303,6 +310,7 @@ public final class SemanticModel {
     private final Map<MemberAccessExpression, HasSetBinding> resolvedHasSetTargets = new IdentityHashMap<>();
     private final Map<IndexExpression, SemanticType> stackArrayIndexAllocations = new IdentityHashMap<>();
     private final Map<String, GenericTypeTemplate> builtinGenericTypes = new LinkedHashMap<>();
+    private final Map<String, List<GenericFunctionTemplate>> builtinGenericFunctions = new LinkedHashMap<>();
     private final Map<String, GenericTypeTemplate> genericTypes = new LinkedHashMap<>();
     private final Map<String, List<GenericFunctionTemplate>> genericFunctions = new LinkedHashMap<>();
     private final Map<String, List<GenericTypeTemplate>> explicitImportedGenericTypes = new LinkedHashMap<>();
@@ -315,6 +323,7 @@ public final class SemanticModel {
     private final Deque<GenericSpecialization.FunctionSpecialization> pendingFunctionSpecializations = new ArrayDeque<>();
     private final Map<FunctionSymbol, GenericSpecialization.FunctionSpecialization> functionSpecBySymbol = new IdentityHashMap<>();
     private final GenericInstantiator genericInstantiator = new GenericInstantiator(this);
+    private final Deque<SemanticModel> templateContextStack = new ArrayDeque<>();
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
     private final Map<String, List<VariableSymbol>> explicitImportedVariables = new LinkedHashMap<>();
@@ -343,10 +352,20 @@ public final class SemanticModel {
     private String moduleInitFunctionName;
     private boolean entryModule = true;
 
-    public SemanticModel(TargetLayout layout, ModuleId moduleId) {
+    private SemanticModel(TargetLayout layout, ModuleId moduleId, boolean populateBuiltins) {
         this.layout = Objects.requireNonNull(layout, "layout cannot be null");
         this.moduleId = Objects.requireNonNull(moduleId, "moduleId cannot be null");
-        BuiltinTypes.populateBuiltins(builtinScope, this);
+        if (populateBuiltins) {
+            BuiltinTypes.populateBuiltins(builtinScope, this);
+        }
+    }
+
+    public static SemanticModel createBootstrapModel(TargetLayout layout, ModuleId moduleId) {
+        return new SemanticModel(layout, moduleId, false);
+    }
+
+    public SemanticModel(TargetLayout layout, ModuleId moduleId) {
+        this(layout, moduleId, true);
     }
 
     public SemanticModel(TargetLayout layout) {
@@ -479,6 +498,14 @@ public final class SemanticModel {
 
     public Optional<FixedArrayInitPlan> getFixedArrayInitPlan(InitializerExpression expr) {
         return Optional.ofNullable(fixedArrayInitPlans.get(expr));
+    }
+
+    public void recordSliceInitPlan(InitializerExpression expr, SliceInitPlan plan) {
+        sliceInitPlans.put(expr, plan);
+    }
+
+    public Optional<SliceInitPlan> getSliceInitPlan(InitializerExpression expr) {
+        return Optional.ofNullable(sliceInitPlans.get(expr));
     }
 
     public void recordIndexProtocolPlan(IndexExpression expr, IndexProtocolPlan plan) {
@@ -1127,12 +1154,37 @@ public final class SemanticModel {
         return genericInstantiator;
     }
 
+    public void pushTemplateContext(SemanticModel definingModel) {
+        if (definingModel != null && definingModel != this) {
+            templateContextStack.push(definingModel);
+        }
+    }
+
+    public void popTemplateContext(SemanticModel definingModel) {
+        if (definingModel != null && definingModel != this && !templateContextStack.isEmpty()) {
+            templateContextStack.pop();
+        }
+    }
+
+    public SemanticModel activeTemplateContext() {
+        return templateContextStack.peek();
+    }
+
     public void registerBuiltinGenericType(GenericTypeTemplate template) {
         builtinGenericTypes.put(template.name(), template);
     }
 
     public Optional<GenericTypeTemplate> resolveBuiltinGenericType(String name) {
         return Optional.ofNullable(builtinGenericTypes.get(name));
+    }
+
+    public void registerBuiltinGenericFunction(GenericFunctionTemplate template) {
+        addUnique(builtinGenericFunctions.computeIfAbsent(template.name(), _ -> new ArrayList<>()), template);
+    }
+
+    public List<GenericFunctionTemplate> resolveBuiltinGenericFunctions(String name) {
+        List<GenericFunctionTemplate> list = builtinGenericFunctions.get(name);
+        return list == null ? List.of() : List.copyOf(list);
     }
 
     public boolean declareGenericType(GenericTypeTemplate template) {
@@ -1178,6 +1230,17 @@ public final class SemanticModel {
     }
 
     public List<GenericTypeTemplate> resolveImportedGenericTypes(String name) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            Optional<GenericTypeTemplate> defLocal = def.resolveLocalGenericType(name);
+            if (defLocal.isPresent()) {
+                return List.of(defLocal.get());
+            }
+            List<GenericTypeTemplate> defImp = def.resolveImportedGenericTypes(name);
+            if (!defImp.isEmpty()) {
+                return defImp;
+            }
+        }
         List<GenericTypeTemplate> explicit = explicitImportedGenericTypes.get(name);
         if (explicit != null && !explicit.isEmpty()) {
             return List.copyOf(explicit);
@@ -1200,6 +1263,17 @@ public final class SemanticModel {
     }
 
     public List<GenericFunctionTemplate> resolveImportedGenericFunctions(String name) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            List<GenericFunctionTemplate> defLocal = def.resolveLocalGenericFunctions(name);
+            if (!defLocal.isEmpty()) {
+                return defLocal;
+            }
+            List<GenericFunctionTemplate> defImp = def.resolveImportedGenericFunctions(name);
+            if (!defImp.isEmpty()) {
+                return defImp;
+            }
+        }
         List<GenericFunctionTemplate> explicit = explicitImportedGenericFunctions.get(name);
         if (explicit != null && !explicit.isEmpty()) {
             return List.copyOf(explicit);
@@ -1258,6 +1332,13 @@ public final class SemanticModel {
     }
 
     public Optional<SemanticModel> getImportedModuleAlias(String qualifier) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            Optional<SemanticModel> defAlias = def.getImportedModuleAlias(qualifier);
+            if (defAlias.isPresent()) {
+                return defAlias;
+            }
+        }
         return Optional.ofNullable(importedModuleAliases.get(qualifier));
     }
 
@@ -1430,6 +1511,22 @@ public final class SemanticModel {
     }
 
     public List<VariableSymbol> resolveImportedVariables(String name) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            Optional<VariableSymbol> defLocal = def.moduleScope().resolveLocalVariable(name);
+            if (defLocal.isPresent()) {
+                VariableSymbol v = defLocal.get();
+                registerExternalSymbol(v, def.getOwnerModule(v));
+                return List.of(v);
+            }
+            List<VariableSymbol> defImp = def.resolveImportedVariables(name);
+            if (!defImp.isEmpty()) {
+                for (VariableSymbol v : defImp) {
+                    registerExternalSymbol(v, def.getOwnerModule(v));
+                }
+                return defImp;
+            }
+        }
         List<VariableSymbol> explicit = explicitImportedVariables.get(name);
         if (explicit != null && !explicit.isEmpty()) {
             return List.copyOf(explicit);
@@ -1439,6 +1536,23 @@ public final class SemanticModel {
     }
 
     public List<FunctionSymbol> resolveImportedFunctions(String name) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            List<FunctionSymbol> defLocal = def.moduleScope().resolveLocalFunctions(name);
+            if (!defLocal.isEmpty()) {
+                for (FunctionSymbol fn : defLocal) {
+                    registerExternalSymbol(fn, def.getOwnerModule(fn));
+                }
+                return defLocal;
+            }
+            List<FunctionSymbol> defImp = def.resolveImportedFunctions(name);
+            if (!defImp.isEmpty()) {
+                for (FunctionSymbol fn : defImp) {
+                    registerExternalSymbol(fn, def.getOwnerModule(fn));
+                }
+                return defImp;
+            }
+        }
         List<FunctionSymbol> explicit = explicitImportedFunctions.get(name);
         if (explicit != null && !explicit.isEmpty()) {
             return List.copyOf(explicit);
@@ -1448,6 +1562,24 @@ public final class SemanticModel {
     }
 
     public List<TypeSymbol> resolveImportedTypes(String name) {
+        SemanticModel def = activeTemplateContext();
+        if (def != null) {
+            Optional<TypeSymbol> defLocal = def.moduleScope().resolveLocalType(name);
+            if (defLocal.isPresent()) {
+                TypeSymbol ts = defLocal.get();
+                registerExternalSymbol(ts, ts.type().ownerModule());
+                importTypeMetadata(ts.type(), def);
+                return List.of(ts);
+            }
+            List<TypeSymbol> defImp = def.resolveImportedTypes(name);
+            if (!defImp.isEmpty()) {
+                for (TypeSymbol ts : defImp) {
+                    registerExternalSymbol(ts, ts.type().ownerModule());
+                    importTypeMetadata(ts.type(), def);
+                }
+                return defImp;
+            }
+        }
         List<TypeSymbol> explicit = explicitImportedTypes.get(name);
         if (explicit != null && !explicit.isEmpty()) {
             return List.copyOf(explicit);

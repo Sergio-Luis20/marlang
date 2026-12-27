@@ -98,19 +98,34 @@ public final class MarProjectCompiler {
     private final TargetLayout layout;
     private final LlvmNativeBackend nativeBackend;
     private final ClangDriver clangDriver;
+    private final Path explicitStdlibRoot;
 
     public MarProjectCompiler() {
-        this(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver());
+        this(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver(), null);
     }
 
     public MarProjectCompiler(TargetLayout layout, LlvmNativeBackend nativeBackend, ClangDriver clangDriver) {
+        this(layout, nativeBackend, clangDriver, null);
+    }
+
+    public MarProjectCompiler(
+            TargetLayout layout,
+            LlvmNativeBackend nativeBackend,
+            ClangDriver clangDriver,
+            Path explicitStdlibRoot
+    ) {
         this.layout = layout;
         this.nativeBackend = nativeBackend;
         this.clangDriver = clangDriver;
+        this.explicitStdlibRoot = explicitStdlibRoot != null ? explicitStdlibRoot.toAbsolutePath().normalize() : null;
     }
 
     public TargetLayout layout() {
         return layout;
+    }
+
+    public Path explicitStdlibRoot() {
+        return explicitStdlibRoot;
     }
 
     public CompilationResult emitIr(Path entryFile, Path sourceRoot) {
@@ -164,6 +179,12 @@ public final class MarProjectCompiler {
         }
 
         Path absRoot = (sourceRoot != null ? sourceRoot : absFocus.getParent()).toAbsolutePath().normalize();
+        final Path stdlibRoot;
+        try {
+            stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+        } catch (StdlibResolver.InvalidStdlibException e) {
+            return new ProjectAnalysisResult(false, absFocus, List.of(), Map.of(), List.of(e.getMessage()));
+        }
         List<String> errors = new ArrayList<>();
         Map<Path, List<FrontendIssue>> issuesByFile = new LinkedHashMap<>();
 
@@ -178,8 +199,9 @@ public final class MarProjectCompiler {
         if (focusStmts != null) {
             List<ImportDeclarationStatement> pDirs = findDirectives(focusStmts, ImportDeclarationStatement.Kind.PARENT);
             if (pDirs.size() == 1) {
+                Path focusOwnerRoot = ownerRootFor(absFocus, absRoot, stdlibRoot);
                 Path candidateParent = resolveModuleFile(
-                        absRoot, pDirs.getFirst().pathSegments().stream().map(Token::lexeme).toList()
+                        focusOwnerRoot, pDirs.getFirst().pathSegments().stream().map(Token::lexeme).toList()
                 );
                 if (fileExists(candidateParent, overlays)) {
                     effectiveEntry = candidateParent;
@@ -193,7 +215,7 @@ public final class MarProjectCompiler {
 
         if (focusStmts != null) {
             discoverAndParse(
-                    effectiveEntry, absRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                    effectiveEntry, absRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                     partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
             );
         }
@@ -202,15 +224,14 @@ public final class MarProjectCompiler {
         ImportBinder.ModuleResolver resolver = new ImportBinder.ModuleResolver() {
             @Override
             public Optional<SemanticModel> resolveModule(List<String> segments) {
-                Path candidate = resolveModuleFile(absRoot, segments);
+                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, overlays);
                 return Optional.ofNullable(modelsByPath.get(candidate));
             }
 
             @Override
             public List<SemanticModel> resolveWildcardDirectory(List<String> directorySegments) {
-                Path dir = resolveDirectory(absRoot, directorySegments);
                 List<SemanticModel> found = new ArrayList<>();
-                for (Path file : listMarFilesInDirectory(dir, overlays)) {
+                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, overlays)) {
                     if (childToParentMap.containsKey(file)) {
                         continue;
                     }
@@ -225,7 +246,7 @@ public final class MarProjectCompiler {
 
         List<AnalyzedModule> analyzedModules = new ArrayList<>(topoOrder.size());
         for (Path file : topoOrder) {
-            ModuleId moduleId = ModuleId.fromRelativePath(absRoot, file);
+            ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
             List<Statement> stmts = logicalModuleStatements.getOrDefault(file, List.of());
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
@@ -276,6 +297,12 @@ public final class MarProjectCompiler {
         }
 
         Path absRoot = (sourceRoot != null ? sourceRoot : absEntry.getParent()).toAbsolutePath().normalize();
+        final Path stdlibRoot;
+        try {
+            stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+        } catch (StdlibResolver.InvalidStdlibException e) {
+            return new CompilationResult(false, List.of(), List.of(e.getMessage()), null);
+        }
         List<String> errors = new ArrayList<>();
         Map<Path, List<FrontendIssue>> ignoredIssues = new LinkedHashMap<>();
 
@@ -290,7 +317,7 @@ public final class MarProjectCompiler {
         Set<Path> visited = new HashSet<>();
 
         discoverAndParse(
-                absEntry, absRoot, Map.of(), rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                absEntry, absRoot, stdlibRoot, Map.of(), rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                 partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, ignoredIssues
         );
         if (!errors.isEmpty()) {
@@ -301,15 +328,14 @@ public final class MarProjectCompiler {
         ImportBinder.ModuleResolver resolver = new ImportBinder.ModuleResolver() {
             @Override
             public Optional<SemanticModel> resolveModule(List<String> segments) {
-                Path candidate = resolveModuleFile(absRoot, segments);
+                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, Map.of());
                 return Optional.ofNullable(modelsByPath.get(candidate));
             }
 
             @Override
             public List<SemanticModel> resolveWildcardDirectory(List<String> directorySegments) {
-                Path dir = resolveDirectory(absRoot, directorySegments);
                 List<SemanticModel> found = new ArrayList<>();
-                for (Path file : listMarFilesInDirectory(dir, Map.of())) {
+                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, Map.of())) {
                     if (childToParentMap.containsKey(file)) {
                         continue;
                     }
@@ -323,7 +349,7 @@ public final class MarProjectCompiler {
         };
 
         for (Path file : topoOrder) {
-            ModuleId moduleId = ModuleId.fromRelativePath(absRoot, file);
+            ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
             List<Statement> stmts = logicalModuleStatements.get(file);
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             SemanticModel model = new SemanticModel(layout, moduleId);
@@ -571,6 +597,7 @@ public final class MarProjectCompiler {
     private void discoverAndParse(
             Path file,
             Path sourceRoot,
+            Path stdlibRoot,
             Map<Path, String> overlays,
             Map<Path, List<Statement>> rawParsedFiles,
             Map<Path, ParsedFileMeta> parsedMetaByFile,
@@ -599,7 +626,8 @@ public final class MarProjectCompiler {
             return;
         }
 
-        ModuleId thisModuleId = ModuleId.fromRelativePath(sourceRoot, file);
+        Path fileOwnerRoot = ownerRootFor(file, sourceRoot, stdlibRoot);
+        ModuleId thisModuleId = ModuleId.fromRelativePath(fileOwnerRoot, file);
 
         List<ImportDeclarationStatement> parentDirs = findDirectives(rootStmts, ImportDeclarationStatement.Kind.PARENT);
         if (!parentDirs.isEmpty()) {
@@ -609,12 +637,12 @@ public final class MarProjectCompiler {
                         errors, issuesByFile);
             }
             ImportDeclarationStatement pDir = parentDirs.getFirst();
-            Path declaredParentFile = resolveModuleFile(sourceRoot, pDir.pathSegments().stream().map(Token::lexeme).toList());
+            Path declaredParentFile = resolveModuleFile(fileOwnerRoot, pDir.pathSegments().stream().map(Token::lexeme).toList());
             boolean handshakeConfirmed = false;
             if (fileExists(declaredParentFile, overlays)) {
                 List<Statement> pStmts = parseFileCached(declaredParentFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
                 if (pStmts != null) {
-                    handshakeConfirmed = parentDeclaresChild(declaredParentFile, pStmts, file, sourceRoot);
+                    handshakeConfirmed = parentDeclaresChild(declaredParentFile, pStmts, file, fileOwnerRoot);
                 }
             }
             if (!handshakeConfirmed) {
@@ -647,7 +675,7 @@ public final class MarProjectCompiler {
             List<String> segs = cImp.pathSegments().stream().map(Token::lexeme).toList();
             List<Path> candidateParts = new ArrayList<>();
             if (cImp.wildcard()) {
-                Path dir = resolveDirectory(sourceRoot, segs);
+                Path dir = resolveDirectory(fileOwnerRoot, segs);
                 for (Path p : listMarFilesInDirectory(dir, overlays)) {
                     if (!p.equals(file)) {
                         candidateParts.add(p);
@@ -660,7 +688,7 @@ public final class MarProjectCompiler {
                     continue;
                 }
             } else {
-                Path childFile = resolveModuleFile(sourceRoot, segs);
+                Path childFile = resolveModuleFile(fileOwnerRoot, segs);
                 if (childFile.equals(file)) {
                     recordStructuralError(file, cImp.pos(), "E2113",
                             "Module '" + thisModuleId.qualifiedName() + "' cannot declare itself via 'import child'.",
@@ -685,7 +713,7 @@ public final class MarProjectCompiler {
                     ownedChildren.remove(childFile);
                     continue;
                 }
-                ModuleId childModId = ModuleId.fromRelativePath(sourceRoot, childFile);
+                ModuleId childModId = ModuleId.fromRelativePath(fileOwnerRoot, childFile);
 
                 List<ImportDeclarationStatement> childParentDirs = findDirectives(childStmts, ImportDeclarationStatement.Kind.PARENT);
                 List<ImportDeclarationStatement> childChildDirs = findDirectives(childStmts, ImportDeclarationStatement.Kind.CHILD);
@@ -715,7 +743,7 @@ public final class MarProjectCompiler {
                 }
                 ImportDeclarationStatement declaredParent = childParentDirs.getFirst();
                 Path declaredParentFile = resolveModuleFile(
-                        sourceRoot, declaredParent.pathSegments().stream().map(Token::lexeme).toList()
+                        fileOwnerRoot, declaredParent.pathSegments().stream().map(Token::lexeme).toList()
                 );
                 if (!declaredParentFile.equals(file)) {
                     recordStructuralError(file, cImp.pos(), "E2113",
@@ -752,8 +780,7 @@ public final class MarProjectCompiler {
             }
             List<String> segments = imp.pathSegments().stream().map(Token::lexeme).toList();
             if (imp.wildcard()) {
-                Path dir = resolveDirectory(sourceRoot, segments);
-                for (Path target : listMarFilesInDirectory(dir, overlays)) {
+                for (Path target : listMarFilesInWildcardDirectory(sourceRoot, stdlibRoot, segments, overlays)) {
                     if (target.equals(file) || ownedChildren.contains(target)) {
                         continue;
                     }
@@ -761,12 +788,12 @@ public final class MarProjectCompiler {
                         continue;
                     }
                     discoverAndParse(
-                            target, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                            target, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                             partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                     );
                 }
             } else {
-                Path exactFile = resolveModuleFile(sourceRoot, segments);
+                Path exactFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments, overlays);
                 if (fileExists(exactFile, overlays) && !exactFile.equals(file)) {
                     if (ownedChildren.contains(exactFile)) {
                         recordStructuralError(file, imp.pos(), "E2112",
@@ -774,13 +801,13 @@ public final class MarProjectCompiler {
                                 errors, issuesByFile);
                     } else {
                         discoverAndParse(
-                                exactFile, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                                exactFile, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                                 partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                         );
                     }
                 }
                 if (segments.size() >= 2) {
-                    Path parentFile = resolveModuleFile(sourceRoot, segments.subList(0, segments.size() - 1));
+                    Path parentFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments.subList(0, segments.size() - 1), overlays);
                     if (fileExists(parentFile, overlays) && !parentFile.equals(file)) {
                         if (ownedChildren.contains(parentFile)) {
                             recordStructuralError(file, imp.pos(), "E2112",
@@ -789,7 +816,7 @@ public final class MarProjectCompiler {
                                     errors, issuesByFile);
                         } else {
                             discoverAndParse(
-                                    parentFile, sourceRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                                    parentFile, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
                                     partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
                             );
                         }
@@ -983,12 +1010,47 @@ public final class MarProjectCompiler {
         return false;
     }
 
+    private static Path ownerRootFor(Path file, Path sourceRoot, Path stdlibRoot) {
+        Path normFile = file.toAbsolutePath().normalize();
+        if (stdlibRoot != null && normFile.startsWith(stdlibRoot)) {
+            return stdlibRoot;
+        }
+        return sourceRoot;
+    }
+
     public static Path resolveModuleFile(Path sourceRoot, List<String> segments) {
         Path p = sourceRoot;
         for (int i = 0; i < segments.size() - 1; i++) {
             p = p.resolve(segments.get(i));
         }
         return p.resolve(segments.getLast() + ".mar").toAbsolutePath().normalize();
+    }
+
+    private static Path resolveModuleFileWithFallback(
+            Path sourceRoot,
+            Path stdlibRoot,
+            List<String> segments,
+            Map<Path, String> overlays
+    ) {
+        Path primary = resolveModuleFile(sourceRoot, segments);
+        if (fileExists(primary, overlays) || stdlibRoot == null) {
+            return primary;
+        }
+        Path fallback = resolveModuleFile(stdlibRoot, segments);
+        return fileExists(fallback, overlays) ? fallback : primary;
+    }
+
+    private static List<Path> listMarFilesInWildcardDirectory(
+            Path sourceRoot,
+            Path stdlibRoot,
+            List<String> segments,
+            Map<Path, String> overlays
+    ) {
+        List<Path> primary = listMarFilesInDirectory(resolveDirectory(sourceRoot, segments), overlays);
+        if (!primary.isEmpty() || stdlibRoot == null) {
+            return primary;
+        }
+        return listMarFilesInDirectory(resolveDirectory(stdlibRoot, segments), overlays);
     }
 
     private static Path resolveDirectory(Path sourceRoot, List<String> segments) {

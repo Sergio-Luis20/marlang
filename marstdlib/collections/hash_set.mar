@@ -1,0 +1,257 @@
+import parent collections;
+
+internal class HashSetIterator<T> implements Iterator<T> {
+  private Iterator<MapEntry<T, boolean>> inner;
+
+  internal HashSetIterator(Iterator<MapEntry<T, boolean>> inner) {
+    this.inner = inner;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+}
+
+/**
+ * Unordered hash-based `Set<T>` backed by `HashMap<T, boolean>` (Robin Hood
+ * open addressing with backward-shift deletion).
+ *
+ * Provides $O(1)$ average-case `add`, `remove`, and `contains`, plus set algebra
+ * helpers (`unite`, `intersect`, `difference`, `isSubsetOf`, `isDisjoint`).
+ * Iteration is fail-fast in safe contexts and unchecked inside `unsafe { ... }`.
+ *
+ * @see Set
+ * @see HashMap
+ * @see TreeSet
+ * @since 0.1.2
+ */
+class HashSet<T> implements Set<T>, Cloneable {
+  private HashMap<T, boolean> map;
+
+  /** Number of unique elements currently stored in this set. */
+  public ulong length => map.size();
+
+  /** Allocated slot capacity of the internal hash table. */
+  public ulong capacity => map.capacity;
+
+  /** Creates an empty `HashSet<T>` with the default capacity. */
+  public HashSet() {
+    this.map = new HashMap<T, boolean>();
+  }
+
+  /** Creates an empty `HashSet<T>` pre-sized for `expectedElements`. */
+  public HashSet(ulong expectedElements) {
+    this.map = new HashMap<T, boolean>(expectedElements);
+  }
+
+  /** Creates a `HashSet<T>` initialized with all elements of `items`. */
+  public HashSet(T[] items) {
+    this.map = new HashMap<T, boolean>(items.length);
+    for (ulong i = 0; i < items.length; i++) {
+      this.map.put(items[i], true);
+    }
+  }
+
+  /** Creates a `HashSet<T>` initialized with all elements of `items`. */
+  public HashSet(Slice<T> items) {
+    this.map = new HashMap<T, boolean>(items.length);
+    for (ulong i = 0; i < items.length; i++) {
+      this.map.put(items[i], true);
+    }
+  }
+
+  /** Creates a `HashSet<T>` initialized with all elements yielded by `other`. */
+  public HashSet(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    this.map = new HashMap<T, boolean>();
+    addAll(other);
+  }
+
+  /** Ensures the backing table can store at least `expectedElements` without rehashing. */
+  public void ensureCapacity(ulong expectedElements) {
+    map.ensureCapacity(expectedElements);
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new HashSetIterator<T>(map.iterator());
+  }
+
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<T, boolean>> it = map.iterator();
+    while (it.hasNext()) {
+      action.accept(it.next().key);
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<T, boolean>> it = map.iterator();
+    while (it.hasNext()) {
+      action.accept(it.next().key);
+    }
+  }
+
+  /** Returns a new `HashSet<T>` containing all elements from `this` and `other`. */
+  public HashSet<T> unite(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    HashSet<T> result = clone();
+    result.addAll(other);
+    return result;
+  }
+
+  /** Returns a new `HashSet<T>` containing only elements present in both `this` and `other`. */
+  public HashSet<T> intersect(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    HashSet<T> result = new HashSet<T>();
+    if (size() <= other.size()) {
+      Iterator<T> it = iterator();
+      while (it.hasNext()) {
+        T elem = it.next();
+        if (other.contains(elem)) {
+          result.add(elem);
+        }
+      }
+    } else {
+      Iterator<T> it = other.iterator();
+      while (it.hasNext()) {
+        T elem = it.next();
+        if (contains(elem)) {
+          result.add(elem);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Returns a new `HashSet<T>` containing elements present in `this` but not in `other`. */
+  public HashSet<T> difference(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    HashSet<T> result = new HashSet<T>();
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      T elem = it.next();
+      if (!other.contains(elem)) {
+        result.add(elem);
+      }
+    }
+    return result;
+  }
+
+  /** Returns `true` if every element of `this` is also contained in `other`. */
+  public boolean isSubsetOf(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    if (size() > other.size()) {
+      return false;
+    }
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      if (!other.contains(it.next())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns `true` if `this` and `other` share no common elements. */
+  public boolean isDisjoint(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    if (size() <= other.size()) {
+      Iterator<T> it = iterator();
+      while (it.hasNext()) {
+        if (other.contains(it.next())) {
+          return false;
+        }
+      }
+    } else {
+      Iterator<T> it = other.iterator();
+      while (it.hasNext()) {
+        if (contains(it.next())) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /** Returns a shallow copy of this `HashSet<T>`. */
+  @Override
+  public HashSet<T> clone() {
+    HashSet<T> copy = new HashSet<T>();
+    copy.map = map.clone();
+    return copy;
+  }
+}

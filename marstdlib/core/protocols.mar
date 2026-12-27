@@ -13,6 +13,20 @@ interface Closeable {
 }
 
 /**
+ * Opt-in cloning protocol for types that support creating copies of themselves.
+ *
+ * Unlike Java, `object` does not declare a `clone()` method; only types that
+ * explicitly implement `Cloneable` expose and override `clone()` (typically
+ * refining the return type covariantly).
+ *
+ * @since 0.1.2
+ */
+interface Cloneable {
+  /** Returns a copy of this object. */
+  object clone();
+}
+
+/**
  * Defines a total natural ordering on instances of type `T`.
  *
  * @see Comparator

@@ -156,6 +156,17 @@ public final class TypeResolver {
             Optional<GenericTypeTemplate> nestedGen = model.resolveNestedGenericTypeInHierarchy(cur, token.lexeme());
             if (nestedGen.isPresent()) return nestedGen;
         }
+        SemanticModel tplDef = model.activeTemplateContext();
+        if (tplDef != null) {
+            Optional<GenericTypeTemplate> defLocalGen = tplDef.resolveLocalGenericType(token.lexeme());
+            if (defLocalGen.isPresent()) {
+                return defLocalGen;
+            }
+            List<GenericTypeTemplate> defImpGen = tplDef.resolveImportedGenericTypes(token.lexeme());
+            if (defImpGen.size() == 1) {
+                return Optional.of(defImpGen.getFirst());
+            }
+        }
         Optional<GenericTypeTemplate> local = model.resolveLocalGenericType(token.lexeme());
         if (local.isPresent()) {
             return local;
@@ -365,6 +376,23 @@ public final class TypeResolver {
                     model.diagnostics().error("E1010", token.pos(),
                             "Generic type '" + token.lexeme() + "' requires " + nestedGen.get().arity() + " type argument(s).");
                     return ErrorType.INSTANCE;
+                }
+            }
+            SemanticModel tplDef = model.activeTemplateContext();
+            if (tplDef != null) {
+                Optional<TypeSymbol> defLocalType = tplDef.moduleScope().resolveLocalType(token.lexeme());
+                if (defLocalType.isPresent()) {
+                    TypeSymbol ts = defLocalType.get();
+                    model.registerExternalSymbol(ts, ts.type().ownerModule());
+                    model.importTypeMetadata(ts.type(), tplDef);
+                    return validateAnnotationUsage(ts.type(), token.pos(), allowAnnotation);
+                }
+                List<TypeSymbol> defImpTypes = tplDef.resolveImportedTypes(token.lexeme());
+                if (defImpTypes.size() == 1) {
+                    TypeSymbol ts = defImpTypes.getFirst();
+                    model.registerExternalSymbol(ts, ts.type().ownerModule());
+                    model.importTypeMetadata(ts.type(), tplDef);
+                    return validateAnnotationUsage(ts.type(), token.pos(), allowAnnotation);
                 }
             }
             Optional<TypeSymbol> localType = model.moduleScope().resolveType(token.lexeme());

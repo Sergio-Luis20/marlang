@@ -15,29 +15,29 @@ struct Maybe<T> {
   private T val;
 
   /** Whether this `Maybe<T>` holds a value. */
-  public boolean isPresent => present;
+  boolean isPresent => present;
 
   /** Whether this `Maybe<T>` is empty. */
-  public boolean isEmpty => !present;
+  boolean isEmpty => !present;
 
   /** Creates an empty `Maybe<T>`. */
-  public Maybe() {
+  Maybe() {
     this.present = false;
   }
 
   /** Creates a populated `Maybe<T>` containing `value`. */
-  public Maybe(T value) {
+  Maybe(T value) {
     this.present = true;
     this.val = value;
   }
 
   /** Returns an empty `Maybe<T>`. */
-  public static Maybe<T> none() {
+  static Maybe<T> none() {
     return Maybe<T>();
   }
 
   /** Returns a populated `Maybe<T>` holding `value`. */
-  public static Maybe<T> some(T value) {
+  static Maybe<T> some(T value) {
     return Maybe<T>(value);
   }
 
@@ -46,7 +46,7 @@ struct Maybe<T> {
    *
    * @throws NoSuchElementException If this `Maybe<T>` is empty.
    */
-  public T unwrap() {
+  T unwrap() {
     if (!present) {
       throw new NoSuchElementException("Called unwrap() on an empty Maybe");
     }
@@ -56,7 +56,7 @@ struct Maybe<T> {
   /**
    * Returns the contained value, or throws `NoSuchElementException(message)` if empty.
    */
-  public T expect(string message) {
+  T expect(string message) {
     if (!present) {
       throw new NoSuchElementException(message);
     }
@@ -64,12 +64,12 @@ struct Maybe<T> {
   }
 
   /** Returns the contained value if present, otherwise returns `fallback`. */
-  public T orElse(T fallback) {
+  T orElse(T fallback) {
     return present ? val : fallback;
   }
 
   /** Returns the contained value if present, otherwise computes one via `supplier`. */
-  public T orElseGet(Supplier<T> supplier) {
+  T orElseGet(Supplier<T> supplier) {
     if (present) {
       return val;
     }
@@ -80,7 +80,7 @@ struct Maybe<T> {
   }
 
   /** Invokes `action` with the contained value if present. */
-  public void ifPresent(Consumer<T> action) {
+  void ifPresent(Consumer<T> action) {
     if (present) {
       if (action == null) {
         throw new NullPointerException("action must not be null.");
@@ -90,7 +90,7 @@ struct Maybe<T> {
   }
 
   /** Transforms the contained value via `mapper`, returning an empty `Maybe<R>` if empty. */
-  public <R> Maybe<R> map(Function<T, R> mapper) {
+  <R> Maybe<R> map(Function<T, R> mapper) {
     if (!present) {
       return Maybe<R>();
     }
@@ -101,7 +101,7 @@ struct Maybe<T> {
   }
 
   /** Transforms the contained value into another `Maybe<R>` without double-wrapping. */
-  public <R> Maybe<R> flatMap(Function<T, Maybe<R>> mapper) {
+  <R> Maybe<R> flatMap(Function<T, Maybe<R>> mapper) {
     if (!present) {
       return Maybe<R>();
     }
@@ -112,7 +112,7 @@ struct Maybe<T> {
   }
 
   /** Keeps the value only if it satisfies `predicate`, otherwise returns an empty `Maybe<T>`. */
-  public Maybe<T> filter(Predicate<T> predicate) {
+  Maybe<T> filter(Predicate<T> predicate) {
     if (!present) {
       return Maybe<T>();
     }
@@ -123,7 +123,7 @@ struct Maybe<T> {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     if (!present) {
       return "Maybe.none";
     }

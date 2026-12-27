@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * End-to-end tests for Stage 14e-1 (Exception Stack Traces):
  * - Per-thread {@code thread_local} shadow call stack across functions, methods, constructors, and lambdas;
- * - {@code StackTraceElement} ({@code functionName}, {@code moduleName}, {@code line}, {@code toString()});
+ * - {@code StackTraceElement} ({@code functionName}, {@code moduleName}, {@code fileName}, {@code line}, {@code toString()});
  * - {@code Throwable.getStackTrace()}, {@code fillInStackTrace()}, {@code formatStackTrace()}, {@code printStackTrace()};
  * - Built-in runtime exceptions (NPE, IndexOutOfBounds) capturing the exact throw site;
  * - {@code Suppressed:} and {@code Caused by:} chains + {@code @__mar_uncaught_exception} full trace output;
@@ -96,7 +96,7 @@ class StackTraceTest {
                             if (trace[2].functionName != "Worker.runViaLambda") return 4;
                             if (trace[3].functionName != "middle") return 5;
                             if (trace[4].functionName != "main") return 6;
-                            if (trace[0].toString() != "at Worker.leaf:" + trace[0].line) return 7;
+                            if (trace[0].toString() != "Worker.leaf:" + trace[0].line) return 7;
 
                             // Print formatted stack trace with a cause and suppressed exception to stderr
                             Exception root = new Exception("root cause");

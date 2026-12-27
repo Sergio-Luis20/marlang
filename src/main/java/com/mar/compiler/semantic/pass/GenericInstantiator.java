@@ -166,6 +166,7 @@ public final class GenericInstantiator {
         Map<String, SemanticType> bindings = buildBindings(template.typeParameters(), typeArgs, Map.of());
 
         activeDepth++;
+        model.pushTemplateContext(template.declaringModel());
         try {
             // 1. Validate bounds and 'has'/'has set' constraints on each type parameter.
             List<SemanticModel.GenericHasBinding> hasBindings = new ArrayList<>();
@@ -194,6 +195,7 @@ public final class GenericInstantiator {
             ));
             return concrete;
         } finally {
+            model.popTemplateContext(template.declaringModel());
             activeDepth--;
             if (activeDepth == 0 && !deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
                 flushPendingLayouts();
@@ -509,6 +511,7 @@ public final class GenericInstantiator {
         );
 
         activeDepth++;
+        model.pushTemplateContext(template.declaringModel());
         try {
             FunctionDeclarationStatement clonedAst = AstCloner.cloneAsConcreteFunction(template.declarationAst());
             TypeResolver resolver = new TypeResolver(model, bindings);
@@ -603,6 +606,7 @@ public final class GenericInstantiator {
             ));
             return concreteSym;
         } finally {
+            model.popTemplateContext(template.declaringModel());
             activeDepth--;
             if (activeDepth == 0 && !deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
                 flushPendingLayouts();
@@ -800,6 +804,10 @@ public final class GenericInstantiator {
                 && arg instanceof ManagedRefSemanticType(SemanticType target)
                 && target instanceof CompositeSemanticType ac && ac.isValueType()) {
             return ac.isSubtypeOf(bc);
+        }
+        if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
+                && BuiltinTypes.satisfiesNumericProtocol(arg, bc)) {
+            return true;
         }
         if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
                 && BuiltinTypes.satisfiesBuiltInArrayProtocol(arg, bc)) {

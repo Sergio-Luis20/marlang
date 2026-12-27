@@ -8,19 +8,19 @@ import parent core;
  * @since 0.1.0
  */
 class Error extends Throwable {
-  public Error() {
+  Error() {
     super();
   }
 
-  public Error(string message) {
+  Error(string message) {
     super(message);
   }
 
-  public Error(Throwable cause) {
+  Error(Throwable cause) {
     super(cause);
   }
 
-  public Error(string message, Throwable cause) {
+  Error(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -31,60 +31,35 @@ class Error extends Throwable {
  * Extends `Error` so it is not accidentally swallowed by `catch (Exception e)`.
  *
  * @see Error
- * @since 0.1.3
+ * @since 0.1.2
  */
 class AssertionError extends Error {
-  public AssertionError() {
+  AssertionError() {
     super("Assertion failed");
   }
 
-  public AssertionError(string message) {
+  AssertionError(string message) {
     super(message);
   }
 
-  public AssertionError(Throwable cause) {
+  AssertionError(Throwable cause) {
     super(cause);
   }
 
-  public AssertionError(string message, Throwable cause) {
+  AssertionError(string message, Throwable cause) {
     super(message, cause);
   }
 }
 
 /**
- * Thrown when there is no more memory available.
- * 
+ * Thrown when call stack recursion exceeds available stack space.
+ *
  * @see Error
- * @since 0.1.3
- */
-class OutOfMemoryError extends Error {
-  OutOfMemoryError() {
-    super("Out of memory");
-  }
-
-  OutOfMemoryError(string message) {
-    super(message);
-  }
-
-  OutOfMemoryError(Throwable cause) {
-    super(cause);
-  }
-
-  OutOfMemoryError(string message, Throwable cause) {
-    super(message, cause);
-  }
-}
-
-/**
- * Thrown when there is no more memory available on the stack.
- * This usually happens on ultra deep or infinity recursion loops.
- * 
- * @see Error
- * @since 0.1.3
+ * @since 0.1.2
  */
 class StackOverflowError extends Error {
   StackOverflowError() {
-    super("Out of memory");
+    super();
   }
 
   StackOverflowError(string message) {
@@ -101,25 +76,49 @@ class StackOverflowError extends Error {
 }
 
 /**
+ * Thrown when the runtime cannot allocate memory to satisfy a request.
+ *
+ * @see Error
+ * @since 0.1.2
+ */
+class OutOfMemoryError extends Error {
+  OutOfMemoryError() {
+    super();
+  }
+
+  OutOfMemoryError(string message) {
+    super(message);
+  }
+
+  OutOfMemoryError(Throwable cause) {
+    super(cause);
+  }
+
+  OutOfMemoryError(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
  * Base class for recoverable application and runtime exceptions.
  *
  * @see Throwable
  * @since 0.1.0
  */
 class Exception extends Throwable {
-  public Exception() {
+  Exception() {
     super();
   }
 
-  public Exception(string message) {
+  Exception(string message) {
     super(message);
   }
 
-  public Exception(Throwable cause) {
+  Exception(Throwable cause) {
     super(cause);
   }
 
-  public Exception(string message, Throwable cause) {
+  Exception(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -130,19 +129,19 @@ class Exception extends Throwable {
  * @since 0.1.0
  */
 class NullPointerException extends Exception {
-  public NullPointerException() {
+  NullPointerException() {
     super();
   }
 
-  public NullPointerException(string message) {
+  NullPointerException(string message) {
     super(message);
   }
 
-  public NullPointerException(Throwable cause) {
+  NullPointerException(Throwable cause) {
     super(cause);
   }
 
-  public NullPointerException(string message, Throwable cause) {
+  NullPointerException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -153,19 +152,19 @@ class NullPointerException extends Exception {
  * @since 0.1.0
  */
 class CastException extends Exception {
-  public CastException() {
+  CastException() {
     super();
   }
 
-  public CastException(string message) {
+  CastException(string message) {
     super(message);
   }
 
-  public CastException(Throwable cause) {
+  CastException(Throwable cause) {
     super(cause);
   }
 
-  public CastException(string message, Throwable cause) {
+  CastException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -176,19 +175,19 @@ class CastException extends Exception {
  * @since 0.1.0
  */
 class IndexOutOfBoundsException extends Exception {
-  public IndexOutOfBoundsException() {
+  IndexOutOfBoundsException() {
     super();
   }
 
-  public IndexOutOfBoundsException(string message) {
+  IndexOutOfBoundsException(string message) {
     super(message);
   }
 
-  public IndexOutOfBoundsException(Throwable cause) {
+  IndexOutOfBoundsException(Throwable cause) {
     super(cause);
   }
 
-  public IndexOutOfBoundsException(string message, Throwable cause) {
+  IndexOutOfBoundsException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -199,19 +198,19 @@ class IndexOutOfBoundsException extends Exception {
  * @since 0.1.0
  */
 class IllegalArgumentException extends Exception {
-  public IllegalArgumentException() {
+  IllegalArgumentException() {
     super();
   }
 
-  public IllegalArgumentException(string message) {
+  IllegalArgumentException(string message) {
     super(message);
   }
 
-  public IllegalArgumentException(Throwable cause) {
+  IllegalArgumentException(Throwable cause) {
     super(cause);
   }
 
-  public IllegalArgumentException(string message, Throwable cause) {
+  IllegalArgumentException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -219,22 +218,22 @@ class IllegalArgumentException extends Exception {
 /**
  * Thrown when an operation is invoked while an object is in an invalid state.
  *
- * @since 0.1.3
+ * @since 0.1.2
  */
 class IllegalStateException extends Exception {
-  public IllegalStateException() {
+  IllegalStateException() {
     super();
   }
 
-  public IllegalStateException(string message) {
+  IllegalStateException(string message) {
     super(message);
   }
 
-  public IllegalStateException(Throwable cause) {
+  IllegalStateException(Throwable cause) {
     super(cause);
   }
 
-  public IllegalStateException(string message, Throwable cause) {
+  IllegalStateException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -243,22 +242,22 @@ class IllegalStateException extends Exception {
  * Thrown when attempting to access a missing element (e.g. empty `Maybe<T>.unwrap()`,
  * exhausted `Iterator`, or empty collection).
  *
- * @since 0.1.3
+ * @since 0.1.2
  */
 class NoSuchElementException extends Exception {
-  public NoSuchElementException() {
+  NoSuchElementException() {
     super();
   }
 
-  public NoSuchElementException(string message) {
+  NoSuchElementException(string message) {
     super(message);
   }
 
-  public NoSuchElementException(Throwable cause) {
+  NoSuchElementException(Throwable cause) {
     super(cause);
   }
 
-  public NoSuchElementException(string message, Throwable cause) {
+  NoSuchElementException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -269,19 +268,19 @@ class NoSuchElementException extends Exception {
  * @since 0.1.0
  */
 class AllocationException extends Exception {
-  public AllocationException() {
+  AllocationException() {
     super();
   }
 
-  public AllocationException(string message) {
+  AllocationException(string message) {
     super(message);
   }
 
-  public AllocationException(Throwable cause) {
+  AllocationException(Throwable cause) {
     super(cause);
   }
 
-  public AllocationException(string message, Throwable cause) {
+  AllocationException(string message, Throwable cause) {
     super(message, cause);
   }
 }
@@ -293,19 +292,43 @@ class AllocationException extends Exception {
  * @since 0.1.0
  */
 class UnsupportedOperationException extends Exception {
-  public UnsupportedOperationException() {
+  UnsupportedOperationException() {
     super();
   }
 
-  public UnsupportedOperationException(string message) {
+  UnsupportedOperationException(string message) {
     super(message);
   }
 
-  public UnsupportedOperationException(Throwable cause) {
+  UnsupportedOperationException(Throwable cause) {
     super(cause);
   }
 
-  public UnsupportedOperationException(string message, Throwable cause) {
+  UnsupportedOperationException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an arithmetic condition fails (e.g. integer division by zero or
+ * numeric range overflow).
+ *
+ * @since 0.1.0
+ */
+class ArithmeticException extends Exception {
+  ArithmeticException() {
+    super();
+  }
+
+  ArithmeticException(string message) {
+    super(message);
+  }
+
+  ArithmeticException(Throwable cause) {
+    super(cause);
+  }
+
+  ArithmeticException(string message, Throwable cause) {
     super(message, cause);
   }
 }

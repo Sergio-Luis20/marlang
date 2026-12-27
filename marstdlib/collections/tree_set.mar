@@ -1,0 +1,291 @@
+import parent collections;
+
+internal class TreeSetIterator<T> implements Iterator<T> {
+  private Iterator<MapEntry<T, boolean>> inner;
+
+  internal TreeSetIterator(Iterator<MapEntry<T, boolean>> inner) {
+    this.inner = inner;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+}
+
+/**
+ * Sorted `Set<T>` backed by `TreeMap<T, boolean>` (parentless LLRB tree).
+ *
+ * Maintains elements in ascending order according to `Comparable<T>` (or an
+ * optional custom `Comparator<T>`), supporting $O(\log n)$ lookup, insertion,
+ * deletion, ordered navigation (`first`, `last`, `floor`, `ceiling`, `lower`,
+ * `higher`, `pollFirst`, `pollLast`), and set algebra helpers.
+ * Iteration is fail-fast in safe contexts and unchecked inside `unsafe { ... }`.
+ *
+ * @see Set
+ * @see TreeMap
+ * @see HashSet
+ * @since 0.1.2
+ */
+class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
+  private TreeMap<T, boolean> map;
+  private Comparator<T> comparator;
+
+  /** Number of unique elements currently stored in this set. */
+  public ulong length => map.size();
+
+  /** Creates an empty `TreeSet<T>` ordered by `Comparable<T>`. */
+  public TreeSet() {
+    this.map = new TreeMap<T, boolean>();
+    this.comparator = null;
+  }
+
+  /** Creates an empty `TreeSet<T>` ordered by `comparator`. */
+  public TreeSet(Comparator<T> comparator) {
+    if (comparator == null) {
+      throw new NullPointerException("comparator must not be null.");
+    }
+    this.map = new TreeMap<T, boolean>(comparator);
+    this.comparator = comparator;
+  }
+
+  /** Creates a `TreeSet<T>` initialized with all elements of `items`. */
+  public TreeSet(T[] items) {
+    this.map = new TreeMap<T, boolean>();
+    this.comparator = null;
+    for (ulong i = 0; i < items.length; i++) {
+      this.map.put(items[i], true);
+    }
+  }
+
+  /** Creates a `TreeSet<T>` initialized with all elements yielded by `other`. */
+  public TreeSet(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    this.map = new TreeMap<T, boolean>();
+    this.comparator = null;
+    addAll(other);
+  }
+
+  private TreeSet<T> newEmptyLike() {
+    return comparator != null ? new TreeSet<T>(comparator) : new TreeSet<T>();
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new TreeSetIterator<T>(map.iterator());
+  }
+
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<T, boolean>> it = map.iterator();
+    while (it.hasNext()) {
+      action.accept(it.next().key);
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<T, boolean>> it = map.iterator();
+    while (it.hasNext()) {
+      action.accept(it.next().key);
+    }
+  }
+
+  // ==================== Ordered / Navigable Queries ====================
+
+  /** Returns the smallest element, or throws `NoSuchElementException` if empty. */
+  public T first() {
+    return map.firstKey();
+  }
+
+  /** Returns the largest element, or throws `NoSuchElementException` if empty. */
+  public T last() {
+    return map.lastKey();
+  }
+
+  /** Returns the smallest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> tryFirst() {
+    return map.tryFirstKey();
+  }
+
+  /** Returns the largest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> tryLast() {
+    return map.tryLastKey();
+  }
+
+  /** Removes and returns the smallest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> pollFirst() {
+    Maybe<MapEntry<T, boolean>> entry = map.pollFirstEntry();
+    return entry.isPresent ? Maybe<T>(entry.unwrap().key) : Maybe<T>();
+  }
+
+  /** Removes and returns the largest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> pollLast() {
+    Maybe<MapEntry<T, boolean>> entry = map.pollLastEntry();
+    return entry.isPresent ? Maybe<T>(entry.unwrap().key) : Maybe<T>();
+  }
+
+  /** Returns the greatest element `<= value`, wrapped in `Maybe<T>`. */
+  public Maybe<T> floor(T value) {
+    return map.floorKey(value);
+  }
+
+  /** Returns the least element `>= value`, wrapped in `Maybe<T>`. */
+  public Maybe<T> ceiling(T value) {
+    return map.ceilingKey(value);
+  }
+
+  /** Returns the greatest element `< value`, wrapped in `Maybe<T>`. */
+  public Maybe<T> lower(T value) {
+    return map.lowerKey(value);
+  }
+
+  /** Returns the least element `> value`, wrapped in `Maybe<T>`. */
+  public Maybe<T> higher(T value) {
+    return map.higherKey(value);
+  }
+
+  // ==================== Set Algebra ====================
+
+  /** Returns a new `TreeSet<T>` containing all elements from `this` and `other`. */
+  public TreeSet<T> unite(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    TreeSet<T> result = clone();
+    result.addAll(other);
+    return result;
+  }
+
+  /** Returns a new `TreeSet<T>` containing only elements present in both `this` and `other`. */
+  public TreeSet<T> intersect(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    TreeSet<T> result = newEmptyLike();
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      T elem = it.next();
+      if (other.contains(elem)) {
+        result.add(elem);
+      }
+    }
+    return result;
+  }
+
+  /** Returns a new `TreeSet<T>` containing elements present in `this` but not in `other`. */
+  public TreeSet<T> difference(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    TreeSet<T> result = newEmptyLike();
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      T elem = it.next();
+      if (!other.contains(elem)) {
+        result.add(elem);
+      }
+    }
+    return result;
+  }
+
+  /** Returns `true` if every element of `this` is also contained in `other`. */
+  public boolean isSubsetOf(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    if (size() > other.size()) {
+      return false;
+    }
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      if (!other.contains(it.next())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns `true` if `this` and `other` share no common elements. */
+  public boolean isDisjoint(Set<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      if (other.contains(it.next())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns a shallow copy of this `TreeSet<T>`. */
+  @Override
+  public TreeSet<T> clone() {
+    TreeSet<T> copy = newEmptyLike();
+    copy.map = map.clone();
+    return copy;
+  }
+}

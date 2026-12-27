@@ -130,10 +130,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     final SemanticModel model;
+    private final TargetPlatform targetPlatform;
 
-    final IrModuleBuilder module = new IrModuleBuilder();
+    final IrModuleBuilder module;
 
-    final LlvmRuntimeEmitter runtime = new LlvmRuntimeEmitter(module, this);
+    final LlvmRuntimeEmitter runtime;
 
     final LlvmOoMetadataEmitter ooMeta;
     final LlvmHasCodegen hasGen;
@@ -146,16 +147,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmAsmCodegen asmGen;
 
     TargetPlatform targetPlatform() {
-        return model.layout().platform();
+        return targetPlatform;
     }
 
     private final Map<VariableSymbol, String> globalAddresses = new IdentityHashMap<>();
 
-    final Map<FieldSymbol, String> staticFieldAddresses = new IdentityHashMap<>();
+    final Map<FieldSymbol, String> staticFieldAddresses;
 
-    final Set<String> emittedThunks = new HashSet<>();
+    final Set<String> emittedThunks;
 
-    private final Set<String> emittedComdats = new HashSet<>();
+    private final Set<String> emittedComdats;
 
     private boolean currentlyUnsafe = false;
 
@@ -169,9 +170,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private final Set<FunctionSymbol> locallyEmittedSpecializedFunctions =
             Collections.newSetFromMap(new IdentityHashMap<>());
 
-    private final Set<CompositeSemanticType> neededBuiltins = new LinkedHashSet<>();
-    private final Set<CompositeSemanticType> emittedBuiltins =
+    private final Set<CompositeSemanticType> neededBuiltins;
+    private final Set<CompositeSemanticType> emittedBuiltins;
+    private final Set<FieldSymbol> constantInitializedStaticFields =
             Collections.newSetFromMap(new IdentityHashMap<>());
+    private LlvmCodeGenerator coreCodeGenerator;
 
     private boolean hasGlobalInitializer = false;
 
@@ -269,6 +272,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     public LlvmCodeGenerator(SemanticModel model) {
         this.model = Objects.requireNonNull(model, "model cannot be null");
+        this.targetPlatform = model.layout().platform();
+        this.module = new IrModuleBuilder();
+        this.runtime = new LlvmRuntimeEmitter(this.module, this);
+        this.staticFieldAddresses = new IdentityHashMap<>();
+        this.emittedThunks = new HashSet<>();
+        this.emittedComdats = new HashSet<>();
+        this.neededBuiltins = new LinkedHashSet<>();
+        this.emittedBuiltins = Collections.newSetFromMap(new IdentityHashMap<>());
         this.ooMeta = new LlvmOoMetadataEmitter(this);
         this.hasGen = new LlvmHasCodegen(this);
         this.dummyGen = new LlvmDummyCodegen(this);
@@ -278,6 +289,51 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.excGen = new LlvmExceptionCodegen(this);
         this.arcGen = new LlvmArcCodegen(this);
         this.asmGen = new LlvmAsmCodegen(this);
+    }
+
+    private LlvmCodeGenerator(SemanticModel coreModel, LlvmCodeGenerator parent) {
+        this.model = Objects.requireNonNull(coreModel, "coreModel cannot be null");
+        this.targetPlatform = parent.targetPlatform;
+        this.module = parent.module;
+        this.runtime = parent.runtime;
+        this.staticFieldAddresses = parent.staticFieldAddresses;
+        this.emittedThunks = parent.emittedThunks;
+        this.emittedComdats = parent.emittedComdats;
+        this.neededBuiltins = parent.neededBuiltins;
+        this.emittedBuiltins = parent.emittedBuiltins;
+        this.arcGen = parent.arcGen;
+        this.ooMeta = new LlvmOoMetadataEmitter(this);
+        this.hasGen = new LlvmHasCodegen(this);
+        this.dummyGen = new LlvmDummyCodegen(this);
+        this.builtInGen = new LlvmBuiltInCodegen(this);
+        this.enumGen = new LlvmEnumCodegen(this);
+        this.opGen = new LlvmOperatorCodegen(this);
+        this.excGen = new LlvmExceptionCodegen(this);
+        this.asmGen = new LlvmAsmCodegen(this);
+    }
+
+    private LlvmCodeGenerator getOrCreateCoreCodeGenerator() {
+        if (this.model == BuiltinTypes.coreModel()) {
+            return this;
+        }
+        if (coreCodeGenerator == null) {
+            coreCodeGenerator = new LlvmCodeGenerator(BuiltinTypes.coreModel(), this);
+        }
+        return coreCodeGenerator;
+    }
+
+    void emitCoreBuiltinType(CompositeSemanticType type, Set<String> emittedTypeNames) {
+        emitTypeDefinitionIfNeeded(type, emittedTypeNames);
+        Optional<Statement> astOpt = BuiltinTypes.declarationAstOf(type);
+        if (astOpt.isPresent()) {
+            Statement ast = astOpt.get();
+            LlvmCodeGenerator coreCg = getOrCreateCoreCodeGenerator();
+            coreCg.emitStaticFieldDeclarations(ast);
+            coreCg.emitCompositeMembers(ast);
+            coreCg.ooMeta.emitOoMetadataForType(type);
+        } else {
+            ooMeta.emitOoMetadataForType(type);
+        }
     }
 
     public String generate(List<Statement> topLevelDeclarations) {
@@ -522,8 +578,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String fnArcMark = arcGen.initFunctionEntryArcMark(fn);
         ctx.hasFunctionArcMark = true;
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(fnArcMark));
-        String traceDisplayName = (owner != null) ? (owner.name() + "." + sym.name()) : sym.name();
-        emitTraceFrameEntry(traceDisplayName, sym.declarationPos(), ctx);
+        boolean skipTraceFrame = owner != null && (
+                (BuiltinTypes.isThrowable(owner) && (classCtorNode != null || sym == BuiltinTypes.THROWABLE_FILL_IN_STACK_TRACE))
+                        || (owner == BuiltinTypes.STACK_TRACE_ELEMENT && classCtorNode != null)
+        );
+        if (!skipTraceFrame) {
+            String traceDisplayName = (owner != null) ? (owner.name() + "." + sym.name()) : sym.name();
+            ModuleId originMod = (owner != null && owner.ownerModule() != null)
+                    ? owner.ownerModule()
+                    : model.getFunctionSpecialization(sym)
+                    .map(spec -> spec.template().ownerModule())
+                    .orElse(model.moduleId());
+            emitTraceFrameEntry(traceDisplayName, sym.declarationPos(), originMod, ctx);
+        }
         if (sym.modifiers().contains(TokenType.KW_SYNCHRONIZED) && owner != null) {
             runtime.requireMonitorRuntime();
             String monPtr;
@@ -2833,7 +2900,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String lambdaTraceName = (plan.capturedThisOwner() != null)
                 ? (plan.capturedThisOwner().name() + ".<lambda>")
                 : "<lambda>";
-        emitTraceFrameEntry(lambdaTraceName, expr.pos(), lambdaCtx);
+        ModuleId lambdaMod = (plan.capturedThisOwner() != null && plan.capturedThisOwner().ownerModule() != null)
+                ? plan.capturedThisOwner().ownerModule()
+                : model.moduleId();
+        emitTraceFrameEntry(lambdaTraceName, expr.pos(), lambdaMod, lambdaCtx);
         boolean prevUnsafe = this.currentlyUnsafe;
         lambdaCtx.inUnsafe = false;
         this.currentlyUnsafe = false;
@@ -3881,13 +3951,32 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private void emitStaticFieldDeclarations(Statement typeDecl) {
         CompositeSemanticType owner = getCompositeOwner(typeDecl);
         boolean isLinkonceOwner = isLinkonceType(owner);
+        Map<FieldSymbol, Expression> staticInitializers = new IdentityHashMap<>();
+        for (Statement member : getCompositeMembers(typeDecl)) {
+            if (member instanceof VariableDeclarationStatement fieldDecl) {
+                for (VariableDeclarator dec : fieldDecl.declarators()) {
+                    if (dec.initializer() != null) {
+                        model.getFieldDeclaration(dec).filter(FieldSymbol::isStatic)
+                                .ifPresent(f -> staticInitializers.put(f, dec.initializer()));
+                    }
+                }
+            }
+        }
         for (FieldSymbol field : owner.staticFields()) {
             String rawName = NameMangler.mangleStaticField(owner, field);
             String llvmName = "@" + rawName;
             String llvmType = LlvmTypeMapper.map(field.type());
             staticFieldAddresses.put(field, llvmName);
             boolean isPriv = (field.isPrivate() || owner.modifiers().contains(TokenType.KW_PRIVATE)) && model.moduleId().isAnonymous();
-            addGlobalDef(rawName, isLinkonceOwner && !isPriv, isPriv, "global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
+            String constInit = field.isConst()
+                    ? tryFormatPrimitiveStaticConst(field.type(), staticInitializers.get(field))
+                    : null;
+            if (constInit != null) {
+                constantInitializedStaticFields.add(field);
+                addGlobalDef(rawName, isLinkonceOwner && !isPriv, isPriv, "constant " + llvmType + " " + constInit);
+            } else {
+                addGlobalDef(rawName, isLinkonceOwner && !isPriv, isPriv, "global " + llvmType + " " + LlvmTypeMapper.zeroValue(field.type()));
+            }
         }
         if (owner.isEnum()) {
             for (CompositeSemanticType.EnumVariantInfo variant : owner.enumVariants()) {
@@ -3958,7 +4047,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             continue;
                         }
                         FieldSymbol field = model.getFieldDeclaration(declarator).orElseThrow();
-                        if (field.isStatic()) {
+                        if (field.isStatic() && !constantInitializedStaticFields.contains(field)) {
                             emitStaticFieldInitOnceIfGeneric(field, declarator.initializer(), typeCtx);
                         }
                     }
@@ -3993,6 +4082,47 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             fn.emitTerminator("ret void");
         }
         module.addFunction(fn);
+    }
+
+    private String tryFormatPrimitiveStaticConst(SemanticType fieldType, Expression initExpr) {
+        if (!(fieldType instanceof PrimitiveType pt) || pt.isVoid() || initExpr == null) {
+            return null;
+        }
+        boolean negate = false;
+        Expression target = initExpr;
+        if (target instanceof UnaryExpression u) {
+            if (u.operator().type() == TokenType.DASH) {
+                negate = true;
+                target = u.operand();
+            } else if (u.operator().type() == TokenType.PLUS) {
+                target = u.operand();
+            } else {
+                return null;
+            }
+        }
+        if (!(target instanceof LiteralExpression lit)) {
+            return null;
+        }
+        Optional<DecodedLiteral> decodedOpt = model.getDecodedLiteral(lit);
+        if (decodedOpt.isEmpty()) {
+            return null;
+        }
+        return switch (decodedOpt.get()) {
+            case DecodedLiteral.IntLiteral(java.math.BigInteger val) -> {
+                if (!pt.isInteger()) yield null;
+                java.math.BigInteger v = negate ? val.negate() : val;
+                yield v.toString();
+            }
+            case DecodedLiteral.BoolLiteral(boolean val) -> {
+                if (negate || pt != PrimitiveType.BOOLEAN) yield null;
+                yield val ? "true" : "false";
+            }
+            case DecodedLiteral.CharLiteral(int cp) -> {
+                if (negate || !pt.isChar()) yield null;
+                yield Integer.toString(cp);
+            }
+            default -> null;
+        };
     }
 
     private void emitStaticFieldInitOnceIfGeneric(FieldSymbol field, Expression init, CodegenContext typeCtx) {
@@ -5399,22 +5529,30 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         };
     }
 
-    void emitTraceFrameEntry(String fnDisplayName, Position pos, CodegenContext ctx) {
+    void emitTraceFrameEntry(String fnDisplayName, Position pos, ModuleId originModule, CodegenContext ctx) {
         FunctionBuilder fn = ctx.fn();
         runtime.requireTraceRuntime();
         String traceTy = LlvmRuntimeEmitter.TRACE_FRAME_LLVM_TYPE;
         String frame = fn.emitEntryAlloca(traceTy, "trace.frame");
         String node = fn.emitEntryAlloca(LlvmRuntimeEmitter.ARC_NODE_LLVM_TYPE, "trace.node");
 
+        ModuleId effectiveMod = (originModule != null && (!originModule.isAnonymous() || originModule.sourceFile() != null))
+                ? originModule
+                : model.moduleId();
         StringGlobal fnStr = module.internString(fnDisplayName != null ? fnDisplayName : "<unknown>");
-        String modName = model.moduleId().qualifiedName();
+        String modName = effectiveMod.qualifiedName();
         StringGlobal modStr = module.internString(modName != null ? modName : "");
+        String filePtrOperand = "null";
+        if (effectiveMod.sourceFile() != null && effectiveMod.sourceFile().getFileName() != null) {
+            StringGlobal fileStr = module.internString(effectiveMod.sourceFile().getFileName().toString());
+            filePtrOperand = fileStr.globalName();
+        }
         int initialLine = (pos != null && pos.row() > 0) ? pos.row() : 0;
 
         String prev = fn.nextTemp("tf.prev");
         String p1 = fn.nextTemp("tf.fnp"), p2 = fn.nextTemp("tf.fnl");
         String p3 = fn.nextTemp("tf.mp"), p4 = fn.nextTemp("tf.ml");
-        String p5 = fn.nextTemp("tf.ln");
+        String p5 = fn.nextTemp("tf.fp"), p6 = fn.nextTemp("tf.ln");
         fn.emit(prev + " = load ptr, ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
         fn.emit("store ptr " + prev + ", ptr " + frame);
         fn.emit(p1 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 1");
@@ -5426,11 +5564,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emit(p4 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 4");
         fn.emit("store i64 " + modStr.utf8ByteLength() + ", ptr " + p4);
         fn.emit(p5 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 5");
-        fn.emit("store i32 " + initialLine + ", ptr " + p5);
+        fn.emit("store ptr " + filePtrOperand + ", ptr " + p5);
+        fn.emit(p6 + " = getelementptr " + traceTy + ", ptr " + frame + ", i32 0, i32 6");
+        fn.emit("store i32 " + initialLine + ", ptr " + p6);
         fn.emit("store ptr " + frame + ", ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
         fn.emit("call void @" + LlvmRuntimeEmitter.ARC_SCOPE_PUSH_FN
                 + "(ptr " + node + ", ptr " + frame + ", ptr @" + LlvmRuntimeEmitter.TRACE_POP_FRAME_FN + ")");
-        ctx.traceLinePtr = p5;
+        ctx.traceLinePtr = p6;
     }
 
     void emitTraceLineUpdate(Position pos, CodegenContext ctx) {

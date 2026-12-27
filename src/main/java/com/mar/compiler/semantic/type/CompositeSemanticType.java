@@ -209,6 +209,8 @@ public final class CompositeSemanticType implements SemanticType {
     private boolean layoutInvalid = false;
     private boolean hasInstanceFieldInitializers = false;
     private boolean builtin = false;
+    private Set<String> annotationTargets = Set.of();
+    private String annotationRetention = "BINARY";
     private ModuleId ownerModule = ModuleId.ANONYMOUS;
 
     public CompositeSemanticType(String name, Kind kind, Set<TokenType> modifiers, Position declarationPos) {
@@ -310,6 +312,24 @@ public final class CompositeSemanticType implements SemanticType {
 
     public boolean isBuiltin() {
         return builtin;
+    }
+
+    public void setAnnotationTargets(Set<String> targets) {
+        this.annotationTargets = targets == null || targets.isEmpty() ? Set.of() : Set.copyOf(targets);
+    }
+
+    public Set<String> annotationTargets() {
+        return annotationTargets;
+    }
+
+    public void setAnnotationRetention(String retention) {
+        if (retention != null && !retention.isEmpty()) {
+            this.annotationRetention = retention;
+        }
+    }
+
+    public String annotationRetention() {
+        return annotationRetention;
     }
 
     public void markBuiltin() {

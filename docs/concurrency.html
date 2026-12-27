@@ -1,67 +1,92 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Concurrency &amp; Low-Level — Mar Language Documentation</title>
-  <meta name="description" content="Lambdas and closures, deadlock-free swap (exec), synchronized monitors, volatile happens-before, extended inline asm, and first-class typeof / type.">
-  <link rel="icon" type="image/png" href="assets/mar-icon.png">
-  <link rel="stylesheet" href="assets/style.css">
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Concurrency &amp; Low-Level — Mar Language Documentation</title>
+    <meta name="description"
+          content="Lambdas and closures, deadlock-free swap (exec), synchronized monitors, volatile happens-before, extended inline asm, and first-class typeof / type.">
+    <link rel="icon" type="image/png" href="assets/mar-icon.png">
+    <link rel="stylesheet" href="assets/style.css">
 </head>
 <body>
-  <header class="topbar">
+<header class="topbar">
     <div class="topbar-left">
-      <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
-      <a class="brand" href="index.html">
-        <img src="assets/mar-logo.png" alt="M" width="64" height="64">
-        <span>Mar Docs</span>
-      </a>
-      <span class="version-pill">v0.1.2-alpha</span>
+        <button id="menu-btn" class="menu-btn" type="button" aria-label="Toggle navigation">&#9776;</button>
+        <a class="brand" href="index.html">
+            <img src="assets/mar-logo.png" alt="M" width="64" height="64">
+            <span>Mar Docs</span>
+        </a>
+        <span class="version-pill">v0.1.4-alpha</span>
     </div>
 
     <div class="search-wrap">
-      <input id="search-input" class="search-input" type="search" placeholder="Search documentation..." autocomplete="off" aria-label="Search documentation">
-      <span class="search-kbd">/</span>
-      <div id="search-results" class="search-results" role="listbox"></div>
+        <input id="search-input" class="search-input" type="search" placeholder="Search documentation..."
+               autocomplete="off" aria-label="Search documentation">
+        <span class="search-kbd">/</span>
+        <div id="search-results" class="search-results" role="listbox"></div>
     </div>
 
     <div class="topbar-right">
-      <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
-      <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
+        <a class="icon-btn" href="mar.ebnf" title="Formal EBNF Grammar">EBNF</a>
+        <button id="theme-toggle" class="icon-btn" type="button">Dark</button>
     </div>
-  </header>
+</header>
 
-  <div id="backdrop" class="backdrop"></div>
+<div id="backdrop" class="backdrop"></div>
 
-  <div class="layout">
+<div class="layout">
     <nav id="sidebar" class="sidebar" aria-label="Documentation navigation">
-      <div class="nav-section-label">Language Guide</div>
-      <ul class="nav-list">
-          <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a></li>
-          <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a></li>
-          <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a></li>
-          <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a></li>
-          <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a></li>
-          <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
-          <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
-          <li><a class="nav-link active" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
-      </ul>
+        <div class="nav-section-label">Language Guide</div>
+        <ul class="nav-list">
+            <li><a class="nav-link" href="index.html">Getting Started<span class="nav-sub">Overview, Stage 0 status, CLI &amp; VS Code</span></a>
+            </li>
+            <li><a class="nav-link" href="types.html">Types &amp; Literals<span class="nav-sub">Primitives, IEEE 754, strings, T?, arrays &amp; slices</span></a>
+            </li>
+            <li><a class="nav-link" href="memory.html">Memory &amp; Safety<span class="nav-sub">ARC, T^, T*, weak, defer, unsafe &amp; @UnsafeCall</span></a>
+            </li>
+            <li><a class="nav-link" href="oop.html">OOP &amp; Composition<span class="nav-sub">Classes, structs, enums, properties, is/as/has</span></a>
+            </li>
+            <li><a class="nav-link" href="dummies.html">Dummies<span class="nav-sub">Static &amp; dynamic dummies, schemas &amp; destructuring</span></a>
+            </li>
+            <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a>
+            </li>
+            <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a>
+            </li>
+            <li><a class="nav-link active" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a>
+            </li>
+            <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a>
+            </li>
+        </ul>
     </nav>
 
     <main class="main">
-      <article class="content">
-        <h1>Concurrency, Lambdas &amp; Low-Level Systems</h1>
-<p class="lead">Mar provides high-level concurrency primitives with strict happens-before semantics alongside bare-metal LLVM inline assembly and runtime type introspection.</p>
+        <article class="content">
+            <h1>Concurrency, Lambdas &amp; Low-Level Systems</h1>
+            <p class="lead">Mar provides high-level concurrency primitives with strict happens-before semantics
+                alongside bare-metal LLVM inline assembly and runtime type introspection.</p>
 
-<h2 id="lambdas">Lambdas, Delegates &amp; Functional Interfaces</h2>
-<p>Java-style lambdas (<code>x -&gt; expr</code>, <code>(a, b) -&gt; { ... }</code>) adapt automatically to function pointers, ARC-managed delegates, and Single Abstract Method (SAM) interfaces:</p>
-<ul>
-  <li><strong>Non-capturing lambdas</strong> compile to plain 8-byte function pointers <code>Ret(P...)</code>.</li>
-  <li><strong>Capturing lambdas</strong> compile to 16-byte ARC-managed delegates <code>Ret(P...)^</code>; mutated captured locals are transparently promoted to shared ARC heap cells.</li>
-  <li>Built-in SAM interfaces: <code>Runnable</code>, <code>Consumer&lt;T&gt;</code>, <code>Predicate&lt;T&gt;</code>, <code>Function&lt;A, B&gt;</code>, <code>Supplier&lt;T&gt;</code>, and <code>Executor</code>.</li>
-</ul>
-<div class="code-block"><div class="code-header"><span>Lambdas and managed delegates</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">int applyTwice(int(int)^ fn, int x) {
+            <h2 id="lambdas">Lambdas, Delegates &amp; Functional Interfaces</h2>
+            <p>Java-style lambdas (<code>x -&gt; expr</code>, <code>(a, b) -&gt; { ... }</code>) adapt automatically to
+                function pointers, ARC-managed delegates, and Single Abstract Method (SAM) interfaces:</p>
+            <ul>
+                <li><strong>Non-capturing lambdas</strong> compile to plain 8-byte function pointers
+                    <code>Ret(P...)</code>.
+                </li>
+                <li><strong>Capturing lambdas</strong> compile to 16-byte ARC-managed delegates <code>Ret(P...)^</code>;
+                    mutated captured locals are transparently promoted to shared ARC heap cells.
+                </li>
+                <li>Built-in SAM interfaces in <code>core</code>: <code>Runnable</code>, <code>Executor</code>, <code>Consumer&lt;T&gt;</code>,
+                    <code>BiConsumer&lt;A, B&gt;</code>, <code>Predicate&lt;T&gt;</code>, <code>BiPredicate&lt;A,
+                        B&gt;</code>, <code>Function&lt;A, B&gt;</code>, <code>BiFunction&lt;A, B, R&gt;</code>, <code>Supplier&lt;T&gt;</code>,
+                    and <code>Comparator&lt;T&gt;</code>.
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>Lambdas and managed delegates</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">int applyTwice(int(int)^ fn, int x) {
     return fn(fn(x));
 }
 
@@ -69,14 +94,26 @@ int main() {
     int offset = 1;
     int res = applyTwice(n -&gt; n * 2 + offset, 5); // Captures 'offset'
     return res;
-}</code></pre></div>
-<h2 id="swap">Synchronous Context Switch: <code>swap (exec)</code></h2>
-<p><code>swap (executor)</code> executes a block or arrow expression on any <code>Executor</code> while synchronously suspending the caller thread with full release/acquire happens-before barriers, direct stack-frame capture, and transparent exception propagation back to the caller:</p>
-<ul>
-  <li><strong>Deadlock-free fast path:</strong> uses a 4-state lock-free atomic machine &mdash; if the executor runs inline on the calling thread or finishes before <code>execute(Runnable)</code> returns, zero OS syscalls or sleeps occur.</li>
-  <li><strong>Blocking slow path:</strong> parks the caller cleanly using native OS primitives (<code>CreateEventA</code>/<code>WaitForSingleObject</code> on Windows, <code>sched_yield</code> on POSIX).</li>
-</ul>
-<div class="code-block"><div class="code-header"><span>Synchronous swap expression</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">int computeOn(Executor workerPool, int input) {
+}</code></pre>
+            </div>
+            <h2 id="swap">Synchronous Context Switch: <code>swap (exec)</code></h2>
+            <p><code>swap (executor)</code> executes a block or arrow expression on any <code>Executor</code> while
+                synchronously suspending the caller thread with full release/acquire happens-before barriers, direct
+                stack-frame capture, and transparent exception propagation back to the caller:</p>
+            <ul>
+                <li><strong>Deadlock-free fast path:</strong> uses a 4-state lock-free atomic machine &mdash; if the
+                    executor runs inline on the calling thread or finishes before <code>execute(Runnable)</code>
+                    returns, zero OS syscalls or sleeps occur.
+                </li>
+                <li><strong>Blocking slow path:</strong> parks the caller cleanly using native OS primitives (<code>CreateEventA</code>/<code>WaitForSingleObject</code>
+                    on Windows, <code>sched_yield</code> on POSIX).
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>Synchronous swap expression</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">int computeOn(Executor workerPool, int input) {
     int shared = input;
     int result = swap (workerPool) {
         shared += 10;
@@ -84,14 +121,27 @@ int main() {
     };
     // Guaranteed happens-before: writes to 'shared' are visible here
     return result;
-}</code></pre></div>
-<h2 id="synchronized-volatile"><code>synchronized</code> &amp; <code>volatile</code> Memory Model</h2>
-<ul>
-  <li><strong><code>synchronized</code>:</strong> usable as <code>synchronized (obj) { ... }</code> blocks or as a modifier on instance/static methods. Backed by an external open-addressed reentrant monitor table (<strong>zero object header bloat</strong>), full <code>seq_cst</code> fences, and deterministic unlocking on scope/exception unwind.</li>
-  <li><strong><code>volatile</code>:</strong> enforces <code>seq_cst</code> atomic loads/stores on variables and fields for portable happens-before visibility across threads.</li>
-  <li><strong><code>thread_local</code> runtime stacks:</strong> both exception frames and ARC cleanup/shadow-trace stacks are thread-local by default.</li>
-</ul>
-<div class="code-block"><div class="code-header"><span>synchronized &amp; volatile</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">class Counter {
+}</code></pre>
+            </div>
+            <h2 id="synchronized-volatile"><code>synchronized</code> &amp; <code>volatile</code> Memory Model</h2>
+            <ul>
+                <li><strong><code>synchronized</code>:</strong> usable as <code>synchronized (obj) { ... }</code> blocks
+                    or as a modifier on instance/static methods. Backed by an external open-addressed reentrant monitor
+                    table (<strong>zero object header bloat</strong>), full <code>seq_cst</code> fences, and
+                    deterministic unlocking on scope/exception unwind.
+                </li>
+                <li><strong><code>volatile</code>:</strong> enforces <code>seq_cst</code> atomic loads/stores on
+                    variables and fields for portable happens-before visibility across threads.
+                </li>
+                <li><strong><code>thread_local</code> runtime stacks:</strong> both exception frames and ARC
+                    cleanup/shadow-trace stacks are thread-local by default.
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>synchronized &amp; volatile</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">class Counter {
     private volatile int count = 0;
 
     public synchronized void increment() {
@@ -101,15 +151,28 @@ int main() {
     public int value() {
         return count;
     }
-}</code></pre></div>
-<h2 id="inline-asm">Extended Inline Assembly (<code>asm</code>)</h2>
-<p>Mar provides first-class inline assembly with GCC/Clang/LLVM IR <code>call asm</code> parity:</p>
-<ul>
-  <li>Optional dialect: <code>asm ("intel")</code> (default on x86) or <code>asm ("att")</code>, plus optional <code>volatile</code> (<code>sideeffect</code>).</li>
-  <li>Typed expression output via <code>-&gt; (T) ["constraint"] name</code>, multiple outputs (<code>-&gt; name =&gt; lvalue</code> / <code>out</code>), read-modify-write (<code>inout</code>), memory operands (<code>"m"</code> / <code>"=m"</code>), immediates (<code>"i"</code>), early-clobber (<code>"=&amp;r"</code>), and SIMD registers (<code>"x"</code>).</li>
-  <li><code>clobber { cc, memory, rax, ... }</code> and <code>options { alignstack, noreturn }</code> clauses, plus compile-time <code>const string</code> instruction blocks.</li>
-</ul>
-<div class="code-block"><div class="code-header"><span>Extended inline assembly</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">ulong addAsm(ulong a, ulong b) {
+}</code></pre>
+            </div>
+            <h2 id="inline-asm">Extended Inline Assembly (<code>asm</code>)</h2>
+            <p>Mar provides first-class inline assembly with GCC/Clang/LLVM IR <code>call asm</code> parity:</p>
+            <ul>
+                <li>Optional dialect: <code>asm ("intel")</code> (default on x86) or <code>asm ("att")</code>, plus
+                    optional <code>volatile</code> (<code>sideeffect</code>).
+                </li>
+                <li>Typed expression output via <code>-&gt; (T) ["constraint"] name</code>, multiple outputs (<code>-&gt;
+                    name =&gt; lvalue</code> / <code>out</code>), read-modify-write (<code>inout</code>), memory
+                    operands (<code>"m"</code> / <code>"=m"</code>), immediates (<code>"i"</code>), early-clobber
+                    (<code>"=&amp;r"</code>), and SIMD registers (<code>"x"</code>).
+                </li>
+                <li><code>clobber { cc, memory, rax, ... }</code> and <code>options { alignstack, noreturn }</code>
+                    clauses, plus compile-time <code>const string</code> instruction blocks.
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>Extended inline assembly</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">ulong addAsm(ulong a, ulong b) {
     return asm ("intel") {
         "mov {res}, {x}",
         "add {res}, {y}"
@@ -119,32 +182,42 @@ int main() {
         in "r" y =&gt; b,
         clobber { cc }
     };
-}</code></pre></div>
-<h2 id="typeof">First-Class <code>type</code> &amp; <code>typeof(...)</code></h2>
-<p><code>typeof(...)</code> returns a nullable runtime <code>type</code> handle backed by on-demand <code>TypeInfo</code> metadata (zero binary bloat for unused types). For polymorphic references it inspects the dynamic runtime type (throwing <code>NullPointerException</code> if null); for static types and value types it resolves at compile time.</p>
-<div class="code-block"><div class="code-header"><span>typeof and first-class type</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">type tObj = typeof(myShape);       // Dynamic runtime TypeInfo
+}</code></pre>
+            </div>
+            <h2 id="typeof">First-Class <code>type</code> &amp; <code>typeof(...)</code></h2>
+            <p><code>typeof(...)</code> returns a nullable runtime <code>type</code> handle backed by on-demand <code>TypeInfo</code>
+                metadata (zero binary bloat for unused types). For polymorphic references it inspects the dynamic
+                runtime type (throwing <code>NullPointerException</code> if null); for static types and value types it
+                resolves at compile time.</p>
+            <div class="code-block">
+                <div class="code-header"><span>typeof and first-class type</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">type tObj = typeof(myShape);       // Dynamic runtime TypeInfo
 type tCircle = typeof(Circle);     // Compile-time TypeInfo
 string name = tObj.name();         // e.g. "Circle"
 type parent = tObj.superType();    // Superclass TypeInfo or null
-boolean ok = tObj.isSubtypeOf(typeof(Shape));</code></pre></div>
+boolean ok = tObj.isSubtypeOf(typeof(Shape));</code></pre>
+            </div>
 
-        <nav class="pager" aria-label="Page navigation">
-          <a href="errors.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">Error Handling</span></a>
-          <a class="pager-next" href="modules.html"><span class="pager-label">Next &rarr;</span><span class="pager-title">Modules &amp; Tooling</span></a>
-        </nav>
+            <nav class="pager" aria-label="Page navigation">
+                <a href="errors.html"><span class="pager-label">&larr; Previous</span><span class="pager-title">Error Handling</span></a>
+                <a class="pager-next" href="modules.html"><span class="pager-label">Next &rarr;</span><span
+                        class="pager-title">Modules &amp; Tooling</span></a>
+            </nav>
 
-        <footer class="doc-footer">
-          Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
-        </footer>
-      </article>
+            <footer class="doc-footer">
+                Mar Language Documentation &middot; Stage 0 Compiler (Java 25 + LLVM 21)
+            </footer>
+        </article>
     </main>
 
     <aside class="toc" aria-label="On this page">
-      <div class="toc-title">On this page</div>
-      <ul id="toc-list" class="toc-list"></ul>
+        <div class="toc-title">On this page</div>
+        <ul id="toc-list" class="toc-list"></ul>
     </aside>
-  </div>
+</div>
 
-  <script src="assets/app.js"></script>
+<script src="assets/app.js"></script>
 </body>
 </html>

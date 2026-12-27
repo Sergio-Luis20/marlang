@@ -99,20 +99,61 @@ public final class MarWorkspaceService {
     public Map<Path, List<FrontendIssue>> updateDocument(Path file, String text) {
         Path norm = file.toAbsolutePath().normalize();
         openDocuments.put(norm, text);
-        workspaceVersion.incrementAndGet();
-        return analyzeFile(norm);
+        long version = workspaceVersion.incrementAndGet();
+        Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>(analyzeFileAtVersion(norm, version));
+        revalidateDependentOpenDocuments(norm, version, diagnostics);
+        return diagnostics;
     }
 
     public Map<Path, List<FrontendIssue>> closeDocument(Path file) {
         Path norm = file.toAbsolutePath().normalize();
         openDocuments.remove(norm);
-        workspaceVersion.incrementAndGet();
+        long version = workspaceVersion.incrementAndGet();
+        Map<Path, List<FrontendIssue>> diagnostics = new LinkedHashMap<>();
         if (Files.isRegularFile(norm)) {
-            return analyzeFile(norm);
+            diagnostics.putAll(analyzeFileAtVersion(norm, version));
+        } else {
+            latestAnalyses.remove(norm);
+            lastValidAnalyses.remove(norm);
+            diagnostics.put(norm, List.of());
         }
-        latestAnalyses.remove(norm);
-        lastValidAnalyses.remove(norm);
-        return Map.of(norm, List.of());
+        revalidateDependentOpenDocuments(norm, version, diagnostics);
+        return diagnostics;
+    }
+
+    private void revalidateDependentOpenDocuments(
+            Path changedFile,
+            long version,
+            Map<Path, List<FrontendIssue>> diagnostics
+    ) {
+        for (Path openDoc : new ArrayList<>(openDocuments.keySet())) {
+            if (sameFile(openDoc, changedFile) || diagnostics.containsKey(openDoc)) {
+                continue;
+            }
+            CachedAnalysis prev = latestAnalyses.get(openDoc);
+            boolean shouldRevalidate = prev == null || !prev.result().succeeded();
+            if (!shouldRevalidate) {
+                for (AnalyzedModule am : prev.result().modules()) {
+                    if (sameFile(am.rootFile(), changedFile)) {
+                        shouldRevalidate = true;
+                        break;
+                    }
+                    for (Path part : am.partFiles()) {
+                        if (sameFile(part, changedFile)) {
+                            shouldRevalidate = true;
+                            break;
+                        }
+                    }
+                    if (shouldRevalidate) break;
+                }
+            }
+            if (shouldRevalidate) {
+                Map<Path, List<FrontendIssue>> depDiags = analyzeFileAtVersion(openDoc, version);
+                for (var entry : depDiags.entrySet()) {
+                    diagnostics.putIfAbsent(entry.getKey(), entry.getValue());
+                }
+            }
+        }
     }
 
     public Map<Path, List<FrontendIssue>> analyzeFile(Path file) {
@@ -130,7 +171,8 @@ public final class MarWorkspaceService {
         return platformCompilers.computeIfAbsent(required, p -> new MarProjectCompiler(
                 TargetLayout.forPlatform(p),
                 new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
-                new com.mar.compiler.codegen.llvm.ClangDriver()
+                new com.mar.compiler.codegen.llvm.ClangDriver(),
+                compiler.explicitStdlibRoot()
         ));
     }
 

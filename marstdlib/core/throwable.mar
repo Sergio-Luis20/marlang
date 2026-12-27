@@ -17,24 +17,24 @@ internal extern void __mar_write_stderr(const byte* ptr, ulong length);
  */
 class StackTraceElement {
   /** Name of the function, method, constructor, or lambda. */
-  public const string functionName;
+  const string functionName;
 
   /** Qualified logical module name where the frame is defined. */
-  public const string moduleName;
+  const string moduleName;
 
   /** Source file path where the frame is defined (empty if unavailable). */
-  public const string fileName;
+  const string fileName;
 
   /** 1-based source line number (`0` if unavailable). */
-  public const int line;
+  const int line;
 
   /** Creates a stack trace frame without a physical file name. */
-  public StackTraceElement(string functionName, string moduleName, int line) {
+  StackTraceElement(string functionName, string moduleName, int line) {
     this(functionName, moduleName, "", line);
   }
 
   /** Creates a stack trace frame with full source location metadata. */
-  public StackTraceElement(string functionName, string moduleName, string fileName, int line) {
+  StackTraceElement(string functionName, string moduleName, string fileName, int line) {
     this.functionName = functionName;
     this.moduleName = moduleName;
     this.fileName = fileName;
@@ -42,7 +42,7 @@ class StackTraceElement {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     string qual = moduleName.length > 0 ? "\{moduleName}.\{functionName}" : functionName;
     if (fileName.length > 0) {
       return line > 0 ? "\{qual} (\{fileName}:\{line})" : "\{qual} (\{fileName})";
@@ -74,29 +74,29 @@ class Throwable {
   private StackTraceElement[] _stackTrace;
 
   /** Detail message associated with this throwable (empty string if none). */
-  public string message => _message;
+  string message => _message;
 
   /** Underlying cause that triggered this throwable, or `null` if none. */
-  public Throwable cause => _cause;
+  Throwable cause => _cause;
 
   /** Creates a throwable with an empty message and no cause. */
-  public Throwable() {
+  Throwable() {
     this("", null);
   }
 
   /** Creates a throwable with the given detail `message`. */
-  public Throwable(string message) {
+  Throwable(string message) {
     this(message, null);
   }
 
   /** Creates a throwable wrapping `cause`. */
-  public Throwable(Throwable cause) {
-    string msg = cause != null ? cause.toString() : "";
+  Throwable(Throwable cause) {
+    string msg = cause != null ? cause.getMessage() : "";
     this(msg, cause);
   }
 
   /** Creates a throwable with the given detail `message` and `cause`. */
-  public Throwable(string message, Throwable cause) {
+  Throwable(string message, Throwable cause) {
     this._message = message;
     this._cause = cause;
     this._suppressed = new Throwable[0];
@@ -106,12 +106,12 @@ class Throwable {
   }
 
   /** Returns the detail message string (empty string if none was provided). */
-  public string getMessage() {
+  string getMessage() {
     return _message;
   }
 
   /** Returns the underlying cause of this throwable, or `null` if none. */
-  public Throwable getCause() {
+  Throwable getCause() {
     return _cause;
   }
 
@@ -119,7 +119,7 @@ class Throwable {
    * Attaches a suppressed throwable (for example, an exception thrown by
    * `Closeable.close()` while another exception is already unwinding).
    */
-  public synchronized void addSuppressed(Throwable suppressed) {
+  synchronized void addSuppressed(Throwable suppressed) {
     if (suppressed == null || suppressed === this) {
       return;
     }
@@ -136,7 +136,7 @@ class Throwable {
   }
 
   /** Returns a freshly allocated array of all suppressed throwables attached to this instance. */
-  public synchronized Throwable[] getSuppressed() {
+  synchronized Throwable[] getSuppressed() {
     Throwable[] out = new Throwable[_suppressedCount];
     for (ulong i = 0; i < _suppressedCount; i++) {
       out[i] = _suppressed[i];
@@ -145,14 +145,14 @@ class Throwable {
   }
 
   /** Returns the captured stack trace frames (most recent frame at index `0`). */
-  public StackTraceElement[] getStackTrace() {
+  StackTraceElement[] getStackTrace() {
     return _stackTrace;
   }
 
   /**
    * Captures the current thread's shadow call stack into this throwable and returns `this`.
    */
-  public Throwable fillInStackTrace() {
+  Throwable fillInStackTrace() {
     ulong depth = __mar_trace_depth();
     StackTraceElement[] frames = new StackTraceElement[depth];
     for (ulong i = 0; i < depth; i++) {
@@ -195,12 +195,12 @@ class Throwable {
    * Formats this throwable, its captured stack trace, suppressed exceptions, and
    * cause chain into a multi-line human-readable string.
    */
-  public string formatStackTrace() {
+  string formatStackTrace() {
     return formatRecursive("", "", 0);
   }
 
   /** Writes `formatStackTrace()` directly to standard error (`stderr`). */
-  public void printStackTrace() {
+  void printStackTrace() {
     string formatted = formatStackTrace();
     if (formatted.length > 0) {
       __mar_write_stderr((const byte*) formatted.buffer, formatted.length);
@@ -208,7 +208,7 @@ class Throwable {
   }
 
   @Override
-  public string toString() {
+  string toString() {
     string typeName = typeof(this).name();
     if (_message.length > 0) {
       return "\{typeName}: \{_message}";

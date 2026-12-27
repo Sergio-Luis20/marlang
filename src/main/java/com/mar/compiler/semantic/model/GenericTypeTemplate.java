@@ -23,7 +23,7 @@ public final class GenericTypeTemplate {
     private final Statement declarationAst;
     private final ModuleId ownerModule;
     private final SemanticModel declaringModel;
-    private final boolean builtin;
+    private boolean builtin;
 
     public GenericTypeTemplate(
             String name,
@@ -73,6 +73,15 @@ public final class GenericTypeTemplate {
                 name, kind, modifiers, declarationPos, typeParameters, declarationAst,
                 ModuleId.ANONYMOUS, null, true
         );
+    }
+
+    public void markBuiltin() {
+        this.builtin = true;
+    }
+
+    public GenericTypeTemplate asBuiltin() {
+        this.builtin = true;
+        return this;
     }
 
     public String name() { return name; }

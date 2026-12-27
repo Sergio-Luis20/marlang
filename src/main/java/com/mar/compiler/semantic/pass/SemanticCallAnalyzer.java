@@ -196,9 +196,15 @@ final class SemanticCallAnalyzer {
             }
 
             // 3. Variável global (ponteiro de função).
-            Optional<VariableSymbol> globalVar = model.moduleScope().resolveLocalVariable(name);
+            SemanticModel tplDef = model.activeTemplateContext();
+            Optional<VariableSymbol> globalVar = tplDef != null
+                    ? tplDef.moduleScope().resolveLocalVariable(name)
+                    : model.moduleScope().resolveLocalVariable(name);
             if (globalVar.isPresent()) {
                 VariableSymbol sym = globalVar.get();
+                if (tplDef != null) {
+                    model.registerExternalSymbol(sym, tplDef.getOwnerModule(sym));
+                }
                 model.recordSymbol(idExpr, sym);
                 model.recordExpressionType(idExpr, sym.type());
                 return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
@@ -206,7 +212,14 @@ final class SemanticCallAnalyzer {
 
             // 4. Funções livres no módulo (concretas e genéricas/wildcard).
             List<FunctionSymbol> candidates = context.scope().resolveFunctions(name);
-            List<GenericFunctionTemplate> localGenFuncs = model.resolveLocalGenericFunctions(name);
+            if (tplDef != null) {
+                for (FunctionSymbol c : candidates) {
+                    model.registerExternalSymbol(c, tplDef.getOwnerModule(c));
+                }
+            }
+            List<GenericFunctionTemplate> localGenFuncs = tplDef != null
+                    ? tplDef.resolveLocalGenericFunctions(name)
+                    : model.resolveLocalGenericFunctions(name);
             if (!candidates.isEmpty() || !localGenFuncs.isEmpty()) {
                 List<OverloadResolver.CallArgument> callArgs = candidates.isEmpty()
                         ? evalCallArgumentsForGenericCandidates(rawArgs, localGenFuncs, List.of(), context)
@@ -278,6 +291,15 @@ final class SemanticCallAnalyzer {
                 model.recordSymbol(idExpr, typeSym);
                 model.recordExpressionType(idExpr, composite);
                 return resolveStackConstructorCall(call, composite, rawArgs, idExpr.pos(), context);
+            }
+
+            // 9. Funções genéricas do prelude (ex.: some(x)).
+            List<GenericFunctionTemplate> builtinGenFuncs = model.resolveBuiltinGenericFunctions(name);
+            if (!builtinGenFuncs.isEmpty()) {
+                List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsForGenericCandidates(
+                        rawArgs, builtinGenFuncs, List.of(), context
+                );
+                return resolveGenericFunctionCallWithArgs(call, idExpr, null, builtinGenFuncs, List.of(), callArgs, context);
             }
 
             model.diagnostics().error("E3073", idExpr.pos(), "Undefined function, variable, or type '" + name + "'.");
@@ -804,6 +826,12 @@ final class SemanticCallAnalyzer {
                 return ErrorType.INSTANCE;
             }
             return resolvePipelineFunctionPool(pipeExpr, idExpr, null, importedFuncs, importedGenFuncs, callArgs, exprArgs, rightCall, context);
+        }
+
+        // 6. Builtin prelude generic functions (e.g. x |> some)
+        List<GenericFunctionTemplate> builtinGenFuncs = model.resolveBuiltinGenericFunctions(name);
+        if (!builtinGenFuncs.isEmpty()) {
+            return resolvePipelineFunctionPool(pipeExpr, idExpr, null, List.of(), builtinGenFuncs, callArgs, exprArgs, rightCall, context);
         }
 
         model.diagnostics().error("E3073", idExpr.pos(), "Undefined function '" + name + "' in pipeline.");
@@ -1419,6 +1447,19 @@ final class SemanticCallAnalyzer {
             visitArguments(rawArgs, context);
             model.diagnostics().error("E1008", idExpr.pos(), "Ambiguous generic type '" + name + "' imported from multiple modules.");
             return ErrorType.INSTANCE;
+        }
+
+        // 6. Builtin prelude generic free function (e.g. some<int>(42))
+        List<GenericFunctionTemplate> builtinGenFuncs = model.resolveBuiltinGenericFunctions(name);
+        if (!builtinGenFuncs.isEmpty()) {
+            List<OverloadResolver.CallArgument> callArgs = evalCallArgumentsForGenericCandidates(rawArgs, builtinGenFuncs, explicitTypeArgs, context);
+            return resolveGenericFunctionCallWithArgs(call, idExpr, null, builtinGenFuncs, explicitTypeArgs, callArgs, context);
+        }
+
+        // 7. Builtin prelude generic type stack constructor (e.g. Maybe<int>(42))
+        Optional<GenericTypeTemplate> builtinGenType = model.resolveBuiltinGenericType(name);
+        if (builtinGenType.isPresent()) {
+            return resolveGenericStackConstructorCall(call, idExpr, builtinGenType.get(), rawArgs, idExpr.pos(), context);
         }
 
         visitArguments(rawArgs, context);

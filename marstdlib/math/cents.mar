@@ -1,5 +1,0 @@
-import parent math;
-
-cent abs(cent x) {
-  return x >= 0 ? x : -x;
-}

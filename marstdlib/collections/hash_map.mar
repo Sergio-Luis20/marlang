@@ -1,0 +1,554 @@
+import parent collections;
+
+internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
+  private HashMap<K, V> map;
+  private ulong[] hashes;
+  private K[] keySlots;
+  private V[] valSlots;
+  private ulong cursor;
+  private ulong expectedModCount;
+
+  internal HashMapIterator(HashMap<K, V> map, ulong[] hashes, K[] keySlots, V[] valSlots) {
+    this.map = map;
+    this.hashes = hashes;
+    this.keySlots = keySlots;
+    this.valSlots = valSlots;
+    this.cursor = 0ul;
+    this.expectedModCount = map.modCount;
+    advance();
+  }
+
+  private void checkForComodification() {
+    if (map.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("HashMap was modified during iteration");
+    }
+  }
+
+  private void advance() {
+    while (cursor < hashes.length && hashes[cursor] == 0ul) {
+      cursor++;
+    }
+  }
+
+  @UnsafeCall
+  private void advance() {
+    while (cursor < hashes.length && hashes[cursor] == 0ul) {
+      cursor++;
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor < hashes.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < hashes.length;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkForComodification();
+    if (cursor >= hashes.length) {
+      throw new NoSuchElementException("HashMap iterator exhausted");
+    }
+    MapEntry<K, V> entry = MapEntry<K, V>(keySlots[cursor], valSlots[cursor]);
+    cursor++;
+    advance();
+    return entry;
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor >= hashes.length) {
+      throw new NoSuchElementException("HashMap iterator exhausted");
+    }
+    MapEntry<K, V> entry = MapEntry<K, V>(keySlots[cursor], valSlots[cursor]);
+    cursor++;
+    advance();
+    return entry;
+  }
+}
+
+/**
+ * Open-addressing hash table using **Robin Hood Hashing** with power-of-2 capacity
+ * and tombstone-free **backward-shift deletion**.
+ *
+ * Each occupied slot stores its mixed non-zero 64-bit hash (`0` marks an empty slot),
+ * enabling fast hash pre-filtering, $O(1)$ probe-sequence-length (PSL) calculation,
+ * early termination on misses, and rehash without recomputing `key.hashCode()`.
+ *
+ * Implements `Map<K, V>` (and therefore `WritableIndexable<K, V>` for `map[k]` and
+ * `map[k] = v` syntax) and `Cloneable`. Iteration and `forEach`/`forEachEntry` are
+ * fail-fast in safe contexts and unchecked inside lexical `unsafe { ... }` blocks.
+ *
+ * @see Map
+ * @see HashSet
+ * @see TreeMap
+ * @since 0.1.2
+ */
+class HashMap<K, V> implements Map<K, V>, Cloneable {
+  /** Default initial table capacity (power of 2). */
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+
+  private ulong[] hashes;
+  private K[] keySlots;
+  private V[] valSlots;
+  private ulong count;
+  private K zeroKey;
+  private V zeroVal;
+  internal ulong modCount;
+
+  /** Number of key-value entries currently stored in this map. */
+  public ulong length => count;
+
+  /** Allocated slot capacity of the internal hash table (always a power of 2). */
+  public ulong capacity => hashes.length;
+
+  private static ulong nextPowerOfTwo(ulong minCap) {
+    if (minCap <= DEFAULT_INITIAL_CAPACITY) {
+      return DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong cap = DEFAULT_INITIAL_CAPACITY;
+    ulong maxPow2 = 1ul << 62;
+    while (cap < minCap) {
+      if (cap >= maxPow2) {
+        throw new AllocationException("HashMap capacity overflow");
+      }
+      cap = cap << 1;
+    }
+    return cap;
+  }
+
+  private static ulong mixHash(ulong h) {
+    h = h ^ (h >> 30);
+    h = h * 0x2545_F491_4F6C_DD1Dul;
+    h = h ^ (h >> 27);
+    h = h * 0x4CF5_AD43_2745_937Ful;
+    h = h ^ (h >> 31);
+    return h == 0ul ? 1ul : h;
+  }
+
+  private ulong hashOf(K key) {
+    return mixHash((ulong) key.hashCode());
+  }
+
+  /** Creates an empty `HashMap<K, V>` with the default capacity (16 slots). */
+  public HashMap() {
+    this(DEFAULT_INITIAL_CAPACITY);
+  }
+
+  /**
+   * Creates an empty `HashMap<K, V>` sized to hold at least `expectedEntries`
+   * entries before resizing (rounded up to a power of 2).
+   */
+  public HashMap(ulong expectedEntries) {
+    ulong minSlots = expectedEntries <= 12ul
+      ? DEFAULT_INITIAL_CAPACITY
+      : ((expectedEntries * 4ul) / 3ul) + 1ul;
+    ulong cap = nextPowerOfTwo(minSlots);
+    this.hashes = new ulong[cap];
+    this.keySlots = new K[cap];
+    this.valSlots = new V[cap];
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  /**
+   * Ensures the table can hold at least `expectedEntries` without rehashing.
+   */
+  public void ensureCapacity(ulong expectedEntries) {
+    if (expectedEntries * 4ul <= hashes.length * 3ul) {
+      return;
+    }
+    ulong minSlots = ((expectedEntries * 4ul) / 3ul) + 1ul;
+    rehash(nextPowerOfTwo(minSlots));
+  }
+
+  private void grow() {
+    ulong oldCap = hashes.length;
+    ulong maxPow2 = 1ul << 62;
+    if (oldCap >= maxPow2) {
+      throw new AllocationException("HashMap capacity overflow");
+    }
+    rehash(oldCap << 1);
+  }
+
+  private void rehash(ulong newCap) {
+    ulong[] oldHashes = hashes;
+    K[] oldKeys = keySlots;
+    V[] oldVals = valSlots;
+
+    hashes = new ulong[newCap];
+    keySlots = new K[newCap];
+    valSlots = new V[newCap];
+    count = 0ul;
+
+    for (ulong i = 0; i < oldHashes.length; i++) {
+      ulong h = oldHashes[i];
+      if (h != 0ul) {
+        insertUnique(h, oldKeys[i], oldVals[i]);
+      }
+    }
+    modCount++;
+  }
+
+  private void insertUnique(ulong insHash, K insKey, V insVal) {
+    ulong mask = hashes.length - 1ul;
+    ulong idx = insHash & mask;
+    ulong dist = 0ul;
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        hashes[idx] = insHash;
+        keySlots[idx] = insKey;
+        valSlots[idx] = insVal;
+        count++;
+        return;
+      }
+      ulong existingPsl = (idx - (existingHash & mask)) & mask;
+      if (existingPsl < dist) {
+        hashes[idx] = insHash;
+        insHash = existingHash;
+
+        K tmpK = keySlots[idx];
+        keySlots[idx] = insKey;
+        insKey = tmpK;
+
+        V tmpV = valSlots[idx];
+        valSlots[idx] = insVal;
+        insVal = tmpV;
+
+        dist = existingPsl;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  private ulong? findSlot(K key) {
+    if (count == 0ul) {
+      return null;
+    }
+    ulong h = hashOf(key);
+    ulong mask = hashes.length - 1ul;
+    ulong idx = h & mask;
+    ulong dist = 0ul;
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        return null;
+      }
+      ulong existingPsl = (idx - (existingHash & mask)) & mask;
+      if (existingPsl < dist) {
+        return null;
+      }
+      if (existingHash == h && keySlots[idx] == key) {
+        return idx;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  /**
+   * Returns the value associated with `key`.
+   *
+   * @throws NoSuchElementException If `key` is not present in this map.
+   */
+  @Override
+  public V get(K key) {
+    ulong? slot = findSlot(key);
+    if (slot == null) {
+      throw new NoSuchElementException("Key not found in HashMap: \{key}");
+    }
+    return valSlots[slot!!];
+  }
+
+  /** Associates `value` with `key`, overwriting any existing value. */
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    ulong? slot = findSlot(key);
+    if (slot == null) {
+      return Maybe<V>();
+    }
+    return Maybe<V>(valSlots[slot!!]);
+  }
+
+  @Override
+  public V getOrDefault(K key, V fallback) {
+    ulong? slot = findSlot(key);
+    return slot == null ? fallback : valSlots[slot!!];
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    if ((count + 1ul) * 4ul > hashes.length * 3ul) {
+      grow();
+    }
+    ulong insHash = hashOf(key);
+    K insKey = key;
+    V insVal = value;
+    ulong mask = hashes.length - 1ul;
+    ulong idx = insHash & mask;
+    ulong dist = 0ul;
+    boolean swapped = false;
+
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        hashes[idx] = insHash;
+        keySlots[idx] = insKey;
+        valSlots[idx] = insVal;
+        count++;
+        modCount++;
+        return Maybe<V>();
+      }
+      if (!swapped && existingHash == insHash && keySlots[idx] == insKey) {
+        V oldVal = valSlots[idx];
+        valSlots[idx] = insVal;
+        return Maybe<V>(oldVal);
+      }
+      ulong existingPsl = (idx - (existingHash & mask)) & mask;
+      if (existingPsl < dist) {
+        hashes[idx] = insHash;
+        insHash = existingHash;
+
+        K tmpK = keySlots[idx];
+        keySlots[idx] = insKey;
+        insKey = tmpK;
+
+        V tmpV = valSlots[idx];
+        valSlots[idx] = insVal;
+        insVal = tmpV;
+
+        dist = existingPsl;
+        swapped = true;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    if (containsKey(key)) {
+      return false;
+    }
+    put(key, value);
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    return findSlot(key) != null;
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul && valSlots[i] == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Removes `key` using tombstone-free backward-shift deletion, immediately
+   * clearing the vacated slot so ARC releases any managed references.
+   */
+  @Override
+  public Maybe<V> remove(K key) {
+    ulong? slotOpt = findSlot(key);
+    if (slotOpt == null) {
+      return Maybe<V>();
+    }
+    ulong curr = slotOpt!!;
+    V removedVal = valSlots[curr];
+    ulong mask = hashes.length - 1ul;
+
+    while (true) {
+      ulong next = (curr + 1ul) & mask;
+      ulong nextHash = hashes[next];
+      if (nextHash == 0ul) {
+        break;
+      }
+      ulong nextPsl = (next - (nextHash & mask)) & mask;
+      if (nextPsl == 0ul) {
+        break;
+      }
+      hashes[curr] = nextHash;
+      keySlots[curr] = keySlots[next];
+      valSlots[curr] = valSlots[next];
+      curr = next;
+    }
+
+    hashes[curr] = 0ul;
+    keySlots[curr] = zeroKey;
+    valSlots[curr] = zeroVal;
+    count--;
+    modCount++;
+    return Maybe<V>(removedVal);
+  }
+
+  /** Removes all entries, clearing occupied slots so ARC releases references immediately. */
+  @Override
+  public void clear() {
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        hashes[i] = 0ul;
+        keySlots[i] = zeroKey;
+        valSlots[i] = zeroVal;
+      }
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public K[] keys() {
+    K[] out = new K[count];
+    ulong j = 0ul;
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = keySlots[i];
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public V[] values() {
+    V[] out = new V[count];
+    ulong j = 0ul;
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = valSlots[i];
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    MapEntry<K, V>[] out = new MapEntry<K, V>[count];
+    ulong j = 0ul;
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = MapEntry<K, V>(keySlots[i], valSlots[i]);
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new HashMapIterator<K, V>(this, hashes, keySlots, valSlots);
+  }
+
+  @Override
+  public void forEach(Consumer<MapEntry<K, V>> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong expectedModCount = modCount;
+    ulong[] h = hashes;
+    K[] ks = keySlots;
+    V[] vs = valSlots;
+    for (ulong i = 0; i < h.length; i++) {
+      if (h[i] != 0ul) {
+        if (modCount != expectedModCount) {
+          throw new ConcurrentModificationException("HashMap was modified during forEach");
+        }
+        action.accept(MapEntry<K, V>(ks[i], vs[i]));
+      }
+    }
+    if (modCount != expectedModCount) {
+      throw new ConcurrentModificationException("HashMap was modified during forEach");
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<MapEntry<K, V>> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        action.accept(MapEntry<K, V>(keySlots[i], valSlots[i]));
+      }
+    }
+  }
+
+  @Override
+  public void forEachEntry(BiConsumer<K, V> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong expectedModCount = modCount;
+    ulong[] h = hashes;
+    K[] ks = keySlots;
+    V[] vs = valSlots;
+    for (ulong i = 0; i < h.length; i++) {
+      if (h[i] != 0ul) {
+        if (modCount != expectedModCount) {
+          throw new ConcurrentModificationException("HashMap was modified during forEachEntry");
+        }
+        action.accept(ks[i], vs[i]);
+      }
+    }
+    if (modCount != expectedModCount) {
+      throw new ConcurrentModificationException("HashMap was modified during forEachEntry");
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEachEntry(BiConsumer<K, V> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    for (ulong i = 0; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        action.accept(keySlots[i], valSlots[i]);
+      }
+    }
+  }
+
+  /** Returns a shallow copy of this `HashMap<K, V>`. */
+  @Override
+  public HashMap<K, V> clone() {
+    HashMap<K, V> copy = new HashMap<K, V>(count);
+    for (ulong i = 0; i < hashes.length; i++) {
+      ulong h = hashes[i];
+      if (h != 0ul) {
+        copy.insertUnique(h, keySlots[i], valSlots[i]);
+      }
+    }
+    return copy;
+  }
+}

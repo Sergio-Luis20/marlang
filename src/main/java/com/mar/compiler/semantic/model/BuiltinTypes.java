@@ -3,30 +3,46 @@ package com.mar.compiler.semantic.model;
 import com.mar.compiler.Position;
 import com.mar.compiler.TokenType;
 import com.mar.compiler.ast.Statement;
-import com.mar.compiler.ast.concrete.statement.InterfaceDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.lexer.Lexer;
 import com.mar.compiler.parser.Parser;
+import com.mar.compiler.semantic.pass.DeclarationCollector;
+import com.mar.compiler.semantic.pass.FlowValidator;
+import com.mar.compiler.semantic.pass.SemanticAnalyzer;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.Scope;
+import com.mar.compiler.semantic.symbol.Symbol;
 import com.mar.compiler.semantic.symbol.TypeSymbol;
 import com.mar.compiler.semantic.type.*;
 
+import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.lang.reflect.Constructor;
-import java.util.ArrayList;
-import java.util.EnumSet;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
 
 /**
- * Shared singleton registry of built-in OO types available implicitly in every Mar module:
- * {@code Closeable}, {@code Throwable}, {@code Error}, {@code Exception}, and standard
- * runtime exception subclasses.
+ * Shared singleton registry of the implicit {@code core} prelude loaded directly from
+ * {@code /marstdlib/core/*.mar} via the real Mar lexer, parser, and semantic passes.
  */
 public final class BuiltinTypes {
 
+    private static final List<String> CORE_RESOURCE_FILES = List.of(
+            "/marstdlib/core/annotations.mar",
+            "/marstdlib/core/numeric.mar",
+            "/marstdlib/core/protocols.mar",
+            "/marstdlib/core/functional.mar",
+            "/marstdlib/core/throwable.mar",
+            "/marstdlib/core/exceptions.mar",
+            "/marstdlib/core/maybe.mar"
+    );
+
     public static final Position SYNTHETIC_POS = createSyntheticPosition();
+
+    private static final SemanticModel CORE_MODEL;
+    private static final List<Statement> CORE_STATEMENTS;
+    private static final Map<CompositeSemanticType, Statement> CORE_TYPE_ASTS;
 
     public static final CompositeSemanticType CLOSEABLE;
     public static final FunctionSymbol CLOSEABLE_CLOSE;
@@ -38,393 +54,275 @@ public final class BuiltinTypes {
     public static final FunctionSymbol EXECUTOR_EXECUTE;
 
     public static final CompositeSemanticType STACK_TRACE_ELEMENT;
-    public static final FieldSymbol STE_FUNCTION_FIELD;
-    public static final FieldSymbol STE_MODULE_FIELD;
-    public static final FieldSymbol STE_LINE_FIELD;
-    public static final FunctionSymbol STE_TO_STRING;
 
     public static final CompositeSemanticType THROWABLE;
-    public static final FieldSymbol THROWABLE_MESSAGE_FIELD;
-    public static final FieldSymbol THROWABLE_CAUSE_FIELD;
-    public static final FieldSymbol THROWABLE_SUPPRESSED_FIELD;
     public static final FieldSymbol THROWABLE_STACK_TRACE_FIELD;
-    public static final FunctionSymbol THROWABLE_CTOR_0;
     public static final FunctionSymbol THROWABLE_CTOR_MSG;
-    public static final FunctionSymbol THROWABLE_CTOR_CAUSE;
-    public static final FunctionSymbol THROWABLE_CTOR_MSG_CAUSE;
-    public static final FunctionSymbol THROWABLE_GET_MESSAGE;
-    public static final FunctionSymbol THROWABLE_GET_CAUSE;
     public static final FunctionSymbol THROWABLE_ADD_SUPPRESSED;
-    public static final FunctionSymbol THROWABLE_GET_SUPPRESSED;
-    public static final FunctionSymbol THROWABLE_GET_STACK_TRACE;
     public static final FunctionSymbol THROWABLE_FILL_IN_STACK_TRACE;
     public static final FunctionSymbol THROWABLE_FORMAT_STACK_TRACE;
-    public static final FunctionSymbol THROWABLE_PRINT_STACK_TRACE;
-    public static final FunctionSymbol THROWABLE_TO_STRING;
 
     public static final CompositeSemanticType ERROR;
+    public static final CompositeSemanticType ASSERTION_ERROR;
+    public static final CompositeSemanticType STACK_OVERFLOW_ERROR;
+    public static final CompositeSemanticType OUT_OF_MEMORY_ERROR;
+
     public static final CompositeSemanticType EXCEPTION;
     public static final CompositeSemanticType NULL_POINTER_EXCEPTION;
     public static final CompositeSemanticType CAST_EXCEPTION;
     public static final CompositeSemanticType ILLEGAL_ARGUMENT_EXCEPTION;
+    public static final CompositeSemanticType ILLEGAL_STATE_EXCEPTION;
+    public static final CompositeSemanticType NO_SUCH_ELEMENT_EXCEPTION;
     public static final CompositeSemanticType UNSUPPORTED_OPERATION_EXCEPTION;
     public static final CompositeSemanticType ARITHMETIC_EXCEPTION;
     public static final CompositeSemanticType ALLOCATION_EXCEPTION;
     public static final CompositeSemanticType INDEX_OUT_OF_BOUNDS_EXCEPTION;
 
+    public static final CompositeSemanticType NUMBER;
+    public static final CompositeSemanticType INTEGER;
+    public static final CompositeSemanticType SIGNED_NUMBER;
+    public static final CompositeSemanticType SIGNED;
+    public static final CompositeSemanticType UNSIGNED;
+    public static final CompositeSemanticType FLOATING_POINT;
+
+    public static final GenericTypeTemplate COMPARABLE_TEMPLATE;
+    public static final GenericTypeTemplate COMPARATOR_TEMPLATE;
     public static final GenericTypeTemplate INDEXABLE_TEMPLATE;
     public static final GenericTypeTemplate WRITABLE_INDEXABLE_TEMPLATE;
     public static final GenericTypeTemplate SLICEABLE_TEMPLATE;
     public static final GenericTypeTemplate WRITABLE_SLICEABLE_TEMPLATE;
     public static final GenericTypeTemplate CONSUMER_TEMPLATE;
+    public static final GenericTypeTemplate BI_CONSUMER_TEMPLATE;
     public static final GenericTypeTemplate PREDICATE_TEMPLATE;
+    public static final GenericTypeTemplate BI_PREDICATE_TEMPLATE;
     public static final GenericTypeTemplate FUNCTION_TEMPLATE;
+    public static final GenericTypeTemplate BI_FUNCTION_TEMPLATE;
     public static final GenericTypeTemplate SUPPLIER_TEMPLATE;
+    public static final GenericTypeTemplate MAYBE_TEMPLATE;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
+    private static final List<GenericFunctionTemplate> ALL_BUILTIN_GENERIC_FUNCTIONS;
 
     static {
-        Set<TokenType> pubMod = EnumSet.of(TokenType.KW_PUBLIC);
-        Set<TokenType> privMod = EnumSet.of(TokenType.KW_PRIVATE);
-        Set<TokenType> pubAbsMod = EnumSet.of(TokenType.KW_PUBLIC, TokenType.KW_ABSTRACT);
+        SemanticModel coreModel = SemanticModel.createBootstrapModel(TargetLayout.DEFAULT_64BIT, ModuleId.ANONYMOUS);
+        List<Statement> mergedStatements = new ArrayList<>();
 
-        // 1. interface Closeable { void close(); }
-        CLOSEABLE = new CompositeSemanticType("Closeable", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
-        CLOSEABLE.setOwnerModule(ModuleId.ANONYMOUS);
-        CLOSEABLE.markBuiltin();
-        CLOSEABLE_CLOSE = new FunctionSymbol(
-                "close",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
-                List.of(),
-                pubAbsMod,
-                SYNTHETIC_POS,
-                false
-        );
-        CLOSEABLE.addMethod(CLOSEABLE_CLOSE, false);
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(CLOSEABLE);
-
-        // 1b. interface Runnable { void run(); }
-        RUNNABLE = new CompositeSemanticType("Runnable", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
-        RUNNABLE.setOwnerModule(ModuleId.ANONYMOUS);
-        RUNNABLE.markBuiltin();
-        RUNNABLE_RUN = new FunctionSymbol(
-                "run",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
-                List.of(),
-                pubAbsMod,
-                SYNTHETIC_POS,
-                false
-        );
-        RUNNABLE.addMethod(RUNNABLE_RUN, false);
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(RUNNABLE);
-
-        // 1c. interface Executor { void execute(Runnable task); }
-        EXECUTOR = new CompositeSemanticType("Executor", CompositeSemanticType.Kind.INTERFACE, pubMod, SYNTHETIC_POS);
-        EXECUTOR.setOwnerModule(ModuleId.ANONYMOUS);
-        EXECUTOR.markBuiltin();
-        EXECUTOR_EXECUTE = new FunctionSymbol(
-                "execute",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(RUNNABLE)),
-                List.of("task"),
-                pubAbsMod,
-                SYNTHETIC_POS,
-                false
-        );
-        EXECUTOR.addMethod(EXECUTOR_EXECUTE, false);
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(EXECUTOR);
-
-        // 1d. struct StackTraceElement { public const string functionName; public const string moduleName; public const int line; string toString(); }
-        Set<TokenType> pubConstMod = EnumSet.of(TokenType.KW_PUBLIC, TokenType.KW_CONST);
-        STACK_TRACE_ELEMENT = new CompositeSemanticType("StackTraceElement", CompositeSemanticType.Kind.STRUCT, pubMod, SYNTHETIC_POS);
-        STACK_TRACE_ELEMENT.setOwnerModule(ModuleId.ANONYMOUS);
-        STACK_TRACE_ELEMENT.markBuiltin();
-        STE_FUNCTION_FIELD = new FieldSymbol("functionName", StringSemanticType.INSTANCE, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
-        STE_MODULE_FIELD = new FieldSymbol("moduleName", StringSemanticType.INSTANCE, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
-        STE_LINE_FIELD = new FieldSymbol("line", PrimitiveType.INT, pubConstMod, SYNTHETIC_POS, STACK_TRACE_ELEMENT, false);
-        STACK_TRACE_ELEMENT.addField(STE_FUNCTION_FIELD);
-        STACK_TRACE_ELEMENT.addField(STE_MODULE_FIELD);
-        STACK_TRACE_ELEMENT.addField(STE_LINE_FIELD);
-        STE_TO_STRING = new FunctionSymbol(
-                "toString",
-                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        STACK_TRACE_ELEMENT.addMethod(STE_TO_STRING, false);
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(STACK_TRACE_ELEMENT);
-
-        // 2. class Throwable
-        THROWABLE = new CompositeSemanticType("Throwable", CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
-        THROWABLE.setOwnerModule(ModuleId.ANONYMOUS);
-        THROWABLE.markBuiltin();
-
-        SliceSemanticType throwableSlice = new SliceSemanticType(THROWABLE);
-        SliceSemanticType stackTraceSlice = new SliceSemanticType(STACK_TRACE_ELEMENT);
-
-        THROWABLE_MESSAGE_FIELD = new FieldSymbol("message", StringSemanticType.INSTANCE, privMod, SYNTHETIC_POS, THROWABLE, false);
-        THROWABLE_CAUSE_FIELD = new FieldSymbol("cause", THROWABLE, privMod, SYNTHETIC_POS, THROWABLE, false);
-        THROWABLE_SUPPRESSED_FIELD = new FieldSymbol("suppressed", throwableSlice, privMod, SYNTHETIC_POS, THROWABLE, false);
-        THROWABLE_STACK_TRACE_FIELD = new FieldSymbol("stackTrace", stackTraceSlice, privMod, SYNTHETIC_POS, THROWABLE, false);
-        THROWABLE.addField(THROWABLE_MESSAGE_FIELD);
-        THROWABLE.addField(THROWABLE_CAUSE_FIELD);
-        THROWABLE.addField(THROWABLE_SUPPRESSED_FIELD);
-        THROWABLE.addField(THROWABLE_STACK_TRACE_FIELD);
-
-        THROWABLE_CTOR_0 = new FunctionSymbol(
-                "Throwable",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_CTOR_MSG = new FunctionSymbol(
-                "Throwable",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE)),
-                List.of("message"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_CTOR_CAUSE = new FunctionSymbol(
-                "Throwable",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
-                List.of("cause"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_CTOR_MSG_CAUSE = new FunctionSymbol(
-                "Throwable",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, THROWABLE)),
-                List.of("message", "cause"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE.addConstructor(THROWABLE_CTOR_0);
-        THROWABLE.addConstructor(THROWABLE_CTOR_MSG);
-        THROWABLE.addConstructor(THROWABLE_CTOR_CAUSE);
-        THROWABLE.addConstructor(THROWABLE_CTOR_MSG_CAUSE);
-
-        THROWABLE_GET_MESSAGE = new FunctionSymbol(
-                "getMessage",
-                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_GET_CAUSE = new FunctionSymbol(
-                "getCause",
-                new FunctionSemanticType(THROWABLE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_ADD_SUPPRESSED = new FunctionSymbol(
-                "addSuppressed",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
-                List.of("exception"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_GET_SUPPRESSED = new FunctionSymbol(
-                "getSuppressed",
-                new FunctionSemanticType(throwableSlice, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_GET_STACK_TRACE = new FunctionSymbol(
-                "getStackTrace",
-                new FunctionSemanticType(stackTraceSlice, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_FILL_IN_STACK_TRACE = new FunctionSymbol(
-                "fillInStackTrace",
-                new FunctionSemanticType(THROWABLE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_FORMAT_STACK_TRACE = new FunctionSymbol(
-                "formatStackTrace",
-                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_PRINT_STACK_TRACE = new FunctionSymbol(
-                "printStackTrace",
-                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE_TO_STRING = new FunctionSymbol(
-                "toString",
-                new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        );
-        THROWABLE.addMethod(THROWABLE_GET_MESSAGE, false);
-        THROWABLE.addMethod(THROWABLE_GET_CAUSE, false);
-        THROWABLE.addMethod(THROWABLE_ADD_SUPPRESSED, false);
-        THROWABLE.addMethod(THROWABLE_GET_SUPPRESSED, false);
-        THROWABLE.addMethod(THROWABLE_GET_STACK_TRACE, false);
-        THROWABLE.addMethod(THROWABLE_FILL_IN_STACK_TRACE, false);
-        THROWABLE.addMethod(THROWABLE_FORMAT_STACK_TRACE, false);
-        THROWABLE.addMethod(THROWABLE_PRINT_STACK_TRACE, false);
-        THROWABLE.addMethod(THROWABLE_TO_STRING, false);
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(THROWABLE);
-
-        // 3. Error & Exception hierarchy
-        ERROR = buildExceptionSubclass("Error", THROWABLE);
-        EXCEPTION = buildExceptionSubclass("Exception", THROWABLE);
-        NULL_POINTER_EXCEPTION = buildExceptionSubclass("NullPointerException", EXCEPTION);
-        CAST_EXCEPTION = buildExceptionSubclass("CastException", EXCEPTION);
-        ILLEGAL_ARGUMENT_EXCEPTION = buildExceptionSubclass("IllegalArgumentException", EXCEPTION);
-        UNSUPPORTED_OPERATION_EXCEPTION = buildExceptionSubclass("UnsupportedOperationException", EXCEPTION);
-        ARITHMETIC_EXCEPTION = buildExceptionSubclass("ArithmeticException", EXCEPTION);
-        ALLOCATION_EXCEPTION = buildExceptionSubclass("AllocationException", EXCEPTION);
-        INDEX_OUT_OF_BOUNDS_EXCEPTION = buildExceptionSubclass("IndexOutOfBoundsException", EXCEPTION);
-
-        ALL_BUILTIN_TYPES = List.of(
-                CLOSEABLE,
-                RUNNABLE,
-                EXECUTOR,
-                STACK_TRACE_ELEMENT,
-                THROWABLE,
-                ERROR,
-                EXCEPTION,
-                NULL_POINTER_EXCEPTION,
-                CAST_EXCEPTION,
-                ILLEGAL_ARGUMENT_EXCEPTION,
-                UNSUPPORTED_OPERATION_EXCEPTION,
-                ARITHMETIC_EXCEPTION,
-                ALLOCATION_EXCEPTION,
-                INDEX_OUT_OF_BOUNDS_EXCEPTION
-        );
-
-        // 4. Built-in generic ISP protocols & functional interfaces (no redundant 'public' on interface methods)
-        List<GenericTypeTemplate> protocolTemplates = parseBuiltinProtocolTemplates();
-        INDEXABLE_TEMPLATE = protocolTemplates.get(0);
-        WRITABLE_INDEXABLE_TEMPLATE = protocolTemplates.get(1);
-        SLICEABLE_TEMPLATE = protocolTemplates.get(2);
-        WRITABLE_SLICEABLE_TEMPLATE = protocolTemplates.get(3);
-        CONSUMER_TEMPLATE = protocolTemplates.get(4);
-        PREDICATE_TEMPLATE = protocolTemplates.get(5);
-        FUNCTION_TEMPLATE = protocolTemplates.get(6);
-        SUPPLIER_TEMPLATE = protocolTemplates.get(7);
-        ALL_BUILTIN_GENERIC_TYPES = List.copyOf(protocolTemplates);
-    }
-
-    private static List<GenericTypeTemplate> parseBuiltinProtocolTemplates() {
-        String source = """
-                public interface Indexable<K, V> {
-                    V get(K index);
-                    ulong size();
+        for (String resourcePath : CORE_RESOURCE_FILES) {
+            try (InputStream in = BuiltinTypes.class.getResourceAsStream(resourcePath)) {
+                if (in == null) {
+                    throw new IllegalStateException("Missing embedded core prelude resource: " + resourcePath);
                 }
-                public interface WritableIndexable<K, V> extends Indexable<K, V> {
-                    void set(K index, V value);
+                try (Lexer lexer = new Lexer(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                    Parser parser = new Parser(
+                            lexer.getTokens(),
+                            lexer.getLeadingDocComments(),
+                            lexer.getModuleDocComments()
+                    );
+                    List<Statement> stmts = parser.parseStatements(t -> !t.isAtEnd());
+                    coreModel.registerAstDocComments(parser.getDocCommentsByNode());
+                    for (Statement stmt : stmts) {
+                        if (!(stmt instanceof ImportDeclarationStatement imp && imp.isStructural())) {
+                            mergedStatements.add(stmt);
+                        }
+                    }
                 }
-                public interface Sliceable<T> extends Indexable<ulong, T> {
-                    Sliceable<T> slice(ulong start, ulong end);
-                }
-                public interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T> {
-                    WritableSliceable<T> slice(ulong start, ulong end);
-                }
-                public interface Consumer<T> {
-                    void accept(T value);
-                }
-                public interface Predicate<T> {
-                    boolean test(T value);
-                }
-                public interface Function<A, B> {
-                    B apply(A value);
-                }
-                public interface Supplier<T> {
-                    T get();
-                }
-                """;
-        try (Lexer lexer = new Lexer(source)) {
-            List<Statement> stmts = new Parser(lexer.getTokens()).parseStatements(t -> !t.isAtEnd());
-            List<GenericTypeTemplate> templates = new ArrayList<>(stmts.size());
-            for (Statement stmt : stmts) {
-                InterfaceDeclarationStatement iface = (InterfaceDeclarationStatement) stmt;
-                templates.add(GenericTypeTemplate.builtin(
-                        iface.name().lexeme(),
-                        CompositeSemanticType.Kind.INTERFACE,
-                        iface.modifiers(),
-                        SYNTHETIC_POS,
-                        iface.typeParameters(),
-                        iface
-                ));
+            } catch (IllegalStateException ise) {
+                throw ise;
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to parse core prelude resource '" + resourcePath + "'", e);
             }
-            return templates;
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to initialize built-in generic protocol interfaces", e);
         }
+
+        new DeclarationCollector(coreModel).collect(mergedStatements);
+        for (CompositeSemanticType type : coreModel.declaredTypes()) {
+            type.markBuiltin();
+        }
+        for (GenericTypeTemplate tpl : coreModel.localGenericTypes()) {
+            tpl.markBuiltin();
+        }
+        new SemanticAnalyzer(coreModel).analyze(mergedStatements);
+        new FlowValidator(coreModel).validate(mergedStatements);
+
+        if (coreModel.hasErrors()) {
+            throw new IllegalStateException(
+                    "Core prelude semantic errors: " + coreModel.diagnostics().errors()
+            );
+        }
+
+        Map<CompositeSemanticType, Statement> astMap = new IdentityHashMap<>();
+        for (Statement stmt : mergedStatements) {
+            Optional<Symbol> sym = coreModel.getSymbol(stmt);
+            if (sym.isPresent() && sym.get() instanceof TypeSymbol(CompositeSemanticType comp)) {
+                astMap.put(comp, stmt);
+            }
+        }
+
+        CORE_MODEL = coreModel;
+        CORE_STATEMENTS = List.copyOf(mergedStatements);
+        CORE_TYPE_ASTS = Collections.unmodifiableMap(astMap);
+
+        // Validate and bind required core contracts
+        CLOSEABLE = requireType(coreModel, "Closeable", CompositeSemanticType.Kind.INTERFACE);
+        CLOSEABLE_CLOSE = requireMethod(CLOSEABLE, "close", List.of());
+
+        RUNNABLE = requireType(coreModel, "Runnable", CompositeSemanticType.Kind.INTERFACE);
+        RUNNABLE_RUN = requireMethod(RUNNABLE, "run", List.of());
+
+        EXECUTOR = requireType(coreModel, "Executor", CompositeSemanticType.Kind.INTERFACE);
+        EXECUTOR_EXECUTE = requireMethod(EXECUTOR, "execute", List.of(RUNNABLE));
+
+        STACK_TRACE_ELEMENT = requireType(coreModel, "StackTraceElement", CompositeSemanticType.Kind.CLASS);
+
+        THROWABLE = requireType(coreModel, "Throwable", CompositeSemanticType.Kind.CLASS);
+        THROWABLE_STACK_TRACE_FIELD = requireField(THROWABLE, "_stackTrace");
+        THROWABLE_CTOR_MSG = requireConstructor(THROWABLE, List.of(StringSemanticType.INSTANCE));
+        THROWABLE_ADD_SUPPRESSED = requireMethod(THROWABLE, "addSuppressed", List.of(THROWABLE));
+        THROWABLE_FILL_IN_STACK_TRACE = requireMethod(THROWABLE, "fillInStackTrace", List.of());
+        THROWABLE_FORMAT_STACK_TRACE = requireMethod(THROWABLE, "formatStackTrace", List.of());
+
+        ERROR = requireExceptionSubtype(coreModel, "Error", THROWABLE);
+        ASSERTION_ERROR = requireExceptionSubtype(coreModel, "AssertionError", ERROR);
+        STACK_OVERFLOW_ERROR = requireExceptionSubtype(coreModel, "StackOverflowError", ERROR);
+        OUT_OF_MEMORY_ERROR = requireExceptionSubtype(coreModel, "OutOfMemoryError", ERROR);
+
+        EXCEPTION = requireExceptionSubtype(coreModel, "Exception", THROWABLE);
+        NULL_POINTER_EXCEPTION = requireExceptionSubtype(coreModel, "NullPointerException", EXCEPTION);
+        CAST_EXCEPTION = requireExceptionSubtype(coreModel, "CastException", EXCEPTION);
+        ILLEGAL_ARGUMENT_EXCEPTION = requireExceptionSubtype(coreModel, "IllegalArgumentException", EXCEPTION);
+        ILLEGAL_STATE_EXCEPTION = requireExceptionSubtype(coreModel, "IllegalStateException", EXCEPTION);
+        NO_SUCH_ELEMENT_EXCEPTION = requireExceptionSubtype(coreModel, "NoSuchElementException", EXCEPTION);
+        UNSUPPORTED_OPERATION_EXCEPTION = requireExceptionSubtype(coreModel, "UnsupportedOperationException", EXCEPTION);
+        ARITHMETIC_EXCEPTION = requireExceptionSubtype(coreModel, "ArithmeticException", EXCEPTION);
+        ALLOCATION_EXCEPTION = requireExceptionSubtype(coreModel, "AllocationException", EXCEPTION);
+        INDEX_OUT_OF_BOUNDS_EXCEPTION = requireExceptionSubtype(coreModel, "IndexOutOfBoundsException", EXCEPTION);
+
+        NUMBER = requireType(coreModel, "Number", CompositeSemanticType.Kind.INTERFACE);
+        INTEGER = requireType(coreModel, "Integer", CompositeSemanticType.Kind.INTERFACE);
+        SIGNED_NUMBER = requireType(coreModel, "SignedNumber", CompositeSemanticType.Kind.INTERFACE);
+        SIGNED = requireType(coreModel, "Signed", CompositeSemanticType.Kind.INTERFACE);
+        UNSIGNED = requireType(coreModel, "Unsigned", CompositeSemanticType.Kind.INTERFACE);
+        FLOATING_POINT = requireType(coreModel, "FloatingPoint", CompositeSemanticType.Kind.INTERFACE);
+
+        Map<String, GenericTypeTemplate> builtinGenMap = new LinkedHashMap<>();
+        for (GenericTypeTemplate tpl : coreModel.localGenericTypes()) {
+            tpl.markBuiltin();
+            builtinGenMap.put(tpl.name(), tpl);
+        }
+
+        COMPARABLE_TEMPLATE = requireGenericType(builtinGenMap, "Comparable", 1);
+        COMPARATOR_TEMPLATE = requireGenericType(builtinGenMap, "Comparator", 1);
+        INDEXABLE_TEMPLATE = requireGenericType(builtinGenMap, "Indexable", 2);
+        WRITABLE_INDEXABLE_TEMPLATE = requireGenericType(builtinGenMap, "WritableIndexable", 2);
+        SLICEABLE_TEMPLATE = requireGenericType(builtinGenMap, "Sliceable", 1);
+        WRITABLE_SLICEABLE_TEMPLATE = requireGenericType(builtinGenMap, "WritableSliceable", 1);
+        CONSUMER_TEMPLATE = requireGenericType(builtinGenMap, "Consumer", 1);
+        BI_CONSUMER_TEMPLATE = requireGenericType(builtinGenMap, "BiConsumer", 2);
+        PREDICATE_TEMPLATE = requireGenericType(builtinGenMap, "Predicate", 1);
+        BI_PREDICATE_TEMPLATE = requireGenericType(builtinGenMap, "BiPredicate", 2);
+        FUNCTION_TEMPLATE = requireGenericType(builtinGenMap, "Function", 2);
+        BI_FUNCTION_TEMPLATE = requireGenericType(builtinGenMap, "BiFunction", 3);
+        SUPPLIER_TEMPLATE = requireGenericType(builtinGenMap, "Supplier", 1);
+        MAYBE_TEMPLATE = requireGenericType(builtinGenMap, "Maybe", 1);
+
+        ALL_BUILTIN_TYPES = List.copyOf(coreModel.declaredTypes());
+        ALL_BUILTIN_GENERIC_TYPES = List.copyOf(builtinGenMap.values());
+        ALL_BUILTIN_GENERIC_FUNCTIONS = List.copyOf(coreModel.localGenericFunctions());
     }
 
     private BuiltinTypes() {
     }
 
-    private static CompositeSemanticType buildExceptionSubclass(String name, CompositeSemanticType superCls) {
-        Set<TokenType> pubMod = EnumSet.of(TokenType.KW_PUBLIC);
-        CompositeSemanticType cls = new CompositeSemanticType(name, CompositeSemanticType.Kind.CLASS, pubMod, SYNTHETIC_POS);
-        cls.setOwnerModule(ModuleId.ANONYMOUS);
-        cls.markBuiltin();
-        cls.setSuperClass(superCls);
-        cls.addConstructor(new FunctionSymbol(
-                name,
-                new FunctionSemanticType(PrimitiveType.VOID, List.of()),
-                List.of(),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        ));
-        cls.addConstructor(new FunctionSymbol(
-                name,
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE)),
-                List.of("message"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        ));
-        cls.addConstructor(new FunctionSymbol(
-                name,
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(THROWABLE)),
-                List.of("cause"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        ));
-        cls.addConstructor(new FunctionSymbol(
-                name,
-                new FunctionSemanticType(PrimitiveType.VOID, List.of(StringSemanticType.INSTANCE, THROWABLE)),
-                List.of("message", "cause"),
-                pubMod,
-                SYNTHETIC_POS,
-                true
-        ));
-        TargetLayout.DEFAULT_64BIT.computeCompositeLayout(cls);
+    private static CompositeSemanticType requireType(
+            SemanticModel coreModel,
+            String name,
+            CompositeSemanticType.Kind expectedKind
+    ) {
+        TypeSymbol ts = coreModel.moduleScope().resolveLocalType(name).orElseThrow(
+                () -> new IllegalStateException("Core prelude is missing required type '" + name + "'.")
+        );
+        CompositeSemanticType comp = ts.type();
+        if (comp.kind() != expectedKind) {
+            throw new IllegalStateException(
+                    "Core prelude type '" + name + "' must be " + expectedKind + ", found " + comp.kind()
+            );
+        }
+        return comp;
+    }
+
+    private static CompositeSemanticType requireExceptionSubtype(
+            SemanticModel coreModel,
+            String name,
+            CompositeSemanticType expectedSuper
+    ) {
+        CompositeSemanticType cls = requireType(coreModel, name, CompositeSemanticType.Kind.CLASS);
+        if (!cls.isSubtypeOf(expectedSuper)) {
+            throw new IllegalStateException(
+                    "Core prelude exception '" + name + "' must extend '" + expectedSuper.name() + "'."
+            );
+        }
         return cls;
+    }
+
+    private static FieldSymbol requireField(CompositeSemanticType owner, String fieldName) {
+        return owner.resolveField(fieldName).orElseThrow(
+                () -> new IllegalStateException(
+                        "Core prelude type '" + owner.name() + "' is missing required field '" + fieldName + "'."
+                )
+        );
+    }
+
+    private static FunctionSymbol requireConstructor(CompositeSemanticType owner, List<SemanticType> paramTypes) {
+        for (FunctionSymbol ctor : owner.constructors()) {
+            if (!ctor.isVariadic() && ctor.signature().parameterTypes().equals(paramTypes)) {
+                return ctor;
+            }
+        }
+        throw new IllegalStateException(
+                "Core prelude type '" + owner.name() + "' is missing required constructor with params " + paramTypes
+        );
+    }
+
+    private static FunctionSymbol requireMethod(
+            CompositeSemanticType owner,
+            String methodName,
+            List<SemanticType> paramTypes
+    ) {
+        return owner.findExactInstanceMethod(methodName, paramTypes).orElseThrow(
+                () -> new IllegalStateException(
+                        "Core prelude type '" + owner.name() + "' is missing required method '"
+                                + methodName + "' with params " + paramTypes
+                )
+        );
+    }
+
+    private static GenericTypeTemplate requireGenericType(
+            Map<String, GenericTypeTemplate> map,
+            String name,
+            int expectedArity
+    ) {
+        GenericTypeTemplate tpl = map.get(name);
+        if (tpl == null) {
+            throw new IllegalStateException("Core prelude is missing required generic type '" + name + "'.");
+        }
+        if (tpl.arity() != expectedArity) {
+            throw new IllegalStateException(
+                    "Core prelude generic type '" + name + "' must have arity " + expectedArity + ", found " + tpl.arity()
+            );
+        }
+        return tpl;
+    }
+
+    public static SemanticModel coreModel() {
+        return CORE_MODEL;
+    }
+
+    public static List<Statement> coreStatements() {
+        return CORE_STATEMENTS;
+    }
+
+    public static Optional<Statement> declarationAstOf(CompositeSemanticType type) {
+        return Optional.ofNullable(CORE_TYPE_ASTS.get(type));
     }
 
     public static List<CompositeSemanticType> allBuiltinTypes() {
@@ -433,6 +331,10 @@ public final class BuiltinTypes {
 
     public static List<GenericTypeTemplate> allBuiltinGenericTypes() {
         return ALL_BUILTIN_GENERIC_TYPES;
+    }
+
+    public static List<GenericFunctionTemplate> allBuiltinGenericFunctions() {
+        return ALL_BUILTIN_GENERIC_FUNCTIONS;
     }
 
     public static boolean isProtocolTemplate(GenericTypeTemplate tpl) {
@@ -467,6 +369,31 @@ public final class BuiltinTypes {
             case FixedArraySemanticType(SemanticType e, long _) -> Optional.of(e);
             default -> Optional.empty();
         };
+    }
+
+    public static boolean satisfiesNumericProtocol(SemanticType type, CompositeSemanticType protocol) {
+        if (!(type instanceof PrimitiveType p) || protocol == null || !protocol.isInterface()) {
+            return false;
+        }
+        if (protocol == NUMBER) {
+            return p.isNumeric();
+        }
+        if (protocol == INTEGER) {
+            return p.isInteger();
+        }
+        if (protocol == SIGNED_NUMBER) {
+            return p.isSignedInteger() || p.isFloating();
+        }
+        if (protocol == SIGNED) {
+            return p.isSignedInteger();
+        }
+        if (protocol == UNSIGNED) {
+            return p.isUnsignedInteger();
+        }
+        if (protocol == FLOATING_POINT) {
+            return p.isFloating();
+        }
+        return false;
     }
 
     public static boolean satisfiesBuiltInArrayProtocol(SemanticType source, CompositeSemanticType targetIface) {
@@ -565,12 +492,16 @@ public final class BuiltinTypes {
     }
 
     public static boolean isThrowable(SemanticType type) {
-        return type instanceof CompositeSemanticType comp
+        return THROWABLE != null
+                && type instanceof CompositeSemanticType comp
                 && comp.isClass()
                 && comp.isSubtypeOf(THROWABLE);
     }
 
     public static boolean isCloseable(SemanticType type) {
+        if (CLOSEABLE == null) {
+            return false;
+        }
         if (type instanceof CompositeSemanticType comp) {
             return !comp.isAnnotation() && comp.isSubtypeOf(CLOSEABLE);
         }
@@ -588,17 +519,48 @@ public final class BuiltinTypes {
     public static void populateBuiltins(Scope builtinScope, SemanticModel model) {
         for (GenericTypeTemplate tpl : ALL_BUILTIN_GENERIC_TYPES) {
             model.registerBuiltinGenericType(tpl);
+            CORE_MODEL.getDocComment(tpl).ifPresent(doc -> model.recordDocComment(tpl, doc));
+        }
+        for (GenericFunctionTemplate fnTpl : ALL_BUILTIN_GENERIC_FUNCTIONS) {
+            model.registerBuiltinGenericFunction(fnTpl);
+            CORE_MODEL.getDocComment(fnTpl).ifPresent(doc -> model.recordDocComment(fnTpl, doc));
         }
         for (CompositeSemanticType type : ALL_BUILTIN_TYPES) {
-            builtinScope.declareType(new TypeSymbol(type));
+            TypeSymbol ts = new TypeSymbol(type);
+            builtinScope.declareType(ts);
+            CORE_MODEL.getDocComment(type).ifPresent(doc -> {
+                model.recordDocComment(type, doc);
+                model.recordDocComment(ts, doc);
+            });
+            for (FieldSymbol field : type.instanceFields()) {
+                if (CORE_MODEL.hasFieldDefault(field)) {
+                    model.markFieldHasDefault(field);
+                }
+                CORE_MODEL.getDocComment(field).ifPresent(doc -> model.recordDocComment(field, doc));
+            }
+            for (FieldSymbol field : type.staticFields()) {
+                if (CORE_MODEL.hasFieldDefault(field)) {
+                    model.markFieldHasDefault(field);
+                }
+                CORE_MODEL.getDocComment(field).ifPresent(doc -> model.recordDocComment(field, doc));
+            }
+            for (CompositeSemanticType.PropertyInfo prop : type.allDeclaredProperties()) {
+                CORE_MODEL.getDocComment(prop).ifPresent(doc -> model.recordDocComment(prop, doc));
+            }
+            for (CompositeSemanticType.EnumVariantInfo variant : type.enumVariants()) {
+                CORE_MODEL.getDocComment(variant).ifPresent(doc -> model.recordDocComment(variant, doc));
+            }
             for (FunctionSymbol ctor : type.constructors()) {
                 model.recordConstructorOwner(ctor, type);
+                CORE_MODEL.getDocComment(ctor).ifPresent(doc -> model.recordDocComment(ctor, doc));
             }
             for (FunctionSymbol m : type.allDeclaredInstanceMethods()) {
                 model.recordMethodOwner(m, type, false);
+                CORE_MODEL.getDocComment(m).ifPresent(doc -> model.recordDocComment(m, doc));
             }
             for (FunctionSymbol m : type.allDeclaredStaticMethods()) {
                 model.recordMethodOwner(m, type, true);
+                CORE_MODEL.getDocComment(m).ifPresent(doc -> model.recordDocComment(m, doc));
             }
         }
     }

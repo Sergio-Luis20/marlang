@@ -1,4 +1,3 @@
-import child validation.*;
 import math;
 
 void all_not_null(object... args) {
@@ -24,3 +23,90 @@ void all_not_null(object... args) {
   return obj;
 }
 
+<T extends Number> T gt(T x, T floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+<T extends Number> T ge(T x, T floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+<T extends Number> T gt(T x, T floor, string message) {
+  if (!(x > floor)) { // NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends Number> T ge(T x, T floor, string message) {
+  if (!(x >= floor)) { // NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends Number> T lt(T x, T ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+<T extends Number> T le(T x, T ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+<T extends Number> T lt(T x, T ceil, string message) {
+  if (!(x < ceil)) { // NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends Number> T le(T x, T ceil, string message) {
+  if (!(x <= ceil)) { // NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends Number> T eq(T x, T y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+<T extends Number> T diff(T x, T y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+<T extends Number> T eq(T x, T y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends Number> T diff(T x, T y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends FloatingPoint> T eq(T x, T y, T delta) {
+  return eq(x, y, delta, "Argument must be equal to \{y}");
+}
+
+<T extends FloatingPoint> T diff(T x, T y, T delta) {
+  return diff(x, y, delta, "Argument must be different from \{y}");
+}
+
+<T extends FloatingPoint> T eq(T x, T y, T delta, string message) {
+  if (!(abs(x - y) <= delta)) { // NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+<T extends FloatingPoint> T diff(T x, T y, T delta, string message) {
+  if (delta < 0 || !(abs(x - y) > delta)) { // negative delta & NaN guard
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

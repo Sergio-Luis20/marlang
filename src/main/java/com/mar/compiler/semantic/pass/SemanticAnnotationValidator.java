@@ -55,68 +55,26 @@ final class SemanticAnnotationValidator {
         CompositeSemanticType resolvedAnno = resolveAnnotationType(use);
         if (resolvedAnno != null) {
             model.recordResolvedAnnotation(use, resolvedAnno);
+            if (resolvedAnno.isBuiltin() && use.nameSegments().size() == 1
+                    && validateIntrinsicAnnotationIfRecognized(use, target, context)) {
+                return;
+            }
+            Set<String> allowedTargets = resolvedAnno.annotationTargets();
+            if (!allowedTargets.isEmpty() && !allowedTargets.contains(target.name())) {
+                model.diagnostics().error(
+                        "E2052",
+                        use.pos(),
+                        "'@" + resolvedAnno.name() + "' cannot be applied to "
+                                + target.name().toLowerCase(Locale.ROOT).replace('_', ' ') + "."
+                );
+            }
             validateUserAnnotationArguments(use, resolvedAnno, context);
             return;
         }
 
-        // Intrínsecas embutidas do compilador (quando não sombreadas por uma 'annotation' declarada).
-        if (use.nameSegments().size() == 1) {
-            String name = use.simpleName();
-            switch (name) {
-                case "Override" -> {
-                    if (target != AnnotationTarget.METHOD
-                            && target != AnnotationTarget.PROPERTY
-                            && target != AnnotationTarget.PROPERTY_ACCESSOR) {
-                        model.diagnostics().error(
-                                "E2052",
-                                use.pos(),
-                                "'@Override' can only be applied to instance methods or properties inside types."
-                        );
-                    }
-                    if (!use.arguments().isEmpty()) {
-                        model.diagnostics().error("E2056", use.pos(), "'@Override' does not accept any arguments.");
-                    }
-                    return;
-                }
-                case "Expose" -> {
-                    if (target != AnnotationTarget.FIELD
-                            && target != AnnotationTarget.PROPERTY
-                            && target != AnnotationTarget.METHOD) {
-                        model.diagnostics().error(
-                                "E2066",
-                                use.pos(),
-                                "'@Expose' can only be applied to instance fields, properties, or methods inside types."
-                        );
-                    }
-                    if (!use.arguments().isEmpty()) {
-                        model.diagnostics().error("E2056", use.pos(), "'@Expose' does not accept any arguments.");
-                    }
-                    return;
-                }
-                case "Deprecated" -> {
-                    validateIntrinsicStringAnnotation(use, Set.of("message", "since"), true, context);
-                    return;
-                }
-                case "UnsafeCall" -> {
-                    if (target != AnnotationTarget.METHOD && target != AnnotationTarget.FUNCTION) {
-                        model.diagnostics().error(
-                                "E2067",
-                                use.pos(),
-                                "'@UnsafeCall' can only be applied to functions or methods."
-                        );
-                    }
-                    if (!use.arguments().isEmpty()) {
-                        model.diagnostics().error("E2056", use.pos(), "'@UnsafeCall' does not accept any arguments.");
-                    }
-                    return;
-                }
-                case "SuppressWarnings" -> {
-                    validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
-                    return;
-                }
-                default -> {
-                }
-            }
+        // Intrínsecas embutidas do compilador (quando não sombreadas por uma 'annotation' declarada pelo usuário).
+        if (use.nameSegments().size() == 1 && validateIntrinsicAnnotationIfRecognized(use, target, context)) {
+            return;
         }
 
         // Se resolveAnnotationType já não reportou erro específico (ex.: ambiguidade/visibilidade/não-annotation), reporta desconhecida.
@@ -126,6 +84,70 @@ final class SemanticAnnotationValidator {
                     use.pos(),
                     "Unknown annotation '@" + use.qualifiedName() + "'."
             );
+        }
+    }
+
+    private boolean validateIntrinsicAnnotationIfRecognized(
+            AnnotationUse use,
+            AnnotationTarget target,
+            AnalysisContext context
+    ) {
+        String name = use.simpleName();
+        switch (name) {
+            case "Override" -> {
+                if (target != AnnotationTarget.METHOD
+                        && target != AnnotationTarget.PROPERTY
+                        && target != AnnotationTarget.PROPERTY_ACCESSOR) {
+                    model.diagnostics().error(
+                            "E2052",
+                            use.pos(),
+                            "'@Override' can only be applied to instance methods or properties inside types."
+                    );
+                }
+                if (!use.arguments().isEmpty()) {
+                    model.diagnostics().error("E2056", use.pos(), "'@Override' does not accept any arguments.");
+                }
+                return true;
+            }
+            case "Expose" -> {
+                if (target != AnnotationTarget.FIELD
+                        && target != AnnotationTarget.PROPERTY
+                        && target != AnnotationTarget.METHOD) {
+                    model.diagnostics().error(
+                            "E2066",
+                            use.pos(),
+                            "'@Expose' can only be applied to instance fields, properties, or methods inside types."
+                    );
+                }
+                if (!use.arguments().isEmpty()) {
+                    model.diagnostics().error("E2056", use.pos(), "'@Expose' does not accept any arguments.");
+                }
+                return true;
+            }
+            case "Deprecated" -> {
+                validateIntrinsicStringAnnotation(use, Set.of("message", "since"), true, context);
+                return true;
+            }
+            case "UnsafeCall" -> {
+                if (target != AnnotationTarget.METHOD && target != AnnotationTarget.FUNCTION) {
+                    model.diagnostics().error(
+                            "E2067",
+                            use.pos(),
+                            "'@UnsafeCall' can only be applied to functions or methods."
+                    );
+                }
+                if (!use.arguments().isEmpty()) {
+                    model.diagnostics().error("E2056", use.pos(), "'@UnsafeCall' does not accept any arguments.");
+                }
+                return true;
+            }
+            case "SuppressWarnings" -> {
+                validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
+                return true;
+            }
+            default -> {
+                return false;
+            }
         }
     }
 
@@ -310,7 +332,13 @@ final class SemanticAnnotationValidator {
             Expression valueExpr,
             AnalysisContext context
     ) {
-        SemanticType valType = sa.visitExpression(valueExpr, context.withExpectedType(field.type()));
+        SemanticType expectedType = field.type();
+        boolean singleElemShorthand = expectedType instanceof SliceSemanticType
+                && !(valueExpr instanceof InitializerExpression);
+        SemanticType checkTarget = singleElemShorthand
+                ? ((SliceSemanticType) expectedType).elementType()
+                : expectedType;
+        SemanticType valType = sa.visitExpression(valueExpr, context.withExpectedType(checkTarget));
         if (!isCompileTimeConstant(valueExpr)) {
             model.diagnostics().error(
                     "E2057",
@@ -320,7 +348,15 @@ final class SemanticAnnotationValidator {
             );
             return;
         }
-        if (!TypeCompatibility.isAssignable(field.type(), valType, sa.extractIntLiteralValue(valueExpr), sa.extractFloatLiteral(valueExpr), false)) {
+        boolean compatible = TypeCompatibility.isAssignable(
+                expectedType, valType, sa.extractIntLiteralValue(valueExpr), sa.extractFloatLiteral(valueExpr), false
+        );
+        if (!compatible && singleElemShorthand) {
+            compatible = TypeCompatibility.isAssignable(
+                    checkTarget, valType, sa.extractIntLiteralValue(valueExpr), sa.extractFloatLiteral(valueExpr), false
+            );
+        }
+        if (!compatible) {
             model.diagnostics().error(
                     "E2056",
                     valueExpr.pos(),
@@ -354,6 +390,17 @@ final class SemanticAnnotationValidator {
                                     || m.kind() == MemberKind.MODULE_VARIABLE
                                     || m.kind() == MemberKind.ENUM_VARIANT))
                             .orElse(false));
+            case InitializerExpression init -> {
+                if (init.designated()) {
+                    yield false;
+                }
+                for (InitializerExpression.FieldInit fi : init.fields()) {
+                    if (!isCompileTimeConstant(fi.value())) {
+                        yield false;
+                    }
+                }
+                yield true;
+            }
             default -> false;
         };
     }

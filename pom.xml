@@ -6,7 +6,7 @@
 
     <groupId>com.mar</groupId>
     <artifactId>compiler</artifactId>
-    <version>0.1.3-alpha</version>
+    <version>0.1.4-alpha</version>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -27,6 +27,21 @@
     </properties>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+
+            <resource>
+                <directory>${project.basedir}/marstdlib</directory>
+                <targetPath>marstdlib</targetPath>
+                <includes>
+                    <include>core.mar</include>
+                    <include>core/**</include>
+                </includes>
+            </resource>
+        </resources>
+
         <plugins>
             <plugin>
                 <artifactId>maven-compiler-plugin</artifactId>

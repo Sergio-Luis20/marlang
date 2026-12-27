@@ -3,14 +3,15 @@
  *
  * Automatically imported into every Mar compilation unit (except `core` itself).
  * Defines the standard exception hierarchy (`Throwable`, `Error`, `Exception`,
- * `StackTraceElement`), lifecycle and indexing protocols (`Closeable`,
+ * `StackTraceElement`), lifecycle and indexing protocols (`Closeable`, `Cloneable`,
  * `Comparable`, `Comparator`, `Indexable`, `WritableIndexable`, `Sliceable`,
  * `WritableSliceable`), functional SAM interfaces (`Runnable`, `Executor`,
- * `Consumer`, `Predicate`, `Function`, `Supplier`), numeric generic protocols
- * (`Number`, `Integer`, `SignedNumber`, `Signed`, `Unsigned`, `FloatingPoint`),
- * universal `Maybe<T>`, and compiler-recognized annotations (`@Retention`,
- * `@Target`, `@Override`, `@Deprecated`, `@SuppressWarnings`, `@Expose`,
- * `@UnsafeCall`, `@Platform`, `@Expect`, `@Actual`).
+ * `Consumer`, `BiConsumer`, `Predicate`, `BiPredicate`, `Function`, `BiFunction`,
+ * `Supplier`), numeric generic protocols (`Number`, `Integer`, `SignedNumber`,
+ * `Signed`, `Unsigned`, `FloatingPoint`), universal `Maybe<T>`, and
+ * compiler-recognized annotations (`@Retention`, `@Target`, `@Override`,
+ * `@Deprecated`, `@SuppressWarnings`, `@Expose`, `@UnsafeCall`, `@Platform`,
+ * `@Expect`, `@Actual`).
  *
  * @since 0.1.2
  */

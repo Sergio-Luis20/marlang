@@ -3,21 +3,25 @@ ROADMAP PENDENTE
     - [CONCLUÍDO] mario: módulo de I/O multifile (console `stdin`/`stdout`/`stderr`, `File`, `InputStream`/`OutputStream`, `Buffered*`, `ByteArray*`, `Reader`/`Writer`, `InputStreamReader`/`OutputStreamWriter`, `BufferedReader`/`BufferedWriter`, `FileReader`/`FileWriter`, `StringReader`/`StringWriter`, `ByteReader` e `Charset` plugável com `UTF_8`, `US_ASCII`, `ISO_8859_1`, `WINDOWS_1252`, `UTF_16LE`, `UTF_16BE`) com backends nativos separados via `@file:Platform` / `@Expect` / `@Actual` (Windows UCRT + POSIX).
       * Pendente em mario: sobrecarga de `Throwable.printStackTrace(...)` para streams/writers.
     - [CONCLUÍDO] strings: `StringBuilder`, núcleo `utf8` e utilitários ricos estilo Apache Commons `StringUtils` (`inspect`, `search`, `transform`, fatiamento UTF-8, `split`, `join`, `replace`, `pad`, `abbreviate`, `reverse`, `rotate`, etc.).
-    - [CONCLUÍDO - BASE] validation: validações genéricas (`not_null`, `all_not_null`) e comparadores numéricos por tipo primitivo.
+    - [CONCLUÍDO] validation: validações genéricas (`not_null`, `all_not_null`) e comparadores numéricos unificados via supertipos genéricos (`Number`, `FloatingPoint`) com guarda de `NaN` e `delta`.
+    - [CONCLUÍDO] testing: utilitário leve de assertions (`fail`, `assert_true`, `assert_false`, `assert_equals`, `assert_not_equals`, `assert_approx`, `assert_same`, `assert_not_same`, `assert_null`, `assert_not_null`, `assert_throws`) usando `AssertionError` para testar a própria `marstdlib` em Mar.
     - [EM ANDAMENTO] collections:
-      * Etapa 1: `Option<T>`, `Comparable<T>`, `Comparator<T>`, `Iterator<T>`, `Iterable<T>`, `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`, `ArrayList<T>` (fator 1.5x + `WritableSliceable<T>` + `@UnsafeCall`), `ArrayDeque<T>` (buffer circular potência de 2).
-      * Etapa 2: `Map<K, V>`, `Set<T>`, `MapEntry<K, V>`, `HashMap<K, V>` (Open Addressing + Robin Hood Hashing + `WritableIndexable<K, V>`), `HashSet<T>`, `TreeMap<K extends Comparable<K>, V>`, `TreeSet<T extends Comparable<T>>`, `EnumSet<E>`, `EnumMap<K, V>`.
-      * Etapa 3: algoritmos (`sort`, `binary_search`, `reverse`, `fill`, `min`/`max`).
-    - [BASE INICIADA] math: constantes e funções matemáticas padrão (`abs`, `PI`, `E` já iniciados; expandir com trigonométricas, exponenciais, logaritmos, `sqrt`, `pow`, arredondamento, `clamp`, `min`/`max`).
-    - core / fmt: prelude, `is_unsafe()`, `Equatable<T>`, `Hashable`, `Cloneable`, `Enum<T extends Enum<T>>` (ligada implicitamente aos enums) e formatação avançada.
-    - bytes / mem: `ByteBuffer` / leitura e escrita binária (Big-Endian e Little-Endian), operações seguras de cópia/preenchimento/comparação e intrínsecas de bits (`byteSwap`, `popcount`, `leadingZeros`, `rotate`).
+      * [CONCLUÍDO] Etapa 1: `Maybe<T>` (em `core`), `Comparable<T>`, `Comparator<T>`, `Iterator<T>`, `Iterable<T>`, `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`, `ArrayList<T>` (fator 1.5x + `WritableSliceable<T>` + `Cloneable` + `@UnsafeCall`), `ArrayDeque<T>` (buffer circular potência de 2 + `Cloneable`).
+      * [CONCLUÍDO - BASE] Etapa 2: `MapEntry<K, V>`, `Set<T>`, `Map<K, V>`, `HashMap<K, V>` (Open Addressing + Robin Hood Hashing + backward-shift deletion + `WritableIndexable<K, V>` + `Cloneable`), `HashSet<T>`, `TreeMap<K extends Comparable<K>, V>` (LLRB sem ponteiros `parent` / livre de ciclos ARC), `TreeSet<T extends Comparable<T>>`, `ConcurrentModificationException` fail-fast em contexto `safe` com irmãos `@UnsafeCall` em `unsafe`, `to_string(...)` com `StringBuilder`, `default toString()` nas interfaces e proteção contra autorreferência.
+        - Pendente na Etapa 2: `EnumSet<E>` e `EnumMap<K, V>` (aguardando suporte de `Enum<T extends Enum<T>>` no compilador).
+      * Etapa 3: algoritmos (`sort`, `binary_search`, `reverse`, `fill`, `min`/`max`), views imutáveis e views sincronizadas (`unmodifiable*` / `synchronized*`).
+      * Futuro (módulo separado `collections.concurrent`, não filho de `collections`): coleções concorrentes após primitivas de concorrência/threads.
+    - [BASE INICIADA] math: constantes (`PI*`, `E*`) e `abs`/`abs0` já iniciados; expandir com acesso completo a `POS_INF`, `NEG_INF` e `NAN` para todos os `FloatingPoint`, verificadores `isFinite`, `isInfinity` e `isNaN`, além de trigonométricas, exponenciais, logaritmos, `sqrt`, `pow`, arredondamento, `clamp`, `min`/`max`.
+    - [PRÓXIMO APÓS math] bytes / mem / simd (operações de desempenho de baixo nível): cópia massiva e rápida de arrays/memória (`copy`, `move`, `fill`, `zero`, `compare`) aproveitável em `collections`, vetorização/SIMD, `ByteBuffer` / leitura e escrita binária (Big-Endian e Little-Endian) e intrínsecas de bits (`byteSwap`, `popcount`, `leadingZeros`, `rotate`).
+    - [EM ANDAMENTO] core / fmt:
+      * [CONCLUÍDO] prelude (`core`), `Maybe<T>`, `Closeable`, `Cloneable`, `Comparable<T>`, `Comparator<T>`, protocolos de indexação/slicing, interfaces funcionais SAM, protocolos numéricos (`Number`, `Integer`, `SignedNumber`, `Signed`, `Unsigned`, `FloatingPoint`) e exceções base (`NoSuchElementException`, `IllegalStateException`, etc.).
+      * Pendente: `is_unsafe()`, `Equatable<T>`, `Hashable`, `Enum<T extends Enum<T>>` (ligada implicitamente aos enums) e formatação avançada (`fmt`).
     - time: `Duration`, `Instant` (relógio monotônico) e `SystemTime` (UTC epoch) — base para timeouts em rede, processos e sincronização.
     - random: PRNG rápido/determinístico (Xoshiro256** / PCG64) e entropia do SO (`BCryptGenRandom` / `getrandom`).
     - os / env / path: variáveis de ambiente, diretório de trabalho, `exit(code)`, PID, `availableProcessors()`, `Path` cross-platform e operações de diretório/stat.
     - net (socket): TCP e UDP + resolução DNS básica.
     - process: spawn de processos filhos, redirecionamento de `stdin`/`stdout`/`stderr`, `waitFor` e `exitCode`.
-    - Concorrência: OS Threads, Virtual Threads, executores concretos (`Executor`), primitivas de sincronização/canais, encadeamento de stack trace entre threads/fronteiras de `swap` e, futuramente, `async`/`await`.
-    - testing: utilitário leve de assertions (`assertEquals`, `assertThrows`) para testar a própria `marstdlib` em Mar.
+    - Concorrência: OS Threads, Virtual Threads, executores concretos (`Executor`), primitivas de sincronização/canais, `collections.concurrent`, encadeamento de stack trace entre threads/fronteiras de `swap` e, futuramente, `async`/`await`.
     - Migração gradual de helpers do `LlvmRuntimeEmitter` (`toString`, `hashCode`, métodos de `string`, `parse`, etc.) para arquivos `.mar` da `marstdlib`.
     - Extensões futuras (separadas da `marstdlib`, ex.: `marx`): JSON/XML/YAML/TOML, HTTP/WebSocket, TLS/Criptografia, Regex, Compressão, Calendários/Timezones IANA, SQL, Reflection avançada e GUI.
 16. Compilação condicional (Fase 2)
@@ -32,8 +36,10 @@ Parser e AST
 - Desambiguação de `a * b;` e `a ^ b;` isolados em `isDeclarationStart()`.
 
 Sistema de Tipos e Análise Semântica
-- Supertipos / protocolos numéricos built-in para genéricos monomorfizados (`Number` -> `Integer` (`Signed`, `Unsigned`) e `FloatingPoint`, eventualmente `SignedNumber`), habilitando operadores aritméticos/comparação e adaptação de literais em `<T extends Number>` para unificar `validation` e `math` sem duplicação por tipo primitivo.
+- [CONCLUÍDO] Supertipos / protocolos numéricos built-in para genéricos monomorfizados (`Number` -> `Integer` (`Signed`, `Unsigned`), `SignedNumber` e `FloatingPoint`), habilitando operadores aritméticos/comparação e adaptação de literais em `<T extends Number>` para unificar `validation` e `math` sem duplicação por tipo primitivo.
+- Conformidade built-in de tipos primitivos e `string` com `Comparable<T>` (para viabilizar `TreeMap<int, V>`, `TreeMap<string, V>`, `TreeSet<int>`, etc. com ordenação natural).
 - Meta-annotations (`@Target`, `@Retention`), emissão de metadados retidos em runtime (`.rodata`) e intrínsecas futuras (`@flags` em enum, `@align`).
+- Resolução de símbolos em templates genéricos importados entre módulos.
 - Propagação de `expectedType` em `visitCallExpression` para desambiguar sobrecargas passadas como callback (ex.: `apply(fmt)`).
 - Exaustividade de `switch` sem `default` para `enum` no `FlowValidator`.
 - Validação semântica de `main` conforme o alvo (executável vs. biblioteca) e regras extras de `inline`.
@@ -46,4 +52,6 @@ Runtime e Diagnósticos de Exceção
 
 LSP e Ferramentas
 - [CONCLUÍDO] Troca automática de `TargetPlatform` ao abrir arquivos `import child` com `@file:Platform(...)` / `@Platform(...) import parent ...;`, spans completos de diagnóstico e isolamento de hover multifile.
+- [CONCLUÍDO] Extensão VS Code: continuação automática com `* ` em comentários multilinha (`/* ... */`, `/** ... */` e `/**module ... */`) via `onEnterRules`.
+- Invalidação de diagnósticos no LSP quando um arquivo `import child` (ou módulo importado) é alterado sem reabrir o arquivo consumidor.
 - Aprimorar navegação cross-platform (ex.: "go to definition" saltando entre `@Expect` e os `@Actual` de múltiplas plataformas).

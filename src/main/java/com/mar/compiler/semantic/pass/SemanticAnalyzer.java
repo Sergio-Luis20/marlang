@@ -199,26 +199,34 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // 5. Worklist de monomorfização: analisa especializações de tipos e funções geradas sob demanda.
         while (model.hasPendingSpecializations()) {
             for (GenericSpecialization.TypeSpecialization spec : model.drainPendingTypeSpecializations()) {
-                AnalysisContext specCtx = moduleContext.withTypeBindings(spec.bindings());
+                SemanticModel defModel = spec.template().declaringModel();
+                Scope baseScope = (defModel != null && defModel != model) ? defModel.moduleScope() : model.moduleScope();
+                AnalysisContext specCtx = moduleContext.withScope(baseScope).withTypeBindings(spec.bindings());
                 List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
                 activeGenericHasBindings.push(hasBindings);
+                model.pushTemplateContext(defModel);
                 try {
                     spec.clonedAst().accept(this, specCtx);
                 } finally {
+                    model.popTemplateContext(defModel);
                     activeGenericHasBindings.pop();
                 }
             }
             for (GenericSpecialization.FunctionSpecialization spec : model.drainPendingFunctionSpecializations()) {
-                AnalysisContext specCtx = moduleContext.withTypeBindings(spec.bindings());
+                SemanticModel defModel = spec.template().declaringModel();
+                Scope baseScope = (defModel != null && defModel != model) ? defModel.moduleScope() : model.moduleScope();
+                AnalysisContext specCtx = moduleContext.withScope(baseScope).withTypeBindings(spec.bindings());
                 if (spec.template().isMemberMethod()) {
-                    specCtx = specCtx.forType(model.moduleScope(), spec.template().ownerType())
+                    specCtx = specCtx.forType(baseScope, spec.template().ownerType())
                             .withTypeBindings(spec.bindings());
                 }
                 List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
                 activeGenericHasBindings.push(hasBindings);
+                model.pushTemplateContext(defModel);
                 try {
                     spec.clonedAst().accept(this, specCtx);
                 } finally {
+                    model.popTemplateContext(defModel);
                     activeGenericHasBindings.pop();
                 }
             }

@@ -1,48 +1,29 @@
 import parent collections;
 
 /**
- * Thrown when attempting to retrieve an element that does not exist
- * (for example, calling `next()` on an exhausted `Iterator` or `first()` on an empty collection).
+ * Thrown when a collection is structurally modified while an active iterator
+ * or `forEach` / `forEachEntry` traversal is in progress in a safe context.
  *
+ * Inside lexical `unsafe { ... }` blocks, collection iterators and traversal
+ * helpers dispatch to `@UnsafeCall` siblings that omit modification checks.
+ *
+ * @see Iterator
  * @since 0.1.2
  */
-public class NoSuchElementException extends Exception {
-  public NoSuchElementException() {
+class ConcurrentModificationException extends Exception {
+  ConcurrentModificationException() {
     super();
   }
 
-  public NoSuchElementException(string message) {
+  ConcurrentModificationException(string message) {
     super(message);
   }
 
-  public NoSuchElementException(Throwable cause) {
+  ConcurrentModificationException(Throwable cause) {
     super(cause);
   }
 
-  public NoSuchElementException(string message, Throwable cause) {
-    super(message, cause);
-  }
-}
-
-/**
- * Thrown when an operation is invoked while an object or collection is in an invalid state.
- *
- * @since 0.1.2
- */
-public class IllegalStateException extends Exception {
-  public IllegalStateException() {
-    super();
-  }
-
-  public IllegalStateException(string message) {
-    super(message);
-  }
-
-  public IllegalStateException(Throwable cause) {
-    super(cause);
-  }
-
-  public IllegalStateException(string message, Throwable cause) {
+  ConcurrentModificationException(string message, Throwable cause) {
     super(message, cause);
   }
 }

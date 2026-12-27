@@ -115,9 +115,6 @@ final class LlvmArcCodegen {
         if (owner == null) {
             return false;
         }
-        if (owner == BuiltinTypes.THROWABLE || owner.isSubtypeOf(BuiltinTypes.THROWABLE)) {
-            return true;
-        }
         if (owner.isClass() || owner.isDummy()) {
             for (FieldSymbol f : owner.allInstanceFields()) {
                 if (needsArc(f.type())) {
@@ -374,10 +371,6 @@ final class LlvmArcCodegen {
         List<FieldSymbol> fields = (owner.isClass() || owner.isDummy()) ? owner.allInstanceFields() : owner.instanceFields();
         for (int i = fields.size() - 1; i >= 0; i--) {
             FieldSymbol field = fields.get(i);
-            if (field == BuiltinTypes.THROWABLE_SUPPRESSED_FIELD) {
-                emitThrowableSuppressedCleanup(owner, field, fn);
-                continue;
-            }
             if (!needsArc(field.type())) {
                 continue;
             }
@@ -390,56 +383,6 @@ final class LlvmArcCodegen {
 
         fn.emitTerminator("ret void");
         module.addFunction(fn);
-    }
-
-    private void emitThrowableSuppressedCleanup(CompositeSemanticType owner, FieldSymbol supField, FunctionBuilder fn) {
-        runtime.declareFree();
-        String sp = cg.emitFieldPtr("%this", owner, supField, fn);
-        String cur = fn.nextTemp("sup");
-        String buf = fn.nextTemp("sbuf");
-        String len = fn.nextTemp("slen");
-        String hasBuf = fn.nextTemp("hsbuf");
-        String loopInit = fn.nextLabel("sup.dinit");
-        String loopCond = fn.nextLabel("sup.dcond");
-        String loopBody = fn.nextLabel("sup.dbody");
-        String freeLbl = fn.nextLabel("sup.dfree");
-        String doneLbl = fn.nextLabel("sup.ddone");
-
-        fn.emit(cur + " = load " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", ptr " + sp);
-        fn.emit("store " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer, ptr " + sp);
-        fn.emit(buf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cur + ", 0");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + cur + ", 1");
-        fn.emit(hasBuf + " = icmp ne ptr " + buf + ", null");
-        fn.emitTerminator("br i1 " + hasBuf + ", label %" + loopInit + ", label %" + doneLbl);
-
-        fn.startBlock(loopInit);
-        String idxAddr = fn.emitEntryAlloca("i64", "sidx");
-        fn.emit("store i64 0, ptr " + idxAddr);
-        fn.emitTerminator("br label %" + loopCond);
-
-        fn.startBlock(loopCond);
-        String idx = fn.nextTemp("si");
-        String more = fn.nextTemp("smore");
-        fn.emit(idx + " = load i64, ptr " + idxAddr);
-        fn.emit(more + " = icmp ult i64 " + idx + ", " + len);
-        fn.emitTerminator("br i1 " + more + ", label %" + loopBody + ", label %" + freeLbl);
-
-        fn.startBlock(loopBody);
-        String ep = fn.nextTemp("sep");
-        String ev = fn.nextTemp("sev");
-        String ni = fn.nextTemp("sni");
-        fn.emit(ep + " = getelementptr ptr, ptr " + buf + ", i64 " + idx);
-        fn.emit(ev + " = load ptr, ptr " + ep);
-        fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RELEASE_FN + "(ptr " + ev + ")");
-        fn.emit(ni + " = add i64 " + idx + ", 1");
-        fn.emit("store i64 " + ni + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + loopCond);
-
-        fn.startBlock(freeLbl);
-        fn.emit("call void @free(ptr " + buf + ")");
-        fn.emitTerminator("br label %" + doneLbl);
-
-        fn.startBlock(doneLbl);
     }
 
     private void emitArrayDropFunction(String mangled, SemanticType elemType, boolean freeBackingBuffer) {

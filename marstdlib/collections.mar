@@ -2,9 +2,65 @@
  * Generic data structures and collection contracts for Mar.
  *
  * Provides iteration and collection interfaces (`Iterator<T>`, `Iterable<T>`,
- * `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`) and zero-boxing
- * monomorphized implementations (`ArrayList<T>`, `ArrayDeque<T>`).
+ * `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`, `Set<T>`, `Map<K, V>`,
+ * `MapEntry<K, V>`), collection-specific exceptions (`ConcurrentModificationException`),
+ * and zero-boxing monomorphized implementations (`ArrayList<T>`, `ArrayDeque<T>`,
+ * `HashMap<K, V>`, `HashSet<T>`, `TreeMap<K, V>`, `TreeSet<T>`).
+ *
+ * Iterators and `forEach` / `forEachEntry` loops are fail-fast in safe contexts
+ * (throwing `ConcurrentModificationException` upon structural modification) and
+ * dispatch to unchecked `@UnsafeCall` siblings inside lexical `unsafe { ... }` blocks.
  *
  * @since 0.1.2
  */
 import child collections.*;
+import strings;
+
+<T> string to_string(Iterable<T> iterable, string prefix, string suffix, string separator) {
+  return to_string<T>(iterable, prefix, suffix, separator, null);
+}
+
+<T> string to_string(Iterable<T> iterable, string prefix, string suffix, string separator, Function<T, string> stringExtractor) {
+  if (iterable == null) {
+    return "null";
+  }
+  Iterator<T> it = iterable.iterator();
+  if (!it.hasNext()) {
+    return prefix + suffix;
+  }
+  StringBuilder sb = new StringBuilder();
+  sb.append(prefix);
+  boolean firstElem = true;
+  while (it.hasNext()) {
+    if (firstElem) {
+      firstElem = false;
+    } else {
+      sb.append(separator);
+    }
+    T elem = it.next();
+    if (isSelfReference(elem, iterable)) {
+      sb.append("(this \{typeof(iterable).name()})");
+    } else if (stringExtractor != null) {
+      sb.append(stringExtractor.apply(elem));
+    } else {
+      sb.append(elem);
+    }
+  }
+  sb.append(suffix);
+  return sb.toString();
+}
+
+internal <V> string format_element(V value, object container) {
+  if (isSelfReference(value, container)) {
+    return "(this \{typeof(container).name()})";
+  }
+  return "\{value}";
+}
+
+internal boolean isSelfReference(object candidate, object self) {
+  return candidate === self;
+}
+
+internal <U> boolean isSelfReference(U candidate, object self) {
+  return false;
+}

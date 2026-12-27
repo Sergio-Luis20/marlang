@@ -35,6 +35,13 @@ final class LlvmOoMetadataEmitter {
         this.runtime = cg.runtime;
     }
 
+    private static String qualifiedTypeInfoName(CompositeSemanticType owner) {
+        if (owner.ownerModule() != null && !owner.ownerModule().isAnonymous()) {
+            return owner.ownerModule().qualifiedName() + "." + owner.name();
+        }
+        return owner.name();
+    }
+
     void emitOoMetadataIfNeeded(Statement typeDecl) {
         emitOoMetadataForType(cg.getCompositeOwner(typeDecl));
     }
@@ -54,7 +61,7 @@ final class LlvmOoMetadataEmitter {
 
             AttrTableRef attrTable = cg.hasGen.emitAttrEntriesForType(owner);
             String typeInfoRaw = NameMangler.mangleTypeInfo(owner);
-            StringGlobal nameStr = module.internString(owner.name());
+            StringGlobal nameStr = module.internString(qualifiedTypeInfoName(owner));
             String superTiPtr = "@" + LlvmRuntimeEmitter.DUMMY_TYPEINFO_GLOBAL;
             if (owner.superClass().isPresent()) {
                 CompositeSemanticType superDum = owner.superClass().get();
@@ -105,7 +112,7 @@ final class LlvmOoMetadataEmitter {
                 );
                 entriesPtr = entriesName;
             }
-            StringGlobal nameStr = module.internString(owner.name());
+            StringGlobal nameStr = module.internString(qualifiedTypeInfoName(owner));
             cg.addGlobalDef(
                     typeInfoRaw, isLinkonce, isPrivate,
                     "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
@@ -177,7 +184,7 @@ final class LlvmOoMetadataEmitter {
                 : cg.hasGen.emitAttrEntriesForType(owner);
 
         // 2. Emit TypeInfo global.
-        StringGlobal nameStr = module.internString(owner.name());
+        StringGlobal nameStr = module.internString(qualifiedTypeInfoName(owner));
         String superTiPtr = "null";
         if (owner.isClass() && owner.superClass().isPresent()) {
             CompositeSemanticType superCls = owner.superClass().get();

@@ -1,8 +1,0 @@
-import parent math;
-
-const half PI16 = 3.1406;
-const half E16  = 2.7188;
-
-half abs(half x) {
-  return x >= 0 ? x : -x;
-}

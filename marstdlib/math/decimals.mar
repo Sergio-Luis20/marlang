@@ -1,8 +1,0 @@
-import parent math;
-
-const decimal PI128 = 3.14159265358979323846264338327950288;
-const decimal E128  = 2.71828182845904523536028747135266250;
-
-decimal abs(decimal x) {
-  return x >= 0 ? x : -x;
-}

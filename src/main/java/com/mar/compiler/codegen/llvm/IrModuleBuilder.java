@@ -10,8 +10,10 @@ public final class IrModuleBuilder {
     private final List<String> headerComments = new ArrayList<>();
     private final Map<String, StringGlobal> stringLiterals = new LinkedHashMap<>();
     private final List<String> globalDefinitions = new ArrayList<>();
+    private final Set<String> definedGlobals = new HashSet<>();
     private final Map<String, String> externDeclarations = new LinkedHashMap<>();
     private final List<String> functionDefinitions = new ArrayList<>();
+    private final Set<String> definedFunctions = new HashSet<>();
     private final List<String> typeDefinitions = new ArrayList<>();
 
     public void addComment(String comment) {
@@ -32,17 +34,36 @@ public final class IrModuleBuilder {
     }
 
     public void addGlobalDefinition(String irLine) {
+        if (irLine.startsWith("@")) {
+            int eq = irLine.indexOf('=');
+            if (eq > 1) {
+                String sym = irLine.substring(0, eq).trim();
+                if (!definedGlobals.add(sym)) {
+                    return;
+                }
+                externDeclarations.remove(sym);
+                externDeclarations.remove(sym.substring(1));
+            }
+        }
         globalDefinitions.add(irLine);
     }
 
     public void declareExtern(String symbolName, String fullDeclaration) {
+        String bare = symbolName.startsWith("@") ? symbolName.substring(1) : symbolName;
+        if (definedFunctions.contains(bare) || definedGlobals.contains("@" + bare) || definedGlobals.contains(symbolName)) {
+            return;
+        }
         externDeclarations.putIfAbsent(symbolName, fullDeclaration);
     }
 
     public void addFunction(FunctionBuilder fn) {
         String definedName = fn.extractDefinedSymbolName();
         if (definedName != null) {
+            if (!definedFunctions.add(definedName)) {
+                return;
+            }
             externDeclarations.remove(definedName);
+            externDeclarations.remove("@" + definedName);
         }
         functionDefinitions.add(fn.build());
     }

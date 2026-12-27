@@ -3,17 +3,28 @@ import parent collections;
 /**
  * Sequential forward cursor over elements of type `T`.
  *
+ * Implementations in `collections` are fail-fast in safe contexts (throwing
+ * `ConcurrentModificationException` if the backing collection is structurally
+ * modified) and provide `@UnsafeCall` siblings for unchecked iteration inside
+ * `unsafe { ... }` blocks.
+ *
  * @see Iterable
+ * @see ConcurrentModificationException
  * @since 0.1.2
  */
 interface Iterator<T> {
-  /** Returns `true` if there is at least one more element to visit. */
+  /**
+   * Returns `true` if there is at least one more element to visit.
+   *
+   * @throws ConcurrentModificationException If the backing collection was structurally modified (safe context only).
+   */
   boolean hasNext();
 
   /**
    * Advances the cursor and returns the next element.
    *
    * @throws NoSuchElementException If no more elements remain.
+   * @throws ConcurrentModificationException If the backing collection was structurally modified (safe context only).
    */
   T next();
 }
@@ -25,10 +36,28 @@ interface Iterator<T> {
  * @since 0.1.2
  */
 interface Iterable<T> {
-  /** Returns a new iterator positioned before the first element. */
+  /**
+   * Returns a new iterator positioned before the first element.
+   */
   Iterator<T> iterator();
 
-  /** Invokes `action` for each element in iteration order. */
+  /**
+   * Invokes `action` for each element in iteration order.
+   *
+   * @throws NullPointerException If `action` is `null`.
+   * @throws ConcurrentModificationException If structurally modified during traversal (safe context only).
+   */
+  default void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<T> it = iterator();
+    while (it.hasNext()) {
+      action.accept(it.next());
+    }
+  }
+
+  @UnsafeCall
   default void forEach(Consumer<T> action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
@@ -71,6 +100,11 @@ interface Collection<T> extends Iterable<T> {
 
   /** Materializes all elements into a freshly allocated `T[]` array. */
   T[] toArray();
+
+  @Override
+  default string toString() {
+    return to_string(this, "[", "]", ", ");
+  }
 }
 
 /**
@@ -173,4 +207,192 @@ interface Deque<T> extends Queue<T> {
    * @throws NoSuchElementException If the deque is empty.
    */
   T pop();
+}
+
+/**
+ * Value-type key-value pair yielded by `Map<K, V>` iteration and entry snapshots.
+ *
+ * @see Map
+ * @since 0.1.2
+ */
+struct MapEntry<K, V> {
+  /** Key associated with this entry. */
+  public K key;
+
+  /** Value associated with this entry. */
+  public V value;
+
+  /** Creates a zero-initialized `MapEntry<K, V>`. */
+  public MapEntry() {
+  }
+
+  /** Creates a `MapEntry<K, V>` holding `key` and `value`. */
+  public MapEntry(K key, V value) {
+    this.key = key;
+    this.value = value;
+  }
+
+  @Override
+  public string toString() {
+    return "\{key}=\{value}";
+  }
+}
+
+/**
+ * Unordered or ordered collection containing no duplicate elements (`==`).
+ *
+ * @see HashSet
+ * @see TreeSet
+ * @since 0.1.2
+ */
+interface Set<T> extends Collection<T> {
+  /** Returns `true` if every element yielded by `other` is present in this set. */
+  default boolean containsAll(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    Iterator<T> it = other.iterator();
+    while (it.hasNext()) {
+      if (!contains(it.next())) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Inserts every element yielded by `other`; returns `true` if this set changed. */
+  default boolean addAll(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    boolean changed = false;
+    Iterator<T> it = other.iterator();
+    while (it.hasNext()) {
+      if (add(it.next())) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Removes every element yielded by `other`; returns `true` if this set changed. */
+  default boolean removeAll(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    boolean changed = false;
+    Iterator<T> it = other.iterator();
+    while (it.hasNext()) {
+      if (remove(it.next())) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  @Override
+  default string toString() {
+    return to_string(this, "{", "}", ", ");
+  }
+}
+
+/**
+ * Associative container mapping unique keys of type `K` to values of type `V`.
+ *
+ * Extends `WritableIndexable<K, V>` for native `map[k]` and `map[k] = v` syntax,
+ * and `Iterable<MapEntry<K, V>>` for entry iteration.
+ *
+ * @see HashMap
+ * @see TreeMap
+ * @see MapEntry
+ * @since 0.1.2
+ */
+interface Map<K, V> extends WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
+  /** Returns `true` if this map contains zero key-value entries. */
+  default boolean isEmpty() {
+    return size() == 0;
+  }
+
+  /**
+   * Returns the value associated with `key` wrapped in `Maybe<V>`,
+   * or `Maybe.none()` if `key` is not present.
+   */
+  Maybe<V> tryGet(K key);
+
+  /** Returns the value associated with `key`, or `fallback` if `key` is not present. */
+  default V getOrDefault(K key, V fallback) {
+    Maybe<V> found = tryGet(key);
+    return found.isPresent ? found.unwrap() : fallback;
+  }
+
+  /**
+   * Associates `value` with `key`, returning the previous value wrapped in
+   * `Maybe<V>` (or `Maybe.none()` if `key` was not previously present).
+   */
+  Maybe<V> put(K key, V value);
+
+  /**
+   * Inserts `(key, value)` only if `key` is not already present.
+   *
+   * @return `true` if the entry was inserted, `false` if `key` already existed.
+   */
+  boolean putIfAbsent(K key, V value);
+
+  /** Returns `true` if this map contains an entry for `key`. */
+  boolean containsKey(K key);
+
+  /** Returns `true` if at least one entry in this map has a value equal (`==`) to `value`. */
+  boolean containsValue(V value);
+
+  /**
+   * Removes the entry for `key`, returning the removed value wrapped in `Maybe<V>`,
+   * or `Maybe.none()` if `key` was not present.
+   */
+  Maybe<V> remove(K key);
+
+  /** Removes all entries from this map. */
+  void clear();
+
+  /** Materializes all keys currently in this map into a freshly allocated `K[]` array. */
+  K[] keys();
+
+  /** Materializes all values currently in this map into a freshly allocated `V[]` array. */
+  V[] values();
+
+  /** Materializes all entries currently in this map into a freshly allocated `MapEntry<K, V>[]` array. */
+  MapEntry<K, V>[] entries();
+
+  /**
+   * Invokes `action` with `(key, value)` for every entry in iteration order.
+   *
+   * @throws NullPointerException If `action` is `null`.
+   * @throws ConcurrentModificationException If structurally modified during traversal (safe context only).
+   */
+  default void forEachEntry(BiConsumer<K, V> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      MapEntry<K, V> entry = it.next();
+      action.accept(entry.key, entry.value);
+    }
+  }
+
+  @UnsafeCall
+  default void forEachEntry(BiConsumer<K, V> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      MapEntry<K, V> entry = it.next();
+      action.accept(entry.key, entry.value);
+    }
+  }
+
+  @Override
+  default string toString() {
+    return to_string(this, "{", "}", ", ", e -> "\{format_element(e.key, this)}=\{format_element(e.value, this)}");
+  }
 }

@@ -112,8 +112,11 @@ final class LlvmRuntimeEmitter {
     static final String TRACE_FRAME_LLVM_TYPE = "%__mar_trace_frame";
     static final String TRACE_TOP_GLOBAL = "__mar_trace_top";
     static final String TRACE_POP_FRAME_FN = "__mar_trace_pop_frame";
-    static final String CAPTURE_STACK_TRACE_FN = "__mar_capture_stack_trace";
-    static final String FORMAT_STACK_TRACE_REC_FN = "__mar_format_stack_trace_rec";
+    static final String TRACE_DEPTH_FN = "__mar_trace_depth";
+    static final String TRACE_FN_FN = "__mar_trace_fn";
+    static final String TRACE_MOD_FN = "__mar_trace_mod";
+    static final String TRACE_FILE_FN = "__mar_trace_file";
+    static final String TRACE_LINE_FN = "__mar_trace_line";
     static final String WRITE_STDERR_FN = "__mar_write_stderr";
 
     static final String DUMMY_DROP_FN = "__mar_dummy_drop";

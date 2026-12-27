@@ -43,6 +43,7 @@ public final class Main {
 		Path inputFile = null;
 		Path outputFile = null;
 		Path sourceRoot = null;
+		Path stdlibDir = null;
 		String entryModule = null;
 		String targetTriple = null;
 		LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O2;
@@ -68,6 +69,13 @@ public final class Main {
 						return 1;
 					}
 					sourceRoot = Path.of(args[++i]);
+				}
+				case "--stdlib" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing directory after --stdlib");
+						return 1;
+					}
+					stdlibDir = Path.of(args[++i]);
 				}
 				case "--entry" -> {
 					if (i + 1 >= args.length) {
@@ -110,7 +118,7 @@ public final class Main {
 		TargetLayout targetLayout = targetTriple != null
 				? TargetLayout.forPlatform(TargetPlatform.fromTriple(targetTriple))
 				: TargetLayout.DEFAULT_64BIT;
-		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), new ClangDriver());
+		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), new ClangDriver(), stdlibDir);
 
 		return switch (command) {
 			case "ir" -> handleIr(compiler, inputFile, sourceRoot, entryModule);
@@ -208,6 +216,7 @@ public final class Main {
 	private static int handleLsp(String[] args) {
 		Integer socketPort = null;
 		Path sourceRoot = null;
+		Path stdlibDir = null;
 		for (int i = 1; i < args.length; i++) {
 			String arg = args[i];
 			switch (arg) {
@@ -231,6 +240,13 @@ public final class Main {
 					}
 					sourceRoot = Path.of(args[++i]);
 				}
+				case "--stdlib" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing directory after --stdlib");
+						return 1;
+					}
+					stdlibDir = Path.of(args[++i]);
+				}
 				default -> {
 					System.err.println("Unknown lsp option: " + arg);
 					return 1;
@@ -238,7 +254,10 @@ public final class Main {
 			}
 		}
 
-		MarWorkspaceService workspace = new MarWorkspaceService(new MarProjectCompiler(), sourceRoot);
+		MarWorkspaceService workspace = new MarWorkspaceService(
+				new MarProjectCompiler(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver(), stdlibDir),
+				sourceRoot
+		);
 		try {
 			if (socketPort != null) {
 				try (NioSocketLspTransport.Listener listener = new NioSocketLspTransport.Listener(socketPort)) {
@@ -264,10 +283,10 @@ public final class Main {
 	private static void printUsage() {
 		System.err.println("""
                 Usage:
-                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--target <triple>]
-                  mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [-- <args...>]
-                  mar ir    <file.mar> [--src <dir>] [--target <triple>]
-                  mar lsp   [--stdio | --socket <port>] [--src <dir>]
+                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--target <triple>]
+                  mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [-- <args...>]
+                  mar ir    <file.mar> [--src <dir>] [--stdlib <dir>] [--target <triple>]
+                  mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>]
                 """);
 	}
 }

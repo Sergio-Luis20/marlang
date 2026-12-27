@@ -1,5 +1,0 @@
-import parent math;
-
-short abs(short x) {
-  return x >= 0 ? x : -x;
-}

@@ -1,8 +1,0 @@
-import parent math;
-
-const double PI64 = 3.1415926535897931;
-const double E64  = 2.7182818284590451;
-
-double abs(double x) {
-  return x >= 0 ? x : -x;
-}

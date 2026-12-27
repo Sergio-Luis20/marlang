@@ -3,17 +3,44 @@ import parent collections;
 internal class ArrayDequeIterator<T> implements Iterator<T> {
   private ArrayDeque<T> deque;
   private ulong offset;
+  private ulong expectedModCount;
 
   internal ArrayDequeIterator(ArrayDeque<T> deque) {
     this.deque = deque;
     this.offset = 0;
+    this.expectedModCount = deque.modCount;
   }
 
+  private void checkForComodification() {
+    if (deque.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("ArrayDeque was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return offset < deque.size();
+  }
+
+  @UnsafeCall
   @Override
   public boolean hasNext() {
     return offset < deque.size();
   }
 
+  @Override
+  public T next() {
+    checkForComodification();
+    if (offset >= deque.size()) {
+      throw new NoSuchElementException("ArrayDeque iterator exhausted");
+    }
+    T item = deque.get(offset);
+    offset++;
+    return item;
+  }
+
+  @UnsafeCall
   @Override
   public T next() {
     if (offset >= deque.size()) {
@@ -30,15 +57,16 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
  * for fast bitmask indexing (`& (cap - 1)`) and $O(1)$ amortized operations
  * at both ends.
  *
- * Also implements `WritableIndexable<ulong, T>` (`deque[i]`, `deque[i] = v`)
- * with `@UnsafeCall` siblings for unchecked indexing inside `unsafe` blocks.
+ * Also implements `WritableIndexable<ulong, T>` (`deque[i]`, `deque[i] = v`),
+ * provides fail-fast iteration in safe contexts, and exposes `@UnsafeCall`
+ * siblings for unchecked indexing and iteration inside `unsafe` blocks.
  *
  * @see Deque
  * @see Queue
  * @see ArrayList
  * @since 0.1.2
  */
-class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
+class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable {
   /** Default initial ring buffer capacity (power of 2). */
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
 
@@ -46,6 +74,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
   private ulong head;
   private ulong count;
   private T zeroSlot;
+  internal ulong modCount;
 
   /** Number of elements currently in this deque. */
   public ulong length => count;
@@ -79,6 +108,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     this.data = new T[cap];
     this.head = 0;
     this.count = 0;
+    this.modCount = 0ul;
   }
 
   private void grow() {
@@ -140,6 +170,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     head = (head - 1) & mask;
     data[head] = value;
     count++;
+    modCount++;
   }
 
   @Override
@@ -150,6 +181,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     ulong mask = data.length - 1;
     data[(head + count) & mask] = value;
     count++;
+    modCount++;
   }
 
   @Override
@@ -197,6 +229,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     data[head] = zeroSlot;
     head = (head + 1) & (data.length - 1);
     count--;
+    modCount++;
     return val;
   }
 
@@ -209,6 +242,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     ulong tailIdx = (head + count) & (data.length - 1);
     T val = data[tailIdx];
     data[tailIdx] = zeroSlot;
+    modCount++;
     return val;
   }
 
@@ -272,6 +306,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
         }
         count--;
         data[(head + count) & mask] = zeroSlot;
+        modCount++;
         return true;
       }
     }
@@ -286,6 +321,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     }
     head = 0;
     count = 0;
+    modCount++;
   }
 
   @Override
@@ -298,6 +334,19 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     return out;
   }
 
+  /** Returns a shallow copy of this `ArrayDeque<T>`. */
+  @Override
+  public ArrayDeque<T> clone() {
+    ArrayDeque<T> copy = new ArrayDeque<T>(data.length);
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      copy.data[i] = data[(head + i) & mask];
+    }
+    copy.head = 0;
+    copy.count = count;
+    return copy;
+  }
+
   @Override
   public Iterator<T> iterator() {
     return new ArrayDequeIterator<T>(this);
@@ -308,26 +357,30 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
+    ulong expectedModCount = modCount;
+    ulong n = count;
+    ulong h = head;
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < n; i++) {
+      if (modCount != expectedModCount) {
+        throw new ConcurrentModificationException("ArrayDeque was modified during forEach");
+      }
+      action.accept(data[(h + i) & mask]);
+    }
+    if (modCount != expectedModCount) {
+      throw new ConcurrentModificationException("ArrayDeque was modified during forEach");
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
       action.accept(data[(head + i) & mask]);
     }
-  }
-
-  @Override
-  public string toString() {
-    if (count == 0) {
-      return "[]";
-    }
-    ulong mask = data.length - 1;
-    string out = "[";
-    for (ulong i = 0; i < count; i++) {
-      if (i > 0) {
-        out += ", ";
-      }
-      out += "\{data[(head + i) & mask]}";
-    }
-    out += "]";
-    return out;
   }
 }

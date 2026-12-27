@@ -48,6 +48,33 @@ final class LlvmDummyCodegen {
             cg.arcGen.trackOwnedSlotTemp(slot, target, fn);
             return res;
         }
+        Optional<SemanticModel.SliceInitPlan> slicePlanOpt = model.getSliceInitPlan(expr);
+        if (slicePlanOpt.isPresent()) {
+            SemanticModel.SliceInitPlan slicePlan = slicePlanOpt.get();
+            SliceSemanticType target = slicePlan.targetType();
+            int count = slicePlan.elements().size();
+            if (count == 0) {
+                String packed = LlvmRuntimeEmitter.packSlice(fn, "null", "0", "slice.init");
+                return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, target);
+            }
+            runtime.requireArcRuntime();
+            SemanticType elemType = target.elementType();
+            long elemSize = model.layout().sizeOf(elemType).orElseThrow();
+            long totalBytes = Math.multiplyExact((long) count, elemSize);
+            String elemLlvm = LlvmTypeMapper.map(elemType);
+            String dropOp = cg.arcGen.getArrayBufferDropFnOperand(elemType);
+            String allocData = fn.nextTemp("sinit.data");
+            fn.emit(allocData + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+                    + "(i64 " + totalBytes + ", ptr " + dropOp + ", i64 " + count + ")");
+            String packed = LlvmRuntimeEmitter.packSlice(fn, allocData, String.valueOf(count), "slice.init");
+            LlvmValue sliceVal = cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, target), fn);
+            for (int i = 0; i < count; i++) {
+                String elemPtr = fn.nextTemp("si." + i);
+                fn.emit(elemPtr + " = getelementptr " + elemLlvm + ", ptr " + allocData + ", i64 " + i);
+                cg.storeInitializedSlot(slicePlan.elements().get(i), elemType, elemPtr, false, false, ctx);
+            }
+            return sliceVal;
+        }
         SemanticModel.InitializerPlan plan = model.getInitializerPlan(expr).orElseThrow(
                 () -> new IllegalStateException("Missing InitializerPlan at " + expr.pos())
         );

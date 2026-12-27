@@ -1,0 +1,641 @@
+import parent collections;
+
+internal class RBNode<K, V> {
+  internal K key;
+  internal V value;
+  internal RBNode<K, V> left;
+  internal RBNode<K, V> right;
+  internal boolean red;
+
+  internal RBNode(K key, V value, boolean red) {
+    this.key = key;
+    this.value = value;
+    this.left = null;
+    this.right = null;
+    this.red = red;
+  }
+}
+
+internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<MapEntry<K, V>> {
+  private TreeMap<K, V> map;
+  private ArrayList<RBNode<K, V>> stack;
+  private ulong expectedModCount;
+
+  internal TreeMapIterator(TreeMap<K, V> map, RBNode<K, V> root) {
+    this.map = map;
+    this.stack = new ArrayList<RBNode<K, V>>();
+    this.expectedModCount = map.modCount;
+    pushLeft(root);
+  }
+
+  private void checkForComodification() {
+    if (map.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("TreeMap was modified during iteration");
+    }
+  }
+
+  private void pushLeft(RBNode<K, V> node) {
+    RBNode<K, V> cur = node;
+    while (cur != null) {
+      stack.add(cur);
+      cur = cur.left;
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return !stack.isEmpty();
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return !stack.isEmpty();
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkForComodification();
+    if (stack.isEmpty()) {
+      throw new NoSuchElementException("TreeMap iterator exhausted");
+    }
+    RBNode<K, V> node = stack.removeLast();
+    if (node.right != null) {
+      pushLeft(node.right);
+    }
+    return MapEntry<K, V>(node.key, node.value);
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (stack.isEmpty()) {
+      throw new NoSuchElementException("TreeMap iterator exhausted");
+    }
+    RBNode<K, V> node = stack.removeLast();
+    if (node.right != null) {
+      pushLeft(node.right);
+    }
+    return MapEntry<K, V>(node.key, node.value);
+  }
+}
+
+/**
+ * Sorted `Map<K, V>` backed by a parentless **Left-Leaning Red-Black Tree (LLRB)**.
+ *
+ * Guarantees $O(\log n)$ worst-case lookup, insertion, deletion, and ordered
+ * navigation (`firstKey`, `lastKey`, `floorKey`, `ceilingKey`, `lowerKey`,
+ * `higherKey`) while remaining strictly acyclic so ARC releases all nodes cleanly
+ * with zero retain cycles.
+ *
+ * Uses natural ordering (`Comparable<K>`) by default, or an optional custom
+ * `Comparator<K>` supplied at construction. Iteration and `forEach`/`forEachEntry`
+ * are fail-fast in safe contexts and unchecked inside lexical `unsafe { ... }` blocks.
+ *
+ * @see Map
+ * @see TreeSet
+ * @see HashMap
+ * @since 0.1.2
+ */
+class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
+  private RBNode<K, V> root;
+  private ulong count;
+  private Comparator<K> comparator;
+  internal ulong modCount;
+
+  /** Number of entries currently stored in this map. */
+  public ulong length => count;
+
+  /** Creates an empty `TreeMap<K, V>` ordered by `Comparable<K>`. */
+  public TreeMap() {
+    this.root = null;
+    this.count = 0ul;
+    this.comparator = null;
+    this.modCount = 0ul;
+  }
+
+  /** Creates an empty `TreeMap<K, V>` ordered by `comparator`. */
+  public TreeMap(Comparator<K> comparator) {
+    if (comparator == null) {
+      throw new NullPointerException("comparator must not be null.");
+    }
+    this.root = null;
+    this.count = 0ul;
+    this.comparator = comparator;
+    this.modCount = 0ul;
+  }
+
+  private int compareKeys(K a, K b) {
+    if (comparator != null) {
+      return comparator.compare(a, b);
+    }
+    return a.compareTo(b);
+  }
+
+  private static boolean isRed(RBNode<K, V> node) {
+    return node != null && node.red;
+  }
+
+  private static RBNode<K, V> rotateLeft(RBNode<K, V> h) {
+    RBNode<K, V> x = h.right;
+    h.right = x.left;
+    x.left = h;
+    x.red = h.red;
+    h.red = true;
+    return x;
+  }
+
+  private static RBNode<K, V> rotateRight(RBNode<K, V> h) {
+    RBNode<K, V> x = h.left;
+    h.left = x.right;
+    x.right = h;
+    x.red = h.red;
+    h.red = true;
+    return x;
+  }
+
+  private static void flipColors(RBNode<K, V> h) {
+    h.red = !h.red;
+    h.left.red = !h.left.red;
+    h.right.red = !h.right.red;
+  }
+
+  private static RBNode<K, V> balance(RBNode<K, V> h) {
+    if (isRed(h.right) && !isRed(h.left)) {
+      h = rotateLeft(h);
+    }
+    if (isRed(h.left) && isRed(h.left.left)) {
+      h = rotateRight(h);
+    }
+    if (isRed(h.left) && isRed(h.right)) {
+      flipColors(h);
+    }
+    return h;
+  }
+
+  private static RBNode<K, V> moveRedLeft(RBNode<K, V> h) {
+    flipColors(h);
+    if (isRed(h.right.left)) {
+      h.right = rotateRight(h.right);
+      h = rotateLeft(h);
+      flipColors(h);
+    }
+    return h;
+  }
+
+  private static RBNode<K, V> moveRedRight(RBNode<K, V> h) {
+    flipColors(h);
+    if (isRed(h.left.left)) {
+      h = rotateRight(h);
+      flipColors(h);
+    }
+    return h;
+  }
+
+  private static RBNode<K, V> minNode(RBNode<K, V> h) {
+    RBNode<K, V> cur = h;
+    while (cur.left != null) {
+      cur = cur.left;
+    }
+    return cur;
+  }
+
+  private static RBNode<K, V> maxNode(RBNode<K, V> h) {
+    RBNode<K, V> cur = h;
+    while (cur.right != null) {
+      cur = cur.right;
+    }
+    return cur;
+  }
+
+  private RBNode<K, V> findNode(K key) {
+    RBNode<K, V> cur = root;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp < 0) {
+        cur = cur.left;
+      } else if (cmp > 0) {
+        cur = cur.right;
+      } else {
+        return cur;
+      }
+    }
+    return null;
+  }
+
+  private RBNode<K, V> insertNode(RBNode<K, V> h, K key, V value) {
+    if (h == null) {
+      return new RBNode<K, V>(key, value, true);
+    }
+    int cmp = compareKeys(key, h.key);
+    if (cmp < 0) {
+      h.left = insertNode(h.left, key, value);
+    } else if (cmp > 0) {
+      h.right = insertNode(h.right, key, value);
+    } else {
+      h.value = value;
+    }
+    return balance(h);
+  }
+
+  private RBNode<K, V> deleteMinNode(RBNode<K, V> h) {
+    if (h.left == null) {
+      return null;
+    }
+    if (!isRed(h.left) && !isRed(h.left.left)) {
+      h = moveRedLeft(h);
+    }
+    h.left = deleteMinNode(h.left);
+    return balance(h);
+  }
+
+  private RBNode<K, V> deleteMaxNode(RBNode<K, V> h) {
+    if (isRed(h.left)) {
+      h = rotateRight(h);
+    }
+    if (h.right == null) {
+      return null;
+    }
+    if (!isRed(h.right) && !isRed(h.right.left)) {
+      h = moveRedRight(h);
+    }
+    h.right = deleteMaxNode(h.right);
+    return balance(h);
+  }
+
+  private RBNode<K, V> deleteNode(RBNode<K, V> h, K key) {
+    if (compareKeys(key, h.key) < 0) {
+      if (!isRed(h.left) && !isRed(h.left.left)) {
+        h = moveRedLeft(h);
+      }
+      h.left = deleteNode(h.left, key);
+    } else {
+      if (isRed(h.left)) {
+        h = rotateRight(h);
+      }
+      if (compareKeys(key, h.key) == 0 && h.right == null) {
+        return null;
+      }
+      if (!isRed(h.right) && !isRed(h.right.left)) {
+        h = moveRedRight(h);
+      }
+      if (compareKeys(key, h.key) == 0) {
+        RBNode<K, V> succ = minNode(h.right);
+        h.key = succ.key;
+        h.value = succ.value;
+        h.right = deleteMinNode(h.right);
+      } else {
+        h.right = deleteNode(h.right, key);
+      }
+    }
+    return balance(h);
+  }
+
+  private static RBNode<K, V> cloneSubtree(RBNode<K, V> node) {
+    if (node == null) {
+      return null;
+    }
+    RBNode<K, V> copy = new RBNode<K, V>(node.key, node.value, node.red);
+    copy.left = cloneSubtree(node.left);
+    copy.right = cloneSubtree(node.right);
+    return copy;
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  /**
+   * Returns the value associated with `key`.
+   *
+   * @throws NoSuchElementException If `key` is not present in this map.
+   */
+  @Override
+  public V get(K key) {
+    RBNode<K, V> node = findNode(key);
+    if (node == null) {
+      throw new NoSuchElementException("Key not found in TreeMap: \{key}");
+    }
+    return node.value;
+  }
+
+  /** Associates `value` with `key`, overwriting any existing value. */
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    RBNode<K, V> node = findNode(key);
+    return node == null ? Maybe<V>() : Maybe<V>(node.value);
+  }
+
+  @Override
+  public V getOrDefault(K key, V fallback) {
+    RBNode<K, V> node = findNode(key);
+    return node == null ? fallback : node.value;
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    RBNode<K, V> existing = findNode(key);
+    if (existing != null) {
+      V oldVal = existing.value;
+      existing.value = value;
+      return Maybe<V>(oldVal);
+    }
+    root = insertNode(root, key, value);
+    root.red = false;
+    count++;
+    modCount++;
+    return Maybe<V>();
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    if (findNode(key) != null) {
+      return false;
+    }
+    root = insertNode(root, key, value);
+    root.red = false;
+    count++;
+    modCount++;
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    return findNode(key) != null;
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      if (it.next().value == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    RBNode<K, V> existing = findNode(key);
+    if (existing == null) {
+      return Maybe<V>();
+    }
+    V removedVal = existing.value;
+    if (!isRed(root.left) && !isRed(root.right)) {
+      root.red = true;
+    }
+    root = deleteNode(root, key);
+    if (root != null) {
+      root.red = false;
+    }
+    count--;
+    modCount++;
+    return Maybe<V>(removedVal);
+  }
+
+  @Override
+  public void clear() {
+    root = null;
+    count = 0ul;
+    modCount++;
+  }
+
+  // ==================== Ordered / Navigable Queries ====================
+
+  /**
+   * Returns the smallest key in this map.
+   *
+   * @throws NoSuchElementException If the map is empty.
+   */
+  public K firstKey() {
+    if (root == null) {
+      throw new NoSuchElementException("TreeMap is empty");
+    }
+    return minNode(root).key;
+  }
+
+  /**
+   * Returns the largest key in this map.
+   *
+   * @throws NoSuchElementException If the map is empty.
+   */
+  public K lastKey() {
+    if (root == null) {
+      throw new NoSuchElementException("TreeMap is empty");
+    }
+    return maxNode(root).key;
+  }
+
+  /** Returns the smallest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  public Maybe<K> tryFirstKey() {
+    return root == null ? Maybe<K>() : Maybe<K>(minNode(root).key);
+  }
+
+  /** Returns the largest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  public Maybe<K> tryLastKey() {
+    return root == null ? Maybe<K>() : Maybe<K>(maxNode(root).key);
+  }
+
+  /** Returns the entry with the smallest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> firstEntry() {
+    if (root == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    RBNode<K, V> n = minNode(root);
+    return Maybe<MapEntry<K, V>>(MapEntry<K, V>(n.key, n.value));
+  }
+
+  /** Returns the entry with the largest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> lastEntry() {
+    if (root == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    RBNode<K, V> n = maxNode(root);
+    return Maybe<MapEntry<K, V>>(MapEntry<K, V>(n.key, n.value));
+  }
+
+  /** Removes and returns the entry with the smallest key, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> pollFirstEntry() {
+    if (root == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    RBNode<K, V> n = minNode(root);
+    MapEntry<K, V> entry = MapEntry<K, V>(n.key, n.value);
+    if (!isRed(root.left) && !isRed(root.right)) {
+      root.red = true;
+    }
+    root = deleteMinNode(root);
+    if (root != null) {
+      root.red = false;
+    }
+    count--;
+    modCount++;
+    return Maybe<MapEntry<K, V>>(entry);
+  }
+
+  /** Removes and returns the entry with the largest key, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> pollLastEntry() {
+    if (root == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    RBNode<K, V> n = maxNode(root);
+    MapEntry<K, V> entry = MapEntry<K, V>(n.key, n.value);
+    if (!isRed(root.left) && !isRed(root.right)) {
+      root.red = true;
+    }
+    root = deleteMaxNode(root);
+    if (root != null) {
+      root.red = false;
+    }
+    count--;
+    modCount++;
+    return Maybe<MapEntry<K, V>>(entry);
+  }
+
+  /**
+   * Returns the greatest key less than or equal to `key`, wrapped in `Maybe<K>`,
+   * or `Maybe.none()` if no such key exists.
+   */
+  public Maybe<K> floorKey(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp == 0) {
+        return Maybe<K>(cur.key);
+      }
+      if (cmp < 0) {
+        cur = cur.left;
+      } else {
+        best = cur;
+        cur = cur.right;
+      }
+    }
+    return best == null ? Maybe<K>() : Maybe<K>(best.key);
+  }
+
+  /**
+   * Returns the least key greater than or equal to `key`, wrapped in `Maybe<K>`,
+   * or `Maybe.none()` if no such key exists.
+   */
+  public Maybe<K> ceilingKey(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp == 0) {
+        return Maybe<K>(cur.key);
+      }
+      if (cmp > 0) {
+        cur = cur.right;
+      } else {
+        best = cur;
+        cur = cur.left;
+      }
+    }
+    return best == null ? Maybe<K>() : Maybe<K>(best.key);
+  }
+
+  /**
+   * Returns the greatest key strictly less than `key`, wrapped in `Maybe<K>`,
+   * or `Maybe.none()` if no such key exists.
+   */
+  public Maybe<K> lowerKey(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp <= 0) {
+        cur = cur.left;
+      } else {
+        best = cur;
+        cur = cur.right;
+      }
+    }
+    return best == null ? Maybe<K>() : Maybe<K>(best.key);
+  }
+
+  /**
+   * Returns the least key strictly greater than `key`, wrapped in `Maybe<K>`,
+   * or `Maybe.none()` if no such key exists.
+   */
+  public Maybe<K> higherKey(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp >= 0) {
+        cur = cur.right;
+      } else {
+        best = cur;
+        cur = cur.left;
+      }
+    }
+    return best == null ? Maybe<K>() : Maybe<K>(best.key);
+  }
+
+  // ==================== Snapshots, Iteration & Cloning ====================
+
+  @Override
+  public K[] keys() {
+    K[] out = new K[count];
+    ulong i = 0ul;
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      out[i] = it.next().key;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public V[] values() {
+    V[] out = new V[count];
+    ulong i = 0ul;
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      out[i] = it.next().value;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    MapEntry<K, V>[] out = new MapEntry<K, V>[count];
+    ulong i = 0ul;
+    Iterator<MapEntry<K, V>> it = iterator();
+    while (it.hasNext()) {
+      out[i] = it.next();
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new TreeMapIterator<K, V>(this, root);
+  }
+
+  /** Returns a shallow copy of this `TreeMap<K, V>` preserving tree structure and comparator. */
+  @Override
+  public TreeMap<K, V> clone() {
+    TreeMap<K, V> copy = comparator != null ? new TreeMap<K, V>(comparator) : new TreeMap<K, V>();
+    copy.root = cloneSubtree(root);
+    copy.count = count;
+    return copy;
+  }
+}
