@@ -1,0 +1,650 @@
+import parent strings;
+
+// ==================== Internal ASCII Helpers ====================
+
+private boolean is_ascii_whitespace(ubyte b) {
+  return b == 32ub || b == 9ub || b == 10ub || b == 13ub || b == 11ub || b == 12ub;
+}
+
+private ubyte ascii_lower_byte(ubyte b) {
+  if (b >= 65ub && b <= 90ub) {
+    return (ubyte) (b + 32ub);
+  }
+  return b;
+}
+
+private ubyte ascii_upper_byte(ubyte b) {
+  if (b >= 97ub && b <= 122ub) {
+    return (ubyte) (b - 32ub);
+  }
+  return b;
+}
+
+// ==================== Predicates & Comparisons ====================
+
+/** Returns `true` if `s` has zero length. */
+public boolean is_empty(string s) {
+  return s.length == 0;
+}
+
+/** Returns `true` if `s` is empty or contains only ASCII whitespace characters. */
+public boolean is_blank(string s) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  for (ulong i = 0; i < len; i++) {
+    if (!is_ascii_whitespace(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Lexicographically compares two UTF-8 strings (equivalent to Unicode scalar order).
+ *
+ * @return Negative if `a < b`, `0` if `a == b`, positive if `a > b`.
+ */
+public int compare(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  for (ulong i = 0; i < minLen; i++) {
+    if (ab[i] != bb[i]) {
+      return (int) ab[i] - (int) bb[i];
+    }
+  }
+  if (a.length < b.length) {
+    return -1;
+  }
+  if (a.length > b.length) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Lexicographically compares two strings ignoring ASCII case (`A-Z` / `a-z`). */
+public int compare_ignore_case_ascii(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  for (ulong i = 0; i < minLen; i++) {
+    ubyte ca = ascii_lower_byte(ab[i]);
+    ubyte cb = ascii_lower_byte(bb[i]);
+    if (ca != cb) {
+      return (int) ca - (int) cb;
+    }
+  }
+  if (a.length < b.length) {
+    return -1;
+  }
+  if (a.length > b.length) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Checks equality between `a` and `b` ignoring ASCII case (`A-Z` / `a-z`). */
+public boolean equals_ignore_case_ascii(string a, string b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  return compare_ignore_case_ascii(a, b) == 0;
+}
+
+/** Returns `true` if `s` starts with `prefix`. */
+public boolean starts_with(string s, string prefix) {
+  if (prefix.length > s.length) {
+    return false;
+  }
+  const ubyte* sb = s.buffer;
+  const ubyte* pb = prefix.buffer;
+  for (ulong i = 0; i < prefix.length; i++) {
+    if (sb[i] != pb[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` ends with `suffix`. */
+public boolean ends_with(string s, string suffix) {
+  if (suffix.length > s.length) {
+    return false;
+  }
+  ulong offset = s.length - suffix.length;
+  const ubyte* sb = s.buffer;
+  const ubyte* eb = suffix.buffer;
+  for (ulong i = 0; i < suffix.length; i++) {
+    if (sb[offset + i] != eb[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// ==================== Searching (UTF-8 Byte Offsets) ====================
+
+/**
+ * Finds the first UTF-8 byte offset of `needle` in `s` starting at `fromByte`.
+ *
+ * @return Byte index of the match, or `null` if not found.
+ */
+public ulong? index_of(string s, string needle, ulong fromByte) {
+  if (fromByte > s.length) {
+    return null;
+  }
+  if (needle.length == 0) {
+    return fromByte;
+  }
+  if (needle.length > s.length - fromByte) {
+    return null;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong limit = s.length - needle.length;
+  for (ulong i = fromByte; i <= limit; i++) {
+    if (hay[i] == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (hay[i + j] != ndl[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the first UTF-8 byte offset of `needle` in `s`, or `null` if not found. */
+public ulong? index_of(string s, string needle) {
+  return index_of(s, needle, 0ul);
+}
+
+/** Finds the first UTF-8 byte offset of character `ch` in `s` starting at `fromByte`. */
+public ulong? index_of(string s, char ch, ulong fromByte) {
+  ubyte[4] enc;
+  ulong n = utf8_encode(ch, &enc[0]);
+  if (n == 1ul) {
+    if (fromByte >= s.length) {
+      return null;
+    }
+    ubyte target = enc[0];
+    const ubyte* buf = s.buffer;
+    for (ulong i = fromByte; i < s.length; i++) {
+      if (buf[i] == target) {
+        return i;
+      }
+    }
+    return null;
+  }
+  return index_of(s, string.fromBytes(&enc[0], n), fromByte);
+}
+
+/** Finds the first UTF-8 byte offset of character `ch` in `s`, or `null` if not found. */
+public ulong? index_of(string s, char ch) {
+  return index_of(s, ch, 0ul);
+}
+
+/** Finds the last UTF-8 byte offset of `needle` in `s`, or `null` if not found. */
+public ulong? last_index_of(string s, string needle) {
+  if (needle.length == 0) {
+    return s.length;
+  }
+  if (needle.length > s.length) {
+    return null;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong i = s.length - needle.length + 1;
+  while (i > 0) {
+    i--;
+    if (hay[i] == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (hay[i + j] != ndl[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the last UTF-8 byte offset of character `ch` in `s`, or `null` if not found. */
+public ulong? last_index_of(string s, char ch) {
+  ubyte[4] enc;
+  ulong n = utf8_encode(ch, &enc[0]);
+  if (n == 1ul) {
+    ubyte target = enc[0];
+    const ubyte* buf = s.buffer;
+    ulong i = s.length;
+    while (i > 0) {
+      i--;
+      if (buf[i] == target) {
+        return i;
+      }
+    }
+    return null;
+  }
+  return last_index_of(s, string.fromBytes(&enc[0], n));
+}
+
+/** Returns `true` if `s` contains `needle`. */
+public boolean contains(string s, string needle) {
+  return index_of(s, needle, 0ul) != null;
+}
+
+/** Returns `true` if `s` contains character `ch`. */
+public boolean contains(string s, char ch) {
+  return index_of(s, ch, 0ul) != null;
+}
+
+/** Counts non-overlapping occurrences of `needle` in `s`. */
+public ulong count_occurrences(string s, string needle) {
+  if (needle.length == 0 || needle.length > s.length) {
+    return 0ul;
+  }
+  ulong count = 0;
+  ulong pos = 0;
+  while (pos <= s.length - needle.length) {
+    ulong? found = index_of(s, needle, pos);
+    if (found == null) {
+      break;
+    }
+    count++;
+    pos = found!! + needle.length;
+  }
+  return count;
+}
+
+// ==================== Slicing & Substring ====================
+
+/**
+ * Extracts a byte-indexed slice `[startByte, endByte)` from `s`.
+ *
+ * @throws IndexOutOfBoundsException If `startByte > endByte` or `endByte > s.length`.
+ */
+public string slice_bytes(string s, ulong startByte, ulong endByte) {
+  if (startByte > endByte || endByte > s.length) {
+    throw new IndexOutOfBoundsException("Byte slice [\{startByte}, \{endByte}) out of bounds for length \{s.length}");
+  }
+  if (startByte == endByte) {
+    return "";
+  }
+  if (startByte == 0 && endByte == s.length) {
+    return s;
+  }
+  return string.fromBytes(s.buffer + startByte, endByte - startByte);
+}
+
+/** Extracts a byte-indexed slice `[startByte, s.length)` from `s`. */
+public string slice_bytes(string s, ulong startByte) {
+  return slice_bytes(s, startByte, s.length);
+}
+
+/**
+ * Extracts a Unicode character-indexed substring `[startChar, endChar)` from `s`.
+ *
+ * @throws IndexOutOfBoundsException If `startChar > endChar` or `endChar > char_count(s)`.
+ */
+public string substring(string s, ulong startChar, ulong endChar) {
+  if (startChar > endChar) {
+    throw new IndexOutOfBoundsException("Invalid substring range [\{startChar}, \{endChar})");
+  }
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong idx = 0;
+  ulong startByte = 0;
+  ulong endByte = 0;
+  boolean foundStart = (startChar == 0);
+  boolean foundEnd = (endChar == 0);
+
+  while (pos < len && !foundEnd) {
+    ulong nextPos = pos;
+    utf8_decode_at(buf, len, pos, &nextPos);
+    pos = nextPos;
+    idx++;
+    if (idx == startChar) {
+      startByte = pos;
+      foundStart = true;
+    }
+    if (idx == endChar) {
+      endByte = pos;
+      foundEnd = true;
+    }
+  }
+  if (!foundStart || !foundEnd) {
+    throw new IndexOutOfBoundsException("Substring range [\{startChar}, \{endChar}) out of bounds for string of \{idx} chars");
+  }
+  return slice_bytes(s, startByte, endByte);
+}
+
+/** Extracts a Unicode character-indexed substring from `startChar` to the end of `s`. */
+public string substring(string s, ulong startChar) {
+  if (startChar == 0) {
+    return s;
+  }
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong idx = 0;
+  while (pos < len && idx < startChar) {
+    ulong nextPos = pos;
+    utf8_decode_at(buf, len, pos, &nextPos);
+    pos = nextPos;
+    idx++;
+  }
+  if (idx < startChar) {
+    throw new IndexOutOfBoundsException("Start char index \{startChar} out of bounds for string of \{idx} chars");
+  }
+  return slice_bytes(s, pos, len);
+}
+
+// ==================== Trimming, Stripping & Casing ====================
+
+/** Removes leading ASCII whitespace characters from `s`. */
+public string trim_start(string s) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong start = 0;
+  while (start < len && is_ascii_whitespace(buf[start])) {
+    start++;
+  }
+  return slice_bytes(s, start, len);
+}
+
+/** Removes trailing ASCII whitespace characters from `s`. */
+public string trim_end(string s) {
+  const ubyte* buf = s.buffer;
+  ulong end = s.length;
+  while (end > 0 && is_ascii_whitespace(buf[end - 1])) {
+    end--;
+  }
+  return slice_bytes(s, 0ul, end);
+}
+
+/** Removes both leading and trailing ASCII whitespace characters from `s`. */
+public string trim(string s) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong start = 0;
+  while (start < len && is_ascii_whitespace(buf[start])) {
+    start++;
+  }
+  ulong end = len;
+  while (end > start && is_ascii_whitespace(buf[end - 1])) {
+    end--;
+  }
+  return slice_bytes(s, start, end);
+}
+
+/** Strips `prefix` from `s` if present, otherwise returns `s` unchanged. */
+public string strip_prefix(string s, string prefix) {
+  if (starts_with(s, prefix)) {
+    return slice_bytes(s, prefix.length, s.length);
+  }
+  return s;
+}
+
+/** Strips `suffix` from `s` if present, otherwise returns `s` unchanged. */
+public string strip_suffix(string s, string suffix) {
+  if (ends_with(s, suffix)) {
+    return slice_bytes(s, 0ul, s.length - suffix.length);
+  }
+  return s;
+}
+
+/** Converts ASCII uppercase letters (`A-Z`) in `s` to lowercase. */
+public string to_lower_ascii(string s) {
+  if (s.length == 0) {
+    return "";
+  }
+  ubyte[] out = new ubyte[s.length];
+  const ubyte* src = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    out[i] = ascii_lower_byte(src[i]);
+  }
+  return string.fromBytes(out);
+}
+
+/** Converts ASCII lowercase letters (`a-z`) in `s` to uppercase. */
+public string to_upper_ascii(string s) {
+  if (s.length == 0) {
+    return "";
+  }
+  ubyte[] out = new ubyte[s.length];
+  const ubyte* src = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    out[i] = ascii_upper_byte(src[i]);
+  }
+  return string.fromBytes(out);
+}
+
+// ==================== Transformations, Replacing & Padding ====================
+
+/** Returns `s` repeated `times` times. */
+public string repeat(string s, ulong times) {
+  if (times == 0 || s.length == 0) {
+    return "";
+  }
+  if (times == 1) {
+    return s;
+  }
+  StringBuilder sb = new StringBuilder(s.length * times);
+  sb.appendRepeat(s, times);
+  return sb.toString();
+}
+
+/**
+ * Replaces all non-overlapping occurrences of `target` in `s` with `replacement`.
+ *
+ * @throws IllegalArgumentException If `target` is empty.
+ */
+public string replace(string s, string target, string replacement) {
+  if (target.length == 0) {
+    throw new IllegalArgumentException("Replacement target cannot be empty");
+  }
+  ulong? first = index_of(s, target, 0ul);
+  if (first == null) {
+    return s;
+  }
+  StringBuilder sb = new StringBuilder(s.length);
+  ulong pos = 0;
+  ulong matchIdx = first!!;
+  while (true) {
+    sb.appendBytes(s.buffer, pos, matchIdx - pos);
+    sb.append(replacement);
+    pos = matchIdx + target.length;
+    ulong? next = index_of(s, target, pos);
+    if (next == null) {
+      break;
+    }
+    matchIdx = next!!;
+  }
+  sb.appendBytes(s.buffer, pos, s.length - pos);
+  return sb.toString();
+}
+
+/**
+ * Replaces the first occurrence of `target` in `s` with `replacement`.
+ *
+ * @throws IllegalArgumentException If `target` is empty.
+ */
+public string replace_first(string s, string target, string replacement) {
+  if (target.length == 0) {
+    throw new IllegalArgumentException("Replacement target cannot be empty");
+  }
+  ulong? found = index_of(s, target, 0ul);
+  if (found == null) {
+    return s;
+  }
+  ulong idx = found!!;
+  StringBuilder sb = new StringBuilder(s.length + replacement.length);
+  sb.appendBytes(s.buffer, 0ul, idx);
+  sb.append(replacement);
+  sb.appendBytes(s.buffer, idx + target.length, s.length - (idx + target.length));
+  return sb.toString();
+}
+
+/** Pads `s` on the left with `padChar` until its Unicode character count is at least `minChars`. */
+public string pad_start(string s, ulong minChars, char padChar) {
+  ulong curChars = char_count(s);
+  if (curChars >= minChars) {
+    return s;
+  }
+  ulong padCount = minChars - curChars;
+  StringBuilder sb = new StringBuilder(s.length + padCount * utf8_encoded_length(padChar));
+  sb.appendRepeat(padChar, padCount);
+  sb.append(s);
+  return sb.toString();
+}
+
+/** Pads `s` on the right with `padChar` until its Unicode character count is at least `minChars`. */
+public string pad_end(string s, ulong minChars, char padChar) {
+  ulong curChars = char_count(s);
+  if (curChars >= minChars) {
+    return s;
+  }
+  ulong padCount = minChars - curChars;
+  StringBuilder sb = new StringBuilder(s.length + padCount * utf8_encoded_length(padChar));
+  sb.append(s);
+  sb.appendRepeat(padChar, padCount);
+  return sb.toString();
+}
+
+// ==================== Splitting & Joining ====================
+
+/**
+ * Splits `s` around all non-overlapping occurrences of `delimiter`.
+ *
+ * @throws IllegalArgumentException If `delimiter` is empty.
+ */
+public string[] split(string s, string delimiter) {
+  if (delimiter.length == 0) {
+    throw new IllegalArgumentException("Split delimiter cannot be empty");
+  }
+  ulong matches = count_occurrences(s, delimiter);
+  string[] parts = new string[matches + 1];
+  ulong pos = 0;
+  ulong idx = 0;
+  while (idx < matches) {
+    ulong found = index_of(s, delimiter, pos)!!;
+    parts[idx] = slice_bytes(s, pos, found);
+    pos = found + delimiter.length;
+    idx++;
+  }
+  parts[idx] = slice_bytes(s, pos, s.length);
+  return parts;
+}
+
+/**
+ * Splits `s` into lines separated by `\n`, `\r\n`, or `\r`.
+ *
+ * Returns an empty array for `""`, and omits a trailing empty element when `s`
+ * ends with a line terminator.
+ */
+public string[] split_lines(string s) {
+  ulong len = s.length;
+  if (len == 0) {
+    return new string[0];
+  }
+  const ubyte* buf = s.buffer;
+
+  // Pass 1: count lines
+  ulong lineCount = 0;
+  ulong pos = 0;
+  while (pos < len) {
+    while (pos < len && buf[pos] != 10ub && buf[pos] != 13ub) {
+      pos++;
+    }
+    lineCount++;
+    if (pos < len) {
+      if (buf[pos] == 13ub && pos + 1 < len && buf[pos + 1] == 10ub) {
+        pos += 2;
+      } else {
+        pos++;
+      }
+    }
+  }
+
+  // Pass 2: materialize lines
+  string[] lines = new string[lineCount];
+  pos = 0;
+  ulong idx = 0;
+  while (pos < len && idx < lineCount) {
+    ulong start = pos;
+    while (pos < len && buf[pos] != 10ub && buf[pos] != 13ub) {
+      pos++;
+    }
+    lines[idx] = slice_bytes(s, start, pos);
+    idx++;
+    if (pos < len) {
+      if (buf[pos] == 13ub && pos + 1 < len && buf[pos + 1] == 10ub) {
+        pos += 2;
+      } else {
+        pos++;
+      }
+    }
+  }
+  return lines;
+}
+
+/** Joins all strings in `parts` with `separator` between adjacent elements. */
+public string join(string[] parts, string separator) {
+  if (parts.length == 0) {
+    return "";
+  }
+  if (parts.length == 1) {
+    return parts[0];
+  }
+  ulong totalBytes = separator.length * (parts.length - 1);
+  for (ulong i = 0; i < parts.length; i++) {
+    totalBytes += parts[i].length;
+  }
+  StringBuilder sb = new StringBuilder(totalBytes > 0 ? totalBytes : 1ul);
+  for (ulong i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      sb.append(separator);
+    }
+    sb.append(parts[i]);
+  }
+  return sb.toString();
+}
+
+/** Joins all strings in a slice view with `separator` between adjacent elements. */
+public string join(Slice<string> parts, string separator) {
+  if (parts.length == 0) {
+    return "";
+  }
+  if (parts.length == 1) {
+    return parts[0];
+  }
+  ulong totalBytes = separator.length * (parts.length - 1);
+  for (ulong i = 0; i < parts.length; i++) {
+    totalBytes += parts[i].length;
+  }
+  StringBuilder sb = new StringBuilder(totalBytes > 0 ? totalBytes : 1ul);
+  for (ulong i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      sb.append(separator);
+    }
+    sb.append(parts[i]);
+  }
+  return sb.toString();
+}
+
+/** Joins variadic string arguments using `separator`. */
+public string join(string separator, string... parts) {
+  return join(parts, separator);
+}

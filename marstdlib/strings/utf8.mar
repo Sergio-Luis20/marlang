@@ -1,0 +1,325 @@
+import parent strings;
+
+/** Unicode Replacement Character (`U+FFFD`) used when decoding malformed UTF-8 bytes. */
+public const char UTF8_REPLACEMENT_CHAR = (char) 0xFFFDu;
+
+/**
+ * Returns the number of UTF-8 bytes required to encode `c` (`1..4`).
+ */
+public ulong utf8_encoded_length(char c) {
+  uint cp = (uint) c;
+  if (cp <= 0x7Fu) {
+    return 1ul;
+  }
+  if (cp <= 0x7FFu) {
+    return 2ul;
+  }
+  if (cp <= 0xFFFFu) {
+    return 3ul;
+  }
+  return 4ul;
+}
+
+/**
+ * Encodes a Unicode scalar `c` into 1..4 UTF-8 bytes starting at `dest`.
+ *
+ * @param c Unicode scalar value to encode.
+ * @param dest Destination buffer with capacity for at least 4 bytes.
+ * @return Number of bytes written (`1..4`).
+ * @throws IllegalArgumentException If `dest` is `null`.
+ */
+public ulong utf8_encode(char c, ubyte* dest) {
+  if (dest == null) {
+    throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+  }
+  uint cp = (uint) c;
+  if (cp <= 0x7Fu) {
+    dest[0] = (ubyte) cp;
+    return 1ul;
+  }
+  if (cp <= 0x7FFu) {
+    dest[0] = (ubyte) (0xC0u | (cp >> 6));
+    dest[1] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 2ul;
+  }
+  if (cp <= 0xFFFFu) {
+    dest[0] = (ubyte) (0xE0u | (cp >> 12));
+    dest[1] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+    dest[2] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 3ul;
+  }
+  dest[0] = (ubyte) (0xF0u | (cp >> 18));
+  dest[1] = (ubyte) (0x80u | ((cp >> 12) & 0x3Fu));
+  dest[2] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+  dest[3] = (ubyte) (0x80u | (cp & 0x3Fu));
+  return 4ul;
+}
+
+/**
+ * Decodes one UTF-8 scalar starting at `buf[pos]` and writes the next byte index to `*nextPos`.
+ * Always advances by at least 1 byte; malformed sequences yield `UTF8_REPLACEMENT_CHAR`.
+ */
+internal char utf8_decode_at(const ubyte* buf, ulong len, ulong pos, ulong* nextPos) {
+  uint u0 = (uint) buf[pos];
+  if ((u0 & 0x80u) == 0u) {
+    *nextPos = pos + 1;
+    return (char) u0;
+  }
+  if ((u0 & 0xE0u) == 0xC0u) {
+    if (u0 < 0xC2u || pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    *nextPos = pos + 2;
+    return (char) (((u0 & 0x1Fu) << 6) | (b1 & 0x3Fu));
+  }
+  if ((u0 & 0xF0u) == 0xE0u) {
+    if (pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    if (pos + 2 >= len) {
+      *nextPos = pos + 2;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b2 = (uint) buf[pos + 2];
+    if ((b2 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 2;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint cp = ((u0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+    *nextPos = pos + 3;
+    if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    return (char) cp;
+  }
+  if ((u0 & 0xF8u) == 0xF0u) {
+    if (u0 > 0xF4u || pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    if (pos + 2 >= len) {
+      *nextPos = pos + 2;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b2 = (uint) buf[pos + 2];
+    if ((b2 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 2;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    if (pos + 3 >= len) {
+      *nextPos = pos + 3;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint b3 = (uint) buf[pos + 3];
+    if ((b3 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 3;
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    uint cp = ((u0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    *nextPos = pos + 4;
+    if (cp < 0x10000u || cp > 0x10FFFFu) {
+      return UTF8_REPLACEMENT_CHAR;
+    }
+    return (char) cp;
+  }
+  *nextPos = pos + 1;
+  return UTF8_REPLACEMENT_CHAR;
+}
+
+/**
+ * Validates whether `length` bytes starting at `ptr` form well-formed UTF-8.
+ */
+public boolean utf8_is_valid(const ubyte* ptr, ulong length) {
+  if (length == 0) {
+    return true;
+  }
+  if (ptr == null) {
+    return false;
+  }
+  ulong pos = 0;
+  while (pos < length) {
+    uint u0 = (uint) ptr[pos];
+    if ((u0 & 0x80u) == 0u) {
+      pos++;
+    } else if ((u0 & 0xE0u) == 0xC0u) {
+      if (u0 < 0xC2u || pos + 1 >= length) {
+        return false;
+      }
+      if (((uint) ptr[pos + 1] & 0xC0u) != 0x80u) {
+        return false;
+      }
+      pos += 2;
+    } else if ((u0 & 0xF0u) == 0xE0u) {
+      if (pos + 2 >= length) {
+        return false;
+      }
+      uint b1 = (uint) ptr[pos + 1];
+      uint b2 = (uint) ptr[pos + 2];
+      if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) {
+        return false;
+      }
+      uint cp = ((u0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return false;
+      }
+      pos += 3;
+    } else if ((u0 & 0xF8u) == 0xF0u) {
+      if (u0 > 0xF4u || pos + 3 >= length) {
+        return false;
+      }
+      uint b1 = (uint) ptr[pos + 1];
+      uint b2 = (uint) ptr[pos + 2];
+      uint b3 = (uint) ptr[pos + 3];
+      if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) {
+        return false;
+      }
+      uint cp = ((u0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+      if (cp < 0x10000u || cp > 0x10FFFFu) {
+        return false;
+      }
+      pos += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Validates whether `data` contains well-formed UTF-8 bytes. */
+public boolean utf8_is_valid(ubyte[] data) {
+  return utf8_is_valid((const ubyte*) data.buffer, data.length);
+}
+
+/** Validates whether a slice view contains well-formed UTF-8 bytes. */
+public boolean utf8_is_valid(Slice<ubyte> data) {
+  return utf8_is_valid((const ubyte*) data.buffer, data.length);
+}
+
+/** Validates whether `s` contains well-formed UTF-8 bytes. */
+public boolean utf8_is_valid(string s) {
+  return utf8_is_valid(s.buffer, s.length);
+}
+
+/**
+ * Checks whether `byteIndex` lies on a UTF-8 character boundary in `s`
+ * (including `0` and `s.length`).
+ */
+public boolean utf8_is_char_boundary(string s, ulong byteIndex) {
+  if (byteIndex == 0 || byteIndex == s.length) {
+    return true;
+  }
+  if (byteIndex > s.length) {
+    return false;
+  }
+  uint b = (uint) s.buffer[byteIndex];
+  return (b & 0xC0u) != 0x80u;
+}
+
+/**
+ * Counts the number of Unicode scalar values (`char`) in `s`.
+ */
+public ulong char_count(string s) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong count = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    utf8_decode_at(buf, len, pos, &nextPos);
+    pos = nextPos;
+    count++;
+  }
+  return count;
+}
+
+/**
+ * Returns the Unicode scalar value at `charIndex` (0-based) in `s`.
+ *
+ * @throws IndexOutOfBoundsException If `charIndex >= char_count(s)`.
+ */
+public char char_at(string s, ulong charIndex) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong idx = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    char c = utf8_decode_at(buf, len, pos, &nextPos);
+    if (idx == charIndex) {
+      return c;
+    }
+    pos = nextPos;
+    idx++;
+  }
+  throw new IndexOutOfBoundsException("Character index \{charIndex} out of bounds for string of \{idx} chars");
+}
+
+/**
+ * Decodes all Unicode scalar values of `s` into a newly allocated `char[]`.
+ */
+public char[] to_chars(string s) {
+  ulong total = char_count(s);
+  char[] result = new char[total];
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong idx = 0;
+  while (pos < len && idx < total) {
+    ulong nextPos = pos;
+    result[idx] = utf8_decode_at(buf, len, pos, &nextPos);
+    pos = nextPos;
+    idx++;
+  }
+  return result;
+}
+
+/**
+ * Encodes `length` Unicode characters starting at `ptr` into a UTF-8 `string`.
+ *
+ * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+ */
+public string from_chars(const char* ptr, ulong length) {
+  if (length == 0) {
+    return "";
+  }
+  if (ptr == null) {
+    throw new IllegalArgumentException("Source character pointer cannot be null");
+  }
+  ulong byteLen = 0;
+  for (ulong i = 0; i < length; i++) {
+    byteLen += utf8_encoded_length(ptr[i]);
+  }
+  ubyte[] raw = new ubyte[byteLen];
+  ulong pos = 0;
+  for (ulong i = 0; i < length; i++) {
+    pos += utf8_encode(ptr[i], &raw[pos]);
+  }
+  return string.fromBytes(raw);
+}
+
+/** Encodes a `char[]` array into a UTF-8 `string`. */
+public string from_chars(char[] chars) {
+  return from_chars((const char*) chars.buffer, chars.length);
+}
+
+/** Encodes a `Slice<char>` view into a UTF-8 `string`. */
+public string from_chars(Slice<char> chars) {
+  return from_chars((const char*) chars.buffer, chars.length);
+}

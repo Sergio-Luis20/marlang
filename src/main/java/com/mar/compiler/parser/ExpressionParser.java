@@ -916,7 +916,15 @@ public class ExpressionParser {
         boolean isPrimitiveType = first.type().isTypeKeyword()
                 || first.type() == TokenType.KW_CONST
                 || first.type() == TokenType.KW_WEAK;
-        boolean isCompoundType = typeLen > 1;
+        boolean isBareQualifiedIdent = first.type() == TokenType.IDENTIFIER;
+        for (int i = 0; isBareQualifiedIdent && i < typeLen; i++) {
+            TokenType tt = tokens.peek(i).type();
+            if ((i % 2 == 0 && tt != TokenType.IDENTIFIER)
+                    || (i % 2 == 1 && tt != TokenType.DOT)) {
+                isBareQualifiedIdent = false;
+            }
+        }
+        boolean isCompoundType = typeLen > 1 && !isBareQualifiedIdent;
         return isPrimitiveType || isCompoundType;
     }
 

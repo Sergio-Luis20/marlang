@@ -1,0 +1,11 @@
+/**module
+ * UTF-8 string manipulation utilities and mutable `StringBuilder` for Mar.
+ *
+ * Byte-indexed functions (`index_of`, `last_index_of`, `slice_bytes`) operate on
+ * UTF-8 byte offsets matching `string.length`, while character-indexed functions
+ * (`char_count`, `char_at`, `substring`, `to_chars`) operate on Unicode scalar
+ * values (`char`).
+ *
+ * @since 0.1.2
+ */
+import child strings.*;

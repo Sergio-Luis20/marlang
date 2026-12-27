@@ -1,0 +1,20 @@
+import mario;
+import strings;
+
+void main() {
+  StringBuilder sb = new StringBuilder("Olá");
+  sb.append(", ").append("Mar! ").append('🌊').insert(0ul, ">> ");
+  string built = sb.toString();
+  stdout.println("builder: \{built} (bytes=\{built.length}, chars=\{char_count(built)})");
+
+  stdout.println("sub: \{substring(built, 3ul, 11ul)}");
+  stdout.println("trim/upper: \{to_upper_ascii(trim("  hello mar  "))}");
+  stdout.println("replace: \{replace("a-b-c", "-", " :: ")}");
+  stdout.println("pad: [\{pad_start("42", 5ul, '0')}]");
+
+  string[] parts = split("um,dois,três", ",");
+  stdout.println("split+join: \{join(parts, " | ")}");
+
+  string[] lines = split_lines("L1\r\nL2\nL3\n");
+  stdout.println("lines: \{lines.length} -> \{join(lines, "/")}");
+}
