@@ -37,7 +37,17 @@ final class SemanticCallAnalyzer {
             model.diagnostics().error(
                     "E3082",
                     superExpr.pos(),
-                    "'super(...)' constructor call must be the first statement of a class constructor."
+                    "'super(...)' constructor call must be a top-level statement of a class constructor."
+            );
+            visitArguments(rawArgs, context);
+            return ErrorType.INSTANCE;
+        }
+
+        if (callee instanceof ThisExpression thisExpr) {
+            model.diagnostics().error(
+                    "E3082",
+                    thisExpr.pos(),
+                    "'this(...)' constructor call must be a top-level statement of a constructor."
             );
             visitArguments(rawArgs, context);
             return ErrorType.INSTANCE;
@@ -1598,6 +1608,9 @@ final class SemanticCallAnalyzer {
         return switch (result) {
             case OverloadResolver.Resolved resolved -> {
                 FunctionSymbol target = resolved.function();
+                if (memberOwner == null) {
+                    sa.checkPlatformIsolation(target, "Function", target.name(), calleeId.pos());
+                }
                 sa.checkDeprecated(target, memberOwner != null ? "Method" : "Function", target.name(), calleeId.pos());
                 if (context.isUnsafeContext()) {
                     if (memberOwner != null) {

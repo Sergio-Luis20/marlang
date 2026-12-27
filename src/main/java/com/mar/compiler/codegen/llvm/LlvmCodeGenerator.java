@@ -307,11 +307,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         List<FunctionDeclarationStatement> functionDecls = new ArrayList<>();
 
         for (Statement stmt : topLevelDeclarations) {
+            if (!PlatformFilter.isActive(stmt, targetPlatform())) {
+                continue;
+            }
             if (isConcreteTypeDecl(stmt)) {
                 collectConcreteTypeDeclsRecursive(stmt, typeDecls);
             } else if (stmt instanceof VariableDeclarationStatement varDecl) {
-                globalDecls.add(varDecl);
-                emitGlobalDeclaration(varDecl);
+                if (!PlatformFilter.hasExpect(varDecl.annotations())) {
+                    globalDecls.add(varDecl);
+                    emitGlobalDeclaration(varDecl);
+                }
             } else if (stmt instanceof FunctionDeclarationStatement fnDecl
                     && !fnDecl.isGeneric()
                     && model.getSymbol(fnDecl).isPresent()) {
@@ -583,36 +588,62 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
             List<Statement> stmts = body.statements();
             int startIdx = 0;
-            if (classCtorNode != null && owner != null && owner.isClass()) {
-                boolean hasExplicitSuper = false;
-                if (!stmts.isEmpty()
+            if (owner != null && model.isConstructor(sym)) {
+                int explicitIdx = model.getConstructorExplicitCallIndex(classCtorNode);
+                if (explicitIdx < 0 && !stmts.isEmpty()
                         && stmts.getFirst() instanceof ExpressionStatement(Expression firstExpr)
-                        && firstExpr instanceof CallExpression superCall
-                        && model.isSuperCall(superCall)
-                        && superCall.callee() instanceof SuperExpression) {
-                    hasExplicitSuper = true;
-                    startIdx = 1;
-                    CompositeSemanticType superCls = owner.superClass().orElseThrow();
-                    Optional<FunctionSymbol> superCtorOpt = model.getResolvedConstructor(superCall);
-                    if (superCtorOpt.isPresent()) {
-                        arcGen.runInTempScope(ctx, () -> {
-                            List<LlvmValue> superArgs = evalArgs(superCall.arguments(), ctx);
-                            emitInstanceMethodCall(superCls, superCtorOpt.get(), "%this", superArgs, superCall, fn);
-                        });
-                    } else {
-                        emitImplicitSuperChainInit(superCls, "%this", fn);
-                    }
+                        && firstExpr instanceof CallExpression firstCall
+                        && (model.isThisCall(firstCall) || model.isSuperCall(firstCall))) {
+                    explicitIdx = 0;
                 }
-                if (!hasExplicitSuper && owner.superClass().isPresent()) {
-                    Optional<FunctionSymbol> impSuper = model.getImplicitSuperConstructor(classCtorNode);
-                    if (impSuper.isPresent()) {
-                        emitInstanceMethodCall(owner.superClass().get(), impSuper.get(), "%this", List.of(), null, fn);
-                    } else {
-                        emitImplicitSuperChainInit(owner.superClass().get(), "%this", fn);
+                if (explicitIdx >= 0 && explicitIdx < stmts.size()
+                        && stmts.get(explicitIdx) instanceof ExpressionStatement(Expression expExpr)
+                        && expExpr instanceof CallExpression explicitCall) {
+                    for (int i = 0; i < explicitIdx; i++) {
+                        if (fn.isTerminated()) {
+                            break;
+                        }
+                        stmts.get(i).accept(this, ctx);
                     }
-                }
-                if (owner.hasInstanceFieldInitializers()) {
-                    emitFieldInitializerCall(owner, "%this", fn);
+                    if (!fn.isTerminated()) {
+                        if (model.isThisCall(explicitCall) && explicitCall.callee() instanceof ThisExpression) {
+                            Optional<FunctionSymbol> targetCtorOpt = model.getResolvedConstructor(explicitCall);
+                            if (targetCtorOpt.isPresent()) {
+                                arcGen.runInTempScope(ctx, () -> {
+                                    List<LlvmValue> thisArgs = evalArgs(explicitCall.arguments(), ctx);
+                                    emitInstanceMethodCall(owner, targetCtorOpt.get(), "%this", thisArgs, explicitCall, fn);
+                                });
+                            }
+                        } else if (owner.isClass() && model.isSuperCall(explicitCall)
+                                && explicitCall.callee() instanceof SuperExpression) {
+                            CompositeSemanticType superCls = owner.superClass().orElseThrow();
+                            Optional<FunctionSymbol> superCtorOpt = model.getResolvedConstructor(explicitCall);
+                            if (superCtorOpt.isPresent()) {
+                                arcGen.runInTempScope(ctx, () -> {
+                                    List<LlvmValue> superArgs = evalArgs(explicitCall.arguments(), ctx);
+                                    emitInstanceMethodCall(superCls, superCtorOpt.get(), "%this", superArgs, explicitCall, fn);
+                                });
+                            } else {
+                                emitImplicitSuperChainInit(superCls, "%this", fn);
+                            }
+                            if (!fn.isTerminated() && owner.hasInstanceFieldInitializers()) {
+                                emitFieldInitializerCall(owner, "%this", fn);
+                            }
+                        }
+                    }
+                    startIdx = explicitIdx + 1;
+                } else if (classCtorNode != null && owner.isClass()) {
+                    if (owner.superClass().isPresent()) {
+                        Optional<FunctionSymbol> impSuper = model.getImplicitSuperConstructor(classCtorNode);
+                        if (impSuper.isPresent()) {
+                            emitInstanceMethodCall(owner.superClass().get(), impSuper.get(), "%this", List.of(), null, fn);
+                        } else {
+                            emitImplicitSuperChainInit(owner.superClass().get(), "%this", fn);
+                        }
+                    }
+                    if (!fn.isTerminated() && owner.hasInstanceFieldInitializers()) {
+                        emitFieldInitializerCall(owner, "%this", fn);
+                    }
                 }
             }
 
@@ -1424,6 +1455,23 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         };
     }
 
+    private void emitFloatStep(String oldVal, PrimitiveType fpType, boolean isInc, String destTemp, FunctionBuilder fn) {
+        String one = LlvmTypeMapper.formatFloatConstant(1.0, fpType);
+        if (fpType == PrimitiveType.DECIMAL) {
+            String helper;
+            if (isInc) {
+                runtime.requireF128Add();
+                helper = LlvmRuntimeEmitter.F128_ADD_FN;
+            } else {
+                runtime.requireF128Sub();
+                helper = LlvmRuntimeEmitter.F128_SUB_FN;
+            }
+            fn.emit(destTemp + " = call fp128 @" + helper + "(fp128 " + oldVal + ", fp128 " + one + ")");
+        } else {
+            fn.emit(destTemp + " = " + (isInc ? "fadd " : "fsub ") + LlvmTypeMapper.map(fpType) + " " + oldVal + ", " + one);
+        }
+    }
+
     @Override
     public LlvmValue visitUnaryExpression(UnaryExpression expr, CodegenContext ctx) {
         TokenType op = expr.operator().type();
@@ -1480,8 +1528,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
                         fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal.operand() + ", i64 " + (isInc ? "1" : "-1"));
                     } else if (resultType.isFloating()) {
-                        String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
-                        fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal.operand() + ", " + one);
+                        emitFloatStep(oldVal.operand(), (PrimitiveType) resultType, isInc, newVal, fn);
                     } else {
                         fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal.operand() + ", 1");
                     }
@@ -1497,8 +1544,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
                         fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal.operand() + ", i64 " + (isInc ? "1" : "-1"));
                     } else if (resultType.isFloating()) {
-                        String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
-                        fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal.operand() + ", " + one);
+                        emitFloatStep(oldVal.operand(), (PrimitiveType) resultType, isInc, newVal, fn);
                     } else {
                         fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal.operand() + ", 1");
                     }
@@ -1516,8 +1562,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
                         fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal.operand() + ", i64 " + (isInc ? "1" : "-1"));
                     } else if (resultType.isFloating()) {
-                        String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
-                        fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal.operand() + ", " + one);
+                        emitFloatStep(oldVal.operand(), (PrimitiveType) resultType, isInc, newVal, fn);
                     } else {
                         fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal.operand() + ", 1");
                     }
@@ -1537,8 +1582,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (resultType instanceof PointerSemanticType(SemanticType pointee)) {
                     fn.emit(newVal + " = getelementptr " + LlvmTypeMapper.map(pointee) + ", ptr " + oldVal + ", i64 " + (isInc ? "1" : "-1"));
                 } else if (resultType.isFloating()) {
-                    String one = LlvmTypeMapper.formatFloatConstant(1.0, (PrimitiveType) resultType);
-                    fn.emit(newVal + " = " + (isInc ? "fadd " : "fsub ") + llvmType + " " + oldVal + ", " + one);
+                    emitFloatStep(oldVal, (PrimitiveType) resultType, isInc, newVal, fn);
                 } else {
                     fn.emit(newVal + " = " + (isInc ? "add " : "sub ") + llvmType + " " + oldVal + ", 1");
                 }
@@ -1927,7 +1971,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (call.callee() instanceof MemberAccessExpression mem) {
             Optional<PrimitiveStaticMember> maybePrim = model.getPrimitiveStaticMember(mem);
             if (maybePrim.isPresent() && maybePrim.get().isMethod()) {
-                return builtInGen.emitPrimitiveStaticMethodCall(maybePrim.get(), evalArgs(call.arguments(), ctx), fn);
+                PrimitiveStaticMember psm = maybePrim.get();
+                LlvmValue pRes = builtInGen.emitPrimitiveStaticMethodCall(psm, evalArgs(call.arguments(), ctx), fn);
+                if (psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_BYTES
+                        || psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_C_STRING) {
+                    return arcGen.trackOwnedTemp(pRes, fn);
+                }
+                return pRes;
             }
             Optional<ResolvedMember> maybeMember = model.getResolvedMember(mem);
             if (maybeMember.isPresent() && maybeMember.get().isMethod()) {
@@ -2000,6 +2050,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 }
                 LlvmValue biRes = builtInGen.emitBuiltInMethodCall(call, mem, member, call.arguments(), ctx);
                 if (member.kind() == MemberKind.STRING_TO_C_READY
+                        || member.kind() == MemberKind.STRING_TO_BYTES
                         || member.kind() == MemberKind.SLICE_CLONE
                         || member.kind() == MemberKind.SLICE_TO_ARRAY
                         || member.kind() == MemberKind.SLICE_GET
@@ -3818,6 +3869,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         out.add(typeDecl);
         emitStaticFieldDeclarations(typeDecl);
         for (Statement member : getCompositeMembers(typeDecl)) {
+            if (!PlatformFilter.isActive(member, targetPlatform())) {
+                continue;
+            }
             if (isConcreteTypeDecl(member)) {
                 collectConcreteTypeDeclsRecursive(member, out);
             }
@@ -3895,6 +3949,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CodegenContext typeCtx = new CodegenContext(fn, new IdentityHashMap<>(), PrimitiveType.VOID, null, owner);
             typeCtx.hasFunctionArcMark = true;
             for (Statement member : getCompositeMembers(typeDecl)) {
+                if (!PlatformFilter.isActive(member, targetPlatform())) {
+                    continue;
+                }
                 if (member instanceof VariableDeclarationStatement fieldDecl) {
                     for (VariableDeclarator declarator : fieldDecl.declarators()) {
                         if (declarator.initializer() == null) {
@@ -3974,6 +4031,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         for (Statement member : members) {
+            if (!PlatformFilter.isActive(member, targetPlatform())) {
+                continue;
+            }
             if (member instanceof ConstructorDeclarationStatement ctor) {
                 FunctionSymbol sym = (FunctionSymbol) model.getSymbol(ctor).orElseThrow();
                 boolean priv = (sym.modifiers().contains(TokenType.KW_PRIVATE) || owner.modifiers().contains(TokenType.KW_PRIVATE))
@@ -3981,7 +4041,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 emitCallableDefinition(
                         owner, sym, NameMangler.mangleFunction(sym, model),
                         ctor.parameters(), ctor.body(), true, priv, false,
-                        owner.isClass() ? ctor : null
+                        ctor
                 );
             } else if (member instanceof FunctionDeclarationStatement method
                     && !method.isGeneric()
@@ -4776,6 +4836,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         ctx.hasFunctionArcMark = true;
 
         for (Statement member : members) {
+            if (!PlatformFilter.isActive(member, targetPlatform())) {
+                continue;
+            }
             if (member instanceof VariableDeclarationStatement fieldDecl) {
                 for (VariableDeclarator declarator : fieldDecl.declarators()) {
                     if (declarator.initializer() == null) {
@@ -5208,7 +5271,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (type instanceof PrimitiveType p) {
             return switch (p) {
                 case BOOLEAN, BYTE, UBYTE -> 1;
-                case SHORT, USHORT, HALF, BHALF -> 2;
+                case SHORT, USHORT, HALF -> 2;
                 case INT, UINT, CHAR, FLOAT -> 4;
                 case LONG, ULONG, DOUBLE -> 8;
                 default -> -1;

@@ -1,0 +1,67 @@
+import parent validation;
+
+ushort gt(ushort x, ushort floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+ushort ge(ushort x, ushort floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+ushort gt(ushort x, ushort floor, string message) {
+  if (x <= floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ushort ge(ushort x, ushort floor, string message) {
+  if (x < floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ushort lt(ushort x, ushort ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+ushort le(ushort x, ushort ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+ushort lt(ushort x, ushort ceil, string message) {
+  if (x >= ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ushort le(ushort x, ushort ceil, string message) {
+  if (x > ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ushort eq(ushort x, ushort y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+ushort diff(ushort x, ushort y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+ushort eq(ushort x, ushort y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ushort diff(ushort x, ushort y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

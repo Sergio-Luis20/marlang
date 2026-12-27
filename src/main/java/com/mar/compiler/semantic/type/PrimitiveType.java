@@ -22,7 +22,6 @@ public enum PrimitiveType implements SemanticType {
     UCENT("ucent", TokenType.KW_UCENT, Kind.UNSIGNED_INT, 16, 16, 5, BigInteger.ZERO, unsignedMax(128)),
 
     HALF("half", TokenType.KW_HALF, Kind.FLOAT, 2, 2, 1, null, null),
-    BHALF("bhalf", TokenType.KW_BHALF, Kind.FLOAT, 2, 2, 1, null, null),
     FLOAT("float", TokenType.KW_FLOAT, Kind.FLOAT, 4, 4, 2, null, null),
     DOUBLE("double", TokenType.KW_DOUBLE, Kind.FLOAT, 8, 8, 3, null, null),
     DECIMAL("decimal", TokenType.KW_DECIMAL, Kind.FLOAT, 16, 16, 4, null, null),

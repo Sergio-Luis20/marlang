@@ -4,6 +4,7 @@ import com.mar.compiler.Position;
 import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Statement;
+import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
 
 import java.util.List;
 
@@ -18,6 +19,7 @@ import java.util.List;
  * </ul>
  */
 public record ImportDeclarationStatement(
+        List<AnnotationUse> annotations,
         Token keyword,
         Kind kind,
         List<Token> pathSegments,
@@ -32,8 +34,16 @@ public record ImportDeclarationStatement(
         PARENT
     }
 
+    public ImportDeclarationStatement {
+        annotations = annotations == null ? List.of() : List.copyOf(annotations);
+    }
+
+    public ImportDeclarationStatement(Token keyword, Kind kind, List<Token> pathSegments, boolean wildcard, Token alias) {
+        this(List.of(), keyword, kind, pathSegments, wildcard, alias);
+    }
+
     public ImportDeclarationStatement(Token keyword, List<Token> pathSegments, boolean wildcard, Token alias) {
-        this(keyword, Kind.NORMAL, pathSegments, wildcard, alias);
+        this(List.of(), keyword, Kind.NORMAL, pathSegments, wildcard, alias);
     }
 
     public boolean isPublic() {

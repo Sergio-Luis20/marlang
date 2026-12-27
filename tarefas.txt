@@ -1,11 +1,24 @@
 ROADMAP PENDENTE
 15. marstdlib, mario e concorrência
-    - marstdlib: prelude, is_unsafe(), Comparable<T>, Cloneable, Enum<T extends Enum<T>> (ligada implicitamente aos enums), Iterable<T>, Iterator<T>, coleções base (Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, EnumSet<E>, EnumMap<K, V>) com @UnsafeCall/unsafe.
+    - core / fmt: prelude, is_unsafe(), Comparable<T>, Comparator<T>, Equatable<T>, Hashable, Cloneable, Enum<T extends Enum<T>> (ligada implicitamente aos enums), Iterable<T>, Iterator<T>, StringBuilder, formatação e parsing de primitivos.
+    - strings / utf8: utilitários de string (substring, split, trim, padding, replace, startsWith/endsWith, indexOf) e codificação/decodificação UTF-8 / classificação de code points (`char`).
+    - bytes / mem: ByteBuffer / leitura e escrita binária (Big-Endian e Little-Endian), operações seguras de cópia/preenchimento/comparação e intrínsecas de bits (byteSwap, popcount, leadingZeros, rotate).
+    - math: constantes e funções matemáticas padrão (trigonométricas, exponenciais, arredondamento, clamp, min/max).
+    - time: Duration, Instant (relógio monotônico) e SystemTime (UTC epoch) — base para timeouts em rede, processos e sincronização.
+    - random: PRNG rápido/determinístico (Xoshiro256** / PCG64) e entropia do SO (BCryptGenRandom / getrandom).
+    - os / env / path: variáveis de ambiente, diretório de trabalho, exit(code), PID, availableProcessors(), Path cross-platform e operações de diretório/stat.
+    - mario: módulo de I/O multifile (console, File como objeto + streams, Buffered*, ByteArray*, BufferedReader) com backends nativos separados via `@Platform` (Windows UCRT + POSIX) e sobrecarga de Throwable.printStackTrace(...) para streams.
+    - collections: Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, Set<T>, HashSet<T>, EnumSet<E>, EnumMap<K, V> com @UnsafeCall/unsafe.
+    - net (socket): TCP e UDP + resolução DNS básica.
+    - process: spawn de processos filhos, redirecionamento de stdin/stdout/stderr, waitFor e exitCode.
+    - Concorrência: OS Threads, Virtual Threads, executores concretos (Executor), primitivas de sincronização/canais, encadeamento de stack trace entre threads/fronteiras de swap e, futuramente, async/await.
+    - testing: utilitário leve de assertions (assertEquals, assertThrows) para testar a própria marstdlib em Mar.
     - Migração gradual de helpers do LlvmRuntimeEmitter (toString, hashCode, métodos de string, parse, etc.) para arquivos .mar da marstdlib.
-    - mario: módulo de I/O (console, arquivos, streams/buffers) estruturado com módulos multifile (import child/parent) e suporte a sobrecarga de Throwable.printStackTrace(...) para streams.
-    - Concorrência: OS Threads, Virtual Threads, executores concretos (Executor), encadeamento de stack trace entre threads/fronteiras de swap e, futuramente, async/await.
-16. Pré-processamento / compilação condicional por arquitetura e SO (ex.: selecionar blocos 'asm' ou FFI para x86_64/arm64 e Windows/Linux/macOS).
-17. Self-hosting (Estágio 1): reescrever o compilador Mar na própria linguagem Mar usando a marstdlib.
+    - Extensões futuras (separadas da marstdlib, ex.: marx): JSON/XML/YAML/TOML, HTTP/WebSocket, TLS/Criptografia, Regex, Compressão, Calendários/Timezones IANA, SQL, Reflection avançada e GUI.
+16. Compilação condicional (Fase 2)
+    - Fase 1 concluída: `@Platform(os = ..., family = ..., arch = ...)` em `import`, `import child`, declarações top-level e membros de tipos.
+    - Fase 2 pendente: `const if` (avaliação condicional em tempo de compilação dentro de blocos de código, útil para blocos `asm` ou pequenas divergências entre arquiteturas/SOs sem duplicar funções inteiras).
+17. Self-hosting (Estágio 1): reescrever o compilador Mar na própria linguagem Mar usando a marstdlib (incluindo suporte rico a formatação/HTML/blocos de código no DocumentationParser).
 
 
 PENDÊNCIAS PONTUAIS DO COMPILADOR (ESTÁGIO 0)
@@ -19,3 +32,7 @@ Análise Semântica
 - Exaustividade de `switch` sem `default` para `enum` no `FlowValidator`.
 - Validação semântica de `main` conforme o alvo (executável vs. biblioteca) e regras extras de `inline`.
 - Revisar promoção de `char` para `uint` em `extern object...` (`promoteCVariadicArgument`) conforme a ABI C do alvo.
+- Revisar acesso de baixo nível / ergonomia de `Slice<T>` e views imutáveis de buffer quando necessário para zero-copy avançado.
+
+LSP e Ferramentas
+- Aprimorar hover e navegação de símbolos em arquivos `import child` inativos na plataforma atual (ex.: abrir `native_io_posix.mar` editando no Windows).

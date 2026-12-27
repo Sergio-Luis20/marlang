@@ -14,6 +14,9 @@ final class LlvmRuntimeEmitter {
     static final String STR_C_STRING_FN = "__mar_str_c_string";
     static final String STR_IS_NULL_TERM_FN = "__mar_str_is_null_terminated";
     static final String STR_TO_C_READY_FN = "__mar_str_to_c_ready";
+    static final String STR_FROM_BYTES_FN = "__mar_str_from_bytes";
+    static final String STR_FROM_C_STRING_FN = "__mar_str_from_c_string";
+    static final String STR_TO_BYTES_FN = "__mar_str_to_bytes";
     static final String STR_CONCAT_FN = "__mar_str_concat";
     static final String STR_EQ_FN = "__mar_str_eq";
     static final String STR_HASH_FN = "__mar_str_hash";
@@ -25,6 +28,12 @@ final class LlvmRuntimeEmitter {
     static final String F64_TO_STR_FN = "__mar_f64_to_string";
     static final String F128_TO_STR_FN = "__mar_f128_to_string";
     static final String F128_CMP_FN = "__mar_f128_cmp";
+    static final String F128_PACK_ROUND_FN = "__mar_f128_pack_round";
+    static final String F128_ADD_FN = "__mar_f128_add";
+    static final String F128_SUB_FN = "__mar_f128_sub";
+    static final String F128_MUL_FN = "__mar_f128_mul";
+    static final String F128_DIV_FN = "__mar_f128_div";
+    static final String F128_REM_FN = "__mar_f128_rem";
     static final String F128_TO_IEEE_BITS_FN = "__mar_f128_to_ieee_bits";
     static final String F64_TO_F128_FN = "__mar_f64_to_f128";
     static final String F128_TO_I128_FN = "__mar_f128_to_i128";
@@ -184,6 +193,9 @@ final class LlvmRuntimeEmitter {
     private boolean needStrCString = false;
     private boolean needStrIsNullTerm = false;
     private boolean needStrToCReady = false;
+    private boolean needStrFromBytes = false;
+    private boolean needStrFromCString = false;
+    private boolean needStrToBytes = false;
     private boolean needStrConcat = false;
     private boolean needStrEq = false;
     private boolean needStrHash = false;
@@ -195,6 +207,12 @@ final class LlvmRuntimeEmitter {
     private boolean needF64ToStr = false;
     private boolean needF128ToStr = false;
     private boolean needF128Cmp = false;
+    private boolean needF128PackRound = false;
+    private boolean needF128Add = false;
+    private boolean needF128Sub = false;
+    private boolean needF128Mul = false;
+    private boolean needF128Div = false;
+    private boolean needF128Rem = false;
     private boolean needF128ToIeeeBits = false;
     private boolean needF64ToF128 = false;
     private boolean needF128ToI128 = false;
@@ -327,6 +345,9 @@ final class LlvmRuntimeEmitter {
     void requireStrCString() { needStrCString = true; }
     void requireStrIsNullTerm() { needStrIsNullTerm = true; }
     void requireStrToCReady() { needStrToCReady = true; }
+    void requireStrFromBytes() { needStrFromBytes = true; }
+    void requireStrFromCString() { needStrFromBytes = true; needStrFromCString = true; }
+    void requireStrToBytes() { needStrToBytes = true; }
     void requireStrConcat() { needStrConcat = true; }
     void requireStrEq() { needStrEq = true; }
     void requireStrHash() { needStrHash = true; }
@@ -338,6 +359,12 @@ final class LlvmRuntimeEmitter {
     void requireF64ToStr() { needF64ToStr = true; }
     void requireF128ToStr() { needF128ToStr = true; }
     void requireF128Cmp() { needF128Cmp = true; }
+    void requireF128PackRound() { needF128PackRound = true; }
+    void requireF128Add() { needF128PackRound = true; needF128Add = true; }
+    void requireF128Sub() { needF128PackRound = true; needF128Add = true; needF128Sub = true; }
+    void requireF128Mul() { needF128PackRound = true; needF128Mul = true; }
+    void requireF128Div() { needF128PackRound = true; needF128Div = true; }
+    void requireF128Rem() { needF128PackRound = true; needF128Rem = true; }
     void requireF128ToIeeeBits() { needF128ToIeeeBits = true; }
     void requireF64ToF128() { needF64ToF128 = true; }
     void requireF128ToI128() { needF128ToI128 = true; }
@@ -615,6 +642,9 @@ final class LlvmRuntimeEmitter {
         if (needStrCString && markOnce("strCString")) { stringEmitter.emitStrCStringHelper(); any = true; }
         if (needStrIsNullTerm && markOnce("strIsNullTerm")) { stringEmitter.emitStrIsNullTerminatedHelper(); any = true; }
         if (needStrToCReady && markOnce("strToCReady")) { stringEmitter.emitStrToCReadyHelper(); any = true; }
+        if (needStrFromBytes && markOnce("strFromBytes")) { stringEmitter.emitStrFromBytesHelper(); any = true; }
+        if (needStrFromCString && markOnce("strFromCString")) { stringEmitter.emitStrFromCStringHelper(); any = true; }
+        if (needStrToBytes && markOnce("strToBytes")) { stringEmitter.emitStrToBytesHelper(); any = true; }
         if (needStrConcat && markOnce("strConcat")) { stringEmitter.emitStrConcatHelper(); any = true; }
         if (needStrEq && markOnce("strEq")) { stringEmitter.emitStrEqHelper(); any = true; }
         if (needI64ToStr && markOnce("i64ToStr")) { stringEmitter.emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true); any = true; }
@@ -627,6 +657,12 @@ final class LlvmRuntimeEmitter {
         if (needF64ToStr && markOnce("f64ToStr")) { stringEmitter.emitF64ToStringHelper(); any = true; }
         if (needF128ToStr && markOnce("f128ToStr")) { ieeeDecEmitter.emitF128ToStringHelper(); any = true; }
         if (needF128Cmp && markOnce("f128Cmp")) { ieeeConvEmitter.emitF128CmpHelper(); any = true; }
+        if (needF128PackRound && markOnce("f128PackRound")) { ieeeConvEmitter.emitF128PackRoundHelper(); any = true; }
+        if (needF128Add && markOnce("f128Add")) { ieeeConvEmitter.emitF128AddHelper(); any = true; }
+        if (needF128Sub && markOnce("f128Sub")) { ieeeConvEmitter.emitF128SubHelper(); any = true; }
+        if (needF128Mul && markOnce("f128Mul")) { ieeeConvEmitter.emitF128MulHelper(); any = true; }
+        if (needF128Div && markOnce("f128Div")) { ieeeConvEmitter.emitF128DivHelper(); any = true; }
+        if (needF128Rem && markOnce("f128Rem")) { ieeeConvEmitter.emitF128RemHelper(); any = true; }
         if (needF128ToIeeeBits && markOnce("f128ToIeeeBits")) { ieeeConvEmitter.emitF128ToIeeeBitsHelper(); any = true; }
         if (needF64ToF128 && markOnce("f64ToF128")) { ieeeConvEmitter.emitF64ToF128Helper(); any = true; }
         if (needF128ToI128 && markOnce("f128ToI128")) { ieeeConvEmitter.emitF128ToI128Helper(); any = true; }

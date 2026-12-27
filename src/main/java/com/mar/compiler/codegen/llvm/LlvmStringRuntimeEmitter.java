@@ -139,6 +139,117 @@ final class LlvmStringRuntimeEmitter {
     }
 
 
+    void emitStrFromBytesHelper() {
+        runtime.requireArcRuntime();
+        runtime.declareMemcpy();
+        runtime.requireExceptionRuntime();
+        StringGlobal empty = module.internString("");
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_FROM_BYTES_FN
+                        + "(ptr %src, i64 %len)"
+        );
+        String isZero = fn.nextTemp("is0");
+        String zeroLbl = fn.nextLabel("sfb.zero");
+        String checkNullLbl = fn.nextLabel("sfb.chknull");
+        String nullLbl = fn.nextLabel("sfb.null");
+        String copyLbl = fn.nextLabel("sfb.copy");
+
+        fn.emit(isZero + " = icmp eq i64 %len, 0");
+        fn.emitTerminator("br i1 " + isZero + ", label %" + zeroLbl + ", label %" + checkNullLbl);
+
+        fn.startBlock(zeroLbl);
+        String emptySlice = packSlice(fn, empty.globalName(), "0", "empty");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + emptySlice);
+
+        fn.startBlock(checkNullLbl);
+        String isNull = fn.nextTemp("isn");
+        fn.emit(isNull + " = icmp eq ptr %src, null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + copyLbl);
+
+        fn.startBlock(nullLbl);
+        runtime.emitThrowBuiltin(BuiltinTypes.ILLEGAL_ARGUMENT_EXCEPTION, "Source byte pointer cannot be null", fn);
+
+        fn.startBlock(copyLbl);
+        String allocSz = fn.nextTemp("sz");
+        String buf = fn.nextTemp("buf");
+        String nulPtr = fn.nextTemp("nul");
+        fn.emit(allocSz + " = add i64 %len, 1");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + allocSz + ", ptr null)");
+        fn.emit("call ptr @memcpy(ptr " + buf + ", ptr %src, i64 %len)");
+        fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 %len");
+        fn.emit("store i8 0, ptr " + nulPtr);
+        String packed = packSlice(fn, buf, "%len", "res");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
+    }
+
+
+    void emitStrFromCStringHelper() {
+        runtime.declareStrlen();
+        StringGlobal empty = module.internString("");
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_FROM_C_STRING_FN + "(ptr %cstr)"
+        );
+        String isNull = fn.nextTemp("isn");
+        String nullLbl = fn.nextLabel("sfc.null");
+        String okLbl = fn.nextLabel("sfc.ok");
+
+        fn.emit(isNull + " = icmp eq ptr %cstr, null");
+        fn.emitTerminator("br i1 " + isNull + ", label %" + nullLbl + ", label %" + okLbl);
+
+        fn.startBlock(nullLbl);
+        String emptySlice = packSlice(fn, empty.globalName(), "0", "empty");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + emptySlice);
+
+        fn.startBlock(okLbl);
+        String len = fn.nextTemp("len");
+        String res = fn.nextTemp("res");
+        fn.emit(len + " = call i64 @strlen(ptr %cstr)");
+        fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_FROM_BYTES_FN
+                + "(ptr %cstr, i64 " + len + ")");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + res);
+        module.addFunction(fn);
+    }
+
+
+    void emitStrToBytesHelper() {
+        runtime.requireArcRuntime();
+        runtime.declareMemcpy();
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_TO_BYTES_FN
+                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s)"
+        );
+        String ptr = fn.nextTemp("p");
+        String len = fn.nextTemp("len");
+        String isZero = fn.nextTemp("is0");
+        String isNull = fn.nextTemp("isn");
+        String isEmpty = fn.nextTemp("isemp");
+        String emptyLbl = fn.nextLabel("stb.empty");
+        String copyLbl = fn.nextLabel("stb.copy");
+
+        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 0");
+        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s, 1");
+        fn.emit(isZero + " = icmp eq i64 " + len + ", 0");
+        fn.emit(isNull + " = icmp eq ptr " + ptr + ", null");
+        fn.emit(isEmpty + " = or i1 " + isZero + ", " + isNull);
+        fn.emitTerminator("br i1 " + isEmpty + ", label %" + emptyLbl + ", label %" + copyLbl);
+
+        fn.startBlock(emptyLbl);
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " zeroinitializer");
+
+        fn.startBlock(copyLbl);
+        String buf = fn.nextTemp("buf");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_AUX_FN + "(i64 " + len + ", ptr null, i64 " + len + ")");
+        fn.emit("call ptr @memcpy(ptr " + buf + ", ptr " + ptr + ", i64 " + len + ")");
+        String packed = packSlice(fn, buf, len, "res");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
+    }
+
+
     void emitStrConcatHelper() {
         runtime.requireArcRuntime();
         runtime.declareMemcpy();

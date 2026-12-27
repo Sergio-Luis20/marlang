@@ -1612,12 +1612,12 @@ final class LlvmDummyRuntimeEmitter {
 
             String l101 = fn.nextLabel("t101"), l102 = fn.nextLabel("t102"), l103 = fn.nextLabel("t103"), l104 = fn.nextLabel("t104"), l105 = fn.nextLabel("t105");
             String l201 = fn.nextLabel("t201"), l202 = fn.nextLabel("t202"), l203 = fn.nextLabel("t203"), l204 = fn.nextLabel("t204"), l205 = fn.nextLabel("t205");
-            String l301 = fn.nextLabel("t301"), l302 = fn.nextLabel("t302"), l303 = fn.nextLabel("t303"), l304 = fn.nextLabel("t304"), l305 = fn.nextLabel("t305");
+            String l301 = fn.nextLabel("t301"), l303 = fn.nextLabel("t303"), l304 = fn.nextLabel("t304"), l305 = fn.nextLabel("t305");
             String l5 = fn.nextLabel("t5"), l6 = fn.nextLabel("t6"), l7 = fn.nextLabel("t7"), l8 = fn.nextLabel("t8"), l9 = fn.nextLabel("t9"), l10 = fn.nextLabel("t10");
             fn.emitTerminator("switch i32 " + ftag + ", label %" + missLbl + " [ "
                     + "i32 101, label %" + l101 + " i32 102, label %" + l102 + " i32 103, label %" + l103 + " i32 104, label %" + l104 + " i32 105, label %" + l105
                     + " i32 201, label %" + l201 + " i32 202, label %" + l202 + " i32 203, label %" + l203 + " i32 204, label %" + l204 + " i32 205, label %" + l205
-                    + " i32 301, label %" + l301 + " i32 302, label %" + l302 + " i32 303, label %" + l303 + " i32 304, label %" + l304 + " i32 305, label %" + l305
+                    + " i32 301, label %" + l301 + " i32 303, label %" + l303 + " i32 304, label %" + l304 + " i32 305, label %" + l305
                     + " i32 5, label %" + l5 + " i32 6, label %" + l6 + " i32 7, label %" + l7 + " i32 8, label %" + l8 + " i32 9, label %" + l9 + " i32 10, label %" + l10 + " ]");
 
             emitStaticFieldReadInt(fn, l101, fptr, "i8", true, tn);
@@ -1631,7 +1631,6 @@ final class LlvmDummyRuntimeEmitter {
             emitStaticFieldReadInt(fn, l204, fptr, "i64", false, tn);
             emitStaticFieldReadInt(fn, l205, fptr, "i128", false, tn);
             emitStaticFieldReadFloat(fn, l301, fptr, "half", tn);
-            emitStaticFieldReadFloat(fn, l302, fptr, "bfloat", tn);
             emitStaticFieldReadFloat(fn, l303, fptr, "float", tn);
             emitStaticFieldReadFloat(fn, l304, fptr, "double", tn);
             emitStaticFieldReadFp128(fn, l305, fptr, tn);
@@ -1783,7 +1782,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emit(vHi + " = extractvalue " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " %val, 3");
 
             String w101 = fn.nextLabel("w101"), w102 = fn.nextLabel("w102"), w103 = fn.nextLabel("w103"), w104 = fn.nextLabel("w104"), w105 = fn.nextLabel("w105");
-            String w301 = fn.nextLabel("w301"), w302 = fn.nextLabel("w302"), w303 = fn.nextLabel("w303"), w304 = fn.nextLabel("w304"), w305 = fn.nextLabel("w305");
+            String w301 = fn.nextLabel("w301"), w303 = fn.nextLabel("w303"), w304 = fn.nextLabel("w304"), w305 = fn.nextLabel("w305");
             String w5 = fn.nextLabel("w5"), w6 = fn.nextLabel("w6"), w7 = fn.nextLabel("w7"), w8 = fn.nextLabel("w8"), w9 = fn.nextLabel("w9"), w10 = fn.nextLabel("w10");
             fn.emitTerminator("switch i32 " + ftag + ", label %" + castErrLbl + " [ "
                     + "i32 101, label %" + w101 + " i32 201, label %" + w101
@@ -1791,7 +1790,7 @@ final class LlvmDummyRuntimeEmitter {
                     + " i32 103, label %" + w103 + " i32 203, label %" + w103
                     + " i32 104, label %" + w104 + " i32 204, label %" + w104
                     + " i32 105, label %" + w105 + " i32 205, label %" + w105
-                    + " i32 301, label %" + w301 + " i32 302, label %" + w302 + " i32 303, label %" + w303
+                    + " i32 301, label %" + w301 + " i32 303, label %" + w303
                     + " i32 304, label %" + w304 + " i32 305, label %" + w305
                     + " i32 5, label %" + w5 + " i32 6, label %" + w6 + " i32 7, label %" + w7
                     + " i32 8, label %" + w8 + " i32 9, label %" + w9 + " i32 10, label %" + w10 + " ]");
@@ -1803,7 +1802,6 @@ final class LlvmDummyRuntimeEmitter {
             emitStaticFieldWriteInt(fn, w105, fptr, "i128", vTag, vLo, vHi, castErrLbl);
 
             emitStaticFieldWriteFloat(fn, w301, fptr, "half", "i16", vTag, vLo, vHi, castErrLbl);
-            emitStaticFieldWriteFloat(fn, w302, fptr, "bfloat", "i16", vTag, vLo, vHi, castErrLbl);
             emitStaticFieldWriteFloat(fn, w303, fptr, "float", "i32", vTag, vLo, vHi, castErrLbl);
             emitStaticFieldWriteFloat(fn, w304, fptr, "double", "i64", vTag, vLo, vHi, castErrLbl);
             emitStaticFieldWriteFp128(fn, w305, fptr, vTag, vLo, vHi, castErrLbl);
@@ -2052,9 +2050,9 @@ final class LlvmDummyRuntimeEmitter {
         String d = fn.nextTemp("wd");
         fn.emit(d + " = load double, ptr " + dSlot);
         String targetF = d;
-        if ("half".equals(flTy) || "bfloat".equals(flTy)) {
-            int expB = "half".equals(flTy) ? 5 : 8;
-            int fracB = "half".equals(flTy) ? 10 : 7;
+        if ("half".equals(flTy)) {
+            int expB = 5;
+            int fracB = 10;
             String q = fn.nextTemp("wtq"), b64 = fn.nextTemp("wtb64"), b16 = fn.nextTemp("wtb16");
             targetF = fn.nextTemp("wtf");
             fn.emit(q + " = call fp128 @" + F64_TO_F128_FN + "(double " + d + ")");

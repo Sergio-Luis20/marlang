@@ -278,6 +278,14 @@ public final class SemanticModel {
     private final Map<ASTNode, CompositeSemanticType> implicitDefaultConstructors = new IdentityHashMap<>();
     private final Map<ConstructorDeclarationStatement, FunctionSymbol> implicitSuperConstructors = new IdentityHashMap<>();
     private final Set<CallExpression> superCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<CallExpression> thisCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<FunctionSymbol, FunctionSymbol> constructorDelegations = new IdentityHashMap<>();
+    private final Map<ConstructorDeclarationStatement, Integer> constructorExplicitCallIndices = new IdentityHashMap<>();
+    private final Map<Object, Integer> symbolPlatformMasks = new IdentityHashMap<>();
+    private final Set<FunctionSymbol> expectFunctions = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<FunctionSymbol> fulfilledExpectFunctions = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> expectVariables = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> fulfilledExpectVariables = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<AnnotationUse, CompositeSemanticType> resolvedAnnotations = new IdentityHashMap<>();
     private final Set<FieldSymbol> fieldsWithDefaultValue = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<EnumVariant, FunctionSymbol> resolvedVariantConstructors = new IdentityHashMap<>();
@@ -890,6 +898,94 @@ public final class SemanticModel {
 
     public boolean isSuperCall(CallExpression call) {
         return superCalls.contains(call);
+    }
+
+    public void markThisCall(CallExpression call) {
+        thisCalls.add(call);
+    }
+
+    public boolean isThisCall(CallExpression call) {
+        return thisCalls.contains(call);
+    }
+
+    public void recordConstructorDelegation(FunctionSymbol from, FunctionSymbol to) {
+        if (from != null && to != null) {
+            constructorDelegations.put(from, to);
+        }
+    }
+
+    public Optional<FunctionSymbol> getConstructorDelegation(FunctionSymbol from) {
+        return Optional.ofNullable(constructorDelegations.get(from));
+    }
+
+    public void recordConstructorExplicitCallIndex(ConstructorDeclarationStatement ctor, int index) {
+        if (ctor != null && index >= 0) {
+            constructorExplicitCallIndices.put(ctor, index);
+        }
+    }
+
+    public int getConstructorExplicitCallIndex(ConstructorDeclarationStatement ctor) {
+        if (ctor == null) {
+            return -1;
+        }
+        return constructorExplicitCallIndices.getOrDefault(ctor, -1);
+    }
+
+    public void recordSymbolPlatformMask(Object symbol, int mask) {
+        if (symbol != null && mask != PlatformFilter.MASK_ALL) {
+            symbolPlatformMasks.put(symbol, mask);
+        }
+    }
+
+    public int getSymbolPlatformMask(Object symbol) {
+        if (symbol == null) {
+            return PlatformFilter.MASK_ALL;
+        }
+        return symbolPlatformMasks.getOrDefault(symbol, PlatformFilter.MASK_ALL);
+    }
+
+    public void recordExpectFunction(FunctionSymbol fn) {
+        if (fn != null) {
+            expectFunctions.add(fn);
+        }
+    }
+
+    public boolean isExpectFunction(FunctionSymbol fn) {
+        return fn != null && expectFunctions.contains(fn);
+    }
+
+    public boolean markExpectFunctionFulfilled(FunctionSymbol fn) {
+        return fn != null && fulfilledExpectFunctions.add(fn);
+    }
+
+    public Set<FunctionSymbol> expectFunctions() {
+        return Collections.unmodifiableSet(expectFunctions);
+    }
+
+    public boolean isExpectFunctionFulfilled(FunctionSymbol fn) {
+        return fn != null && fulfilledExpectFunctions.contains(fn);
+    }
+
+    public void recordExpectVariable(VariableSymbol v) {
+        if (v != null) {
+            expectVariables.add(v);
+        }
+    }
+
+    public boolean isExpectVariable(VariableSymbol v) {
+        return v != null && expectVariables.contains(v);
+    }
+
+    public boolean markExpectVariableFulfilled(VariableSymbol v) {
+        return v != null && fulfilledExpectVariables.add(v);
+    }
+
+    public Set<VariableSymbol> expectVariables() {
+        return Collections.unmodifiableSet(expectVariables);
+    }
+
+    public boolean isExpectVariableFulfilled(VariableSymbol v) {
+        return v != null && fulfilledExpectVariables.contains(v);
     }
 
     public void recordResolvedAnnotation(AnnotationUse use, CompositeSemanticType annotationType) {

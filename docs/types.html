@@ -16,7 +16,7 @@
         <img src="assets/mar-logo.png" alt="M" width="64" height="64">
         <span>Mar Docs</span>
       </a>
-      <span class="version-pill">v0.1.0-alpha</span>
+      <span class="version-pill">v0.1.2-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -45,7 +45,7 @@
           <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
           <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
           <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
       </ul>
     </nav>
 
@@ -61,7 +61,7 @@
     <tbody>
       <tr><td>Signed integers</td><td><code>byte</code> (8), <code>short</code> (16), <code>int</code> (32), <code>long</code> (64), <code>cent</code> (128)</td><td>Suffixes: <code>b/i8</code>, <code>s/i16</code>, <code>i/i32</code>, <code>l/i64</code>, <code>c/i128</code></td></tr>
       <tr><td>Unsigned integers</td><td><code>ubyte</code>, <code>ushort</code>, <code>uint</code>, <code>ulong</code>, <code>ucent</code></td><td>Suffixes: <code>ub/u8</code>, <code>us/u16</code>, <code>u/ui/u32</code>, <code>ul/u64</code>, <code>uc/u128</code></td></tr>
-      <tr><td>Floating-point</td><td><code>half</code> (f16), <code>bhalf</code> (bf16), <code>float</code> (f32), <code>double</code> (f64), <code>decimal</code> (fp128)</td><td>Suffixes: <code>h/f16</code>, <code>bh/bf16</code>, <code>f/f32</code>, <code>d/f64</code>, <code>m/f128</code></td></tr>
+      <tr><td>Floating-point</td><td><code>half</code> (f16), <code>float</code> (f32), <code>double</code> (f64), <code>decimal</code> (fp128)</td><td>Suffixes: <code>h/f16</code>, <code>f/f32</code>, <code>d/f64</code>, <code>m/f128</code></td></tr>
       <tr><td>Scalar &amp; logical</td><td><code>char</code> (4-byte Unicode scalar), <code>boolean</code>, <code>void</code></td><td>Primitives expose static members such as <code>int.MAX_VALUE</code> and <code>int.parse("42")</code></td></tr>
       <tr><td>Built-in types</td><td><code>string</code>, <code>object</code>, <code>var</code>, <code>dummy</code>, <code>type</code></td><td><code>var</code> infers local variable type from its initializer</td></tr>
     </tbody>
@@ -73,7 +73,7 @@
 <ul>
   <li>Hexadecimal floats allow omitting the binary exponent <code>p</code> (e.g., <code>0x1.a</code> equals <code>1.625</code>).</li>
   <li>Untyped floating-point literals default to <code>double</code> (or <code>decimal</code> if exceeding <code>double</code> finite range) and adapt cleanly to narrower/wider target types when representable in finite range.</li>
-  <li><code>decimal</code> preserves full 128-bit quad precision (34 decimal digits) in LLVM IR constants and <code>.toString()</code>.</li>
+  <li><code>decimal</code> preserves full 128-bit quad precision (34 decimal digits) in LLVM IR constants, pure-IR soft-float arithmetic (<code>+</code>, <code>-</code>, <code>*</code>, <code>/</code>, <code>%</code>, <code>++</code>, <code>--</code>), exact parsing, and <code>.toString()</code> across all targets without external soft-float library dependencies.</li>
 </ul>
 <div class="code-block"><div class="code-header"><span>Numeric literals</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">int dec = 1_000_000;
 ubyte mask = 0xFFu8;
@@ -103,7 +103,12 @@ string block = """
     Line 1
     Line 2 with \{name}
     """; // Closing delimiter defines stripped left margin</code></pre></div>
-<p>Useful built-in string members: <code>.length</code>, <code>.intLength()</code>, <code>.uintLength()</code>, <code>.cString()</code>, <code>.isNullTerminated()</code>, and <code>.toCReady()</code>.</p>
+<p>Useful built-in string members: <code>.buffer</code>, <code>.length</code>, <code>.intLength()</code>, <code>.uintLength()</code>, <code>.cString()</code>, <code>.isNullTerminated()</code>, and <code>.toCReady()</code>.</p>
+<p>Static factory methods for binary I/O and C interop:</p>
+<ul>
+  <li><code>string.fromBytes(ubyte[])</code>, <code>string.fromBytes(Slice&lt;ubyte&gt;)</code>, and <code>string.fromBytes(const byte*, ulong)</code> &mdash; allocates an ARC-managed UTF-8 <code>string</code> copy from raw bytes.</li>
+  <li><code>string.fromCString(const byte*)</code> &mdash; constructs an ARC-managed <code>string</code> from a null-terminated C string pointer.</li>
+</ul>
 
 <h2 id="optionals">Native Stack Optionals (<code>T?</code>)</h2>
 <p>Nullable reference types (<code>class</code>, <code>interface</code>, <code>dummy</code>, <code>T^</code>, <code>T*</code>, <code>type</code>) already admit <code>null</code> natively. For non-nullable value types (primitives, structs, unions, enums, <code>string</code>, <code>T[]</code>, <code>Slice&lt;T&gt;</code>, <code>T[N]</code>), Mar provides zero-allocation stack optionals <code>T?</code> represented as <code>{ i1 hasValue, T value }</code>:</p>

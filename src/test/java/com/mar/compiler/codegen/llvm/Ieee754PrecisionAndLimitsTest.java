@@ -106,10 +106,9 @@ class Ieee754PrecisionAndLimitsTest {
                 int main() {
                     // 1. MIN_VALUE is smallest positive nonzero subnormal (Java convention)
                     int minPosChecks = (half.MIN_VALUE > 0.0h && half.MIN_VALUE < half.MIN_NORMAL ? 1 : 0)
-                            + (bhalf.MIN_VALUE > 0.0bh && bhalf.MIN_VALUE < bhalf.MIN_NORMAL ? 2 : 0)
-                            + (float.MIN_VALUE > 0.0f && float.MIN_VALUE < float.MIN_NORMAL ? 4 : 0)
-                            + (double.MIN_VALUE > 0.0 && double.MIN_VALUE < double.MIN_NORMAL ? 8 : 0)
-                            + (decimal.MIN_VALUE > 0.0m && decimal.MIN_VALUE < decimal.MIN_NORMAL ? 16 : 0);
+                            + (float.MIN_VALUE > 0.0f && float.MIN_VALUE < float.MIN_NORMAL ? 2 : 0)
+                            + (double.MIN_VALUE > 0.0 && double.MIN_VALUE < double.MIN_NORMAL ? 4 : 0)
+                            + (decimal.MIN_VALUE > 0.0m && decimal.MIN_VALUE < decimal.MIN_NORMAL ? 8 : 0);
 
                     // 2. decimal.parse with 34+ significant digits (NOT truncated through double!)
                     decimal piParsed = decimal.parse("3.141592653589793238462643383279502884197");
@@ -166,7 +165,49 @@ class Ieee754PrecisionAndLimitsTest {
         ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "ieee754_exact");
         assertEquals(0, run.exitCode());
         assertEquals(
-                "minPos=31|pi=1|3.141592653589793238462643383279503|rng=3|qlim=15|qties=3|ftrap=1|h=15|sp=7\n",
+                "minPos=15|pi=1|3.141592653589793238462643383279503|rng=3|qlim=15|qties=3|ftrap=1|h=15|sp=7\n",
+                normalizeNewlines(run.output())
+        );
+    }
+
+    @Test
+    @DisplayName("E2E: Pure-LLVM-IR decimal (fp128) soft-float arithmetic (+, -, *, /, %, ++, --) with no external libcalls")
+    void decimalSoftFloatArithmeticE2E(@TempDir Path tempDir) throws Exception {
+        String src = """
+                extern int printf(byte* fmt, object... args);
+
+                decimal decAbs(decimal x) {
+                    return x > 0.0m ? x : -x;
+                }
+
+                int main() {
+                    decimal a = 10.5m;
+                    decimal b = 3.25m;
+                    decimal s = a + b;
+                    decimal d = a - b;
+                    decimal p = a * b;
+                    decimal q = 1.0m / 3.0m;
+                    decimal r = 10.5m % 3.0m;
+                    decimal c = 2.5m;
+                    c++;
+                    c--;
+                    decimal tinyDiff = decAbs(1.000000000000000000000000000000005m - 1.000000000000000000000000000000002m);
+                    int ok = (s == 13.75m ? 1 : 0)
+                            + (d == 7.25m ? 2 : 0)
+                            + (p == 34.125m ? 4 : 0)
+                            + (r == 1.5m ? 8 : 0)
+                            + (c == 2.5m ? 16 : 0)
+                            + (tinyDiff > 0.0m && tinyDiff < 1e-30m ? 32 : 0);
+                    string qs = q.toString();
+                    printf(c"ok=%d|q=%s\\n", ok, qs.cString());
+                    return 0;
+                }
+                """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "fp128_arith");
+        assertEquals(0, run.exitCode(), () -> "Run failed: " + run.output());
+        assertEquals(
+                "ok=63|q=0.3333333333333333333333333333333333\n",
                 normalizeNewlines(run.output())
         );
     }

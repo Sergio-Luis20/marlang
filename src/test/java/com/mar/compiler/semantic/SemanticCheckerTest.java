@@ -232,7 +232,7 @@ class SemanticCheckerTest {
             assertFalse(TypeCompatibility.isImplicitPrimitiveWidening(PrimitiveType.FLOAT, PrimitiveType.INT));
             assertFalse(TypeCompatibility.isImplicitPrimitiveWidening(PrimitiveType.LONG, PrimitiveType.ULONG));
 
-            assertEquals(PrimitiveType.FLOAT, TypeCompatibility.commonNumericType(PrimitiveType.HALF, PrimitiveType.BHALF).orElseThrow());
+            assertEquals(PrimitiveType.FLOAT, TypeCompatibility.commonNumericType(PrimitiveType.HALF, PrimitiveType.FLOAT).orElseThrow());
             assertEquals(PrimitiveType.DECIMAL, TypeCompatibility.commonNumericType(PrimitiveType.LONG, PrimitiveType.FLOAT).orElseThrow());
             assertEquals(PrimitiveType.DOUBLE, TypeCompatibility.commonNumericType(PrimitiveType.INT, PrimitiveType.FLOAT).orElseThrow());
             assertTrue(TypeCompatibility.commonNumericType(PrimitiveType.INT, PrimitiveType.ULONG).isEmpty());
@@ -243,7 +243,6 @@ class SemanticCheckerTest {
             assertEquals(PrimitiveType.INT, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.USHORT));
             assertEquals(PrimitiveType.INT, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.BOOLEAN));
             assertEquals(PrimitiveType.DOUBLE, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.HALF));
-            assertEquals(PrimitiveType.DOUBLE, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.BHALF));
             assertEquals(PrimitiveType.DOUBLE, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.FLOAT));
             assertEquals(PrimitiveType.UINT, TypeCompatibility.promoteCVariadicArgument(PrimitiveType.CHAR));
             assertEquals(TypeCompatibility.VOID_POINTER_TYPE, TypeCompatibility.promoteCVariadicArgument(NullType.INSTANCE));

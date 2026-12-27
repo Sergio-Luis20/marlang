@@ -16,7 +16,7 @@
         <img src="assets/mar-logo.png" alt="M" width="64" height="64">
         <span>Mar Docs</span>
       </a>
-      <span class="version-pill">v0.1.0-alpha</span>
+      <span class="version-pill">v0.1.2-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -45,7 +45,7 @@
           <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
           <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
           <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
       </ul>
     </nav>
 
@@ -80,6 +80,29 @@ public pack struct PacketHeader {
     public ubyte version;
     public ushort length;
     public uint checksum;
+}</code></pre></div>
+<h2 id="constructors">Constructors, Delegation &amp; Flexible Prologues</h2>
+<p>Constructors in <code>class</code>, <code>struct</code>, and <code>union</code> declarations support chaining via <code>this(...)</code> (delegating to another constructor overload of the same type) and <code>super(...)</code> (invoking a superclass constructor in classes):</p>
+<ul>
+  <li><strong>Flexible constructor prologues (JEP 492/513 style):</strong> top-level statements &mdash; such as argument validation (<code>if</code>/<code>throw</code>), local variables, helper computations, and <code>static</code> calls &mdash; may appear <em>before</em> an explicit <code>super(...)</code> or <code>this(...)</code> call.</li>
+  <li><strong>Early field initialization before <code>super(...)</code>:</strong> simple assignments (<code>field = expr;</code> or <code>this.field = expr;</code>) to the subclass's own instance fields that do not declare a default initializer are permitted before <code>super(...)</code>, ensuring fields are initialized before any virtual methods invoked by the superclass constructor run.</li>
+  <li><strong>Safety rules (<code>E3082</code>):</strong> reading <code>this</code> or instance fields/properties, calling instance methods, referencing <code>super.member</code>, assigning fields before <code>this(...)</code>, assigning superclass fields or fields with default initializers before <code>super(...)</code>, returning in the prologue, nesting <code>super(...)</code>/<code>this(...)</code> inside control flow, or forming recursive <code>this(...)</code> cycles are rejected at compile time.</li>
+  <li><strong>Single initialization guarantee:</strong> when delegating with <code>this(...)</code>, superclass initialization and instance field initializers execute once inside the target constructor.</li>
+</ul>
+<div class="code-block"><div class="code-header"><span>Flexible constructor prologues &amp; this(...) delegation</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">public class BufferedStream extends BaseStream {
+    public static const ulong DEFAULT_SIZE = 8192ul;
+    private ubyte[] buffer;
+
+    public BufferedStream(int fd) {
+        this(fd, DEFAULT_SIZE); // Delegates to the 2-arg constructor
+    }
+
+    public BufferedStream(int fd, ulong size) {
+        if (fd &lt; 0) throw new IllegalArgumentException("Invalid file descriptor");
+        if (size == 0) throw new IllegalArgumentException("Buffer size must be positive");
+        this.buffer = new ubyte[size]; // Own uninitialized field initialized before super(...)
+        super(fd);
+    }
 }</code></pre></div>
 <h2 id="enums">Unified Zero-Overhead Enums</h2>
 <p>Enums compile down to their backing integer type (default <code>int</code>, customizable with <code>: ubyte</code>, <code>: uint</code>, etc.) while still supporting fields, private constructors, per-variant method overrides, interface implementation (zero-malloc via static data tables), and built-in <code>name()</code>, <code>ordinal()</code>, <code>value()</code>, <code>compareTo(E)</code>, <code>values()</code>, and <code>valueOf(string)</code>:</p>

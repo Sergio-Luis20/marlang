@@ -54,7 +54,7 @@ class NumericLiteralsAndPrecisionTest {
     }
 
     @Test
-    @DisplayName("IeeeFloatCodec produces bit-exact IEEE 754 constants for fp128, half, bhalf, float, double, and exponent-less hex floats")
+    @DisplayName("IeeeFloatCodec produces bit-exact IEEE 754 constants for fp128, half, float, double, and exponent-less hex floats")
     void ieeeFloatCodecBitExact() {
         // Quad-precision pi: hi=4000921FB54442D1, lo=8469898CC51701B8 -> LLVM 0xL<lo><hi>
         assertEquals(
@@ -123,7 +123,7 @@ class NumericLiteralsAndPrecisionTest {
     }
 
     @Test
-    @DisplayName("E2E: Hex float without exponent (0x1.a), untyped float/half/bhalf/decimal, overload priority, and 34-digit fp128 toString()")
+    @DisplayName("E2E: Hex float without exponent (0x1.a), untyped float/half/decimal, overload priority, and 34-digit fp128 toString()")
     void numericLiteralsAndFp128PrecisionE2E(@TempDir Path tempDir) throws Exception {
         String src = """
                 extern int printf(byte* fmt, object... args);
@@ -140,9 +140,9 @@ class NumericLiteralsAndPrecisionTest {
                     float hx2 = 0x0.8;         // 0.5 (untyped hex float adapted to float)
                     double hx3 = 0x1.4p2;      // 5.0
 
-                    // Untyped float literals adapted to half / bhalf / float / decimal
+                    // Untyped float literals adapted to half / float / decimal
                     half h = 1.5;
-                    bhalf bh = -2.25;
+                    half h2 = -2.25;
                     float fl = 0.25;
                     fl += 0.5;
 
@@ -157,7 +157,7 @@ class NumericLiteralsAndPrecisionTest {
                     int ov = pickInt(5) + pickFloat(0.5) + onlyFloat(0.75); // 2 + 20 + 3 = 25
 
                     string out = "hx=\\{hx1}|\\{hx2}|\\{hx3}\\n"
-                            + "hb=\\{h}|\\{bh}|\\{fl}|ov=\\{ov}\\n"
+                            + "hb=\\{h}|\\{h2}|\\{fl}|ov=\\{ov}\\n"
                             + "pi=\\{pi}\\n"
                             + "npi=\\{negPi}\\n"
                             + "sum=\\{exactSum}\\n"

@@ -1,0 +1,89 @@
+import parent validation;
+
+double gt(double x, double floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+double ge(double x, double floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+double gt(double x, double floor, string message) {
+  if (x <= floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double ge(double x, double floor, string message) {
+  if (x < floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double lt(double x, double ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+double le(double x, double ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+double lt(double x, double ceil, string message) {
+  if (x >= ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double le(double x, double ceil, string message) {
+  if (x > ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double eq(double x, double y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+double eq(double x, double y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double eq(double x, double y, double delta) {
+  return eq(x, y, delta, "Argument must be equal to \{y}");
+}
+
+double eq(double x, double y, double delta, string message) {
+  if (abs(x - y) > delta) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double diff(double x, double y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+double diff(double x, double y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+double diff(double x, double y, double delta) {
+  return diff(x, y, delta, "Argument must be different from \{y}");
+}
+
+double diff(double x, double y, double delta, string message) {
+  if (abs(x - y) <= delta) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

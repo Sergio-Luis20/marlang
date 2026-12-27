@@ -349,7 +349,6 @@ public final class LiteralDecoder {
     private static PrimitiveType parseFloatSuffix(String suffix) {
         return switch (suffix.toLowerCase(Locale.ROOT)) {
             case "h", "f16" -> PrimitiveType.HALF;
-            case "bh", "bf16" -> PrimitiveType.BHALF;
             case "f", "f32" -> PrimitiveType.FLOAT;
             case "d", "f64" -> PrimitiveType.DOUBLE;
             case "m", "f128" -> PrimitiveType.DECIMAL;

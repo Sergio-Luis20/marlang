@@ -446,6 +446,384 @@ class TargetPlatformAndLspTest {
         assertTrue(fnHover.contains("Stable public API."), "Expected @apiNote: " + fnHover);
         assertTrue(fnHover.contains("Uses simple addition."), "Expected @implNote: " + fnHover);
         assertTrue(fnHover.contains("Use direct multiplication instead."), "Expected @deprecated: " + fnHover);
+
+        // 6. Cross-file cache invalidation & property/static-field/class/method hover across open files
+        Path streamsFile = writeMar(src, "io/streams.mar", """
+                public class Stream {
+                    public static const int MAX_BUF = 1024;
+                    private int _fd;
+                    public int fd => _fd;
+                    public Stream(int fd) { this._fd = fd; }
+                    public void write(string s) {}
+                }
+                """);
+        Path consumer = writeMar(src, "consumer.mar", """
+                import io.streams;
+
+                void run() {
+                    Stream s = new Stream(1);
+                    int m = Stream.MAX_BUF;
+                    int f = s.fd;
+                    s.write("hi");
+                }
+                """);
+        MarWorkspaceService liveWs = new MarWorkspaceService(new MarProjectCompiler(), src);
+        // Open consumer FIRST (before docs exist in streams.mar)
+        liveWs.updateDocument(consumer, Files.readString(consumer, StandardCharsets.UTF_8));
+        // Now edit streams.mar in memory to add doc comments WITHOUT touching consumer.mar
+        liveWs.updateDocument(streamsFile, """
+                /** Stream base class doc. */
+                public class Stream {
+                    /** Maximum buffer constant doc. */
+                    public static const int MAX_BUF = 1024;
+                    private int _fd;
+                    /** File descriptor property doc. */
+                    public int fd => _fd;
+                    /** Stream constructor doc. */
+                    public Stream(int fd) { this._fd = fd; }
+                    /** Writes text to stream doc. */
+                    public void write(string s) {}
+                }
+                """);
+        // Hover in consumer.mar must see the fresh docs for class, static field, property, and method!
+        assertTrue(liveWs.hover(consumer, 3, 6).orElse("").contains("Stream base class doc."),
+                "Expected class doc in importing file");
+        assertTrue(liveWs.hover(consumer, 4, 21).orElse("").contains("Maximum buffer constant doc."),
+                "Expected static field doc in importing file");
+        assertTrue(liveWs.hover(consumer, 5, 15).orElse("").contains("File descriptor property doc."),
+                "Expected property doc in importing file");
+        assertTrue(liveWs.hover(consumer, 6, 8).orElse("").contains("Writes text to stream doc."),
+                "Expected method doc in importing file");
+    }
+
+    @Test
+    @DisplayName("@Platform conditional compilation: top-level declarations, members, and multifile import child")
+    void platformConditionalCompilation(@TempDir Path tempDir) throws Exception {
+        String singleSrc = """
+                @Expect public int platformId();
+                @Expect public int familyId();
+                @Expect public int archId();
+
+                @Platform(os = "windows")
+                @Actual public int platformId() { return 100; }
+
+                @Platform(os = "linux")
+                @Actual public int platformId() { return 200; }
+
+                @Platform(os = "macos")
+                @Actual public int platformId() { return 300; }
+
+                @Platform(osFamily = "windows")
+                @Actual public int familyId() { return 10; }
+
+                @Platform(osFamily = "unix")
+                @Actual public int familyId() { return 20; }
+
+                @Platform(arch = "x86_64")
+                @Actual public int archId() { return 64; }
+
+                @Platform(arch = "aarch64")
+                @Actual public int archId() { return 65; }
+
+                int main() {
+                    return platformId() + familyId() + archId();
+                }
+                """;
+
+        List<Statement> winAst = parse(singleSrc);
+        SemanticModel winModel = new SemanticChecker(TargetLayout.forPlatform(TargetPlatform.WINDOWS_X86_64)).analyze(winAst);
+        assertFalse(winModel.hasErrors(), "Windows @Platform errors: " + winModel.diagnostics().errors());
+        String winIr = new LlvmCodeGenerator(winModel).generate(winAst);
+        assertTrue(winIr.contains("ret i32 100"), "Windows must emit platformId=100");
+        assertTrue(winIr.contains("ret i32 10"), "Windows must emit familyId=10");
+        assertTrue(winIr.contains("ret i32 64"), "Windows x86_64 must emit archId=64");
+        assertFalse(winIr.contains("ret i32 200"), "Windows must not emit Linux branch");
+
+        List<Statement> linuxAst = parse(singleSrc);
+        SemanticModel linuxModel = new SemanticChecker(TargetLayout.forPlatform(TargetPlatform.LINUX_X86_64)).analyze(linuxAst);
+        assertFalse(linuxModel.hasErrors(), "Linux @Platform errors: " + linuxModel.diagnostics().errors());
+        String linuxIr = new LlvmCodeGenerator(linuxModel).generate(linuxAst);
+        assertTrue(linuxIr.contains("ret i32 200"), "Linux must emit platformId=200");
+        assertTrue(linuxIr.contains("ret i32 20"), "Linux must emit familyId=20");
+
+        List<Statement> macAst = parse(singleSrc);
+        SemanticModel macModel = new SemanticChecker(TargetLayout.forPlatform(TargetPlatform.MACOS_AARCH64)).analyze(macAst);
+        assertFalse(macModel.hasErrors(), "macOS @Platform errors: " + macModel.diagnostics().errors());
+        String macIr = new LlvmCodeGenerator(macModel).generate(macAst);
+        assertTrue(macIr.contains("ret i32 300"), "macOS must emit platformId=300");
+        assertTrue(macIr.contains("ret i32 20"), "macOS must emit familyId=20");
+        assertTrue(macIr.contains("ret i32 65"), "macOS aarch64 must emit archId=65");
+
+        // Multifile @Platform on 'import child'
+        Path src = tempDir.resolve("src");
+        writeMar(src, "sysio.mar", """
+                @Platform(os = "windows")
+                import child sysio.win_backend;
+
+                @Platform(osFamily = "unix")
+                import child sysio.unix_backend;
+
+                public int apiCode() {
+                    return backendCode();
+                }
+                """);
+        writeMar(src, "sysio/win_backend.mar", """
+                import parent sysio;
+                internal int backendCode() { return 11; }
+                """);
+        writeMar(src, "sysio/unix_backend.mar", """
+                import parent sysio;
+                internal int backendCode() { return 22; }
+                """);
+        Path entry = writeMar(src, "main.mar", """
+                import sysio;
+                int main() { return apiCode(); }
+                """);
+
+        MarProjectCompiler winCompiler = new MarProjectCompiler(
+                TargetLayout.forPlatform(TargetPlatform.WINDOWS_X86_64),
+                new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
+                new com.mar.compiler.codegen.llvm.ClangDriver()
+        );
+        MarProjectCompiler.CompilationResult winRes = winCompiler.emitIr(entry, src);
+        assertTrue(winRes.succeeded(), "Windows multifile @Platform failed: " + winRes.errors());
+        String winModIr = winRes.modules().stream().map(MarProjectCompiler.CompiledModule::llvmIr).reduce("", String::concat);
+        assertTrue(winModIr.contains("ret i32 11"), "Windows multifile must pick win_backend");
+        assertFalse(winModIr.contains("ret i32 22"), "Windows multifile must skip unix_backend");
+
+        MarProjectCompiler linuxCompiler = new MarProjectCompiler(
+                TargetLayout.forPlatform(TargetPlatform.LINUX_X86_64),
+                new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
+                new com.mar.compiler.codegen.llvm.ClangDriver()
+        );
+        MarProjectCompiler.CompilationResult linuxRes = linuxCompiler.emitIr(entry, src);
+        assertTrue(linuxRes.succeeded(), "Linux multifile @Platform failed: " + linuxRes.errors());
+        String linuxModIr = linuxRes.modules().stream().map(MarProjectCompiler.CompiledModule::llvmIr).reduce("", String::concat);
+        assertTrue(linuxModIr.contains("ret i32 22"), "Linux multifile must pick unix_backend");
+        assertFalse(linuxModIr.contains("ret i32 11"), "Linux multifile must skip win_backend");
+    }
+
+    @Test
+    @DisplayName("Constructor delegation 'this(...)': class with super(...), struct delegation, and cycle detection (E3082)")
+    void constructorThisDelegationAndCycles() throws Exception {
+        String okSource = """
+                class Base {
+                    protected int fd;
+                    public Base(int fd) {
+                        this.fd = fd;
+                    }
+                }
+
+                class Derived extends Base {
+                    public int cap;
+                    public Derived() {
+                        int defaultCap = 32 * 2;
+                        if (defaultCap <= 0) throw new IllegalArgumentException("bad");
+                        this(defaultCap);
+                    }
+                    public Derived(int cap) {
+                        if (cap <= 0) throw new IllegalArgumentException("cap");
+                        this.cap = cap;
+                        super(-1);
+                    }
+                    public int getFd() {
+                        return fd;
+                    }
+                }
+
+                struct Pair {
+                    public int a;
+                    public int b;
+                    public Pair(int v) {
+                        this(v, v * 2);
+                    }
+                    public Pair(int a, int b) {
+                        this.a = a;
+                        this.b = b;
+                    }
+                }
+
+                int main() {
+                    Derived d = new Derived();
+                    Pair p = Pair(5);
+                    return d.cap + p.a + p.b + d.getFd();
+                }
+                """;
+
+        List<Statement> okAst = parse(okSource);
+        SemanticModel okModel = new SemanticChecker().analyze(okAst);
+        assertFalse(okModel.hasErrors(), "Valid this(...) delegation failed: " + okModel.diagnostics().errors());
+        String okIr = new LlvmCodeGenerator(okModel).generate(okAst);
+        assertTrue(okIr.contains("Derived"), "Expected Derived constructors in IR");
+
+        String cycleSource = """
+                class Loop {
+                    public Loop() { this(1); }
+                    public Loop(int x) { this(); }
+                }
+                """;
+        List<Statement> cycleAst = parse(cycleSource);
+        SemanticModel cycleModel = new SemanticChecker().analyze(cycleAst);
+        assertTrue(cycleModel.diagnostics().errors().stream().anyMatch(e -> "E3082".equals(e.code())),
+                "Expected E3082 for recursive this(...) cycle: " + cycleModel.diagnostics().errors());
+
+        String misplacedSource = """
+                class Bad {
+                    public int x;
+                    public Bad() {
+                        x = 1;
+                        this(2);
+                    }
+                    public Bad(int v) { this.x = v; }
+                }
+                """;
+        List<Statement> misplacedAst = parse(misplacedSource);
+        SemanticModel misplacedModel = new SemanticChecker().analyze(misplacedAst);
+        assertTrue(misplacedModel.diagnostics().errors().stream().anyMatch(e -> "E3082".equals(e.code())),
+                "Expected E3082 for misplaced this(...): " + misplacedModel.diagnostics().errors());
+    }
+
+    @Test
+    @DisplayName("LSP multifile hover isolation: hovering inside a child file never leaks sibling file symbols")
+    void multifileHoverNeverLeaksSiblingSymbols(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        writeMar(src, "pkg.mar", """
+                import child pkg.alpha;
+                import child pkg.beta;
+                """);
+        writeMar(src, "pkg/alpha.mar", """
+                import parent pkg;
+                public class Alpha {
+                    public static const ulong ALPHA_CONST = 1ul;
+                    protected int alphaField;
+                }
+                """);
+        Path beta = writeMar(src, "pkg/beta.mar", """
+                import parent pkg;
+                /** Beta documentation comment. */
+                public class Beta {
+                    /** Beta constant documentation. */
+                    public static const ulong BETA_CONST = 2ul;
+                }
+                """);
+
+        MarWorkspaceService ws = new MarWorkspaceService(new MarProjectCompiler(), src);
+        ws.updateDocument(beta, Files.readString(beta, StandardCharsets.UTF_8));
+
+        String betaClassHover = ws.hover(beta, 2, 15).orElse("");
+        assertTrue(betaClassHover.contains("Beta") && betaClassHover.contains("Beta documentation comment."),
+                "Expected Beta class hover, got: " + betaClassHover);
+        assertFalse(betaClassHover.contains("ALPHA_CONST") || betaClassHover.contains("alphaField"),
+                "Hover leaked sibling file symbol: " + betaClassHover);
+
+        String betaConstHover = ws.hover(beta, 4, 35).orElse("");
+        assertTrue(betaConstHover.contains("BETA_CONST") && betaConstHover.contains("Beta constant documentation."),
+                "Expected BETA_CONST hover, got: " + betaConstHover);
+        assertFalse(betaConstHover.contains("alphaField"),
+                "Hover leaked sibling field: " + betaConstHover);
+    }
+
+    @Test
+    @DisplayName("@file:Platform + wildcard 'import child *' + @Expect/@Actual contracts + platform isolation (E2073) + LSP target auto-switch")
+    void filePlatformExpectActualIsolationAndLspAutoSwitch(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        writeMar(src, "io2.mar", """
+                import child io2.*;
+                """);
+        writeMar(src, "io2/contract.mar", """
+                import parent io2;
+
+                @Expect
+                internal const int OPEN_FLAG;
+
+                @Expect
+                internal int openNative();
+
+                public int apiOpen() {
+                    return openNative() + OPEN_FLAG;
+                }
+                """);
+        writeMar(src, "io2/native_win.mar", """
+                @file:Platform(os = "windows")
+                import parent io2;
+
+                internal const int WIN_ONLY_SECRET = 99;
+
+                @Actual
+                internal const int OPEN_FLAG = 10;
+
+                @Actual
+                internal int openNative() {
+                    return 1 + WIN_ONLY_SECRET;
+                }
+                """);
+        Path posixFile = writeMar(src, "io2/native_posix.mar", """
+                @Platform(osFamily = "unix")
+                import parent io2;
+
+                internal const int POSIX_ONLY_SECRET = 77;
+
+                @Actual
+                internal const int OPEN_FLAG = 20;
+
+                @Actual
+                internal int openNative() {
+                    return 2 + POSIX_ONLY_SECRET;
+                }
+                """);
+        Path entry = writeMar(src, "main.mar", """
+                import io2;
+                int main() { return apiOpen(); }
+                """);
+
+        MarProjectCompiler winCompiler = new MarProjectCompiler(
+                TargetLayout.forPlatform(TargetPlatform.WINDOWS_X86_64),
+                new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
+                new com.mar.compiler.codegen.llvm.ClangDriver()
+        );
+        MarProjectCompiler.CompilationResult winRes = winCompiler.emitIr(entry, src);
+        assertTrue(winRes.succeeded(), "Windows @Expect/@Actual failed: " + winRes.errors());
+
+        MarProjectCompiler linuxCompiler = new MarProjectCompiler(
+                TargetLayout.forPlatform(TargetPlatform.LINUX_X86_64),
+                new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
+                new com.mar.compiler.codegen.llvm.ClangDriver()
+        );
+        MarProjectCompiler.CompilationResult linuxRes = linuxCompiler.emitIr(entry, src);
+        assertTrue(linuxRes.succeeded(), "Linux @Expect/@Actual failed: " + linuxRes.errors());
+
+        MarWorkspaceService ws = new MarWorkspaceService(winCompiler, src);
+        Map<Path, List<MarProjectCompiler.FrontendIssue>> posixDiags =
+                ws.updateDocument(posixFile, Files.readString(posixFile, StandardCharsets.UTF_8));
+        List<MarProjectCompiler.FrontendIssue> posixErrors =
+                posixDiags.getOrDefault(posixFile.toAbsolutePath().normalize(), List.of())
+                        .stream().filter(i -> !i.warning()).toList();
+        assertTrue(posixErrors.isEmpty(), "Opening POSIX child file on Windows LSP must have 0 errors: " + posixErrors);
+
+        Path badSrc = tempDir.resolve("bad_src");
+        writeMar(badSrc, "leak.mar", """
+                @Platform(os = "windows")
+                internal const int WIN_ONLY = 7;
+
+                public int portableFn() {
+                    return WIN_ONLY;
+                }
+                """);
+        MarProjectCompiler.ProjectAnalysisResult leakRes =
+                winCompiler.analyzeProject(badSrc.resolve("leak.mar"), badSrc, Map.of());
+        assertTrue(leakRes.issuesByFile().values().stream().flatMap(List::stream)
+                        .anyMatch(i -> "E2073".equals(i.code())),
+                "Expected E2073 platform isolation error, got: " + leakRes.issuesByFile());
+
+        writeMar(badSrc, "missing.mar", """
+                @Expect
+                internal int unimplementedFn();
+                """);
+        MarProjectCompiler.ProjectAnalysisResult missingRes =
+                winCompiler.analyzeProject(badSrc.resolve("missing.mar"), badSrc, Map.of());
+        assertTrue(missingRes.issuesByFile().values().stream().flatMap(List::stream)
+                        .anyMatch(i -> "E2072".equals(i.code())),
+                "Expected E2072 missing @Actual error, got: " + missingRes.issuesByFile());
     }
 
     private static Map<String, Object> readResponseById(LspTransport client, int expectedId) throws Exception {

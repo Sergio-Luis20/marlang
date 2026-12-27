@@ -1,0 +1,76 @@
+@file:Platform(os = "windows")
+import parent mario;
+
+// ==================== UCRT Native Bindings (Windows x86_64) ====================
+
+private extern int _read(int fd, void* buffer, uint count);
+private extern int _write(int fd, const void* buffer, uint count);
+private extern int _close(int fd);
+private extern int _sopen_s(int* pfh, const byte* filename, int oflag, int shflag, int pmode);
+private extern long _lseeki64(int fd, long offset, int origin);
+private extern long _filelengthi64(int fd);
+private extern int _commit(int fd);
+private extern int _unlink(const byte* filename);
+private extern int _access(const byte* path, int mode);
+
+// Windows-only constants (isolated from platform-neutral code)
+private const int NATIVE_SH_DENYNO = 0x40;
+private const int NATIVE_F_OK      = 0;
+
+// Contract fulfillment
+@Actual internal const int NATIVE_O_RDONLY = 0x0000;
+@Actual internal const int NATIVE_O_WRONLY = 0x0001;
+@Actual internal const int NATIVE_O_RDWR   = 0x0002;
+@Actual internal const int NATIVE_O_APPEND = 0x0008;
+@Actual internal const int NATIVE_O_CREAT  = 0x0100;
+@Actual internal const int NATIVE_O_TRUNC  = 0x0200;
+@Actual internal const int NATIVE_O_EXCL   = 0x0400;
+@Actual internal const int NATIVE_O_BINARY = 0x8000;
+
+@Actual internal const int NATIVE_S_IREAD  = 0x0100;
+@Actual internal const int NATIVE_S_IWRITE = 0x0080;
+
+@Actual internal const int NATIVE_SEEK_SET = 0;
+@Actual internal const int NATIVE_SEEK_CUR = 1;
+@Actual internal const int NATIVE_SEEK_END = 2;
+
+@Actual internal int native_read(int fd, void* buffer, uint count) {
+  return _read(fd, buffer, count);
+}
+
+@Actual internal int native_write(int fd, const void* buffer, uint count) {
+  return _write(fd, buffer, count);
+}
+
+@Actual internal int native_close(int fd) {
+  return _close(fd);
+}
+
+@Actual internal int native_open(const byte* path, int oflag, int pmode) {
+  int fd = -1;
+  int err = _sopen_s(&fd, path, oflag, NATIVE_SH_DENYNO, pmode);
+  if (err != 0) {
+    return -1;
+  }
+  return fd;
+}
+
+@Actual internal long native_seek(int fd, long offset, int origin) {
+  return _lseeki64(fd, offset, origin);
+}
+
+@Actual internal long native_file_length(int fd) {
+  return _filelengthi64(fd);
+}
+
+@Actual internal int native_commit(int fd) {
+  return _commit(fd);
+}
+
+@Actual internal int native_unlink(const byte* path) {
+  return _unlink(path);
+}
+
+@Actual internal boolean native_exists(const byte* path) {
+  return _access(path, NATIVE_F_OK) == 0;
+}

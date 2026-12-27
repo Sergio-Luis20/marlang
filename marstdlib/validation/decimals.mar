@@ -1,0 +1,89 @@
+import parent validation;
+
+decimal gt(decimal x, decimal floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+decimal ge(decimal x, decimal floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+decimal gt(decimal x, decimal floor, string message) {
+  if (x <= floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal ge(decimal x, decimal floor, string message) {
+  if (x < floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal lt(decimal x, decimal ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+decimal le(decimal x, decimal ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+decimal lt(decimal x, decimal ceil, string message) {
+  if (x >= ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal le(decimal x, decimal ceil, string message) {
+  if (x > ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal eq(decimal x, decimal y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+decimal eq(decimal x, decimal y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal eq(decimal x, decimal y, decimal delta) {
+  return eq(x, y, delta, "Argument must be equal to \{y}");
+}
+
+decimal eq(decimal x, decimal y, decimal delta, string message) {
+  if (abs(x - y) > delta) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal diff(decimal x, decimal y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+decimal diff(decimal x, decimal y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+decimal diff(decimal x, decimal y, decimal delta) {
+  return diff(x, y, delta, "Argument must be different from \{y}");
+}
+
+decimal diff(decimal x, decimal y, decimal delta, string message) {
+  if (abs(x - y) <= delta) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

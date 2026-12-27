@@ -30,7 +30,7 @@ final class LlvmBuiltInCodegen {
     }
 
     LlvmValue emitPrimitiveStaticConstant(PrimitiveStaticMember psm, FunctionBuilder fn) {
-        PrimitiveType p = psm.owner();
+        PrimitiveType p = (PrimitiveType) psm.owner();
         String llvmType = LlvmTypeMapper.map(psm.type());
         return switch (psm.kind()) {
             case BITS -> new LlvmValue("i32", Long.toString(p.sizeBytes() * 8L), PrimitiveType.INT);
@@ -62,15 +62,6 @@ final class LlvmBuiltInCodegen {
                 case NAN -> "0xH7E00";
                 case POSITIVE_INFINITY -> "0xH7C00";
                 case NEGATIVE_INFINITY -> "0xHFC00";
-                default -> throw new IllegalStateException();
-            };
-            case BHALF -> switch (kind) {
-                case MAX_VALUE -> "0xR7F7F";
-                case MIN_VALUE -> "0xR0001";
-                case MIN_NORMAL -> "0xR0080";
-                case NAN -> "0xR7FC0";
-                case POSITIVE_INFINITY -> "0xR7F80";
-                case NEGATIVE_INFINITY -> "0xRFF80";
                 default -> throw new IllegalStateException();
             };
             case FLOAT -> switch (kind) {
@@ -109,7 +100,40 @@ final class LlvmBuiltInCodegen {
             List<LlvmValue> args,
             FunctionBuilder fn
     ) {
-        PrimitiveType p = psm.owner();
+        if (psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_BYTES) {
+            runtime.requireStrFromBytes();
+            String srcPtr;
+            String lenOp;
+            if (args.size() == 1) {
+                LlvmValue sliceArg = args.getFirst();
+                String srcLlvm = (sliceArg.semanticType() instanceof SliceViewSemanticType)
+                        ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
+                        : LlvmTypeMapper.SLICE_LLVM_TYPE;
+                srcPtr = fn.nextTemp("sfb.ptr");
+                lenOp = fn.nextTemp("sfb.len");
+                fn.emit(srcPtr + " = extractvalue " + srcLlvm + " " + sliceArg.operand() + ", 0");
+                fn.emit(lenOp + " = extractvalue " + srcLlvm + " " + sliceArg.operand() + ", 1");
+            } else {
+                LlvmValue ptrArg = args.get(0);
+                LlvmValue lenArg = cg.opGen.convertValue(args.get(1), PrimitiveType.ULONG, fn);
+                srcPtr = (ptrArg.semanticType() == NullType.INSTANCE) ? "null" : ptrArg.operand();
+                lenOp = lenArg.operand();
+            }
+            String res = fn.nextTemp("str.fb");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_FROM_BYTES_FN
+                    + "(ptr " + srcPtr + ", i64 " + lenOp + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        if (psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_C_STRING) {
+            runtime.requireStrFromCString();
+            LlvmValue ptrArg = args.getFirst();
+            String cPtr = (ptrArg.semanticType() == NullType.INSTANCE) ? "null" : ptrArg.operand();
+            String res = fn.nextTemp("str.fc");
+            fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_FROM_C_STRING_FN
+                    + "(ptr " + cPtr + ")");
+            return new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+        }
+        PrimitiveType p = (PrimitiveType) psm.owner();
         LlvmValue arg = args.getFirst();
         return switch (psm.kind()) {
             case IS_NAN -> {
@@ -178,14 +202,13 @@ final class LlvmBuiltInCodegen {
                     runtime.requireParseIeeeBits();
                     int expBits = switch (p) {
                         case HALF -> 5;
-                        case BHALF, FLOAT -> 8;
+                        case FLOAT -> 8;
                         case DOUBLE -> 11;
                         case DECIMAL -> 15;
                         default -> throw new IllegalStateException();
                     };
                     int fracBits = switch (p) {
                         case HALF -> 10;
-                        case BHALF -> 7;
                         case FLOAT -> 23;
                         case DOUBLE -> 52;
                         case DECIMAL -> 112;
@@ -195,7 +218,7 @@ final class LlvmBuiltInCodegen {
                     fn.emit(bits128 + " = call i128 @" + LlvmRuntimeEmitter.PARSE_IEEE_BITS_FN
                             + "(" + arg.typed() + ", i32 " + expBits + ", i32 " + fracBits + ")");
                     yield switch (p) {
-                        case HALF, BHALF -> {
+                        case HALF -> {
                             String b16 = fn.nextTemp("pf16");
                             String fv = fn.nextTemp("pfv");
                             String flTy = LlvmTypeMapper.map(p);
@@ -257,6 +280,12 @@ final class LlvmBuiltInCodegen {
                         ? LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE
                         : LlvmTypeMapper.SLICE_LLVM_TYPE;
                 fn.emit(p + " = extractvalue " + srcLlvm + " " + base.operand() + ", 0");
+                yield new LlvmValue("ptr", p, member.type());
+            }
+            case STRING_BUFFER -> {
+                runtime.requireStrCString();
+                String p = fn.nextTemp("str.buf");
+                fn.emit(p + " = call ptr @" + LlvmRuntimeEmitter.STR_C_STRING_FN + "(" + base.typed() + ")");
                 yield new LlvmValue("ptr", p, member.type());
             }
             case SLICE_LENGTH, STRING_LENGTH -> {
@@ -343,6 +372,12 @@ final class LlvmBuiltInCodegen {
                 String res = fn.nextTemp("cready");
                 fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_TO_C_READY_FN + "(" + recv.typed() + ")");
                 yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, StringSemanticType.INSTANCE);
+            }
+            case STRING_TO_BYTES -> {
+                runtime.requireStrToBytes();
+                String res = fn.nextTemp("str.bytes");
+                fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + LlvmRuntimeEmitter.STR_TO_BYTES_FN + "(" + recv.typed() + ")");
+                yield new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, res, new SliceSemanticType(PrimitiveType.UBYTE));
             }
             case BUILTIN_EQUALS -> {
                 SemanticType eqTarget = (recv.semanticType() instanceof DummySemanticType
@@ -855,7 +890,7 @@ final class LlvmBuiltInCodegen {
                 fn.emit(canon + " = select i1 " + isZero + ", " + val.llvmType() + " " + zero + ", " + val.typed());
 
                 String raw64 = switch (p) {
-                    case HALF, BHALF -> {
+                    case HALF -> {
                         String b16 = fn.nextTemp("fb16");
                         String b64 = fn.nextTemp("fb64");
                         fn.emit(b16 + " = bitcast " + val.llvmType() + " " + canon + " to i16");

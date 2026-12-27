@@ -130,11 +130,10 @@ final class SemanticMemberResolver {
             AnalysisContext context
     ) {
         if (!context.isThisAllowed() || context.currentType() == null || !context.currentType().isClass()) {
-            model.diagnostics().error(
-                    "E3082",
-                    superExpr.pos(),
-                    "'super' can only be used inside an instance method or constructor of a class."
-            );
+            String msg = sa.isInConstructorPrologue()
+                    ? "Cannot reference 'super' before 'super(...)' or 'this(...)' has been called."
+                    : "'super' can only be used inside an instance method or constructor of a class.";
+            model.diagnostics().error("E3082", superExpr.pos(), msg);
             return ErrorType.INSTANCE;
         }
         CompositeSemanticType currentClass = context.currentType();
@@ -773,6 +772,54 @@ final class SemanticMemberResolver {
             IdentifierExpression typeId,
             AnalysisContext context
     ) {
+        if (typeId.token().type() == TokenType.KW_STRING) {
+            model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
+            if (expr.safe()) {
+                model.diagnostics().error(
+                        "E3065",
+                        expr.identifier().pos(),
+                        "Safe member access '?.' cannot be used on type 'string'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            String memberName = expr.identifier().lexeme();
+            PrimitiveStaticMember psm = switch (memberName) {
+                case "fromBytes" -> new PrimitiveStaticMember(
+                        StringSemanticType.INSTANCE,
+                        PrimitiveStaticMember.Kind.STRING_FROM_BYTES,
+                        memberName,
+                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(new SliceSemanticType(PrimitiveType.UBYTE)))
+                );
+                case "fromCString" -> new PrimitiveStaticMember(
+                        StringSemanticType.INSTANCE,
+                        PrimitiveStaticMember.Kind.STRING_FROM_C_STRING,
+                        memberName,
+                        new FunctionSemanticType(
+                                StringSemanticType.INSTANCE,
+                                List.of(new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.BYTE, true, false)))
+                        )
+                );
+                default -> null;
+            };
+            if (psm == null) {
+                model.diagnostics().error(
+                        "E3066",
+                        expr.identifier().pos(),
+                        "Type 'string' has no static member named '" + memberName + "'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            if (!context.isExpectingCallee()) {
+                model.diagnostics().error(
+                        "E3067",
+                        expr.identifier().pos(),
+                        "Static method 'string." + memberName + "' must be called with '()'."
+                );
+                return ErrorType.INSTANCE;
+            }
+            model.recordPrimitiveStaticMember(expr, psm);
+            return psm.type();
+        }
         Optional<PrimitiveType> primOpt = PrimitiveType.fromTokenType(typeId.token().type());
         if (primOpt.isEmpty() || primOpt.get().isVoid()) {
             model.diagnostics().error(
@@ -886,6 +933,12 @@ final class SemanticMemberResolver {
             List<Expression> rawArgs,
             AnalysisContext context
     ) {
+        if (psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_BYTES) {
+            return resolveStringFromBytesCall(call, rawArgs, context);
+        }
+        if (psm.kind() == PrimitiveStaticMember.Kind.STRING_FROM_C_STRING) {
+            return resolveStringFromCStringCall(call, rawArgs, context);
+        }
         FunctionSemanticType sig = (FunctionSemanticType) psm.type();
         List<SemanticType> expectedParams = sig.parameterTypes();
         if (rawArgs.size() != expectedParams.size()) {
@@ -917,6 +970,115 @@ final class SemanticMemberResolver {
             }
         }
         return sig.returnType();
+    }
+
+    private SemanticType resolveStringFromBytesCall(
+            CallExpression call,
+            List<Expression> rawArgs,
+            AnalysisContext context
+    ) {
+        if (rawArgs.size() == 1) {
+            Expression argExpr = rawArgs.getFirst();
+            SemanticType argType = sa.visitExpression(argExpr, context.withoutCalleeAndExpectedType());
+            if (!argType.isError()) {
+                SemanticType unwrapped = QualifiedSemanticType.unwrap(argType);
+                boolean ok = false;
+                if (unwrapped instanceof SliceSemanticType(SemanticType elem)) {
+                    SemanticType uElem = QualifiedSemanticType.unwrap(elem);
+                    ok = (uElem == PrimitiveType.UBYTE || uElem == PrimitiveType.BYTE);
+                } else if (unwrapped instanceof SliceViewSemanticType(SemanticType elem)) {
+                    SemanticType uElem = QualifiedSemanticType.unwrap(elem);
+                    ok = (uElem == PrimitiveType.UBYTE || uElem == PrimitiveType.BYTE);
+                }
+                if (!ok) {
+                    model.diagnostics().error(
+                            "E3076",
+                            argExpr.pos(),
+                            "Cannot pass '" + argType.displayName()
+                                    + "' to 'string.fromBytes(...)'; expected 'ubyte[]', 'Slice<ubyte>', 'byte[]', or 'Slice<byte>'."
+                    );
+                }
+            }
+            return StringSemanticType.INSTANCE;
+        }
+        if (rawArgs.size() == 2) {
+            Expression ptrExpr = rawArgs.get(0);
+            Expression lenExpr = rawArgs.get(1);
+            SemanticType ptrType = sa.visitExpression(ptrExpr, context.withoutCalleeAndExpectedType());
+            SemanticType lenType = sa.visitExpression(
+                    lenExpr, context.withoutCalleeAndExpectedType().withExpectedType(PrimitiveType.ULONG)
+            );
+            if (!ptrType.isError()) {
+                SemanticType uPtr = QualifiedSemanticType.unwrap(ptrType);
+                boolean okPtr = (uPtr == NullType.INSTANCE);
+                if (uPtr instanceof PointerSemanticType(SemanticType pointee)) {
+                    SemanticType uPointee = QualifiedSemanticType.unwrap(pointee);
+                    okPtr = (uPointee == PrimitiveType.BYTE || uPointee == PrimitiveType.UBYTE);
+                }
+                if (!okPtr) {
+                    model.diagnostics().error(
+                            "E3076",
+                            ptrExpr.pos(),
+                            "Cannot pass '" + ptrType.displayName()
+                                    + "' to 'string.fromBytes(ptr, length)'; expected 'const byte*' or 'const ubyte*'."
+                    );
+                }
+            }
+            if (!lenType.isError()) {
+                BigInteger intLit = sa.extractIntLiteralValue(lenExpr);
+                DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(lenExpr);
+                if (!TypeCompatibility.isAssignable(PrimitiveType.ULONG, lenType, intLit, floatLit, false)) {
+                    model.diagnostics().error(
+                            "E3076",
+                            lenExpr.pos(),
+                            "Cannot pass '" + lenType.displayName() + "' to parameter of type 'ulong'."
+                    );
+                }
+            }
+            return StringSemanticType.INSTANCE;
+        }
+        model.diagnostics().error(
+                "E3075",
+                call.pos(),
+                "Static method 'string.fromBytes' expects 1 or 2 argument(s), got " + rawArgs.size() + "."
+        );
+        sa.callPass.visitArguments(rawArgs, context);
+        return StringSemanticType.INSTANCE;
+    }
+
+    private SemanticType resolveStringFromCStringCall(
+            CallExpression call,
+            List<Expression> rawArgs,
+            AnalysisContext context
+    ) {
+        if (rawArgs.size() != 1) {
+            model.diagnostics().error(
+                    "E3075",
+                    call.pos(),
+                    "Static method 'string.fromCString' expects 1 argument(s), got " + rawArgs.size() + "."
+            );
+            sa.callPass.visitArguments(rawArgs, context);
+            return StringSemanticType.INSTANCE;
+        }
+        Expression argExpr = rawArgs.getFirst();
+        SemanticType argType = sa.visitExpression(argExpr, context.withoutCalleeAndExpectedType());
+        if (!argType.isError()) {
+            SemanticType uArg = QualifiedSemanticType.unwrap(argType);
+            boolean ok = (uArg == NullType.INSTANCE);
+            if (uArg instanceof PointerSemanticType(SemanticType pointee)) {
+                SemanticType uPointee = QualifiedSemanticType.unwrap(pointee);
+                ok = (uPointee == PrimitiveType.BYTE || uPointee == PrimitiveType.UBYTE);
+            }
+            if (!ok) {
+                model.diagnostics().error(
+                        "E3076",
+                        argExpr.pos(),
+                        "Cannot pass '" + argType.displayName()
+                                + "' to 'string.fromCString(cstr)'; expected 'const byte*' or 'const ubyte*'."
+                );
+            }
+        }
+        return StringSemanticType.INSTANCE;
     }
 
     private SemanticType resolveStaticTypeMemberAccess(
@@ -1209,6 +1371,22 @@ final class SemanticMemberResolver {
             specific = switch (memberName) {
                 case "length" -> new ResolvedMember(
                         MemberKind.STRING_LENGTH, "length", PrimitiveType.ULONG, false, true, autoDeref
+                );
+                case "buffer" -> new ResolvedMember(
+                        MemberKind.STRING_BUFFER,
+                        "buffer",
+                        new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.UBYTE, true, false)),
+                        false,
+                        true,
+                        autoDeref
+                );
+                case "toBytes" -> new ResolvedMember(
+                        MemberKind.STRING_TO_BYTES,
+                        "toBytes",
+                        new FunctionSemanticType(new SliceSemanticType(PrimitiveType.UBYTE), List.of()),
+                        true,
+                        true,
+                        autoDeref
                 );
                 case "intLength" -> new ResolvedMember(
                         MemberKind.LENGTH_INT,

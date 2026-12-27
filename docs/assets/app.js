@@ -142,6 +142,12 @@
     "desc": "Classes, structs, unions, records, interfaces, unified enums, properties, pattern matching (is/as), and ECS-style composition (has / has set / @Expose)."
   },
   {
+    "title": "Constructors, Delegation & Flexible Prologues",
+    "page": "OOP & Composition",
+    "url": "oop.html#constructors",
+    "desc": "this(...) and super(...) constructor delegation, flexible prologues (JEP 492/513), early subclass field initialization before super(...), and E3082 checks."
+  },
+  {
     "title": "Unified Zero-Overhead Enums",
     "page": "OOP & Composition",
     "url": "oop.html#enums",
@@ -308,6 +314,18 @@
     "page": "Modules & Tooling",
     "url": "modules.html#multifile",
     "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+  },
+  {
+    "title": "Conditional Compilation & Platform Contracts",
+    "page": "Modules & Tooling",
+    "url": "modules.html#conditional-compilation",
+    "desc": "@Platform, @file:Platform, @Expect and @Actual zero-overhead contracts, wildcard child filtering, and strict platform isolation (E2070-E2073)."
+  },
+  {
+    "title": "Documentation Comments (/** ... */ & /**module ... */)",
+    "page": "Modules & Tooling",
+    "url": "modules.html#doc-comments",
+    "desc": "Structured symbol and module doc comments with @param, @return, @throws, @since, @deprecated, override inheritance, W2013 conflicts, and LSP Markdown hover."
   },
   {
     "title": "Target Platforms (--target)",
@@ -478,7 +496,7 @@
 
   const MAR_TYPES = new Set([
     "void","boolean","byte","ubyte","short","ushort","int","uint","long","ulong","cent","ucent",
-    "half","bhalf","float","double","decimal","char","string","object","var","type","Slice",
+    "half","float","double","decimal","char","string","object","var","type","Slice",
     "Throwable","Error","Exception","NullPointerException","CastException","IndexOutOfBoundsException",
     "IllegalArgumentException","AllocationException","UnsupportedOperationException","Closeable",
     "Executor","Runnable","Consumer","Predicate","Function","Supplier","Indexable",
@@ -490,7 +508,7 @@
       '(\\/\\*[\\s\\S]*?\\*\\/|\\/\\/[^\\n]*)',
       '((?:cr|c|r)?"""[\\s\\S]*?"""|(?:cr|c|r)?"(?:\\\\.|[^"\\\\\\n])*")',
       "('(?:\\\\.|[^'\\\\\\n])*')",
-      '(@[A-Za-z_][A-Za-z0-9_]*)',
+      '(@(?:file:)?[A-Za-z_][A-Za-z0-9_]*)',
       '(\\b0[xX][0-9a-fA-F_]+(?:\\.[0-9a-fA-F_]+)?(?:[pP][+-]?[0-9_]+)?[a-zA-Z0-9]*\\b|' +
       '\\b0[bB][01_]+[a-zA-Z0-9]*\\b|' +
       '\\b[0-9][0-9_]*(?:\\.[0-9_]+)?(?:[eE][+-]?[0-9_]+)?[a-zA-Z0-9]*\\b)',

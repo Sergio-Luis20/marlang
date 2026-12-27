@@ -1,0 +1,26 @@
+import child validation.*;
+import math;
+
+void all_not_null(object... args) {
+  for (ulong i = 0; i < args.length; i++) {
+    if (args[i] == null) {
+      throw new NullPointerException("Argument \{i} is null.");
+    }
+  }
+}
+
+<T> T not_null(T obj) {
+  return not_null(obj, "Argument");
+}
+
+<T> T not_null(T obj, string name) {
+  return not_null_msg(obj, "\{name} must not be null.");
+}
+
+<T> T not_null_msg(T obj, string message) {
+  if (obj == null) {
+    throw new NullPointerException(message);
+  }
+  return obj;
+}
+

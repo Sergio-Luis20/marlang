@@ -1,15 +1,32 @@
 import parent mario;
 
+/**
+ * Unbuffered byte and text output stream backed by an OS file descriptor.
+ *
+ * All I/O operations are synchronized on the stream instance to prevent
+ * interleaved writes across concurrent threads.
+ *
+ * @since 0.1.0
+ */
 public class OutputStream implements Closeable {
+  /** Maximum number of bytes written in a single native write call. */
   public static const ulong MAX_WRITE_CHUNK = 0x7FFF_FFFFul;
 
   protected int fd;
   protected boolean ownsFd;
   protected boolean closed;
 
+  /** Underlying operating system file descriptor. */
   public int fileDescriptor => fd;
+
+  /** Whether this stream has already been closed. */
   public boolean isClosed => closed;
 
+  /**
+   * Creates an output stream that takes ownership of the given file descriptor.
+   *
+   * @param fd Valid OS file descriptor to write to.
+   */
   public OutputStream(int fd) {
     this.fd = fd;
     this.ownsFd = true;
@@ -21,8 +38,8 @@ public class OutputStream implements Closeable {
     this.ownsFd = ownsFd;
     this.closed = false;
   }
-  
-  private void ensureOpen() {
+
+  protected void ensureOpen() {
     if (closed) {
       throw new IOException("OutputStream is closed");
     }
@@ -31,10 +48,23 @@ public class OutputStream implements Closeable {
     }
   }
 
-  private ulong writeRaw(const byte* ptr, ulong length) {
+  /**
+   * Writes `length` bytes starting at `ptr + offset` to this stream.
+   *
+   * @param ptr Pointer to the source byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Number of bytes to write.
+   * @return Total number of bytes written.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   */
+  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
     ensureOpen();
     if (length == 0) {
       return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
     }
 
     ulong totalWritten = 0;
@@ -42,7 +72,7 @@ public class OutputStream implements Closeable {
     while (totalWritten < length) {
       ulong remaining = length - totalWritten;
       uint chunk = remaining > MAX_WRITE_CHUNK ? (uint) MAX_WRITE_CHUNK : (uint) remaining;
-      int n = native_write(fd, (const void*) &ptr[totalWritten], chunk);
+      int n = native_write(fd, (const void*) &ptr[offset + totalWritten], chunk);
       if (n < 0) {
         throw new IOException("Write failed on file descriptor \{fd}");
       }
@@ -55,77 +85,199 @@ public class OutputStream implements Closeable {
     return totalWritten;
   }
 
+  /**
+   * Writes `length` bytes starting at `ptr` to this stream.
+   *
+   * @param ptr Pointer to the source byte buffer.
+   * @param length Number of bytes to write.
+   * @return Total number of bytes written.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   */
+  public synchronized ulong write(const byte* ptr, ulong length) {
+    return write(ptr, 0, length);
+  }
+
+  /**
+   * Writes all bytes from the given byte array to this stream.
+   *
+   * @param data Byte array to write.
+   * @return Total number of bytes written.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   */
   public synchronized ulong write(ubyte[] data) {
-    ensureOpen();
-    if (data.length == 0) {
-      return 0;
-    }
-    return writeRaw((const byte*) data.buffer, data.length);
+    return write((const byte*) data.buffer, 0, data.length);
   }
 
+  /**
+   * Writes all bytes from the given slice view to this stream without copying.
+   *
+   * @param data Slice view of bytes to write.
+   * @return Total number of bytes written.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   * @since 0.1.2
+   */
+  public synchronized ulong write(Slice<ubyte> data) {
+    return write((const byte*) data.buffer, 0, data.length);
+  }
+
+  /**
+   * Writes the UTF-8 bytes of the given string to this stream.
+   *
+   * @param text String to write.
+   * @return Total number of bytes written.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   */
   public synchronized ulong write(string text) {
-    ensureOpen();
-    if (text.length == 0) {
-      return 0;
-    }
-    return writeRaw((const byte*) text.cString(), text.length);
+    return write((const byte*) text.cString(), 0, text.length);
   }
 
+  /**
+   * Writes a single byte to this stream.
+   *
+   * @param value Byte value to write.
+   * @throws IOException If the stream is closed or the underlying write fails.
+   */
   public synchronized void writeByte(ubyte value) {
     ensureOpen();
-    ubyte tmp = value;
-    int n = native_write(fd, (const void*) &tmp, 1);
+    int n = native_write(fd, (const void*) &value, 1);
     if (n != 1) {
       throw new IOException("Failed to write byte on file descriptor \{fd}");
     }
   }
 
+  /**
+   * Prints a string without a trailing newline.
+   *
+   * @param text Text to print.
+   * @throws IOException If writing fails.
+   */
   public synchronized void print(string text) {
     write(text);
   }
 
+  /**
+   * Formats and prints any value without a trailing newline.
+   *
+   * @param value Value to format and print.
+   * @throws IOException If writing fails.
+   */
   public synchronized <T> void print(T value) {
     write("\{value}");
   }
 
+  /**
+   * Prints a newline character.
+   *
+   * @throws IOException If writing fails.
+   */
   public synchronized void println() {
-    write("\n");
+    writeByte((ubyte) '\n');
   }
 
+  /**
+   * Prints a string followed by a newline character.
+   *
+   * @param text Text to print.
+   * @throws IOException If writing fails.
+   */
   public synchronized void println(string text) {
-    write(text + "\n");
+    print(text);
+    println();
   }
 
+  /**
+   * Formats and prints any value followed by a newline character.
+   *
+   * @param value Value to format and print.
+   * @throws IOException If writing fails.
+   */
   public synchronized <T> void println(T value) {
-    write("\{value}\n");
+    println("\{value}");
   }
 
+  /**
+   * Flushes any buffered output bytes to the underlying sink.
+   *
+   * @implNote Unbuffered `OutputStream` performs no extra buffering; subclasses
+   *           such as `BufferedOutputStream` override this method to flush their buffer.
+   * @throws IOException If the stream is closed or flushing fails.
+   */
+  public synchronized void flush() {
+    ensureOpen();
+  }
+
+  /**
+   * Closes this output stream and releases its file descriptor if owned.
+   *
+   * Calling `close()` on an already closed stream has no effect.
+   *
+   * @throws IOException If closing the underlying file descriptor fails.
+   */
   @Override
   public synchronized void close() {
     if (closed) {
       return;
     }
-    closed = true;
-    if (ownsFd && fd >= 0) {
-      int res = native_close(fd);
-      fd = -1;
-      if (res < 0) {
-        throw new IOException("Failed to close OutputStream");
+    try {
+      flush();
+    } finally {
+      closed = true;
+      if (ownsFd && fd >= 0) {
+        int res = native_close(fd);
+        fd = -1;
+        if (res < 0) {
+          throw new IOException("Failed to close OutputStream");
+        }
       }
     }
   }
 }
 
+/**
+ * Unbuffered byte input stream backed by an OS file descriptor.
+ *
+ * All I/O operations are synchronized on the stream instance.
+ *
+ * @since 0.1.0
+ */
 public class InputStream implements Closeable {
+  /** Maximum number of bytes requested in a single native read call. */
   public static const ulong MAX_READ_CHUNK = 0x7FFF_FFFFul;
+
+  /** Default chunk size in bytes used by bulk read and transfer helpers (8 KiB). */
+  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
 
   protected int fd;
   protected boolean ownsFd;
   protected boolean closed;
 
+  /** Underlying operating system file descriptor. */
   public int fileDescriptor => fd;
+
+  /** Whether this stream has already been closed. */
   public boolean isClosed => closed;
 
+  /**
+   * Estimate of the number of bytes that can be read without blocking.
+   *
+   * @implNote Unbuffered `InputStream` returns `0`; subclasses such as
+   *           `BufferedInputStream`, `ByteArrayInputStream`, and `FileInputStream`
+   *           override this property when an estimate is known.
+   * @throws IOException If this stream is closed.
+   */
+  public ulong available {
+    get {
+      ensureOpen();
+      return 0ul;
+    }
+  }
+
+  /**
+   * Creates an input stream that takes ownership of the given file descriptor.
+   *
+   * @param fd Valid OS file descriptor to read from.
+   */
   public InputStream(int fd) {
     this.fd = fd;
     this.ownsFd = true;
@@ -138,7 +290,7 @@ public class InputStream implements Closeable {
     this.closed = false;
   }
 
-  private void ensureOpen() {
+  protected void ensureOpen() {
     if (closed) {
       throw new IOException("InputStream is closed");
     }
@@ -147,19 +299,74 @@ public class InputStream implements Closeable {
     }
   }
 
-  public synchronized ulong read(ubyte[] buffer) {
+  /**
+   * Reads up to `length` bytes into the memory region starting at `ptr + offset`.
+   *
+   * @param ptr Pointer to the destination byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Maximum number of bytes to read.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or the underlying read fails.
+   */
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
     ensureOpen();
-    if (buffer.length == 0) {
+    if (length == 0) {
       return 0;
     }
-    uint count = buffer.length > MAX_READ_CHUNK ? (uint) MAX_READ_CHUNK : (uint) buffer.length;
-    int n = native_read(fd, (void*) buffer.buffer, count);
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    uint count = length > MAX_READ_CHUNK ? (uint) MAX_READ_CHUNK : (uint) length;
+    int n = native_read(fd, (void*) (ptr + offset), count);
     if (n < 0) {
       throw new IOException("Read failed on file descriptor \{fd}");
     }
     return (ulong) n;
   }
 
+  /**
+   * Reads up to `length` bytes into the memory region starting at `ptr`.
+   *
+   * @param ptr Pointer to the destination byte buffer.
+   * @param length Maximum number of bytes to read.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or the underlying read fails.
+   */
+  public synchronized ulong read(byte* ptr, ulong length) {
+    return read(ptr, 0, length);
+  }
+
+  /**
+   * Reads up to `buffer.length` bytes into the provided byte array.
+   *
+   * @param buffer Destination array to fill with read bytes.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IOException If the stream is closed or the underlying read fails.
+   */
+  public synchronized ulong read(ubyte[] buffer) {
+    return read((byte*) buffer.buffer, 0, buffer.length);
+  }
+
+  /**
+   * Reads up to `buffer.length` bytes directly into the provided slice view without copying.
+   *
+   * @param buffer Destination slice view to fill with read bytes.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IOException If the stream is closed or the underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ulong read(Slice<ubyte> buffer) {
+    return read((byte*) buffer.buffer, 0, buffer.length);
+  }
+
+  /**
+   * Reads a single byte from this stream.
+   *
+   * @return The next byte, or `null` if end-of-stream (EOF) is reached.
+   * @throws IOException If the stream is closed or the underlying read fails.
+   */
   public synchronized ubyte? readByte() {
     ensureOpen();
     ubyte b = 0;
@@ -168,11 +375,180 @@ public class InputStream implements Closeable {
       throw new IOException("Failed to read byte on file descriptor \{fd}");
     }
     if (n == 0) {
-      return null; // EOF
+      return null;
     }
     return b;
   }
 
+  /**
+   * Repeatedly reads from this stream until `length` bytes have been stored at
+   * `ptr + offset` or end-of-stream (EOF) is reached.
+   *
+   * Unlike `read(...)`, which may return fewer bytes than requested on a partial
+   * read, this method keeps reading until the requested count is satisfied or EOF.
+   *
+   * @param ptr Pointer to the destination byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Maximum number of bytes to read.
+   * @return Total number of bytes actually read (less than `length` only on EOF).
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or an underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ulong readNBytes(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+
+    ulong total = 0;
+    while (total < length) {
+      ulong n = read(ptr, offset + total, length - total);
+      if (n == 0) {
+        break;
+      }
+      total += n;
+    }
+    return total;
+  }
+
+  /**
+   * Repeatedly reads up to `length` bytes into `buffer` starting at `offset`
+   * until `length` bytes are read or end-of-stream (EOF) is reached.
+   *
+   * @param buffer Destination byte array.
+   * @param offset Starting index in `buffer`.
+   * @param length Maximum number of bytes to read.
+   * @return Total number of bytes actually read.
+   * @throws IllegalArgumentException If `offset` or `length` exceed `buffer.length`.
+   * @throws IOException If the stream is closed or an underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ulong readNBytes(ubyte[] buffer, ulong offset, ulong length) {
+    ensureOpen();
+    if (offset > buffer.length || length > buffer.length - offset) {
+      throw new IllegalArgumentException("Offset/length out of bounds for destination buffer");
+    }
+    return readNBytes((byte*) buffer.buffer, offset, length);
+  }
+
+  /**
+   * Repeatedly reads into `buffer` until it is completely filled or EOF is reached.
+   *
+   * @param buffer Destination slice view.
+   * @return Total number of bytes actually read.
+   * @throws IOException If the stream is closed or an underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ulong readNBytes(Slice<ubyte> buffer) {
+    return readNBytes((byte*) buffer.buffer, 0, buffer.length);
+  }
+
+  /**
+   * Reads up to `length` bytes from this stream and returns them in a new `ubyte[]`.
+   *
+   * @implNote Avoids eager allocation for large `length` requests by reading in
+   *           bounded chunks into a `ByteArrayOutputStream`.
+   * @param length Maximum number of bytes to read.
+   * @return Byte array containing the read bytes (length may be less than `length` on EOF).
+   * @throws IOException If the stream is closed or an underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ubyte[] readNBytes(ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return new ubyte[0];
+    }
+
+    if (length <= DEFAULT_BUFFER_SIZE) {
+      ubyte[] direct = new ubyte[length];
+      ulong total = readNBytes((byte*) direct.buffer, 0, length);
+      if (total == length) {
+        return direct;
+      }
+      ubyte[] trimmed = new ubyte[total];
+      for (ulong i = 0; i < total; i++) {
+        trimmed[i] = direct[i];
+      }
+      return trimmed;
+    }
+
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(DEFAULT_BUFFER_SIZE);
+    ubyte[] chunk = new ubyte[DEFAULT_BUFFER_SIZE];
+    ulong remaining = length;
+
+    while (remaining > 0) {
+      ulong toRead = remaining < chunk.length ? remaining : chunk.length;
+      ulong n = read((byte*) chunk.buffer, 0, toRead);
+      if (n == 0) {
+        break;
+      }
+      acc.write((const byte*) chunk.buffer, 0, n);
+      remaining -= n;
+    }
+
+    return acc.toByteArray();
+  }
+
+  /**
+   * Reads all remaining bytes from this stream until end-of-stream (EOF).
+   *
+   * @return Byte array containing all remaining bytes.
+   * @throws IOException If the stream is closed or an underlying read fails.
+   * @since 0.1.2
+   */
+  public synchronized ubyte[] readAllBytes() {
+    ensureOpen();
+    ulong hint = available;
+    ulong initCap = hint == 0ul ? 256ul : (hint > 65536ul ? 65536ul : hint);
+
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(initCap);
+    transferTo(acc);
+    return acc.toByteArray();
+  }
+
+  /**
+   * Reads all remaining bytes from this input stream and writes them to `out`.
+   *
+   * Does not close either stream.
+   *
+   * @param out Destination output stream.
+   * @return Total number of bytes transferred.
+   * @throws IllegalArgumentException If `out` is `null`.
+   * @throws IOException If either stream is closed or an I/O error occurs.
+   * @since 0.1.2
+   */
+  public synchronized ulong transferTo(OutputStream out) {
+    ensureOpen();
+    if (out == null) {
+      throw new IllegalArgumentException("Target OutputStream cannot be null");
+    }
+
+    ubyte[] chunk = new ubyte[DEFAULT_BUFFER_SIZE];
+    ulong transferred = 0;
+
+    while (true) {
+      ulong n = read(chunk);
+      if (n == 0) {
+        break;
+      }
+      out.write((const byte*) chunk.buffer, 0, n);
+      transferred += n;
+    }
+
+    return transferred;
+  }
+
+  /**
+   * Closes this input stream and releases its file descriptor if owned.
+   *
+   * Calling `close()` on an already closed stream has no effect.
+   *
+   * @throws IOException If closing the underlying file descriptor fails.
+   */
   @Override
   public synchronized void close() {
     if (closed) {

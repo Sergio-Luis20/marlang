@@ -17,30 +17,44 @@ import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
-import lombok.AllArgsConstructor;
+import com.mar.compiler.semantic.model.PlatformFilter;
 
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
 
-@AllArgsConstructor
 public class StatementParser {
 
     private final Parser parser;
+    private List<PlatformFilter.FilePlatformDirective> pendingFilePlatforms;
+
+    public StatementParser(Parser parser) {
+        this.parser = parser;
+    }
 
     public Statement parseStatement() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
+        while (tokens.check(TokenType.AT)
+                && tokens.peek(1).type() == TokenType.IDENTIFIER
+                && "file".equals(tokens.peek(1).lexeme())
+                && tokens.peek(2).type() == TokenType.COLON) {
+            PlatformFilter.FilePlatformDirective dir = parseFilePlatformDirective();
+            if (pendingFilePlatforms == null) {
+                pendingFilePlatforms = new ArrayList<>();
+            }
+            pendingFilePlatforms.add(dir);
+        }
         int declStartIdx = tokens.getIndex();
         Token token = tokens.peek();
         TokenType type = token.type();
 
         Statement result = switch (type) {
-            case KW_IMPORT -> parseImport(false);
+            case KW_IMPORT -> parseImport(List.of(), false);
             case KW_PUBLIC -> {
                 if (tokens.peek(1).type() == TokenType.KW_IMPORT) {
                     tokens.advance(); // consume 'public'
-                    yield parseImport(true);
+                    yield parseImport(List.of(), true);
                 }
                 if (isTypeDeclarationStart()) {
                     yield parseTypeDeclaration(List.of());
@@ -94,6 +108,13 @@ public class StatementParser {
             }
             case AT -> {
                 List<AnnotationUse> annotations = parser.getModifierParser().parseAnnotations();
+                if (tokens.check(TokenType.KW_IMPORT)) {
+                    yield parseImport(annotations, false);
+                }
+                if (tokens.check(TokenType.KW_PUBLIC) && tokens.peek(1).type() == TokenType.KW_IMPORT) {
+                    tokens.advance(); // consume 'public'
+                    yield parseImport(annotations, true);
+                }
                 if (isTypeDeclarationStart()) {
                     yield parseTypeDeclaration(annotations);
                 }
@@ -123,11 +144,42 @@ public class StatementParser {
                 yield parseExpressionStatement();
             }
         };
+        if (pendingFilePlatforms != null && !pendingFilePlatforms.isEmpty()) {
+            PlatformFilter.attachFilePlatform(result, pendingFilePlatforms);
+            pendingFilePlatforms = null;
+        }
         if (isDocumentableDeclaration(result)) {
             int headerEndIdx = findDeclarationHeaderEndIdx(declStartIdx, tokens.getIndex(), result);
             parser.attachLeadingDocsInRange(declStartIdx, headerEndIdx, result);
         }
         return result;
+    }
+
+    private PlatformFilter.FilePlatformDirective parseFilePlatformDirective() throws SyntaxException {
+        TokenStream tokens = parser.getTokens();
+        Token atTok = tokens.advance(); // '@'
+        tokens.advance(); // 'file'
+        tokens.advance(); // ':'
+        Token nameTok = tokens.consume(TokenType.IDENTIFIER, "Expected file annotation name after '@file:'.");
+        if (!"Platform".equals(nameTok.lexeme())) {
+            throw new SyntaxException(nameTok.pos(), "Unsupported file-level annotation '@file:" + nameTok.lexeme() + "'; expected '@file:Platform(...)'.");
+        }
+        List<PlatformFilter.FilePlatformArg> args = new ArrayList<>();
+        if (tokens.match(TokenType.OPEN_PAREN)) {
+            if (!tokens.check(TokenType.CLOSE_PAREN)) {
+                do {
+                    Token argName = null;
+                    if (tokens.check(TokenType.IDENTIFIER) && tokens.peek(1).type() == TokenType.ASSIGN) {
+                        argName = tokens.advance();
+                        tokens.advance(); // '='
+                    }
+                    Expression val = parser.parseExpression();
+                    args.add(new PlatformFilter.FilePlatformArg(argName, val));
+                } while (tokens.match(TokenType.COMMA));
+            }
+            tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after '@file:Platform' arguments.");
+        }
+        return new PlatformFilter.FilePlatformDirective(atTok.pos(), args);
     }
 
     private static boolean isDocumentableDeclaration(Statement stmt) {
@@ -194,7 +246,7 @@ public class StatementParser {
         return parseVariableDeclarationRest(annotations, effMods, declaredType, name, false);
     }
 
-    private Statement parseImport(boolean isPublic) throws SyntaxException {
+    private Statement parseImport(List<AnnotationUse> annotations, boolean isPublic) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Token keyword = tokens.advance(); // consume 'import'
 
@@ -248,7 +300,7 @@ public class StatementParser {
         }
 
         tokens.consume(TokenType.SEMICOLON, "Expected ';' after import declaration.");
-        return new ImportDeclarationStatement(keyword, kind, segments, wildcard, alias);
+        return new ImportDeclarationStatement(annotations, keyword, kind, segments, wildcard, alias);
     }
 
     private boolean isTypeDeclarationStart() {

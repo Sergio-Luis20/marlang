@@ -36,18 +36,24 @@
 (*       polluting the unqualified scope.                                     *)
 
 CompilationUnit
-    = { ImportDecl }
+    = { FileAnnotation }
+      { ImportDecl }
       { TopLevelDecl }
       EOF
     ;
 
-(* Supports standard imports, transitive 'public import' re-exports, and      *)
-(* contextual multifile module part handshakes ('import child' / 'import      *)
-(* parent' — 'child' and 'parent' remain normal identifiers everywhere else). *)
+(* File-level conditional compilation guard (e.g. @file:Platform(os="windows"))*)
+FileAnnotation
+    = '@' 'file' ':' 'Platform' [ '(' [ AnnotationArgs ] ')' ]
+    ;
+
+(* Supports standard imports, transitive 'public import' re-exports, optional *)
+(* '@Platform(...)' annotations, and contextual multifile module handshakes   *)
+(* ('import child' / 'import parent' — normal identifiers everywhere else).   *)
 ImportDecl
-    = [ 'public' ] 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
-    | 'import' 'child' QualifiedName [ '.*' ] ';'
-    | 'import' 'parent' QualifiedName ';'
+    = { Annotation } [ 'public' ] 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
+    | { Annotation } 'import' 'child' QualifiedName [ '.*' ] ';'
+    | { Annotation } 'import' 'parent' QualifiedName ';'
     ;
 
 QualifiedName
@@ -98,6 +104,14 @@ TopLevelDecl
 (*   @UnsafeCall       : marks a function/method sibling invoked automatically*)
 (*                       inside lexical 'unsafe' contexts (paired vtable/     *)
 (*                       itable slots for zero-pollution polymorphic dispatch)*)
+(*   @Platform         : conditional compilation guard by target 'os',        *)
+(*                       'osFamily', 'arch', or shorthand (e.g. "unix",       *)
+(*                       "!windows"); also valid as '@file:Platform(...)'     *)
+(*   @Expect           : declares a platform-neutral contract (bodyless free  *)
+(*                       function or uninitialized global constant) fulfilled *)
+(*                       statically by a matching '@Actual' declaration       *)
+(*   @Actual           : provides the target-platform implementation of a     *)
+(*                       matching '@Expect' declaration (E2070..E2073)        *)
 (*   @SuppressWarnings : suppresses compiler warnings by key (e.g. "all",     *)
 (*                       "throws"/"W3010", "writable-sliceable"/"W2010",      *)
 (*                       "unsafe"/"safe"/"W2011", "deprecated"/"W2012",       *)
@@ -335,6 +349,9 @@ TypeMember
     | TopLevelDecl
     ;
 
+(* Constructor body supports flexible prologues (JEP 492/513 style) before    *)
+(* a top-level explicit 'super(...)' or 'this(...)' call, including           *)
+(* validation, locals, and own uninitialized field assignments before super.  *)
 ConstructorDecl
     = { Annotation } { Modifier } IDENTIFIER '(' [ ParameterList ] ')' [ ThrowsClause ] BlockStmt
     ;
@@ -463,8 +480,7 @@ PrimitiveType
     | 'int'     | 'uint'
     | 'long'    | 'ulong'
     | 'cent'    | 'ucent'
-    | 'half'    | 'bhalf'
-    | 'float'   | 'double'  | 'decimal'
+    | 'half'    | 'float'   | 'double'  | 'decimal'
     | 'char'                       (* Unicode scalar value, 4 bytes *)
     | 'boolean'
     | 'void'
@@ -933,7 +949,7 @@ OCT_DIGITS       = OCT_DIGIT { OCT_DIGIT | '_' OCT_DIGIT } ;
 (* Numeric type suffixes are case-insensitive:                                *)
 (*   Signed ints   : b/i8, s/i16, i/i32, l/i64, c/i128                        *)
 (*   Unsigned ints : ub/u8, us/u16, u/ui/u32, ul/u64, uc/u128                 *)
-(*   Floats        : h/f16, bh/bf16, f/f32, d/f64, m/f128                     *)
+(*   Floats        : h/f16, f/f32, d/f64, m/f128                              *)
 (* Note: in hex integer literals (0x...), hex digits a..f are consumed        *)
 (*       greedily before any suffix (e.g., 0xFFu8, 0x10L).                    *)
 INT_SUFFIX
@@ -946,7 +962,6 @@ INT_SUFFIX
 
 FLOAT_SUFFIX
     = 'h'  | 'f16'
-    | 'bh' | 'bf16'
     | 'f'  | 'f32'
     | 'd'  | 'f64'
     | 'm'  | 'f128'
@@ -960,7 +975,7 @@ INT_OCTAL_LIT    = '0' OCT_DIGITS [ INT_SUFFIX ] ;
 (* Floating-point literals use exact IEEE 754 round-to-nearest-even encoding: *)
 (*   - Hex floats allow omitting the binary exponent 'p' (e.g., 0x1.a = 1.625)*)
 (*   - Untyped float literals default to 'double' (or 'decimal' if exceeding  *)
-(*     double finite range) and adapt to 'half'/'bhalf'/'float'/'decimal'     *)
+(*     double finite range) and adapt to 'half'/'float'/'decimal'             *)
 (*     whenever they fit within the target type's finite range (exact 34-digit*)
 (*     quad-precision 'fp128' preserved in constants and '.toString()').      *)
 FLOAT_LIT
@@ -1017,8 +1032,10 @@ STRING_INTERP_END   = '}' { STRING_CHAR } ( '"' | '"""' ) ;
 
 BOOLEAN_LIT      = 'true' | 'false' ;
 
-LINE_COMMENT     = '//' { ANY_CHAR_EXCEPT_NEWLINE } ;
-BLOCK_COMMENT    = '/*' { ANY_CHAR } '*/' ;
+LINE_COMMENT       = '//' { ANY_CHAR_EXCEPT_NEWLINE } ;
+BLOCK_COMMENT      = '/*' { ANY_CHAR } '*/' ;
+DOC_COMMENT        = '/**' { ANY_CHAR } '*/' ;       (* excludes '/**module'; parsed into Markdown docs *)
+MODULE_DOC_COMMENT = '/**module' { ANY_CHAR } '*/' ; (* logical module documentation *)
 
 DEC_DIGIT        = '0'..'9' ;
 HEX_DIGIT        = '0'..'9' | 'a'..'f' | 'A'..'F' ;

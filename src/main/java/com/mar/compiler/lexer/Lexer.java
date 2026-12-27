@@ -956,7 +956,7 @@ public class Lexer implements AutoCloseable {
 
     private static boolean isFloatSuffix(String lower) {
         return switch (lower) {
-            case "h", "f16", "bh", "bf16",
+            case "h", "f16",
                  "f", "f32", "d", "f64",
                  "m", "f128" -> true;
             default -> false;

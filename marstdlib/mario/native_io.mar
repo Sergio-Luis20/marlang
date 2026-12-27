@@ -1,17 +1,29 @@
 import parent mario;
 
-extern int _read(int fd, void* buffer, uint count);
-extern int _write(int fd, const void* buffer, uint count);
-extern int _close(int fd);
+// ==================== Cross-Platform Native I/O Contract ====================
 
-private int native_read(int fd, void* buffer, uint count) {
-    return _read(fd, buffer, count);
-}
+@Expect internal const int NATIVE_O_RDONLY;
+@Expect internal const int NATIVE_O_WRONLY;
+@Expect internal const int NATIVE_O_RDWR;
+@Expect internal const int NATIVE_O_APPEND;
+@Expect internal const int NATIVE_O_CREAT;
+@Expect internal const int NATIVE_O_TRUNC;
+@Expect internal const int NATIVE_O_EXCL;
+@Expect internal const int NATIVE_O_BINARY;
 
-private int native_write(int fd, const void* buffer, uint count) {
-    return _write(fd, buffer, count);
-}
+@Expect internal const int NATIVE_S_IREAD;
+@Expect internal const int NATIVE_S_IWRITE;
 
-private int native_close(int fd) {
-    return _close(fd);
-}
+@Expect internal const int NATIVE_SEEK_SET;
+@Expect internal const int NATIVE_SEEK_CUR;
+@Expect internal const int NATIVE_SEEK_END;
+
+@Expect internal int native_read(int fd, void* buffer, uint count);
+@Expect internal int native_write(int fd, const void* buffer, uint count);
+@Expect internal int native_close(int fd);
+@Expect internal int native_open(const byte* path, int oflag, int pmode);
+@Expect internal long native_seek(int fd, long offset, int origin);
+@Expect internal long native_file_length(int fd);
+@Expect internal int native_commit(int fd);
+@Expect internal int native_unlink(const byte* path);
+@Expect internal boolean native_exists(const byte* path);

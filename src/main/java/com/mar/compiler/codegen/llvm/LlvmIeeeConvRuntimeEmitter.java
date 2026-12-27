@@ -99,7 +99,7 @@ final class LlvmIeeeConvRuntimeEmitter {
     }
 
     /**
-     * Bit-exact pure-LLVM-IR IEEE 754 binary128 -> binary64/32/16/bfloat16 conversion (returns raw bits in i64)
+     * Bit-exact pure-LLVM-IR IEEE 754 binary128 -> binary64/32/16 conversion (returns raw bits in i64)
      * without external {@code __trunctf*} builtins.
      */
     void emitF128ToIeeeBitsHelper() {
@@ -552,7 +552,7 @@ final class LlvmIeeeConvRuntimeEmitter {
     }
 
     /**
-     * Exact pure-LLVM-IR i128/u128 -> IEEE 754 binary64/32/16/bfloat16 conversion (returns raw bits in i64)
+     * Exact pure-LLVM-IR i128/u128 -> IEEE 754 binary64/32/16 conversion (returns raw bits in i64)
      * without {@code __floatti*} / {@code __floatunti*} builtins.
      */
     void emitI128ToIeeeBitsHelper() {
@@ -835,6 +835,916 @@ final class LlvmIeeeConvRuntimeEmitter {
         fn.emit(se + " = or i128 " + sPos + ", " + ePos);
         fn.emit(bits + " = or i128 " + se + ", " + fr);
         fn.emit(res + " = bitcast i128 " + bits + " to fp128");
+        fn.emitTerminator("ret fp128 " + res);
+        module.addFunction(fn);
+    }
+
+
+    private String emitPackSignedZero(FunctionBuilder fn, String signI1) {
+        String s128 = fn.nextTemp("sz.s128");
+        String sPos = fn.nextTemp("sz.pos");
+        String z = fn.nextTemp("sz.fp");
+        fn.emit(s128 + " = zext i1 " + signI1 + " to i128");
+        fn.emit(sPos + " = shl i128 " + s128 + ", 127");
+        fn.emit(z + " = bitcast i128 " + sPos + " to fp128");
+        return z;
+    }
+
+    private String emitPackSignedInf(FunctionBuilder fn, String signI1) {
+        String s128 = fn.nextTemp("si.s128");
+        String sPos = fn.nextTemp("si.pos");
+        String bits = fn.nextTemp("si.bits");
+        String inf = fn.nextTemp("si.fp");
+        fn.emit(s128 + " = zext i1 " + signI1 + " to i128");
+        fn.emit(sPos + " = shl i128 " + s128 + ", 127");
+        fn.emit(bits + " = or i128 " + sPos + ", 170135991163610696904058773219554885632");
+        fn.emit(inf + " = bitcast i128 " + bits + " to fp128");
+        return inf;
+    }
+
+    private String emitPackF128Fields(FunctionBuilder fn, String signI1, String biasedExp128, String frac128) {
+        String s128 = fn.nextTemp("pk.s128");
+        String sPos = fn.nextTemp("pk.spos");
+        String ePos = fn.nextTemp("pk.epos");
+        String se = fn.nextTemp("pk.se");
+        String bits = fn.nextTemp("pk.bits");
+        String res = fn.nextTemp("pk.fp");
+        fn.emit(s128 + " = zext i1 " + signI1 + " to i128");
+        fn.emit(sPos + " = shl i128 " + s128 + ", 127");
+        fn.emit(ePos + " = shl i128 " + biasedExp128 + ", 112");
+        fn.emit(se + " = or i128 " + sPos + ", " + ePos);
+        fn.emit(bits + " = or i128 " + se + ", " + frac128);
+        fn.emit(res + " = bitcast i128 " + bits + " to fp128");
+        return res;
+    }
+
+    /**
+     * Normalizes and rounds a 116-bit significand (113 significand bits + 3 GRS bits, value =
+     * {@code (-1)^sign * sig * 2^(exp - 115)}) to an exact IEEE 754 binary128 {@code fp128}
+     * using round-to-nearest-even, handling subnormals and overflow.
+     */
+    void emitF128PackRoundHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_PACK_ROUND_FN + "(i1 %sign, i32 %exp, i128 %sig)"
+        );
+        String fracMask = "5192296858534827628530496329220095";
+        String impOne   = "5192296858534827628530496329220096";
+        String carryBit = "10384593717069655257060992658440192";
+
+        String isZero = fn.nextTemp("pr.isz");
+        String zeroLbl = fn.nextLabel("pr.zero");
+        String nzLbl = fn.nextLabel("pr.nz");
+        String rshLbl = fn.nextLabel("pr.rsh");
+        String chkLshLbl = fn.nextLabel("pr.chklsh");
+        String lshLbl = fn.nextLabel("pr.lsh");
+        String normDoneLbl = fn.nextLabel("pr.ndone");
+        String subLbl = fn.nextLabel("pr.sub");
+        String subShLbl = fn.nextLabel("pr.subsh");
+        String normRndLbl = fn.nextLabel("pr.nrnd");
+
+        fn.emit(isZero + " = icmp eq i128 %sig, 0");
+        fn.emitTerminator("br i1 " + isZero + ", label %" + zeroLbl + ", label %" + nzLbl);
+
+        fn.startBlock(zeroLbl);
+        fn.emitTerminator("ret fp128 " + emitPackSignedZero(fn, "%sign"));
+
+        fn.startBlock(nzLbl);
+        String lz = emitCtlz128Via64(fn, "%sig");
+        String lt12 = fn.nextTemp("pr.lt12");
+        fn.emit(lt12 + " = icmp slt i32 " + lz + ", 12");
+        fn.emitTerminator("br i1 " + lt12 + ", label %" + rshLbl + ", label %" + chkLshLbl);
+
+        fn.startBlock(rshLbl);
+        String rsh32 = fn.nextTemp("pr.rsh32");
+        String rsh128 = fn.nextTemp("pr.rsh128");
+        String qRsh = fn.nextTemp("pr.qrsh");
+        String rm0 = fn.nextTemp("pr.rm0");
+        String rMask = fn.nextTemp("pr.rmask");
+        String rLost = fn.nextTemp("pr.rlost");
+        String rHasSt = fn.nextTemp("pr.rhst");
+        String rSt128 = fn.nextTemp("pr.rst");
+        String sigRsh = fn.nextTemp("pr.sigr");
+        String expRsh = fn.nextTemp("pr.expr");
+        fn.emit(rsh32 + " = sub i32 12, " + lz);
+        fn.emit(rsh128 + " = zext i32 " + rsh32 + " to i128");
+        fn.emit(qRsh + " = lshr i128 %sig, " + rsh128);
+        fn.emit(rm0 + " = shl i128 1, " + rsh128);
+        fn.emit(rMask + " = sub i128 " + rm0 + ", 1");
+        fn.emit(rLost + " = and i128 %sig, " + rMask);
+        fn.emit(rHasSt + " = icmp ne i128 " + rLost + ", 0");
+        fn.emit(rSt128 + " = zext i1 " + rHasSt + " to i128");
+        fn.emit(sigRsh + " = or i128 " + qRsh + ", " + rSt128);
+        fn.emit(expRsh + " = add i32 %exp, " + rsh32);
+        fn.emitTerminator("br label %" + normDoneLbl);
+
+        fn.startBlock(chkLshLbl);
+        String gt12 = fn.nextTemp("pr.gt12");
+        fn.emit(gt12 + " = icmp sgt i32 " + lz + ", 12");
+        fn.emitTerminator("br i1 " + gt12 + ", label %" + lshLbl + ", label %" + normDoneLbl);
+
+        fn.startBlock(lshLbl);
+        String lsh32 = fn.nextTemp("pr.lsh32");
+        String lsh128 = fn.nextTemp("pr.lsh128");
+        String sigLsh = fn.nextTemp("pr.sigl");
+        String expLsh = fn.nextTemp("pr.expl");
+        fn.emit(lsh32 + " = sub i32 " + lz + ", 12");
+        fn.emit(lsh128 + " = zext i32 " + lsh32 + " to i128");
+        fn.emit(sigLsh + " = shl i128 %sig, " + lsh128);
+        fn.emit(expLsh + " = sub i32 %exp, " + lsh32);
+        fn.emitTerminator("br label %" + normDoneLbl);
+
+        fn.startBlock(normDoneLbl);
+        String sigN = fn.nextTemp("pr.sign");
+        String expN = fn.nextTemp("pr.expn");
+        String isSub = fn.nextTemp("pr.issub");
+        fn.emit(sigN + " = phi i128 [ " + sigRsh + ", %" + rshLbl + " ], [ %sig, %" + chkLshLbl + " ], [ " + sigLsh + ", %" + lshLbl + " ]");
+        fn.emit(expN + " = phi i32 [ " + expRsh + ", %" + rshLbl + " ], [ %exp, %" + chkLshLbl + " ], [ " + expLsh + ", %" + lshLbl + " ]");
+        fn.emit(isSub + " = icmp slt i32 " + expN + ", -16382");
+        fn.emitTerminator("br i1 " + isSub + ", label %" + subLbl + ", label %" + normRndLbl);
+
+        fn.startBlock(subLbl);
+        String subSh32 = fn.nextTemp("pr.subsh32");
+        String tooTiny = fn.nextTemp("pr.tiny");
+        fn.emit(subSh32 + " = sub i32 -16382, " + expN);
+        fn.emit(tooTiny + " = icmp sge i32 " + subSh32 + ", 117");
+        fn.emitTerminator("br i1 " + tooTiny + ", label %" + zeroLbl + ", label %" + subShLbl);
+
+        fn.startBlock(subShLbl);
+        String subSh128 = fn.nextTemp("pr.subsh128");
+        String sq = fn.nextTemp("pr.sq");
+        String sm0 = fn.nextTemp("pr.sm0");
+        String sMask = fn.nextTemp("pr.smask");
+        String sLost = fn.nextTemp("pr.slost");
+        String sHasSt = fn.nextTemp("pr.shst");
+        String sSt128 = fn.nextTemp("pr.sst");
+        String sigSub = fn.nextTemp("pr.sigsub");
+        String sGrs = fn.nextTemp("pr.sgrs");
+        String sQuot = fn.nextTemp("pr.squot");
+        String sGt4 = fn.nextTemp("pr.sgt4");
+        String sEq4 = fn.nextTemp("pr.seq4");
+        String sLsb = fn.nextTemp("pr.slsb");
+        String sOdd = fn.nextTemp("pr.sodd");
+        String sTie = fn.nextTemp("pr.stie");
+        String sUp = fn.nextTemp("pr.sup");
+        String sInc = fn.nextTemp("pr.sinc");
+        String sFin = fn.nextTemp("pr.sfin");
+        String sCar = fn.nextTemp("pr.scar");
+        String sBe = fn.nextTemp("pr.sbe");
+        String sFr = fn.nextTemp("pr.sfr");
+        fn.emit(subSh128 + " = zext i32 " + subSh32 + " to i128");
+        fn.emit(sq + " = lshr i128 " + sigN + ", " + subSh128);
+        fn.emit(sm0 + " = shl i128 1, " + subSh128);
+        fn.emit(sMask + " = sub i128 " + sm0 + ", 1");
+        fn.emit(sLost + " = and i128 " + sigN + ", " + sMask);
+        fn.emit(sHasSt + " = icmp ne i128 " + sLost + ", 0");
+        fn.emit(sSt128 + " = zext i1 " + sHasSt + " to i128");
+        fn.emit(sigSub + " = or i128 " + sq + ", " + sSt128);
+        fn.emit(sGrs + " = and i128 " + sigSub + ", 7");
+        fn.emit(sQuot + " = lshr i128 " + sigSub + ", 3");
+        fn.emit(sGt4 + " = icmp ugt i128 " + sGrs + ", 4");
+        fn.emit(sEq4 + " = icmp eq i128 " + sGrs + ", 4");
+        fn.emit(sLsb + " = and i128 " + sQuot + ", 1");
+        fn.emit(sOdd + " = icmp ne i128 " + sLsb + ", 0");
+        fn.emit(sTie + " = and i1 " + sEq4 + ", " + sOdd);
+        fn.emit(sUp + " = or i1 " + sGt4 + ", " + sTie);
+        fn.emit(sInc + " = add i128 " + sQuot + ", 1");
+        fn.emit(sFin + " = select i1 " + sUp + ", i128 " + sInc + ", i128 " + sQuot);
+        fn.emit(sCar + " = icmp uge i128 " + sFin + ", " + impOne);
+        fn.emit(sBe + " = select i1 " + sCar + ", i128 1, i128 0");
+        fn.emit(sFr + " = select i1 " + sCar + ", i128 0, i128 " + sFin);
+        fn.emitTerminator("ret fp128 " + emitPackF128Fields(fn, "%sign", sBe, sFr));
+
+        fn.startBlock(normRndLbl);
+        String nGrs = fn.nextTemp("pr.ngrs");
+        String nQuot = fn.nextTemp("pr.nquot");
+        String nGt4 = fn.nextTemp("pr.ngt4");
+        String nEq4 = fn.nextTemp("pr.neq4");
+        String nLsb = fn.nextTemp("pr.nlsb");
+        String nOdd = fn.nextTemp("pr.nodd");
+        String nTie = fn.nextTemp("pr.ntie");
+        String nUp = fn.nextTemp("pr.nup");
+        String nInc = fn.nextTemp("pr.ninc");
+        String nFin = fn.nextTemp("pr.nfin");
+        String nCar = fn.nextTemp("pr.ncar");
+        String nHalf = fn.nextTemp("pr.nhalf");
+        String nSigOut = fn.nextTemp("pr.nsout");
+        String expInc = fn.nextTemp("pr.einc");
+        String expFin = fn.nextTemp("pr.efin");
+        String ovf = fn.nextTemp("pr.ovf");
+        String be32 = fn.nextTemp("pr.be32");
+        String be128 = fn.nextTemp("pr.be128");
+        String nBe = fn.nextTemp("pr.nbe");
+        String nFrRaw = fn.nextTemp("pr.nfrr");
+        String nFr = fn.nextTemp("pr.nfr");
+        fn.emit(nGrs + " = and i128 " + sigN + ", 7");
+        fn.emit(nQuot + " = lshr i128 " + sigN + ", 3");
+        fn.emit(nGt4 + " = icmp ugt i128 " + nGrs + ", 4");
+        fn.emit(nEq4 + " = icmp eq i128 " + nGrs + ", 4");
+        fn.emit(nLsb + " = and i128 " + nQuot + ", 1");
+        fn.emit(nOdd + " = icmp ne i128 " + nLsb + ", 0");
+        fn.emit(nTie + " = and i1 " + nEq4 + ", " + nOdd);
+        fn.emit(nUp + " = or i1 " + nGt4 + ", " + nTie);
+        fn.emit(nInc + " = add i128 " + nQuot + ", 1");
+        fn.emit(nFin + " = select i1 " + nUp + ", i128 " + nInc + ", i128 " + nQuot);
+        fn.emit(nCar + " = icmp uge i128 " + nFin + ", " + carryBit);
+        fn.emit(nHalf + " = lshr i128 " + nFin + ", 1");
+        fn.emit(nSigOut + " = select i1 " + nCar + ", i128 " + nHalf + ", i128 " + nFin);
+        fn.emit(expInc + " = add i32 " + expN + ", 1");
+        fn.emit(expFin + " = select i1 " + nCar + ", i32 " + expInc + ", i32 " + expN);
+        fn.emit(ovf + " = icmp sgt i32 " + expFin + ", 16383");
+        fn.emit(be32 + " = add i32 " + expFin + ", 16383");
+        fn.emit(be128 + " = zext i32 " + be32 + " to i128");
+        fn.emit(nBe + " = select i1 " + ovf + ", i128 32767, i128 " + be128);
+        fn.emit(nFrRaw + " = and i128 " + nSigOut + ", " + fracMask);
+        fn.emit(nFr + " = select i1 " + ovf + ", i128 0, i128 " + nFrRaw);
+        fn.emitTerminator("ret fp128 " + emitPackF128Fields(fn, "%sign", nBe, nFr));
+        module.addFunction(fn);
+    }
+
+    /**
+     * Exact pure-LLVM-IR IEEE 754 binary128 addition without {@code __addtf3}.
+     */
+    void emitF128AddHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_ADD_FN + "(fp128 %a, fp128 %b)"
+        );
+        String absMask  = "170141183460469231731687303715884105727";
+        String infBits  = "170135991163610696904058773219554885632";
+        String fracMask = "5192296858534827628530496329220095";
+        String impOne   = "5192296858534827628530496329220096";
+        String qNanHex  = "0xL00000000000000007FFF800000000000";
+
+        String ab = fn.nextTemp("ab");
+        String bb = fn.nextTemp("bb");
+        String aAbs = fn.nextTemp("aabs");
+        String bAbs = fn.nextTemp("babs");
+        String aNan = fn.nextTemp("anan");
+        String bNan = fn.nextTemp("bnan");
+        String anyNan = fn.nextTemp("anynan");
+
+        String nanLbl = fn.nextLabel("fadd.nan");
+        String chkInfLbl = fn.nextLabel("fadd.chkinf");
+        String aInfLbl = fn.nextLabel("fadd.ainf");
+        String chkBInfLbl = fn.nextLabel("fadd.chkbinf");
+        String bInfLbl = fn.nextLabel("fadd.binf");
+        String chkZeroLbl = fn.nextLabel("fadd.chkz");
+        String aZeroLbl = fn.nextLabel("fadd.az");
+        String chkBZeroLbl = fn.nextLabel("fadd.chkbz");
+        String bZeroLbl = fn.nextLabel("fadd.bz");
+        String finLbl = fn.nextLabel("fadd.fin");
+        String bigDiffLbl = fn.nextLabel("fadd.bigd");
+        String smallDiffLbl = fn.nextLabel("fadd.smalld");
+        String alignDoneLbl = fn.nextLabel("fadd.adone");
+        String sameSignLbl = fn.nextLabel("fadd.same");
+        String diffSignLbl = fn.nextLabel("fadd.diff");
+
+        fn.emit(ab + " = bitcast fp128 %a to i128");
+        fn.emit(bb + " = bitcast fp128 %b to i128");
+        fn.emit(aAbs + " = and i128 " + ab + ", " + absMask);
+        fn.emit(bAbs + " = and i128 " + bb + ", " + absMask);
+        fn.emit(aNan + " = icmp ugt i128 " + aAbs + ", " + infBits);
+        fn.emit(bNan + " = icmp ugt i128 " + bAbs + ", " + infBits);
+        fn.emit(anyNan + " = or i1 " + aNan + ", " + bNan);
+        fn.emitTerminator("br i1 " + anyNan + ", label %" + nanLbl + ", label %" + chkInfLbl);
+
+        fn.startBlock(nanLbl);
+        fn.emitTerminator("ret fp128 " + qNanHex);
+
+        fn.startBlock(chkInfLbl);
+        String sa = fn.nextTemp("sa");
+        String sb = fn.nextTemp("sb");
+        String aIsInf = fn.nextTemp("aisinf");
+        String bIsInf = fn.nextTemp("bisinf");
+        fn.emit(sa + " = icmp slt i128 " + ab + ", 0");
+        fn.emit(sb + " = icmp slt i128 " + bb + ", 0");
+        fn.emit(aIsInf + " = icmp eq i128 " + aAbs + ", " + infBits);
+        fn.emit(bIsInf + " = icmp eq i128 " + bAbs + ", " + infBits);
+        fn.emitTerminator("br i1 " + aIsInf + ", label %" + aInfLbl + ", label %" + chkBInfLbl);
+
+        fn.startBlock(aInfLbl);
+        String oppSigns = fn.nextTemp("opps");
+        String infCancel = fn.nextTemp("infc");
+        String infARes = fn.nextTemp("infar");
+        fn.emit(oppSigns + " = xor i1 " + sa + ", " + sb);
+        fn.emit(infCancel + " = and i1 " + bIsInf + ", " + oppSigns);
+        fn.emit(infARes + " = select i1 " + infCancel + ", fp128 " + qNanHex + ", fp128 %a");
+        fn.emitTerminator("ret fp128 " + infARes);
+
+        fn.startBlock(chkBInfLbl);
+        fn.emitTerminator("br i1 " + bIsInf + ", label %" + bInfLbl + ", label %" + chkZeroLbl);
+
+        fn.startBlock(bInfLbl);
+        fn.emitTerminator("ret fp128 %b");
+
+        fn.startBlock(chkZeroLbl);
+        String aIsZero = fn.nextTemp("aiz");
+        String bIsZero = fn.nextTemp("biz");
+        fn.emit(aIsZero + " = icmp eq i128 " + aAbs + ", 0");
+        fn.emit(bIsZero + " = icmp eq i128 " + bAbs + ", 0");
+        fn.emitTerminator("br i1 " + aIsZero + ", label %" + aZeroLbl + ", label %" + chkBZeroLbl);
+
+        fn.startBlock(aZeroLbl);
+        String bothNeg = fn.nextTemp("bneg");
+        fn.emit(bothNeg + " = and i1 " + sa + ", " + sb);
+        String zPack = emitPackSignedZero(fn, bothNeg);
+        String azRes = fn.nextTemp("azres");
+        fn.emit(azRes + " = select i1 " + bIsZero + ", fp128 " + zPack + ", fp128 %b");
+        fn.emitTerminator("ret fp128 " + azRes);
+
+        fn.startBlock(chkBZeroLbl);
+        fn.emitTerminator("br i1 " + bIsZero + ", label %" + bZeroLbl + ", label %" + finLbl);
+
+        fn.startBlock(bZeroLbl);
+        fn.emitTerminator("ret fp128 %a");
+
+        fn.startBlock(finLbl);
+        String swap = fn.nextTemp("swp");
+        String hiBits = fn.nextTemp("hib");
+        String loBits = fn.nextTemp("lob");
+        String sHi = fn.nextTemp("shi");
+        String sLo = fn.nextTemp("slo");
+        String eHiSh = fn.nextTemp("ehish");
+        String eHiAnd = fn.nextTemp("ehia");
+        String eHi = fn.nextTemp("ehi");
+        String fHi = fn.nextTemp("fhi");
+        String eLoSh = fn.nextTemp("elosh");
+        String eLoAnd = fn.nextTemp("eloa");
+        String eLo = fn.nextTemp("elo");
+        String fLo = fn.nextTemp("flo");
+        String hiSub = fn.nextTemp("hisub");
+        String uHiNorm = fn.nextTemp("uhin");
+        String uHi = fn.nextTemp("uhi");
+        String mHiNorm = fn.nextTemp("mhin");
+        String mHiRaw = fn.nextTemp("mhir");
+        String mHi = fn.nextTemp("mhi");
+        String loSub = fn.nextTemp("losub");
+        String uLoNorm = fn.nextTemp("ulon");
+        String uLo = fn.nextTemp("ulo");
+        String mLoNorm = fn.nextTemp("mlon");
+        String mLoRaw = fn.nextTemp("mlor");
+        String mLo = fn.nextTemp("mlo");
+        String diff = fn.nextTemp("diff");
+        String bigDiff = fn.nextTemp("bigd");
+
+        fn.emit(swap + " = icmp ult i128 " + aAbs + ", " + bAbs);
+        fn.emit(hiBits + " = select i1 " + swap + ", i128 " + bb + ", i128 " + ab);
+        fn.emit(loBits + " = select i1 " + swap + ", i128 " + ab + ", i128 " + bb);
+        fn.emit(sHi + " = icmp slt i128 " + hiBits + ", 0");
+        fn.emit(sLo + " = icmp slt i128 " + loBits + ", 0");
+        fn.emit(eHiSh + " = lshr i128 " + hiBits + ", 112");
+        fn.emit(eHiAnd + " = and i128 " + eHiSh + ", 32767");
+        fn.emit(eHi + " = trunc i128 " + eHiAnd + " to i32");
+        fn.emit(fHi + " = and i128 " + hiBits + ", " + fracMask);
+        fn.emit(eLoSh + " = lshr i128 " + loBits + ", 112");
+        fn.emit(eLoAnd + " = and i128 " + eLoSh + ", 32767");
+        fn.emit(eLo + " = trunc i128 " + eLoAnd + " to i32");
+        fn.emit(fLo + " = and i128 " + loBits + ", " + fracMask);
+
+        fn.emit(hiSub + " = icmp eq i32 " + eHi + ", 0");
+        fn.emit(uHiNorm + " = sub i32 " + eHi + ", 16383");
+        fn.emit(uHi + " = select i1 " + hiSub + ", i32 -16382, i32 " + uHiNorm);
+        fn.emit(mHiNorm + " = or i128 " + fHi + ", " + impOne);
+        fn.emit(mHiRaw + " = select i1 " + hiSub + ", i128 " + fHi + ", i128 " + mHiNorm);
+        fn.emit(mHi + " = shl i128 " + mHiRaw + ", 3");
+
+        fn.emit(loSub + " = icmp eq i32 " + eLo + ", 0");
+        fn.emit(uLoNorm + " = sub i32 " + eLo + ", 16383");
+        fn.emit(uLo + " = select i1 " + loSub + ", i32 -16382, i32 " + uLoNorm);
+        fn.emit(mLoNorm + " = or i128 " + fLo + ", " + impOne);
+        fn.emit(mLoRaw + " = select i1 " + loSub + ", i128 " + fLo + ", i128 " + mLoNorm);
+        fn.emit(mLo + " = shl i128 " + mLoRaw + ", 3");
+
+        fn.emit(diff + " = sub i32 " + uHi + ", " + uLo);
+        fn.emit(bigDiff + " = icmp sge i32 " + diff + ", 117");
+        fn.emitTerminator("br i1 " + bigDiff + ", label %" + bigDiffLbl + ", label %" + smallDiffLbl);
+
+        fn.startBlock(bigDiffLbl);
+        fn.emitTerminator("br label %" + alignDoneLbl);
+
+        fn.startBlock(smallDiffLbl);
+        String diffGt0 = fn.nextTemp("dgt0");
+        String d128 = fn.nextTemp("d128");
+        String qSh = fn.nextTemp("qsh");
+        String dm0 = fn.nextTemp("dm0");
+        String dMask = fn.nextTemp("dmask");
+        String dLost = fn.nextTemp("dlost");
+        String dHasSt = fn.nextTemp("dhst");
+        String dSt = fn.nextTemp("dst");
+        String mLoSh = fn.nextTemp("mlosh");
+        String mLoSmall = fn.nextTemp("mlosm");
+        fn.emit(diffGt0 + " = icmp sgt i32 " + diff + ", 0");
+        fn.emit(d128 + " = zext i32 " + diff + " to i128");
+        fn.emit(qSh + " = lshr i128 " + mLo + ", " + d128);
+        fn.emit(dm0 + " = shl i128 1, " + d128);
+        fn.emit(dMask + " = sub i128 " + dm0 + ", 1");
+        fn.emit(dLost + " = and i128 " + mLo + ", " + dMask);
+        fn.emit(dHasSt + " = icmp ne i128 " + dLost + ", 0");
+        fn.emit(dSt + " = zext i1 " + dHasSt + " to i128");
+        fn.emit(mLoSh + " = or i128 " + qSh + ", " + dSt);
+        fn.emit(mLoSmall + " = select i1 " + diffGt0 + ", i128 " + mLoSh + ", i128 " + mLo);
+        fn.emitTerminator("br label %" + alignDoneLbl);
+
+        fn.startBlock(alignDoneLbl);
+        String mLoAl = fn.nextTemp("mloal");
+        String isSameSign = fn.nextTemp("sames");
+        fn.emit(mLoAl + " = phi i128 [ 1, %" + bigDiffLbl + " ], [ " + mLoSmall + ", %" + smallDiffLbl + " ]");
+        fn.emit(isSameSign + " = icmp eq i1 " + sHi + ", " + sLo);
+        fn.emitTerminator("br i1 " + isSameSign + ", label %" + sameSignLbl + ", label %" + diffSignLbl);
+
+        fn.startBlock(sameSignLbl);
+        String sumSig = fn.nextTemp("ssig");
+        String sumRes = fn.nextTemp("sres");
+        fn.emit(sumSig + " = add i128 " + mHi + ", " + mLoAl);
+        fn.emit(sumRes + " = call fp128 @" + F128_PACK_ROUND_FN + "(i1 " + sHi + ", i32 " + uHi + ", i128 " + sumSig + ")");
+        fn.emitTerminator("ret fp128 " + sumRes);
+
+        fn.startBlock(diffSignLbl);
+        String diffSig = fn.nextTemp("dsig");
+        String isCancel = fn.nextTemp("canc");
+        String finSign = fn.nextTemp("fsgn");
+        String diffRes = fn.nextTemp("dres");
+        fn.emit(diffSig + " = sub i128 " + mHi + ", " + mLoAl);
+        fn.emit(isCancel + " = icmp eq i128 " + diffSig + ", 0");
+        fn.emit(finSign + " = select i1 " + isCancel + ", i1 false, i1 " + sHi);
+        fn.emit(diffRes + " = call fp128 @" + F128_PACK_ROUND_FN + "(i1 " + finSign + ", i32 " + uHi + ", i128 " + diffSig + ")");
+        fn.emitTerminator("ret fp128 " + diffRes);
+        module.addFunction(fn);
+    }
+
+    /**
+     * Exact pure-LLVM-IR IEEE 754 binary128 subtraction without {@code __subtf3}.
+     */
+    void emitF128SubHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_SUB_FN + "(fp128 %a, fp128 %b) inlinehint"
+        );
+        String negB = fn.nextTemp("negb");
+        String res = fn.nextTemp("res");
+        fn.emit(negB + " = fneg fp128 %b");
+        fn.emit(res + " = call fp128 @" + F128_ADD_FN + "(fp128 %a, fp128 " + negB + ")");
+        fn.emitTerminator("ret fp128 " + res);
+        module.addFunction(fn);
+    }
+
+    private void emitNormalizeF128Operand(
+            FunctionBuilder fn,
+            String exp32,
+            String frac128,
+            String prefix,
+            String[] outSig,
+            String[] outUnbExp
+    ) {
+        String impOne = "5192296858534827628530496329220096";
+        String isSub = fn.nextTemp(prefix + ".sub");
+        String subLbl = fn.nextLabel(prefix + ".subb");
+        String normLbl = fn.nextLabel(prefix + ".normb");
+        String doneLbl = fn.nextLabel(prefix + ".done");
+
+        fn.emit(isSub + " = icmp eq i32 " + exp32 + ", 0");
+        fn.emitTerminator("br i1 " + isSub + ", label %" + subLbl + ", label %" + normLbl);
+
+        fn.startBlock(subLbl);
+        String lz = emitCtlz128Via64(fn, frac128);
+        String sh32 = fn.nextTemp(prefix + ".sh32");
+        String sh128 = fn.nextTemp(prefix + ".sh128");
+        String mSub = fn.nextTemp(prefix + ".msub");
+        String uSub = fn.nextTemp(prefix + ".usub");
+        fn.emit(sh32 + " = sub i32 " + lz + ", 15");
+        fn.emit(sh128 + " = zext i32 " + sh32 + " to i128");
+        fn.emit(mSub + " = shl i128 " + frac128 + ", " + sh128);
+        fn.emit(uSub + " = sub i32 -16382, " + sh32);
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(normLbl);
+        String mNorm = fn.nextTemp(prefix + ".mnorm");
+        String uNorm = fn.nextTemp(prefix + ".unorm");
+        fn.emit(mNorm + " = or i128 " + frac128 + ", " + impOne);
+        fn.emit(uNorm + " = sub i32 " + exp32 + ", 16383");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        outSig[0] = fn.nextTemp(prefix + ".m");
+        outUnbExp[0] = fn.nextTemp(prefix + ".u");
+        fn.emit(outSig[0] + " = phi i128 [ " + mSub + ", %" + subLbl + " ], [ " + mNorm + ", %" + normLbl + " ]");
+        fn.emit(outUnbExp[0] + " = phi i32 [ " + uSub + ", %" + subLbl + " ], [ " + uNorm + ", %" + normLbl + " ]");
+    }
+
+    /**
+     * Exact pure-LLVM-IR IEEE 754 binary128 multiplication without {@code __multf3}.
+     */
+    void emitF128MulHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_MUL_FN + "(fp128 %a, fp128 %b)"
+        );
+        String absMask  = "170141183460469231731687303715884105727";
+        String infBits  = "170135991163610696904058773219554885632";
+        String fracMask = "5192296858534827628530496329220095";
+        String mask64   = "18446744073709551615";
+        String mask109  = "649037107316853453566312041152511";
+        String qNanHex  = "0xL00000000000000007FFF800000000000";
+
+        String ab = fn.nextTemp("ab");
+        String bb = fn.nextTemp("bb");
+        String sa = fn.nextTemp("sa");
+        String sb = fn.nextTemp("sb");
+        String sign = fn.nextTemp("sgn");
+        String aAbs = fn.nextTemp("aabs");
+        String bAbs = fn.nextTemp("babs");
+        String aNan = fn.nextTemp("anan");
+        String bNan = fn.nextTemp("bnan");
+        String anyNan = fn.nextTemp("anynan");
+
+        String nanLbl = fn.nextLabel("fmul.nan");
+        String chkInfLbl = fn.nextLabel("fmul.chkinf");
+        String infLbl = fn.nextLabel("fmul.inf");
+        String chkZeroLbl = fn.nextLabel("fmul.chkz");
+        String zeroLbl = fn.nextLabel("fmul.zero");
+        String finLbl = fn.nextLabel("fmul.fin");
+
+        fn.emit(ab + " = bitcast fp128 %a to i128");
+        fn.emit(bb + " = bitcast fp128 %b to i128");
+        fn.emit(sa + " = icmp slt i128 " + ab + ", 0");
+        fn.emit(sb + " = icmp slt i128 " + bb + ", 0");
+        fn.emit(sign + " = xor i1 " + sa + ", " + sb);
+        fn.emit(aAbs + " = and i128 " + ab + ", " + absMask);
+        fn.emit(bAbs + " = and i128 " + bb + ", " + absMask);
+        fn.emit(aNan + " = icmp ugt i128 " + aAbs + ", " + infBits);
+        fn.emit(bNan + " = icmp ugt i128 " + bAbs + ", " + infBits);
+        fn.emit(anyNan + " = or i1 " + aNan + ", " + bNan);
+        fn.emitTerminator("br i1 " + anyNan + ", label %" + nanLbl + ", label %" + chkInfLbl);
+
+        fn.startBlock(nanLbl);
+        fn.emitTerminator("ret fp128 " + qNanHex);
+
+        fn.startBlock(chkInfLbl);
+        String aInf = fn.nextTemp("ainf");
+        String bInf = fn.nextTemp("binf");
+        String anyInf = fn.nextTemp("anyinf");
+        String aZ = fn.nextTemp("az");
+        String bZ = fn.nextTemp("bz");
+        String anyZ = fn.nextTemp("anyz");
+        fn.emit(aInf + " = icmp eq i128 " + aAbs + ", " + infBits);
+        fn.emit(bInf + " = icmp eq i128 " + bAbs + ", " + infBits);
+        fn.emit(anyInf + " = or i1 " + aInf + ", " + bInf);
+        fn.emit(aZ + " = icmp eq i128 " + aAbs + ", 0");
+        fn.emit(bZ + " = icmp eq i128 " + bAbs + ", 0");
+        fn.emit(anyZ + " = or i1 " + aZ + ", " + bZ);
+        fn.emitTerminator("br i1 " + anyInf + ", label %" + infLbl + ", label %" + chkZeroLbl);
+
+        fn.startBlock(infLbl);
+        String infPack = emitPackSignedInf(fn, sign);
+        String infRes = fn.nextTemp("infres");
+        fn.emit(infRes + " = select i1 " + anyZ + ", fp128 " + qNanHex + ", fp128 " + infPack);
+        fn.emitTerminator("ret fp128 " + infRes);
+
+        fn.startBlock(chkZeroLbl);
+        fn.emitTerminator("br i1 " + anyZ + ", label %" + zeroLbl + ", label %" + finLbl);
+
+        fn.startBlock(zeroLbl);
+        fn.emitTerminator("ret fp128 " + emitPackSignedZero(fn, sign));
+
+        fn.startBlock(finLbl);
+        String eaSh = fn.nextTemp("eash"), eaAnd = fn.nextTemp("eaand"), ea = fn.nextTemp("ea"), fa = fn.nextTemp("fa");
+        String ebSh = fn.nextTemp("ebsh"), ebAnd = fn.nextTemp("eband"), eb = fn.nextTemp("eb"), fb = fn.nextTemp("fb");
+        fn.emit(eaSh + " = lshr i128 " + ab + ", 112");
+        fn.emit(eaAnd + " = and i128 " + eaSh + ", 32767");
+        fn.emit(ea + " = trunc i128 " + eaAnd + " to i32");
+        fn.emit(fa + " = and i128 " + ab + ", " + fracMask);
+        fn.emit(ebSh + " = lshr i128 " + bb + ", 112");
+        fn.emit(ebAnd + " = and i128 " + ebSh + ", 32767");
+        fn.emit(eb + " = trunc i128 " + ebAnd + " to i32");
+        fn.emit(fb + " = and i128 " + bb + ", " + fracMask);
+
+        String[] ma = new String[1], ua = new String[1];
+        String[] mb = new String[1], ub = new String[1];
+        emitNormalizeF128Operand(fn, ea, fa, "ma", ma, ua);
+        emitNormalizeF128Operand(fn, eb, fb, "mb", mb, ub);
+
+        String aLo = fn.nextTemp("alo"), aHi = fn.nextTemp("ahi");
+        String bLo = fn.nextTemp("blo"), bHi = fn.nextTemp("bhi");
+        String p0 = fn.nextTemp("p0"), p1 = fn.nextTemp("p1"), p2 = fn.nextTemp("p2"), p3 = fn.nextTemp("p3");
+        String p0Hi = fn.nextTemp("p0hi"), p1Lo = fn.nextTemp("p1lo"), p2Lo = fn.nextTemp("p2lo");
+        String mid1 = fn.nextTemp("mid1"), mid = fn.nextTemp("mid");
+        String p0Lo = fn.nextTemp("p0lo"), midLo = fn.nextTemp("midlo"), midLoSh = fn.nextTemp("midlosh"), lo128 = fn.nextTemp("lo128");
+        String p1Hi = fn.nextTemp("p1hi"), p2Hi = fn.nextTemp("p2hi"), midHi = fn.nextTemp("midhi");
+        String h1 = fn.nextTemp("h1"), h2 = fn.nextTemp("h2"), hi128 = fn.nextTemp("hi128");
+        String hiSh = fn.nextTemp("hish"), loSh = fn.nextTemp("losh"), sigRaw = fn.nextTemp("sigr");
+        String loRem = fn.nextTemp("lorem"), hasSt = fn.nextTemp("hst"), st128 = fn.nextTemp("st128"), sig = fn.nextTemp("sig");
+        String exp = fn.nextTemp("exp"), res = fn.nextTemp("res");
+
+        fn.emit(aLo + " = and i128 " + ma[0] + ", " + mask64);
+        fn.emit(aHi + " = lshr i128 " + ma[0] + ", 64");
+        fn.emit(bLo + " = and i128 " + mb[0] + ", " + mask64);
+        fn.emit(bHi + " = lshr i128 " + mb[0] + ", 64");
+        fn.emit(p0 + " = mul i128 " + aLo + ", " + bLo);
+        fn.emit(p1 + " = mul i128 " + aLo + ", " + bHi);
+        fn.emit(p2 + " = mul i128 " + aHi + ", " + bLo);
+        fn.emit(p3 + " = mul i128 " + aHi + ", " + bHi);
+
+        fn.emit(p0Hi + " = lshr i128 " + p0 + ", 64");
+        fn.emit(p1Lo + " = and i128 " + p1 + ", " + mask64);
+        fn.emit(p2Lo + " = and i128 " + p2 + ", " + mask64);
+        fn.emit(mid1 + " = add i128 " + p0Hi + ", " + p1Lo);
+        fn.emit(mid + " = add i128 " + mid1 + ", " + p2Lo);
+
+        fn.emit(p0Lo + " = and i128 " + p0 + ", " + mask64);
+        fn.emit(midLo + " = and i128 " + mid + ", " + mask64);
+        fn.emit(midLoSh + " = shl i128 " + midLo + ", 64");
+        fn.emit(lo128 + " = or i128 " + p0Lo + ", " + midLoSh);
+
+        fn.emit(p1Hi + " = lshr i128 " + p1 + ", 64");
+        fn.emit(p2Hi + " = lshr i128 " + p2 + ", 64");
+        fn.emit(midHi + " = lshr i128 " + mid + ", 64");
+        fn.emit(h1 + " = add i128 " + p3 + ", " + p1Hi);
+        fn.emit(h2 + " = add i128 " + h1 + ", " + p2Hi);
+        fn.emit(hi128 + " = add i128 " + h2 + ", " + midHi);
+
+        fn.emit(hiSh + " = shl i128 " + hi128 + ", 19");
+        fn.emit(loSh + " = lshr i128 " + lo128 + ", 109");
+        fn.emit(sigRaw + " = or i128 " + hiSh + ", " + loSh);
+        fn.emit(loRem + " = and i128 " + lo128 + ", " + mask109);
+        fn.emit(hasSt + " = icmp ne i128 " + loRem + ", 0");
+        fn.emit(st128 + " = zext i1 " + hasSt + " to i128");
+        fn.emit(sig + " = or i128 " + sigRaw + ", " + st128);
+        fn.emit(exp + " = add i32 " + ua[0] + ", " + ub[0]);
+        fn.emit(res + " = call fp128 @" + F128_PACK_ROUND_FN + "(i1 " + sign + ", i32 " + exp + ", i128 " + sig + ")");
+        fn.emitTerminator("ret fp128 " + res);
+        module.addFunction(fn);
+    }
+
+    /**
+     * Exact pure-LLVM-IR IEEE 754 binary128 division without {@code __divtf3}.
+     */
+    void emitF128DivHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_DIV_FN + "(fp128 %a, fp128 %b)"
+        );
+        String absMask  = "170141183460469231731687303715884105727";
+        String infBits  = "170135991163610696904058773219554885632";
+        String fracMask = "5192296858534827628530496329220095";
+        String qNanHex  = "0xL00000000000000007FFF800000000000";
+
+        String ab = fn.nextTemp("ab"), bb = fn.nextTemp("bb");
+        String sa = fn.nextTemp("sa"), sb = fn.nextTemp("sb"), sign = fn.nextTemp("sgn");
+        String aAbs = fn.nextTemp("aabs"), bAbs = fn.nextTemp("babs");
+        String aNan = fn.nextTemp("anan"), bNan = fn.nextTemp("bnan"), anyNan = fn.nextTemp("anynan");
+
+        String nanLbl = fn.nextLabel("fdiv.nan");
+        String chkAInfLbl = fn.nextLabel("fdiv.chkainf");
+        String aInfLbl = fn.nextLabel("fdiv.ainf");
+        String chkBInfLbl = fn.nextLabel("fdiv.chkbinf");
+        String chkBZLbl = fn.nextLabel("fdiv.chkbz");
+        String bZLbl = fn.nextLabel("fdiv.bz");
+        String chkAZLbl = fn.nextLabel("fdiv.chkaz");
+        String zeroLbl = fn.nextLabel("fdiv.zero");
+        String finLbl = fn.nextLabel("fdiv.fin");
+        String loopLbl = fn.nextLabel("fdiv.loop");
+        String doneLbl = fn.nextLabel("fdiv.done");
+
+        fn.emit(ab + " = bitcast fp128 %a to i128");
+        fn.emit(bb + " = bitcast fp128 %b to i128");
+        fn.emit(sa + " = icmp slt i128 " + ab + ", 0");
+        fn.emit(sb + " = icmp slt i128 " + bb + ", 0");
+        fn.emit(sign + " = xor i1 " + sa + ", " + sb);
+        fn.emit(aAbs + " = and i128 " + ab + ", " + absMask);
+        fn.emit(bAbs + " = and i128 " + bb + ", " + absMask);
+        fn.emit(aNan + " = icmp ugt i128 " + aAbs + ", " + infBits);
+        fn.emit(bNan + " = icmp ugt i128 " + bAbs + ", " + infBits);
+        fn.emit(anyNan + " = or i1 " + aNan + ", " + bNan);
+        fn.emitTerminator("br i1 " + anyNan + ", label %" + nanLbl + ", label %" + chkAInfLbl);
+
+        fn.startBlock(nanLbl);
+        fn.emitTerminator("ret fp128 " + qNanHex);
+
+        fn.startBlock(chkAInfLbl);
+        String aInf = fn.nextTemp("ainf"), bInf = fn.nextTemp("binf");
+        fn.emit(aInf + " = icmp eq i128 " + aAbs + ", " + infBits);
+        fn.emit(bInf + " = icmp eq i128 " + bAbs + ", " + infBits);
+        fn.emitTerminator("br i1 " + aInf + ", label %" + aInfLbl + ", label %" + chkBInfLbl);
+
+        fn.startBlock(aInfLbl);
+        String infA = emitPackSignedInf(fn, sign);
+        String aInfRes = fn.nextTemp("ainfres");
+        fn.emit(aInfRes + " = select i1 " + bInf + ", fp128 " + qNanHex + ", fp128 " + infA);
+        fn.emitTerminator("ret fp128 " + aInfRes);
+
+        fn.startBlock(chkBInfLbl);
+        fn.emitTerminator("br i1 " + bInf + ", label %" + zeroLbl + ", label %" + chkBZLbl);
+
+        fn.startBlock(chkBZLbl);
+        String aZ = fn.nextTemp("az"), bZ = fn.nextTemp("bz");
+        fn.emit(aZ + " = icmp eq i128 " + aAbs + ", 0");
+        fn.emit(bZ + " = icmp eq i128 " + bAbs + ", 0");
+        fn.emitTerminator("br i1 " + bZ + ", label %" + bZLbl + ", label %" + chkAZLbl);
+
+        fn.startBlock(bZLbl);
+        String infBZ = emitPackSignedInf(fn, sign);
+        String bZRes = fn.nextTemp("bzres");
+        fn.emit(bZRes + " = select i1 " + aZ + ", fp128 " + qNanHex + ", fp128 " + infBZ);
+        fn.emitTerminator("ret fp128 " + bZRes);
+
+        fn.startBlock(chkAZLbl);
+        fn.emitTerminator("br i1 " + aZ + ", label %" + zeroLbl + ", label %" + finLbl);
+
+        fn.startBlock(zeroLbl);
+        fn.emitTerminator("ret fp128 " + emitPackSignedZero(fn, sign));
+
+        fn.startBlock(finLbl);
+        String eaSh = fn.nextTemp("eash"), eaAnd = fn.nextTemp("eaand"), ea = fn.nextTemp("ea"), fa = fn.nextTemp("fa");
+        String ebSh = fn.nextTemp("ebsh"), ebAnd = fn.nextTemp("eband"), eb = fn.nextTemp("eb"), fb = fn.nextTemp("fb");
+        fn.emit(eaSh + " = lshr i128 " + ab + ", 112");
+        fn.emit(eaAnd + " = and i128 " + eaSh + ", 32767");
+        fn.emit(ea + " = trunc i128 " + eaAnd + " to i32");
+        fn.emit(fa + " = and i128 " + ab + ", " + fracMask);
+        fn.emit(ebSh + " = lshr i128 " + bb + ", 112");
+        fn.emit(ebAnd + " = and i128 " + ebSh + ", 32767");
+        fn.emit(eb + " = trunc i128 " + ebAnd + " to i32");
+        fn.emit(fb + " = and i128 " + bb + ", " + fracMask);
+
+        String[] ma = new String[1], ua = new String[1];
+        String[] mb = new String[1], ub = new String[1];
+        emitNormalizeF128Operand(fn, ea, fa, "da", ma, ua);
+        emitNormalizeF128Operand(fn, eb, fb, "db", mb, ub);
+        String preLoopBlock = fn.currentBlock();
+
+        String rawExp = fn.nextTemp("rexp");
+        String lt = fn.nextTemp("lt");
+        String maSh = fn.nextTemp("mash");
+        String initRem = fn.nextTemp("irem");
+        String expM1 = fn.nextTemp("expm1");
+        String initExp = fn.nextTemp("iexp");
+        fn.emit(rawExp + " = sub i32 " + ua[0] + ", " + ub[0]);
+        fn.emit(lt + " = icmp ult i128 " + ma[0] + ", " + mb[0]);
+        fn.emit(maSh + " = shl i128 " + ma[0] + ", 1");
+        fn.emit(initRem + " = select i1 " + lt + ", i128 " + maSh + ", i128 " + ma[0]);
+        fn.emit(expM1 + " = sub i32 " + rawExp + ", 1");
+        fn.emit(initExp + " = select i1 " + lt + ", i32 " + expM1 + ", i32 " + rawExp);
+        fn.emitTerminator("br label %" + loopLbl);
+
+        fn.startBlock(loopLbl);
+        String idx = fn.nextTemp("i");
+        String rem = fn.nextTemp("rem");
+        String quot = fn.nextTemp("quot");
+        String qSh = fn.nextTemp("qsh");
+        String ge = fn.nextTemp("ge");
+        String remSub = fn.nextTemp("rsub");
+        String remCur = fn.nextTemp("rcur");
+        String qBit = fn.nextTemp("qbit");
+        String qNext = fn.nextTemp("qnxt");
+        String remNext = fn.nextTemp("rnxt");
+        String idxNext = fn.nextTemp("inxt");
+        String more = fn.nextTemp("more");
+        fn.emit(idx + " = phi i32 [ 0, %" + preLoopBlock + " ], [ " + idxNext + ", %" + loopLbl + " ]");
+        fn.emit(rem + " = phi i128 [ " + initRem + ", %" + preLoopBlock + " ], [ " + remNext + ", %" + loopLbl + " ]");
+        fn.emit(quot + " = phi i128 [ 0, %" + preLoopBlock + " ], [ " + qNext + ", %" + loopLbl + " ]");
+        fn.emit(qSh + " = shl i128 " + quot + ", 1");
+        fn.emit(ge + " = icmp uge i128 " + rem + ", " + mb[0]);
+        fn.emit(remSub + " = sub i128 " + rem + ", " + mb[0]);
+        fn.emit(remCur + " = select i1 " + ge + ", i128 " + remSub + ", i128 " + rem);
+        fn.emit(qBit + " = zext i1 " + ge + " to i128");
+        fn.emit(qNext + " = or i128 " + qSh + ", " + qBit);
+        fn.emit(remNext + " = shl i128 " + remCur + ", 1");
+        fn.emit(idxNext + " = add i32 " + idx + ", 1");
+        fn.emit(more + " = icmp slt i32 " + idxNext + ", 115");
+        fn.emitTerminator("br i1 " + more + ", label %" + loopLbl + ", label %" + doneLbl);
+
+        fn.startBlock(doneLbl);
+        String qShift1 = fn.nextTemp("qsh1");
+        String hasRem = fn.nextTemp("hrem");
+        String st = fn.nextTemp("st");
+        String sig116 = fn.nextTemp("sig116");
+        String res = fn.nextTemp("res");
+        fn.emit(qShift1 + " = shl i128 " + qNext + ", 1");
+        fn.emit(hasRem + " = icmp ne i128 " + remNext + ", 0");
+        fn.emit(st + " = zext i1 " + hasRem + " to i128");
+        fn.emit(sig116 + " = or i128 " + qShift1 + ", " + st);
+        fn.emit(res + " = call fp128 @" + F128_PACK_ROUND_FN + "(i1 " + sign + ", i32 " + initExp + ", i128 " + sig116 + ")");
+        fn.emitTerminator("ret fp128 " + res);
+        module.addFunction(fn);
+    }
+
+    /**
+     * Exact pure-LLVM-IR IEEE 754 binary128 remainder ({@code fmodl} / {@code frem}) without external libcalls.
+     */
+    void emitF128RemHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal fp128 @" + F128_REM_FN + "(fp128 %a, fp128 %b)"
+        );
+        String absMask  = "170141183460469231731687303715884105727";
+        String infBits  = "170135991163610696904058773219554885632";
+        String fracMask = "5192296858534827628530496329220095";
+        String qNanHex  = "0xL00000000000000007FFF800000000000";
+
+        String ab = fn.nextTemp("ab"), bb = fn.nextTemp("bb");
+        String sa = fn.nextTemp("sa");
+        String aAbs = fn.nextTemp("aabs"), bAbs = fn.nextTemp("babs");
+        String aNan = fn.nextTemp("anan"), bNan = fn.nextTemp("bnan");
+        String aInf = fn.nextTemp("ainf"), bZ = fn.nextTemp("bz");
+        String bad1 = fn.nextTemp("bad1"), bad2 = fn.nextTemp("bad2"), isBad = fn.nextTemp("isbad");
+
+        String nanLbl = fn.nextLabel("frem.nan");
+        String chkPassLbl = fn.nextLabel("frem.chkpass");
+        String retALbl = fn.nextLabel("frem.reta");
+        String chkEqLbl = fn.nextLabel("frem.chkeq");
+        String retZeroLbl = fn.nextLabel("frem.retz");
+        String finLbl = fn.nextLabel("frem.fin");
+        String loopLbl = fn.nextLabel("frem.loop");
+        String afterLoopLbl = fn.nextLabel("frem.after");
+
+        fn.emit(ab + " = bitcast fp128 %a to i128");
+        fn.emit(bb + " = bitcast fp128 %b to i128");
+        fn.emit(sa + " = icmp slt i128 " + ab + ", 0");
+        fn.emit(aAbs + " = and i128 " + ab + ", " + absMask);
+        fn.emit(bAbs + " = and i128 " + bb + ", " + absMask);
+        fn.emit(aNan + " = icmp ugt i128 " + aAbs + ", " + infBits);
+        fn.emit(bNan + " = icmp ugt i128 " + bAbs + ", " + infBits);
+        fn.emit(aInf + " = icmp eq i128 " + aAbs + ", " + infBits);
+        fn.emit(bZ + " = icmp eq i128 " + bAbs + ", 0");
+        fn.emit(bad1 + " = or i1 " + aNan + ", " + bNan);
+        fn.emit(bad2 + " = or i1 " + aInf + ", " + bZ);
+        fn.emit(isBad + " = or i1 " + bad1 + ", " + bad2);
+        fn.emitTerminator("br i1 " + isBad + ", label %" + nanLbl + ", label %" + chkPassLbl);
+
+        fn.startBlock(nanLbl);
+        fn.emitTerminator("ret fp128 " + qNanHex);
+
+        fn.startBlock(chkPassLbl);
+        String bInf = fn.nextTemp("binf"), aZ = fn.nextTemp("az"), aLtB = fn.nextTemp("altb");
+        String p1 = fn.nextTemp("p1"), passA = fn.nextTemp("passa");
+        fn.emit(bInf + " = icmp eq i128 " + bAbs + ", " + infBits);
+        fn.emit(aZ + " = icmp eq i128 " + aAbs + ", 0");
+        fn.emit(aLtB + " = icmp ult i128 " + aAbs + ", " + bAbs);
+        fn.emit(p1 + " = or i1 " + bInf + ", " + aZ);
+        fn.emit(passA + " = or i1 " + p1 + ", " + aLtB);
+        fn.emitTerminator("br i1 " + passA + ", label %" + retALbl + ", label %" + chkEqLbl);
+
+        fn.startBlock(retALbl);
+        fn.emitTerminator("ret fp128 %a");
+
+        fn.startBlock(chkEqLbl);
+        String aEqB = fn.nextTemp("aeqb");
+        fn.emit(aEqB + " = icmp eq i128 " + aAbs + ", " + bAbs);
+        fn.emitTerminator("br i1 " + aEqB + ", label %" + retZeroLbl + ", label %" + finLbl);
+
+        fn.startBlock(retZeroLbl);
+        fn.emitTerminator("ret fp128 " + emitPackSignedZero(fn, sa));
+
+        fn.startBlock(finLbl);
+        String eaSh = fn.nextTemp("eash"), eaAnd = fn.nextTemp("eaand"), ea = fn.nextTemp("ea"), fa = fn.nextTemp("fa");
+        String ebSh = fn.nextTemp("ebsh"), ebAnd = fn.nextTemp("eband"), eb = fn.nextTemp("eb"), fb = fn.nextTemp("fb");
+        fn.emit(eaSh + " = lshr i128 " + ab + ", 112");
+        fn.emit(eaAnd + " = and i128 " + eaSh + ", 32767");
+        fn.emit(ea + " = trunc i128 " + eaAnd + " to i32");
+        fn.emit(fa + " = and i128 " + ab + ", " + fracMask);
+        fn.emit(ebSh + " = lshr i128 " + bb + ", 112");
+        fn.emit(ebAnd + " = and i128 " + ebSh + ", 32767");
+        fn.emit(eb + " = trunc i128 " + ebAnd + " to i32");
+        fn.emit(fb + " = and i128 " + bb + ", " + fracMask);
+
+        String[] ma = new String[1], ua = new String[1];
+        String[] mb = new String[1], ub = new String[1];
+        emitNormalizeF128Operand(fn, ea, fa, "ra", ma, ua);
+        emitNormalizeF128Operand(fn, eb, fb, "rb", mb, ub);
+        String preLoopBlock = fn.currentBlock();
+
+        String diff0 = fn.nextTemp("d0");
+        String needLoop = fn.nextTemp("nloop");
+        fn.emit(diff0 + " = sub i32 " + ua[0] + ", " + ub[0]);
+        fn.emit(needLoop + " = icmp sgt i32 " + diff0 + ", 0");
+        fn.emitTerminator("br i1 " + needLoop + ", label %" + loopLbl + ", label %" + afterLoopLbl);
+
+        fn.startBlock(loopLbl);
+        String rem = fn.nextTemp("rem");
+        String d = fn.nextTemp("d");
+        String ge = fn.nextTemp("ge");
+        String rSub = fn.nextTemp("rsub");
+        String rCur = fn.nextTemp("rcur");
+        String rSh = fn.nextTemp("rsh");
+        String dNext = fn.nextTemp("dnxt");
+        String cont = fn.nextTemp("cont");
+        fn.emit(rem + " = phi i128 [ " + ma[0] + ", %" + preLoopBlock + " ], [ " + rSh + ", %" + loopLbl + " ]");
+        fn.emit(d + " = phi i32 [ " + diff0 + ", %" + preLoopBlock + " ], [ " + dNext + ", %" + loopLbl + " ]");
+        fn.emit(ge + " = icmp uge i128 " + rem + ", " + mb[0]);
+        fn.emit(rSub + " = sub i128 " + rem + ", " + mb[0]);
+        fn.emit(rCur + " = select i1 " + ge + ", i128 " + rSub + ", i128 " + rem);
+        fn.emit(rSh + " = shl i128 " + rCur + ", 1");
+        fn.emit(dNext + " = sub i32 " + d + ", 1");
+        fn.emit(cont + " = icmp sgt i32 " + dNext + ", 0");
+        fn.emitTerminator("br i1 " + cont + ", label %" + loopLbl + ", label %" + afterLoopLbl);
+
+        fn.startBlock(afterLoopLbl);
+        String remPhi = fn.nextTemp("rphi");
+        String geF = fn.nextTemp("gef");
+        String rSubF = fn.nextTemp("rsubf");
+        String remFin = fn.nextTemp("rfin");
+        String sig3 = fn.nextTemp("sig3");
+        String res = fn.nextTemp("res");
+        fn.emit(remPhi + " = phi i128 [ " + ma[0] + ", %" + preLoopBlock + " ], [ " + rSh + ", %" + loopLbl + " ]");
+        fn.emit(geF + " = icmp uge i128 " + remPhi + ", " + mb[0]);
+        fn.emit(rSubF + " = sub i128 " + remPhi + ", " + mb[0]);
+        fn.emit(remFin + " = select i1 " + geF + ", i128 " + rSubF + ", i128 " + remPhi);
+        fn.emit(sig3 + " = shl i128 " + remFin + ", 3");
+        fn.emit(res + " = call fp128 @" + F128_PACK_ROUND_FN + "(i1 " + sa + ", i32 " + ub[0] + ", i128 " + sig3 + ")");
         fn.emitTerminator("ret fp128 " + res);
         module.addFunction(fn);
     }

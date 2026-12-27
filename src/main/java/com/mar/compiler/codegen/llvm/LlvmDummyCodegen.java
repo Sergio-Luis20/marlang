@@ -483,7 +483,6 @@ final class LlvmDummyCodegen {
                 case ULONG -> 204;
                 case UCENT -> 205;
                 case HALF -> 301;
-                case BHALF -> 302;
                 case FLOAT -> 303;
                 case DOUBLE -> 304;
                 case DECIMAL -> 305;

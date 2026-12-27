@@ -11,7 +11,7 @@ public enum TokenType {
     KW_INT("int"), KW_UINT("uint"),
     KW_LONG("long"), KW_ULONG("ulong"),
     KW_CENT("cent"), KW_UCENT("ucent"),
-    KW_HALF("half"), KW_BHALF("bhalf"), KW_FLOAT("float"),
+    KW_HALF("half"), KW_FLOAT("float"),
     KW_DOUBLE("double"), KW_DECIMAL("decimal"),
     KW_CHAR("char"),
     KW_BOOLEAN("boolean"),
@@ -194,7 +194,7 @@ public enum TokenType {
                 .forEach(type -> fromLexemes.put(type.lexeme, type));
         typeKeywords = Collections.unmodifiableSet(EnumSet.of(
                 KW_BYTE, KW_UBYTE, KW_SHORT, KW_USHORT, KW_INT, KW_UINT, KW_LONG, KW_ULONG,
-                KW_CENT, KW_UCENT, KW_HALF, KW_BHALF, KW_FLOAT, KW_DOUBLE, KW_DECIMAL,
+                KW_CENT, KW_UCENT, KW_HALF, KW_FLOAT, KW_DOUBLE, KW_DECIMAL,
                 KW_CHAR, KW_BOOLEAN, KW_STRING, KW_DUMMY, KW_OBJECT, KW_TYPE, KW_VAR, KW_VOID
         ));
         modifierKeywords = Collections.unmodifiableSet(EnumSet.of(

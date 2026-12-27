@@ -1,0 +1,67 @@
+import parent validation;
+
+ubyte gt(ubyte x, ubyte floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+ubyte ge(ubyte x, ubyte floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+ubyte gt(ubyte x, ubyte floor, string message) {
+  if (x <= floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ubyte ge(ubyte x, ubyte floor, string message) {
+  if (x < floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ubyte lt(ubyte x, ubyte ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+ubyte le(ubyte x, ubyte ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+ubyte lt(ubyte x, ubyte ceil, string message) {
+  if (x >= ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ubyte le(ubyte x, ubyte ceil, string message) {
+  if (x > ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ubyte eq(ubyte x, ubyte y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+ubyte diff(ubyte x, ubyte y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+ubyte eq(ubyte x, ubyte y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+ubyte diff(ubyte x, ubyte y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

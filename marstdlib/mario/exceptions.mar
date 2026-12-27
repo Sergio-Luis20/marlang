@@ -10,7 +10,7 @@ public class IOException extends Exception {
   }
 
   public IOException(Throwable cause) {
-    super(cause.getMessage(), cause);
+    super(cause);
   }
 
   public IOException(string message, Throwable cause) {

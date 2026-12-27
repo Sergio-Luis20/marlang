@@ -16,7 +16,7 @@
         <img src="assets/mar-logo.png" alt="M" width="64" height="64">
         <span>Mar Docs</span>
       </a>
-      <span class="version-pill">v0.1.0-alpha</span>
+      <span class="version-pill">v0.1.2-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -45,7 +45,7 @@
           <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
           <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
           <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link active" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+          <li><a class="nav-link active" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
       </ul>
     </nav>
 
@@ -101,6 +101,38 @@ private int internal_helper() {
 }</code></pre></div>
 <p><code>child</code> and <code>parent</code> are strictly contextual keywords inside <code>import</code> directives and remain ordinary identifiers everywhere else. Importing a child part directly from outside the module is rejected with diagnostic <code>E2112</code>; mismatched handshakes emit <code>E2113</code>/<code>E2114</code>.</p>
 
+<h2 id="conditional-compilation">Conditional Compilation &amp; Platform Contracts</h2>
+<p>Instead of a text preprocessor, Mar provides structured, type-checked, LSP-friendly conditional compilation driven by the active <code>TargetPlatform</code>:</p>
+<ul>
+  <li><strong><code>@Platform(...)</code></strong> can annotate <code>import</code>, <code>import child</code>, top-level declarations, and type members. Supported filters: <code>os</code> (<code>"windows"</code>, <code>"linux"</code>, <code>"macos"</code>), <code>osFamily</code> (<code>"windows"</code>, <code>"unix"</code>/<code>"posix"</code>), <code>arch</code> (<code>"x86_64"</code>, <code>"aarch64"</code>), comma-separated lists (<code>"linux,macos"</code>), negation (<code>"!windows"</code>), and positional shorthand (<code>@Platform("unix")</code>).</li>
+  <li><strong>File-level guards:</strong> annotate the top of a file with <code>@file:Platform(...)</code> or annotate <code>@Platform(...) import parent ...;</code>. Wildcard <code>import child mod.*;</code> automatically skips child files whose platform guard is inactive for the current target without symbol collisions or handshake errors.</li>
+  <li><strong><code>@Expect</code> &amp; <code>@Actual</code> contracts:</strong> declare platform-neutral free function signatures (bodyless) and global constants (without initializers) using <code>@Expect</code>, and fulfill them in platform-specific files using <code>@Actual</code> with zero-overhead static resolution. Invalid declarations, mismatched signatures, or missing fulfillments emit <code>E2070</code>, <code>E2071</code>, or <code>E2072</code>.</li>
+  <li><strong>Strict platform isolation (<code>E2073</code>):</strong> platform-neutral code (or a broader platform set) cannot directly reference symbols restricted to a narrower <code>@Platform(...)</code> without going through an <code>@Expect</code> contract.</li>
+</ul>
+<div class="code-block"><div class="code-header"><span>Cross-platform contract with @file:Platform &amp; @Expect / @Actual</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-mar">// mario/native_io.mar (platform-neutral contract)
+import parent mario;
+@Expect internal int native_close(int fd);
+
+// mario/native_io_windows.mar
+@file:Platform(os = "windows")
+import parent mario;
+private extern int _close(int fd);
+@Actual internal int native_close(int fd) { return _close(fd); }
+
+// mario/native_io_posix.mar
+@file:Platform(osFamily = "unix")
+import parent mario;
+private extern int close(int fd);
+@Actual internal int native_close(int fd) { return close(fd); }</code></pre></div>
+
+<h2 id="doc-comments">Documentation Comments (<code>/** ... */</code> &amp; <code>/**module ... */</code>)</h2>
+<p>Mar parses structured documentation comments directly in the compiler frontend and renders them as Markdown in LSP hover:</p>
+<ul>
+  <li><strong>Symbol docs (<code>/** ... */</code>):</strong> attach to types, fields, properties, constructors, methods, enum variants, functions, and globals. Supported tags: <code>@param</code>, <code>@return</code>, <code>@throws</code>, <code>@apiNote</code>, <code>@implNote</code>, <code>@see</code>, <code>@since</code>, <code>@author</code>, and <code>@deprecated</code>.</li>
+  <li><strong>Module docs (<code>/**module ... */</code>):</strong> document a logical module and appear when hovering <code>import</code> directives or module qualifiers.</li>
+  <li><strong>Inheritance &amp; conflict warnings:</strong> <code>@Override</code> methods inherit superclass or interface documentation when omitted; duplicate competing doc comments emit warning <code>W2013</code>.</li>
+</ul>
+
 <h2 id="cross-target">Target Platforms (<code>--target</code>)</h2>
 <p>LLVM IR runtime helpers (<code>swap</code> OS events, monitor yields, exception <code>_setjmp</code>/<code>stderr</code> syscalls, and Mach-O vs. ELF/COFF <code>COMDAT</code> emission) are driven by <code>TargetPlatform</code> parsed from <code>--target &lt;triple&gt;</code> rather than the compiler host's OS:</p>
 <div class="code-block"><div class="code-header"><span>Cross-target IR generation</span><button class="copy-btn" type="button">Copy</button></div><pre><code class="lang-bash">mar ir app.mar --target x86_64-unknown-linux-gnu
@@ -111,13 +143,14 @@ mar ir app.mar --target arm64-apple-darwin</code></pre></div>
 <ul>
   <li><strong>Dual transport via shared <code>LspTransport</code>:</strong> standard <code>mar lsp --stdio</code> for production editor integration and interruptible NIO TCP <code>mar lsp --socket &lt;port&gt;</code> for live debugging.</li>
   <li><strong>Frontend-only in-memory overlays:</strong> edits are analyzed without saving to disk or invoking LLVM codegen; opening a child part (<code>import parent ...</code>) automatically redirects analysis to its parent root module.</li>
-  <li><strong>Supported LSP v1 capabilities:</strong> real-time <code>publishDiagnostics</code> (syntax + semantic errors &amp; warnings), <code>hover</code>, local/cross-module/multifile <code>definition</code>, <code>documentSymbol</code>, and context-aware <code>completion</code> (member access after <code>.</code>/<code>?.</code>, import paths, and scope/keywords using the last valid semantic model).</li>
+  <li><strong>Supported LSP v1 capabilities:</strong> real-time <code>publishDiagnostics</code> with full multi-line spans (syntax + semantic errors &amp; warnings), Markdown <code>hover</code> with doc comments and strict multifile isolation (no sibling file leakage), local/cross-module/multifile <code>definition</code>, <code>documentSymbol</code>, live cross-file cache invalidation, and context-aware <code>completion</code> (member access after <code>.</code>/<code>?.</code>, import paths, and scope/keywords using the last valid semantic model).</li>
+  <li><strong>Automatic target-platform switching:</strong> opening a platform-guarded file (<code>@file:Platform(...)</code> or <code>@Platform(...) import parent ...;</code>) automatically switches the LSP analysis target to a compatible <code>TargetPlatform</code>, enabling full type checking and hover for POSIX backends while developing on Windows (and vice versa).</li>
 </ul>
 
 <h2 id="roadmap">Roadmap</h2>
 <ol>
-  <li><strong>Stage 15 (Next):</strong> <code>marstdlib</code> (prelude, <code>Comparable&lt;T&gt;</code>, <code>Cloneable</code>, <code>Enum&lt;T&gt;</code>, <code>Iterable</code>/<code>Iterator</code>, collections with <code>@UnsafeCall</code>), <code>mario</code> (I/O), and OS/virtual threads.</li>
-  <li><strong>Stage 16:</strong> Conditional compilation by target architecture and OS (for portable <code>asm</code> and FFI).</li>
+  <li><strong>Stage 15 (In Progress):</strong> <code>marstdlib</code> &mdash; <code>mario</code> (cross-platform I/O), <code>math</code>, <code>validation</code>, followed by <code>core</code>/<code>strings</code> (<code>StringBuilder</code>), <code>Comparable&lt;T&gt;</code>/<code>Iterable&lt;T&gt;</code>, collections with <code>@UnsafeCall</code>, and OS/virtual threads.</li>
+  <li><strong>Stage 16 (Phase 2):</strong> Compile-time <code>const if (platform.*)</code> blocks and built-in <code>platform</code> metadata (complementing Phase 1 <code>@Platform</code>, <code>@file:Platform</code>, and <code>@Expect</code>/<code>@Actual</code>).</li>
   <li><strong>Stage 17 (Self-Hosting):</strong> Rewriting the Mar compiler in Mar itself using <code>marstdlib</code> and <code>mario</code>.</li>
 </ol>
 

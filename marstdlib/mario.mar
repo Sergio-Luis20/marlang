@@ -1,4 +1,13 @@
-import child mario.native_io;
-import child mario.exceptions;
-import child mario.streams;
-import child mario.stdio;
+/**module
+ * Standard I/O module for Mar.
+ *
+ * Provides standard streams (`stdin`, `stdout`, `stderr`), buffered and
+ * in-memory streams, filesystem access, and UTF-8 text readers.
+ *
+ * @since 0.1.0
+ */
+import child mario.*;
+
+InputStream stdin = new InputStream(0, false);
+OutputStream stdout = new OutputStream(1, false);
+OutputStream stderr = new OutputStream(2, false);

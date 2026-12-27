@@ -14,6 +14,7 @@ import com.mar.compiler.parser.Parser;
 import com.mar.compiler.parser.SyntaxException;
 import com.mar.compiler.semantic.diagnostic.SemanticDiagnostic;
 import com.mar.compiler.semantic.model.ModuleId;
+import com.mar.compiler.semantic.model.PlatformFilter;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.DeclarationCollector;
 import com.mar.compiler.semantic.pass.FlowValidator;
@@ -106,6 +107,10 @@ public final class MarProjectCompiler {
         this.layout = layout;
         this.nativeBackend = nativeBackend;
         this.clangDriver = clangDriver;
+    }
+
+    public TargetLayout layout() {
+        return layout;
     }
 
     public CompilationResult emitIr(Path entryFile, Path sourceRoot) {
@@ -224,9 +229,11 @@ public final class MarProjectCompiler {
             List<Statement> stmts = logicalModuleStatements.getOrDefault(file, List.of());
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
-            perFile.put(file, rawParsedFiles.getOrDefault(file, List.of()));
+            List<Statement> rootList = rawParsedFiles.get(file);
+            perFile.put(file, rootList != null ? rootList : List.of());
             for (Path part : parts) {
-                perFile.put(part, rawParsedFiles.getOrDefault(part, List.of()));
+                List<Statement> partList = rawParsedFiles.get(part);
+                perFile.put(part, partList != null ? partList : List.of());
             }
 
             SemanticModel model = new SemanticModel(layout, moduleId);
@@ -332,9 +339,11 @@ public final class MarProjectCompiler {
                 PositionIndex posIndex = null;
                 if (!parts.isEmpty()) {
                     Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
-                    perFile.put(file, rawParsedFiles.getOrDefault(file, List.of()));
+                    List<Statement> rootList = rawParsedFiles.get(file);
+                    perFile.put(file, rootList != null ? rootList : List.of());
                     for (Path part : parts) {
-                        perFile.put(part, rawParsedFiles.getOrDefault(part, List.of()));
+                        List<Statement> partList = rawParsedFiles.get(part);
+                        perFile.put(part, partList != null ? partList : List.of());
                     }
                     posIndex = buildPositionIndex(perFile);
                 }
@@ -505,7 +514,15 @@ public final class MarProjectCompiler {
                 }
             }
             Parser parser = new Parser(tokens, leadingDocs, rawModuleDocs);
-            List<Statement> stmts = parser.parseStatements(_ -> true);
+            List<Statement> rawStmts = parser.parseStatements(_ -> true);
+            if (!PlatformFilter.isFileActive(rawStmts, layout.platform(), null)) {
+                rawParsedFiles.put(file, List.of());
+                parsedMetaByFile.put(file, new ParsedFileMeta(Map.of(), List.of(), List.of()));
+                return List.of();
+            }
+            List<Statement> stmts = PlatformFilter.filterStatements(
+                    rawStmts, layout.platform(), parser.getDocCommentsByNode()
+            );
             rawParsedFiles.put(file, stmts);
             parsedMetaByFile.put(file, new ParsedFileMeta(
                     parser.getDocCommentsByNode(),
@@ -664,7 +681,8 @@ public final class MarProjectCompiler {
                     continue;
                 }
                 List<Statement> childStmts = parseFileCached(childFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
-                if (childStmts == null) {
+                if (childStmts == null || childStmts.isEmpty()) {
+                    ownedChildren.remove(childFile);
                     continue;
                 }
                 ModuleId childModId = ModuleId.fromRelativePath(sourceRoot, childFile);

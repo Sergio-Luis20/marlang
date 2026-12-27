@@ -116,6 +116,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private final Deque<List<SemanticModel.GenericHasBinding>> activeGenericHasBindings = new ArrayDeque<>();
     private final Deque<Set<String>> activeSuppressedWarnings = new ArrayDeque<>();
+    enum ConstructorPrologueKind {
+        NONE,
+        BEFORE_SUPER,
+        BEFORE_THIS
+    }
+
+    private final Deque<Integer> activePlatformMasks = new ArrayDeque<>();
+    private final Deque<ConstructorPrologueKind> ctorPrologueStack = new ArrayDeque<>();
     private final Set<VariableSymbol> uninitializedLocals = Collections.newSetFromMap(new IdentityHashMap<>());
 
     public SemanticAnalyzer(SemanticModel model) {
@@ -131,6 +139,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     public void analyze(List<Statement> topLevelDeclarations) {
+        List<Statement> activeDecls = new ArrayList<>(topLevelDeclarations.size());
+        for (Statement stmt : topLevelDeclarations) {
+            if (PlatformFilter.isActive(stmt, model.layout().platform())) {
+                activeDecls.add(stmt);
+            }
+        }
+        topLevelDeclarations = activeDecls;
         AnalysisContext moduleContext = AnalysisContext.forModule(model.moduleScope());
 
         // 1. Analisa declarações de annotations primeiro para registrar seus campos com valor padrão.
@@ -143,7 +158,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         // 2. Analisa variáveis globais para que 'var' globais estejam disponíveis nas funções e tipos.
         for (Statement stmt : topLevelDeclarations) {
             if (stmt instanceof VariableDeclarationStatement varDecl) {
-                varDecl.accept(this, moduleContext);
+                pushPlatformMask(varDecl);
+                try {
+                    varDecl.accept(this, moduleContext);
+                } finally {
+                    popPlatformMask();
+                }
             }
         }
 
@@ -155,14 +175,24 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     || (stmt instanceof InterfaceDeclarationStatement i && !i.isGeneric())
                     || stmt instanceof EnumDeclarationStatement
                     || stmt instanceof DummyDeclarationStatement) {
-                stmt.accept(this, moduleContext);
+                pushPlatformMask(stmt);
+                try {
+                    stmt.accept(this, moduleContext);
+                } finally {
+                    popPlatformMask();
+                }
             }
         }
 
         // 4. Analisa os corpos das funções livres concretas (pula genéricas / com wildcards).
         for (Statement stmt : topLevelDeclarations) {
             if (stmt instanceof FunctionDeclarationStatement fn && !fn.isGeneric() && model.getSymbol(fn).isPresent()) {
-                fn.accept(this, moduleContext);
+                pushPlatformMask(fn);
+                try {
+                    fn.accept(this, moduleContext);
+                } finally {
+                    popPlatformMask();
+                }
             }
         }
 
@@ -197,6 +227,64 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     TypeResolver resolver(AnalysisContext context) {
         return typeResolver.withBindings(context.typeBindings()).withEnclosingType(context.currentType());
+    }
+
+    private void validateAnnotationsFiltered(
+            List<AnnotationUse> annotations,
+            AnnotationTarget target,
+            AnalysisContext context
+    ) {
+        if (annotations == null || annotations.isEmpty()) {
+            return;
+        }
+        List<AnnotationUse> filtered = PlatformFilter.withoutBuiltinPlatformMetaAnnotations(annotations);
+        if (!filtered.isEmpty()) {
+            annoVal.validateAnnotations(filtered, target, context);
+        }
+    }
+
+    int currentPlatformMask() {
+        return activePlatformMasks.isEmpty() ? PlatformFilter.MASK_ALL : activePlatformMasks.peek();
+    }
+
+    private void pushPlatformMask(Statement stmt) {
+        int parent = currentPlatformMask();
+        int own = PlatformFilter.getEffectivePlatformMask(stmt);
+        activePlatformMasks.push(parent & own);
+    }
+
+    private void popPlatformMask() {
+        if (!activePlatformMasks.isEmpty()) {
+            activePlatformMasks.pop();
+        }
+    }
+
+    ConstructorPrologueKind currentConstructorPrologue() {
+        return ctorPrologueStack.isEmpty() ? ConstructorPrologueKind.NONE : ctorPrologueStack.peek();
+    }
+
+    boolean isInConstructorPrologue() {
+        return currentConstructorPrologue() != ConstructorPrologueKind.NONE;
+    }
+
+    void checkPlatformIsolation(Object symbol, String kind, String name, Position pos) {
+        if (symbol == null) {
+            return;
+        }
+        int symMask = model.getSymbolPlatformMask(symbol);
+        if (symMask == PlatformFilter.MASK_ALL) {
+            return;
+        }
+        int useMask = currentPlatformMask();
+        if ((useMask & ~symMask) != 0) {
+            model.diagnostics().error(
+                    "E2073",
+                    pos,
+                    kind + " '" + name + "' is restricted to '@Platform(" + PlatformFilter.formatMask(symMask)
+                            + ")' and cannot be referenced from '" + PlatformFilter.formatMask(useMask)
+                            + "' context (declare an '@Expect' contract or restrict the caller with '@Platform')."
+            );
+        }
     }
 
     private void pushLocalSuppressed(List<AnnotationUse> annotations) {
@@ -328,7 +416,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitStructDeclarationStatement(StructDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
         try {
@@ -343,7 +431,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitUnionDeclarationStatement(UnionDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
         try {
@@ -358,7 +446,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitClassDeclarationStatement(ClassDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
         try {
@@ -379,7 +467,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitInterfaceDeclarationStatement(InterfaceDeclarationStatement stmt, AnalysisContext context) {
         if (stmt.isGeneric()) return PrimitiveType.VOID;
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
         try {
@@ -393,7 +481,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitEnumDeclarationStatement(EnumDeclarationStatement stmt, AnalysisContext context) {
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
@@ -408,7 +496,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             // Analisa anotações, valores explícitos, argumentos de construtor e corpos das variantes.
             AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
             for (EnumVariant variant : stmt.variants()) {
-                annoVal.validateAnnotations(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
+                validateAnnotationsFiltered(variant.annotations(), AnnotationTarget.ENUM_VARIANT, typeCtx);
 
                 if (variant.explicitValue() != null) {
                     visitExpression(variant.explicitValue(), typeCtx.withExpectedType(owner.enumBackingType()));
@@ -458,7 +546,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
                 for (Statement vm : variant.members()) {
                     if (vm instanceof VariableDeclarationStatement fieldDecl) {
-                        annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
+                        validateAnnotationsFiltered(fieldDecl.annotations(), AnnotationTarget.FIELD, variantCtx);
                         for (VariableDeclarator declarator : fieldDecl.declarators()) {
                             Expression init = declarator.initializer();
                             if (init == null) {
@@ -504,14 +592,17 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitDummyDeclarationStatement(DummyDeclarationStatement stmt, AnalysisContext context) {
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
         }
         AnalysisContext typeCtx = context.forType(model.moduleScope(), owner);
         for (VariableDeclarationStatement fieldDecl : stmt.fields()) {
-            annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
+            if (!PlatformFilter.isActive(fieldDecl, model.layout().platform())) {
+                continue;
+            }
+            validateAnnotationsFiltered(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
             for (VariableDeclarator declarator : fieldDecl.declarators()) {
                 Expression init = declarator.initializer();
                 if (init == null) {
@@ -545,7 +636,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitAnnotationDeclarationStatement(AnnotationDeclarationStatement stmt, AnalysisContext context) {
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.ANNOTATION_TYPE, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.ANNOTATION_TYPE, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof TypeSymbol(CompositeSemanticType owner))) {
             return PrimitiveType.VOID;
@@ -553,7 +644,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         AnalysisContext annoCtx = context.forType(model.moduleScope(), owner);
         for (VariableDeclarationStatement fieldDecl : stmt.fields()) {
-            annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, annoCtx);
+            if (!PlatformFilter.isActive(fieldDecl, model.layout().platform())) {
+                continue;
+            }
+            validateAnnotationsFiltered(fieldDecl.annotations(), AnnotationTarget.FIELD, annoCtx);
             for (VariableDeclarator declarator : fieldDecl.declarators()) {
                 Optional<FieldSymbol> fieldOpt = model.getFieldDeclaration(declarator);
                 if (fieldOpt.isEmpty()) {
@@ -599,8 +693,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         // Primeiro valida inicializadores de campos e properties (estáticos e de instância) e suas annotations.
         for (Statement member : members) {
+            if (!PlatformFilter.isActive(member, model.layout().platform())) {
+                continue;
+            }
             if (member instanceof PropertyDeclarationStatement propDecl) {
-                annoVal.validateAnnotations(propDecl.annotations(), AnnotationTarget.PROPERTY, typeCtx);
+                validateAnnotationsFiltered(propDecl.annotations(), AnnotationTarget.PROPERTY, typeCtx);
                 Optional<CompositeSemanticType.PropertyInfo> propOpt = model.getPropertyDeclaration(propDecl);
                 if (propOpt.isPresent() && propDecl.initializer() != null && propOpt.get().hasBackingField()) {
                     CompositeSemanticType.PropertyInfo prop = propOpt.get();
@@ -626,7 +723,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     }
                 }
             } else if (member instanceof VariableDeclarationStatement fieldDecl) {
-                annoVal.validateAnnotations(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
+                validateAnnotationsFiltered(fieldDecl.annotations(), AnnotationTarget.FIELD, typeCtx);
                 for (VariableDeclarator declarator : fieldDecl.declarators()) {
                     Expression init = declarator.initializer();
                     if (init == null) {
@@ -673,6 +770,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         // Depois analisa construtores, métodos, properties e tipos aninhados.
         for (Statement member : members) {
+            if (!PlatformFilter.isActive(member, model.layout().platform())) {
+                continue;
+            }
             if (member instanceof ConstructorDeclarationStatement ctor) {
                 ctor.accept(this, typeCtx);
             } else if (member instanceof FunctionDeclarationStatement method) {
@@ -693,7 +793,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitConstructorDeclarationStatement(ConstructorDeclarationStatement stmt, AnalysisContext context) {
-        annoVal.validateAnnotations(stmt.annotations(), AnnotationTarget.CONSTRUCTOR, context);
+        validateAnnotationsFiltered(stmt.annotations(), AnnotationTarget.CONSTRUCTOR, context);
         Optional<Symbol> maybeSym = model.getSymbol(stmt);
         if (maybeSym.isEmpty() || !(maybeSym.get() instanceof FunctionSymbol ctorSym)) {
             return PrimitiveType.VOID;
@@ -707,29 +807,68 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         declareParametersIntoScope(stmt.parameters(), ctorSym.signature().parameterTypes(), ctorScope, context);
 
         AnalysisContext ctorCtx = context.forMemberFunction(ctorScope, ctorSym, owner, true);
+        AnalysisContext prologueCtx = context.forMemberFunction(ctorScope, ctorSym, owner, false);
         List<Statement> stmts = stmt.body().statements();
 
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
         excPass.pushHandled(ctorSym.thrownTypes());
         try {
-            int startIdx = 0;
+            int explicitIdx = -1;
             boolean hasExplicitSuperCall = false;
-            if (!stmts.isEmpty()
-                    && stmts.getFirst() instanceof ExpressionStatement(Expression expr)
-                    && expr instanceof CallExpression superCall
-                    && superCall.callee() instanceof SuperExpression superExpr) {
-                hasExplicitSuperCall = true;
-                analyzeSuperConstructorCall(superCall, superExpr, owner, ctorCtx);
-                model.recordExpressionType(superCall, PrimitiveType.VOID);
-                startIdx = 1;
+            boolean hasExplicitThisCall = false;
+
+            for (int i = 0; i < stmts.size(); i++) {
+                if (stmts.get(i) instanceof ExpressionStatement(Expression expr)
+                        && expr instanceof CallExpression call
+                        && (call.callee() instanceof SuperExpression || call.callee() instanceof ThisExpression)) {
+                    if (explicitIdx < 0) {
+                        explicitIdx = i;
+                        hasExplicitSuperCall = call.callee() instanceof SuperExpression;
+                        hasExplicitThisCall = call.callee() instanceof ThisExpression;
+                    } else {
+                        model.diagnostics().error(
+                                "E3082",
+                                call.callee().pos(),
+                                "Constructor can contain at most one explicit 'super(...)' or 'this(...)' invocation."
+                        );
+                    }
+                }
             }
 
-            if (!hasExplicitSuperCall && owner.isClass() && owner.superClass().isPresent()) {
+            int epilogueStart = 0;
+            if (explicitIdx >= 0) {
+                model.recordConstructorExplicitCallIndex(stmt, explicitIdx);
+                ConstructorPrologueKind prologueKind = hasExplicitSuperCall
+                        ? ConstructorPrologueKind.BEFORE_SUPER
+                        : ConstructorPrologueKind.BEFORE_THIS;
+
+                ctorPrologueStack.push(prologueKind);
+                try {
+                    for (int i = 0; i < explicitIdx; i++) {
+                        visitStatement(stmts.get(i), prologueCtx);
+                    }
+                    CallExpression explicitCall = (CallExpression) ((ExpressionStatement) stmts.get(explicitIdx)).expression();
+                    if (hasExplicitSuperCall) {
+                        analyzeSuperConstructorCall(explicitCall, (SuperExpression) explicitCall.callee(), owner, prologueCtx);
+                    } else {
+                        analyzeThisConstructorCall(explicitCall, (ThisExpression) explicitCall.callee(), owner, ctorSym, prologueCtx);
+                    }
+                    model.recordExpressionType(explicitCall, PrimitiveType.VOID);
+                } finally {
+                    ctorPrologueStack.pop();
+                }
+                epilogueStart = explicitIdx + 1;
+            } else if (owner.isClass() && owner.superClass().isPresent()) {
                 checkImplicitSuperNoArgConstructor(owner, owner.superClass().get(), stmt.name().pos(), stmt, ctorCtx);
             }
 
-            for (int i = startIdx; i < stmts.size(); i++) {
+            for (int i = epilogueStart; i < stmts.size(); i++) {
+                if (stmts.get(i) instanceof ExpressionStatement(Expression expr)
+                        && expr instanceof CallExpression call
+                        && (call.callee() instanceof SuperExpression || call.callee() instanceof ThisExpression)) {
+                    continue;
+                }
                 visitStatement(stmts.get(i), ctorCtx);
             }
         } finally {
@@ -750,7 +889,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         CompositeSemanticType owner = info.owner();
 
         for (PropertyAccessor acc : stmt.accessors()) {
-            annoVal.validateAnnotations(acc.annotations(), AnnotationTarget.PROPERTY_ACCESSOR, context);
+            validateAnnotationsFiltered(acc.annotations(), AnnotationTarget.PROPERTY_ACCESSOR, context);
             if (!acc.hasBody()) {
                 continue;
             }
@@ -826,6 +965,43 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         model.markSuperCall(call);
     }
 
+    private void analyzeThisConstructorCall(
+            CallExpression call,
+            ThisExpression thisExpr,
+            CompositeSemanticType owner,
+            FunctionSymbol currentCtor,
+            AnalysisContext ctorCtx
+    ) {
+        model.recordExpressionType(
+                thisExpr,
+                (owner.isReferenceType() || owner.isEnum()) ? owner : new PointerSemanticType(owner)
+        );
+        callPass.resolveConstructorCall(call, owner, call.arguments(), thisExpr.pos(), ctorCtx, true);
+        model.markThisCall(call);
+        model.getResolvedConstructor(call).ifPresent(targetCtor -> {
+            model.recordConstructorDelegation(currentCtor, targetCtor);
+            if (hasConstructorDelegationCycle(currentCtor)) {
+                model.diagnostics().error(
+                        "E3082",
+                        thisExpr.pos(),
+                        "Recursive constructor delegation detected in '" + owner.name() + "'."
+                );
+            }
+        });
+    }
+
+    private boolean hasConstructorDelegationCycle(FunctionSymbol start) {
+        Set<FunctionSymbol> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        FunctionSymbol cur = start;
+        while (cur != null) {
+            if (!visited.add(cur)) {
+                return true;
+            }
+            cur = model.getConstructorDelegation(cur).orElse(null);
+        }
+        return false;
+    }
+
     private void checkImplicitSuperNoArgConstructor(
             CompositeSemanticType subCls,
             CompositeSemanticType superCls,
@@ -871,11 +1047,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(fnSym);
         AnnotationTarget target = ownerOpt.isPresent() ? AnnotationTarget.METHOD : AnnotationTarget.FUNCTION;
-        annoVal.validateAnnotations(stmt.annotations(), target, context);
+        validateAnnotationsFiltered(stmt.annotations(), target, context);
 
         if (stmt.body() == null) {
             for (Parameter param : stmt.parameters()) {
-                annoVal.validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
+                validateAnnotationsFiltered(param.annotations(), AnnotationTarget.PARAMETER, context);
             }
             return PrimitiveType.VOID;
         }
@@ -911,7 +1087,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     ) {
         for (int i = 0; i < rawParams.size(); i++) {
             Parameter param = rawParams.get(i);
-            annoVal.validateAnnotations(param.annotations(), AnnotationTarget.PARAMETER, context);
+            validateAnnotationsFiltered(param.annotations(), AnnotationTarget.PARAMETER, context);
             SemanticType declaredType = resolvedParamTypes.get(i);
             SemanticType localType = param.variadic() ? new SliceSemanticType(declaredType) : declaredType;
 
@@ -965,7 +1141,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitVariableDeclarationStatement(VariableDeclarationStatement stmt, AnalysisContext context) {
         boolean isGlobal = context.scope().kind() == ScopeKind.MODULE;
-        annoVal.validateAnnotations(
+        validateAnnotationsFiltered(
                 stmt.annotations(),
                 isGlobal ? AnnotationTarget.GLOBAL_VARIABLE : AnnotationTarget.LOCAL_VARIABLE,
                 context
@@ -1669,6 +1845,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             return PrimitiveType.VOID;
         }
+        if (isInConstructorPrologue() && context.lambdaFrame() == null) {
+            model.diagnostics().error(
+                    "E3082",
+                    returnStatement.pos(),
+                    "'return' is not allowed before 'super(...)' or 'this(...)' in a constructor."
+            );
+            return PrimitiveType.VOID;
+        }
         FunctionSymbol fn = context.currentFunction();
         if (fn == null) {
             model.diagnostics().error("E3093", returnStatement.pos(), "'return' can only be used inside a function.");
@@ -1728,11 +1912,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitThisExpression(ThisExpression expr, AnalysisContext context) {
         if (!context.isThisAllowed()) {
-            model.diagnostics().error(
-                    "E3081",
-                    expr.pos(),
-                    "'this' can only be used inside an instance method or constructor."
-            );
+            if (isInConstructorPrologue()) {
+                model.diagnostics().error(
+                        "E3082",
+                        expr.pos(),
+                        "Cannot reference 'this' before 'super(...)' or 'this(...)' has been called."
+                );
+            } else {
+                model.diagnostics().error(
+                        "E3081",
+                        expr.pos(),
+                        "'this' can only be used inside an instance method or constructor."
+                );
+            }
             return ErrorType.INSTANCE;
         }
         if (context.lambdaFrame() != null) {
@@ -1880,11 +2072,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (fieldOpt.isPresent()) {
                 FieldSymbol field = fieldOpt.get();
                 if (!field.isStatic() && !context.isThisAllowed()) {
-                    model.diagnostics().error(
-                            "E3083",
-                            token.pos(),
-                            "Cannot access instance field '" + name + "' from a static context."
-                    );
+                    if (isInConstructorPrologue()) {
+                        model.diagnostics().error(
+                                "E3082",
+                                token.pos(),
+                                "Cannot read instance field '" + name + "' before 'super(...)' or 'this(...)' has been called."
+                        );
+                    } else {
+                        model.diagnostics().error(
+                                "E3083",
+                                token.pos(),
+                                "Cannot access instance field '" + name + "' from a static context."
+                        );
+                    }
                     return ErrorType.INSTANCE;
                 }
                 if (!isMemberAccessible(field.modifiers(), field.owner(), context.currentType(), !field.isStatic(), context)) {
@@ -1909,11 +2109,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (propOpt.isPresent()) {
                 CompositeSemanticType.PropertyInfo prop = propOpt.get();
                 if (!prop.isStatic() && !context.isThisAllowed()) {
-                    model.diagnostics().error(
-                            "E3083",
-                            token.pos(),
-                            "Cannot access instance property '" + name + "' from a static context."
-                    );
+                    if (isInConstructorPrologue()) {
+                        model.diagnostics().error(
+                                "E3082",
+                                token.pos(),
+                                "Cannot access instance property '" + name + "' before 'super(...)' or 'this(...)' has been called."
+                        );
+                    } else {
+                        model.diagnostics().error(
+                                "E3083",
+                                token.pos(),
+                                "Cannot access instance property '" + name + "' from a static context."
+                        );
+                    }
                     return ErrorType.INSTANCE;
                 }
                 if (!validatePropertyAccess(prop, context.currentType(), !prop.isStatic(), token.pos(), context, identifierExpression, true)) {
@@ -1938,6 +2146,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         Optional<VariableSymbol> globalVar = model.moduleScope().resolveLocalVariable(name);
         if (globalVar.isPresent()) {
             VariableSymbol sym = globalVar.get();
+            checkPlatformIsolation(sym, "Variable", sym.name(), token.pos());
             checkDeprecated(sym, "Variable", sym.name(), token.pos());
             model.recordSymbol(identifierExpression, sym);
             return sym.type();
@@ -1948,6 +2157,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (!funcs.isEmpty()) {
             FunctionSymbol selected = callPass.selectFunctionValue(funcs, context.expectedType(), token.pos(), name);
             if (selected != null) {
+                checkPlatformIsolation(selected, "Function", selected.name(), token.pos());
                 checkDeprecated(selected, "Function", selected.name(), token.pos());
                 model.recordSymbol(identifierExpression, selected);
                 return selected.signature();
@@ -2294,16 +2504,122 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return leftOo && rightOo && TypeCompatibility.classifyCast(left, right).isPresent();
     }
 
+
+    private SemanticType tryAnalyzePrologueFieldAssignmentTarget(
+            AssignmentExpression expr,
+            TokenType op,
+            AnalysisContext context
+    ) {
+        ConstructorPrologueKind kind = currentConstructorPrologue();
+        if (kind == ConstructorPrologueKind.NONE
+                || context.currentType() == null
+                || context.lambdaFrame() != null
+                || context.swapFrame() != null
+                || context.deferFrame() != null) {
+            return null;
+        }
+        CompositeSemanticType owner = context.currentType();
+        Expression target = expr.target();
+
+        FieldSymbol field = null;
+        boolean viaThis = false;
+        if (target instanceof IdentifierExpression idExpr
+                && resolveNonModuleVariable(context.scope(), idExpr.token().lexeme()).isEmpty()) {
+            Optional<FieldSymbol> fOpt = owner.resolveFieldInHierarchy(idExpr.token().lexeme());
+            if (fOpt.isPresent() && !fOpt.get().isStatic()) {
+                field = fOpt.get();
+            }
+        } else if (target instanceof MemberAccessExpression mem
+                && !mem.safe()
+                && mem.object() instanceof ThisExpression) {
+            Optional<FieldSymbol> fOpt = owner.resolveFieldInHierarchy(mem.identifier().lexeme());
+            if (fOpt.isPresent() && !fOpt.get().isStatic()) {
+                field = fOpt.get();
+                viaThis = true;
+            }
+        }
+
+        if (field == null) {
+            return null;
+        }
+        if (kind == ConstructorPrologueKind.BEFORE_THIS) {
+            model.diagnostics().error(
+                    "E3082",
+                    target.pos(),
+                    "Cannot assign to instance field '" + field.name() + "' before 'this(...)'."
+            );
+            model.recordExpressionType(target, ErrorType.INSTANCE);
+            return ErrorType.INSTANCE;
+        }
+        if (op != TokenType.ASSIGN) {
+            model.diagnostics().error(
+                    "E3082",
+                    expr.operator().pos(),
+                    "Only simple assignment '=' is allowed when initializing field '" + field.name() + "' before 'super(...)'."
+            );
+            model.recordExpressionType(target, ErrorType.INSTANCE);
+            return ErrorType.INSTANCE;
+        }
+        if (field.owner() != owner) {
+            model.diagnostics().error(
+                    "E3082",
+                    target.pos(),
+                    "Cannot initialize inherited field '" + field.name() + "' of superclass '" + field.owner().name() + "' before 'super(...)'."
+            );
+            model.recordExpressionType(target, ErrorType.INSTANCE);
+            return ErrorType.INSTANCE;
+        }
+        if (model.hasFieldDefault(field)) {
+            model.diagnostics().error(
+                    "E3082",
+                    target.pos(),
+                    "Cannot initialize field '" + field.name() + "' before 'super(...)' because it already has a field initializer."
+            );
+            model.recordExpressionType(target, ErrorType.INSTANCE);
+            return ErrorType.INSTANCE;
+        }
+
+        if (viaThis) {
+            MemberAccessExpression mem = (MemberAccessExpression) target;
+            SemanticType thisType = (owner.isReferenceType() || owner.isEnum())
+                    ? owner : new PointerSemanticType(owner);
+            model.recordExpressionType(mem.object(), thisType);
+            MemberKind mKind = switch (owner.kind()) {
+                case CLASS, DUMMY -> MemberKind.CLASS_FIELD;
+                case STRUCT -> MemberKind.STRUCT_FIELD;
+                case ENUM -> MemberKind.ENUM_FIELD;
+                default -> MemberKind.UNION_FIELD;
+            };
+            ResolvedMember resolved = new ResolvedMember(
+                    mKind, field.name(), field.type(), false, field.isConst(), !owner.isReferenceType() && !owner.isEnum()
+            );
+            model.recordMember(mem, resolved);
+            model.recordResolvedField(mem, field);
+            model.recordExpressionType(mem, field.type());
+        } else {
+            IdentifierExpression idExpr = (IdentifierExpression) target;
+            model.recordSymbol(idExpr, field);
+            model.recordExpressionType(idExpr, field.type());
+        }
+        return field.type();
+    }
+
     @Override
     public SemanticType visitAssignmentExpression(AssignmentExpression expr, AnalysisContext context) {
         TokenType op = expr.operator().type();
         if (op == TokenType.ASSIGN) {
             markRootLocalInitialized(expr.target(), context);
         }
-        AnalysisContext targetCtx = op == TokenType.ASSIGN
-                ? context.withWriteOnlyTarget(true)
-                : context.withoutCalleeAndExpectedType();
-        SemanticType targetType = visitExpression(expr.target(), targetCtx);
+        SemanticType prologueFieldTargetType = tryAnalyzePrologueFieldAssignmentTarget(expr, op, context);
+        SemanticType targetType;
+        if (prologueFieldTargetType != null) {
+            targetType = prologueFieldTargetType;
+        } else {
+            AnalysisContext targetCtx = op == TokenType.ASSIGN
+                    ? context.withWriteOnlyTarget(true)
+                    : context.withoutCalleeAndExpectedType();
+            targetType = visitExpression(expr.target(), targetCtx);
+        }
 
         Optional<CompositeSemanticType.PropertyInfo> targetPropOpt = model.getResolvedProperty(expr.target());
         Optional<HasSetBinding> hasSetOpt = (expr.target() instanceof MemberAccessExpression mem)

@@ -242,4 +242,41 @@ class StringInterpolationAndFormattingTest {
                 normalizeNewlines(run.output())
         );
     }
+
+    @Test
+    @DisplayName("E2E: string.fromBytes, string.fromCString, string.buffer, and string.toBytes (including null/empty edge cases)")
+    void stringFactoriesAndByteAccess(@TempDir Path tempDir) throws Exception {
+        String src = """
+                extern int printf(const byte* fmt, object... args);
+
+                int main() {
+                    ubyte[] raw = new ubyte[5];
+                    raw[0] = (ubyte) 'H';
+                    raw[1] = (ubyte) 'e';
+                    raw[2] = (ubyte) 'l';
+                    raw[3] = (ubyte) 'l';
+                    raw[4] = (ubyte) 'o';
+
+                    string s1 = string.fromBytes(raw);
+                    string s2 = string.fromBytes(raw[1..4]);
+                    string s3 = string.fromBytes((const byte*) raw.buffer, 2);
+                    string s4 = string.fromBytes(raw.buffer, 5);
+                    string s5 = string.fromCString(c"World!");
+                    string sEmpty1 = string.fromCString(null);
+                    string sEmpty2 = string.fromBytes((const byte*) null, 0);
+
+                    ubyte[] copied = s5.toBytes();
+                    const ubyte* ptr = s1.buffer;
+
+                    printf(c"%s|%s|%s|%s|%s|%llu|%llu|%llu|%u\n",
+                            s1.cString(), s2.cString(), s3.cString(), s4.cString(), s5.cString(),
+                            sEmpty1.length, sEmpty2.length, copied.length, (uint) ptr[0]);
+                    return 0;
+                }
+                """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "str_factories");
+        assertEquals(0, run.exitCode(), run.output());
+        assertEquals("Hello|ell|He|Hello|World!|0|0|6|72\n", normalizeNewlines(run.output()));
+    }
 }

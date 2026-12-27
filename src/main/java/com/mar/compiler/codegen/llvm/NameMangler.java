@@ -397,7 +397,6 @@ public final class NameMangler {
                 case CENT -> "pc";
                 case UCENT -> "pC";
                 case HALF -> "ph";
-                case BHALF -> "pH";
                 case FLOAT -> "pf";
                 case DOUBLE -> "pd";
                 case DECIMAL -> "pD";

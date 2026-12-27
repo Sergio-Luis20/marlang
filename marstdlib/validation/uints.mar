@@ -1,0 +1,67 @@
+import parent validation;
+
+uint gt(uint x, uint floor) {
+  return gt(x, floor, "Argument must be greater than \{floor}");
+}
+
+uint ge(uint x, uint floor) {
+  return ge(x, floor, "Argument must be greater or equal to \{floor}");
+}
+
+uint gt(uint x, uint floor, string message) {
+  if (x <= floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+uint ge(uint x, uint floor, string message) {
+  if (x < floor) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+uint lt(uint x, uint ceil) {
+  return lt(x, ceil, "Argument must be less than \{ceil}");
+}
+
+uint le(uint x, uint ceil) {
+  return le(x, ceil, "Argument must be less or equal to \{ceil}");
+}
+
+uint lt(uint x, uint ceil, string message) {
+  if (x >= ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+uint le(uint x, uint ceil, string message) {
+  if (x > ceil) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+uint eq(uint x, uint y) {
+  return eq(x, y, "Argument must be equal to \{y}");
+}
+
+uint diff(uint x, uint y) {
+  return diff(x, y, "Argument must be different from \{y}");
+}
+
+uint eq(uint x, uint y, string message) {
+  if (x != y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}
+
+uint diff(uint x, uint y, string message) {
+  if (x == y) {
+    throw new IllegalArgumentException(message);
+  }
+  return x;
+}

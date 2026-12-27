@@ -10,6 +10,9 @@ import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.CallExpression;
 import com.mar.compiler.ast.concrete.expression.IdentifierExpression;
 import com.mar.compiler.ast.concrete.expression.MemberAccessExpression;
+import com.mar.compiler.ast.concrete.expression.NewObjectExpression;
+import com.mar.compiler.ast.concrete.expression.SuperExpression;
+import com.mar.compiler.ast.concrete.expression.ThisExpression;
 import com.mar.compiler.ast.concrete.statement.*;
 import com.mar.compiler.ast.concrete.subnodes.DocComment;
 import com.mar.compiler.ast.concrete.subnodes.EnumVariant;
@@ -34,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -66,8 +70,13 @@ public final class MarWorkspaceService {
     private final MarProjectCompiler compiler;
     private volatile Path workspaceRoot;
 
+    private record CachedAnalysis(long version, ProjectAnalysisResult result) {
+    }
+
+    private final AtomicLong workspaceVersion = new AtomicLong(0);
+    private final Map<TargetPlatform, MarProjectCompiler> platformCompilers = new ConcurrentHashMap<>();
     private final Map<Path, String> openDocuments = new ConcurrentHashMap<>();
-    private final Map<Path, ProjectAnalysisResult> latestAnalyses = new ConcurrentHashMap<>();
+    private final Map<Path, CachedAnalysis> latestAnalyses = new ConcurrentHashMap<>();
     private final Map<Path, ProjectAnalysisResult> lastValidAnalyses = new ConcurrentHashMap<>();
 
     public MarWorkspaceService() {
@@ -90,12 +99,14 @@ public final class MarWorkspaceService {
     public Map<Path, List<FrontendIssue>> updateDocument(Path file, String text) {
         Path norm = file.toAbsolutePath().normalize();
         openDocuments.put(norm, text);
+        workspaceVersion.incrementAndGet();
         return analyzeFile(norm);
     }
 
     public Map<Path, List<FrontendIssue>> closeDocument(Path file) {
         Path norm = file.toAbsolutePath().normalize();
         openDocuments.remove(norm);
+        workspaceVersion.incrementAndGet();
         if (Files.isRegularFile(norm)) {
             return analyzeFile(norm);
         }
@@ -105,17 +116,37 @@ public final class MarWorkspaceService {
     }
 
     public Map<Path, List<FrontendIssue>> analyzeFile(Path file) {
+        long version = workspaceVersion.incrementAndGet();
+        return analyzeFileAtVersion(file, version);
+    }
+
+    private MarProjectCompiler compilerForFile(Path norm) {
+        TargetPlatform defaultPlat = compiler.layout().platform();
+        String text = getDocumentText(norm);
+        TargetPlatform required = PlatformFilter.pickCompatiblePlatform(text, defaultPlat);
+        if (required == defaultPlat) {
+            return compiler;
+        }
+        return platformCompilers.computeIfAbsent(required, p -> new MarProjectCompiler(
+                TargetLayout.forPlatform(p),
+                new com.mar.compiler.codegen.llvm.LlvmNativeBackend(),
+                new com.mar.compiler.codegen.llvm.ClangDriver()
+        ));
+    }
+
+    private Map<Path, List<FrontendIssue>> analyzeFileAtVersion(Path file, long version) {
         Path norm = file.toAbsolutePath().normalize();
         Path root = effectiveSourceRoot(norm);
-        ProjectAnalysisResult result = compiler.analyzeProject(norm, root, openDocuments);
-        latestAnalyses.put(norm, result);
+        ProjectAnalysisResult result = compilerForFile(norm).analyzeProject(norm, root, openDocuments);
+        CachedAnalysis cached = new CachedAnalysis(version, result);
+        latestAnalyses.put(norm, cached);
         if (!result.modules().isEmpty()) {
             lastValidAnalyses.put(norm, result);
             for (AnalyzedModule am : result.modules()) {
-                latestAnalyses.put(am.rootFile(), result);
+                latestAnalyses.put(am.rootFile(), cached);
                 lastValidAnalyses.put(am.rootFile(), result);
                 for (Path part : am.partFiles()) {
-                    latestAnalyses.put(part, result);
+                    latestAnalyses.put(part, cached);
                     lastValidAnalyses.put(part, result);
                 }
             }
@@ -163,20 +194,20 @@ public final class MarWorkspaceService {
             return Optional.empty();
         }
         SemanticModel model = mod.model();
-        List<Statement> fileStmts = mod.statementsByFile().getOrDefault(norm, mod.mergedStatements());
+        List<Statement> fileStmts = statementsForFile(mod, norm);
 
-        // 0. Check if cursor is on an ImportDeclarationStatement -> show module signature & /**module ... */ doc
+        // 0. Check if cursor is on an ImportDeclarationStatement -> show module or imported symbol doc
         for (Statement stmt : fileStmts) {
             if (stmt instanceof ImportDeclarationStatement imp && imp.pos() != null && imp.pos().contains(row, col)) {
-                String modHover = describeImportForHover(imp, norm, analysis);
+                String modHover = describeImportForHover(imp, norm, analysis, row, col);
                 if (modHover != null) {
                     return Optional.of(modHover);
                 }
             }
         }
 
-        // 1. Check AST node directly under cursor (preferring innermost node on the exact line)
-        List<Object> hits = findNodesAt(fileStmts, row, col);
+        // 1. Check AST node directly under cursor (exact token hits only; avoids unrelated symbols earlier on the line)
+        List<Object> hits = findExactNodesAt(fileStmts, row, col);
         for (int i = hits.size() - 1; i >= 0; i--) {
             Object node = hits.get(i);
             String desc = describeNodeForHover(node, model, analysis);
@@ -193,20 +224,37 @@ public final class MarWorkspaceService {
         return Optional.empty();
     }
 
-    private String describeImportForHover(ImportDeclarationStatement imp, Path currentFile, ProjectAnalysisResult analysis) {
-        List<String> segs = imp.pathSegments().stream().map(Token::lexeme).toList();
-        if (segs.isEmpty()) {
+    private String describeImportForHover(
+            ImportDeclarationStatement imp,
+            Path currentFile,
+            ProjectAnalysisResult analysis,
+            int row,
+            int col
+    ) {
+        List<Token> segTokens = imp.pathSegments();
+        if (segTokens.isEmpty()) {
             return null;
         }
+        List<String> segs = segTokens.stream().map(Token::lexeme).toList();
         Path root = effectiveSourceRoot(currentFile);
         Path exact = MarProjectCompiler.resolveModuleFile(root, segs);
         AnalyzedModule target = findAnalyzedModuleByPath(analysis, exact);
-        if (target == null && segs.size() >= 2) {
-            Path parent = MarProjectCompiler.resolveModuleFile(root, segs.subList(0, segs.size() - 1));
-            target = findAnalyzedModuleByPath(analysis, parent);
-        }
         if (target != null) {
             return formatModuleMarkdown(target.model());
+        }
+        if (segs.size() >= 2) {
+            Path parent = MarProjectCompiler.resolveModuleFile(root, segs.subList(0, segs.size() - 1));
+            target = findAnalyzedModuleByPath(analysis, parent);
+            if (target != null) {
+                Token lastSeg = segTokens.getLast();
+                if (!imp.wildcard() && lastSeg.pos() != null && lastSeg.pos().contains(row, col)) {
+                    Optional<String> symDoc = describeIdentifierInModule(lastSeg.lexeme(), target.model(), analysis);
+                    if (symDoc.isPresent()) {
+                        return symDoc.get();
+                    }
+                }
+                return formatModuleMarkdown(target.model());
+            }
         }
         return null;
     }
@@ -217,11 +265,53 @@ public final class MarWorkspaceService {
         }
         Path norm = file.toAbsolutePath().normalize();
         for (AnalyzedModule am : analysis.modules()) {
-            if (am.rootFile().equals(norm) || am.partFiles().contains(norm)) {
+            if (sameFile(am.rootFile(), norm)) {
                 return am;
+            }
+            for (Path part : am.partFiles()) {
+                if (sameFile(part, norm)) {
+                    return am;
+                }
             }
         }
         return null;
+    }
+
+    private static boolean sameFile(Path a, Path b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        if (a.equals(b)) {
+            return true;
+        }
+        try {
+            if (Files.exists(a) && Files.exists(b)) {
+                return Files.isSameFile(a, b);
+            }
+        } catch (IOException ignored) {
+        }
+        return a.toAbsolutePath().normalize().toString()
+                .equalsIgnoreCase(b.toAbsolutePath().normalize().toString());
+    }
+
+    private static List<Statement> statementsForFile(AnalyzedModule mod, Path norm) {
+        if (mod == null || norm == null) {
+            return List.of();
+        }
+        List<Statement> direct = mod.statementsByFile().get(norm);
+        if (direct != null) {
+            return direct;
+        }
+        for (var entry : mod.statementsByFile().entrySet()) {
+            if (sameFile(entry.getKey(), norm) && entry.getValue() != null) {
+                return entry.getValue();
+            }
+        }
+        // Only fall back to mergedStatements for single-file modules; NEVER mix sibling part files!
+        if (mod.partFiles().isEmpty() && sameFile(mod.rootFile(), norm)) {
+            return mod.mergedStatements();
+        }
+        return List.of();
     }
 
     private static String formatModuleMarkdown(SemanticModel targetModel) {
@@ -229,7 +319,7 @@ public final class MarWorkspaceService {
         return withDoc(header, targetModel.getModuleDocComment().orElse(null));
     }
 
-    private static DocComment findDocComment(Object key, SemanticModel primaryModel, ProjectAnalysisResult analysis) {
+    private static DocComment findDirectDocComment(Object key, SemanticModel primaryModel, ProjectAnalysisResult analysis) {
         if (key == null) {
             return null;
         }
@@ -250,6 +340,62 @@ public final class MarWorkspaceService {
         return null;
     }
 
+    private static DocComment findDocComment(Object key, SemanticModel primaryModel, ProjectAnalysisResult analysis) {
+        DocComment direct = findDirectDocComment(key, primaryModel, analysis);
+        if (direct != null) {
+            return direct;
+        }
+        // Fallback: inherit doc from overridden superclass / interface method if subclass didn't add its own
+        if (key instanceof FunctionSymbol fn) {
+            CompositeSemanticType owner = findMemberOwnerAcrossModules(fn, primaryModel, analysis);
+            if (owner != null) {
+                for (CompositeSemanticType sup = owner.superClass().orElse(null); sup != null; sup = sup.superClass().orElse(null)) {
+                    for (FunctionSymbol cand : sup.resolveInstanceMethods(fn.name())) {
+                        if (cand.hasSameParameterSignature(fn)) {
+                            DocComment supDoc = findDirectDocComment(cand, primaryModel, analysis);
+                            if (supDoc != null) {
+                                return supDoc;
+                            }
+                        }
+                    }
+                }
+                for (CompositeSemanticType iface : owner.allSuperInterfaces()) {
+                    for (FunctionSymbol cand : iface.resolveInstanceMethods(fn.name())) {
+                        if (cand.hasSameParameterSignature(fn)) {
+                            DocComment ifaceDoc = findDirectDocComment(cand, primaryModel, analysis);
+                            if (ifaceDoc != null) {
+                                return ifaceDoc;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static CompositeSemanticType findMemberOwnerAcrossModules(
+            FunctionSymbol fn,
+            SemanticModel primaryModel,
+            ProjectAnalysisResult analysis
+    ) {
+        if (primaryModel != null) {
+            Optional<CompositeSemanticType> owner = primaryModel.getMemberOwner(fn);
+            if (owner.isPresent()) {
+                return owner.get();
+            }
+        }
+        if (analysis != null) {
+            for (AnalyzedModule am : analysis.modules()) {
+                Optional<CompositeSemanticType> owner = am.model().getMemberOwner(fn);
+                if (owner.isPresent()) {
+                    return owner.get();
+                }
+            }
+        }
+        return null;
+    }
+
     private static String withDoc(String signatureMarkdown, DocComment doc) {
         if (signatureMarkdown == null || doc == null || doc.isEmpty()) {
             return signatureMarkdown;
@@ -264,6 +410,23 @@ public final class MarWorkspaceService {
     private String describeNodeForHover(Object node, SemanticModel model, ProjectAnalysisResult analysis) {
         String desc = switch (node) {
             case MemberAccessExpression mem -> {
+                Optional<FieldSymbol> fs = model.getResolvedField(mem);
+                if (fs.isPresent()) {
+                    FieldSymbol f = fs.get();
+                    yield withDoc(
+                            codeBlock(formatModifiers(f.modifiers()) + f.type().displayName()
+                                    + " " + f.owner().name() + "." + f.name()),
+                            findDocComment(f, model, analysis)
+                    );
+                }
+                Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
+                if (prop.isPresent()) {
+                    CompositeSemanticType.PropertyInfo p = prop.get();
+                    yield withDoc(
+                            codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName()),
+                            findDocComment(p, model, analysis)
+                    );
+                }
                 Optional<ResolvedMember> rm = model.getResolvedMember(mem);
                 if (rm.isPresent()) {
                     ResolvedMember m = rm.get();
@@ -272,13 +435,14 @@ public final class MarWorkspaceService {
                             || m.kind() == MemberKind.STATIC_METHOD) {
                         Optional<Symbol> sym = model.getSymbol(mem);
                         if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
+                            CompositeSemanticType owner = findMemberOwnerAcrossModules(fn, model, analysis);
                             yield withDoc(
-                                    formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                                    formatFunctionMarkdown(fn, owner),
                                     findDocComment(fn, model, analysis)
                             );
                         }
                     }
-                    if (m.kind() == MemberKind.MODULE_VARIABLE) {
+                    if (m.kind() == MemberKind.MODULE_VARIABLE || m.kind() == MemberKind.MODULE_TYPE) {
                         Optional<Symbol> sym = model.getSymbol(mem);
                         if (sym.isPresent()) {
                             yield formatSymbolMarkdown(sym.get(), model, analysis);
@@ -291,22 +455,6 @@ public final class MarWorkspaceService {
                         yield withDoc(codeBlock(enumComp.name() + "." + m.name()), vDoc);
                     }
                     yield codeBlock(m.type().displayName() + " " + m.name());
-                }
-                Optional<FieldSymbol> fs = model.getResolvedField(mem);
-                if (fs.isPresent()) {
-                    FieldSymbol f = fs.get();
-                    yield withDoc(
-                            codeBlock(f.owner().name() + "." + f.name() + ": " + f.type().displayName()),
-                            findDocComment(f, model, analysis)
-                    );
-                }
-                Optional<CompositeSemanticType.PropertyInfo> prop = model.getResolvedProperty(mem);
-                if (prop.isPresent()) {
-                    CompositeSemanticType.PropertyInfo p = prop.get();
-                    yield withDoc(
-                            codeBlock(p.owner().name() + "." + p.name() + ": " + p.type().displayName()),
-                            findDocComment(p, model, analysis)
-                    );
                 }
                 yield null;
             }
@@ -328,15 +476,38 @@ public final class MarWorkspaceService {
                 Optional<Symbol> sym = model.getSymbol(call);
                 if (sym.isPresent() && sym.get() instanceof FunctionSymbol fn) {
                     yield withDoc(
-                            formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                            formatFunctionMarkdown(fn, findMemberOwnerAcrossModules(fn, model, analysis)),
                             findDocComment(fn, model, analysis)
                     );
                 }
                 yield model.getResolvedConstructor(call)
                         .map(ctor -> withDoc(
-                                formatFunctionMarkdown(ctor, model.getMemberOwner(ctor).orElse(null)),
+                                formatFunctionMarkdown(ctor, findMemberOwnerAcrossModules(ctor, model, analysis)),
                                 findDocComment(ctor, model, analysis)
                         ))
+                        .orElse(null);
+            }
+            case NewObjectExpression newObj -> {
+                Optional<FunctionSymbol> ctorOpt = model.getResolvedConstructor(newObj);
+                if (ctorOpt.isPresent()) {
+                    FunctionSymbol ctor = ctorOpt.get();
+                    CompositeSemanticType owner = findMemberOwnerAcrossModules(ctor, model, analysis);
+                    DocComment doc = findDocComment(ctor, model, analysis);
+                    if (doc == null && owner != null) {
+                        doc = findDocComment(owner, model, analysis);
+                    }
+                    yield withDoc(formatFunctionMarkdown(ctor, owner), doc);
+                }
+                yield model.getResolvedType(newObj.targetType())
+                        .filter(CompositeSemanticType.class::isInstance)
+                        .map(CompositeSemanticType.class::cast)
+                        .map(comp -> {
+                            String mod = comp.ownerModule().isAnonymous() ? "" : " // " + comp.ownerModule().qualifiedName();
+                            return withDoc(
+                                    codeBlock(comp.kind().name().toLowerCase(Locale.ROOT) + " " + comp.displayName() + mod),
+                                    findDocComment(comp, model, analysis)
+                            );
+                        })
                         .orElse(null);
             }
             case MarType mt -> model.getResolvedType(mt)
@@ -440,7 +611,7 @@ public final class MarWorkspaceService {
     private static String formatSymbolMarkdown(Symbol sym, SemanticModel model, ProjectAnalysisResult analysis) {
         return switch (sym) {
             case FunctionSymbol fn -> withDoc(
-                    formatFunctionMarkdown(fn, model.getMemberOwner(fn).orElse(null)),
+                    formatFunctionMarkdown(fn, findMemberOwnerAcrossModules(fn, model, analysis)),
                     findDocComment(fn, model, analysis)
             );
             case FieldSymbol f -> withDoc(
@@ -521,7 +692,7 @@ public final class MarWorkspaceService {
             return Optional.empty();
         }
         SemanticModel model = mod.model();
-        List<Statement> fileStmts = mod.statementsByFile().getOrDefault(norm, mod.mergedStatements());
+        List<Statement> fileStmts = statementsForFile(mod, norm);
 
         // 1. Check if cursor is on an ImportDeclarationStatement -> jump to imported module file
         for (Statement stmt : fileStmts) {
@@ -714,7 +885,7 @@ public final class MarWorkspaceService {
         if (mod == null) {
             return List.of();
         }
-        List<Statement> stmts = mod.statementsByFile().getOrDefault(norm, List.of());
+        List<Statement> stmts = statementsForFile(mod, norm);
         List<Map<String, Object>> symbols = new ArrayList<>();
         for (Statement stmt : stmts) {
             collectDocumentSymbols(stmt, symbols);
@@ -922,6 +1093,17 @@ public final class MarWorkspaceService {
             return new ArrayList<>(items.values());
         }
 
+        // 2a-bis. Built-in static factories on 'string.'
+        if ("string".equals(receiverName)) {
+            if ("fromBytes".startsWith(memberPrefix)) {
+                items.putIfAbsent("fromBytes", makeCompletionItem("fromBytes", 2, "string (ubyte[] | Slice<ubyte> | const byte*, ulong)"));
+            }
+            if ("fromCString".startsWith(memberPrefix)) {
+                items.putIfAbsent("fromCString", makeCompletionItem("fromCString", 2, "string (const byte*)"));
+            }
+            return new ArrayList<>(items.values());
+        }
+
         // 2b. Static access on a type name (e.g. 'User.' or 'Color.')
         CompositeSemanticType staticType = resolveTypeNameInModel(receiverName, model);
         if (staticType != null) {
@@ -982,9 +1164,9 @@ public final class MarWorkspaceService {
                 }
             }
         } else if (t == StringSemanticType.INSTANCE) {
-            for (String m : List.of("length", "toCReady", "equals", "hashCode", "toString")) {
+            for (String m : List.of("length", "buffer", "cString", "isNullTerminated", "toCReady", "toBytes", "intLength", "uintLength", "equals", "hashCode", "toString")) {
                 if (m.startsWith(prefix)) {
-                    items.putIfAbsent(m, makeCompletionItem(m, m.equals("length") ? 10 : 2, "string"));
+                    items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer")) ? 10 : 2, "string"));
                 }
             }
         } else if (t instanceof SliceSemanticType || t instanceof SliceViewSemanticType || t instanceof FixedArraySemanticType) {
@@ -1081,29 +1263,33 @@ public final class MarWorkspaceService {
     // ==================== AST / MODEL HELPERS ====================
 
     private ProjectAnalysisResult getBestAnalysis(Path norm) {
-        ProjectAnalysisResult latest = latestAnalyses.get(norm);
-        if (latest != null && !latest.modules().isEmpty()) {
-            return latest;
-        }
-        ProjectAnalysisResult cached = lastValidAnalyses.get(norm);
-        if (cached != null) {
-            return cached;
+        long curVersion = workspaceVersion.get();
+        CachedAnalysis latest = latestAnalyses.get(norm);
+        if (latest != null && latest.version() == curVersion && !latest.result().modules().isEmpty()) {
+            return latest.result();
         }
         if (openDocuments.containsKey(norm) || Files.isRegularFile(norm)) {
-            analyzeFile(norm);
-            ProjectAnalysisResult fresh = latestAnalyses.get(norm);
-            if (fresh != null && !fresh.modules().isEmpty()) {
-                return fresh;
+            analyzeFileAtVersion(norm, curVersion);
+            CachedAnalysis fresh = latestAnalyses.get(norm);
+            if (fresh != null && !fresh.result().modules().isEmpty()) {
+                return fresh.result();
             }
-            return lastValidAnalyses.get(norm);
         }
-        return null;
+        if (latest != null && !latest.result().modules().isEmpty()) {
+            return latest.result();
+        }
+        return lastValidAnalyses.get(norm);
     }
 
     private static AnalyzedModule findModuleForFile(ProjectAnalysisResult analysis, Path file) {
         for (AnalyzedModule am : analysis.modules()) {
-            if (am.rootFile().equals(file) || am.partFiles().contains(file)) {
+            if (sameFile(am.rootFile(), file)) {
                 return am;
+            }
+            for (Path part : am.partFiles()) {
+                if (sameFile(part, file)) {
+                    return am;
+                }
             }
         }
         return analysis.modules().isEmpty() ? null : analysis.modules().getLast();
@@ -1131,7 +1317,7 @@ public final class MarWorkspaceService {
         if (!imp.isEmpty()) {
             return imp.getFirst().type();
         }
-        List<Statement> stmts = mod.statementsByFile().getOrDefault(file, mod.mergedStatements());
+        List<Statement> stmts = statementsForFile(mod, file);
         SemanticType[] found = new SemanticType[1];
         walkAst(stmts, node -> {
             if (found[0] != null) return;
@@ -1166,6 +1352,25 @@ public final class MarWorkspaceService {
             }
         }
         return cur;
+    }
+
+    private static List<Object> findExactNodesAt(List<Statement> stmts, int row, int col) {
+        List<Object> exactMatches = new ArrayList<>();
+        walkAst(stmts, node -> {
+            Token primaryTok = primaryIdentifierToken(node);
+            if (primaryTok == null || primaryTok.pos() == null) {
+                return;
+            }
+            Position p = primaryTok.pos();
+            if (p.row() != row) {
+                return;
+            }
+            int len = Math.max(1, primaryTok.lexeme().length());
+            if (col >= p.col() && col <= p.col() + len) {
+                exactMatches.add(node);
+            }
+        });
+        return exactMatches;
     }
 
     private static List<Object> findNodesAt(List<Statement> stmts, int row, int col) {
@@ -1207,6 +1412,8 @@ public final class MarWorkspaceService {
     private static Token primaryIdentifierToken(Object node) {
         return switch (node) {
             case IdentifierExpression id -> id.token();
+            case ThisExpression th -> th.keyword();
+            case SuperExpression su -> su.keyword();
             case MemberAccessExpression mem -> mem.identifier();
             case SimpleType st -> st.type();
             case MemberType mt -> mt.name();

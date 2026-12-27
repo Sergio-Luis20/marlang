@@ -1,0 +1,8 @@
+import parent math;
+
+const float PI32 = 3.14159274;
+const float E32  = 2.71828175;
+
+float abs(float x) {
+  return x >= 0 ? x : -x;
+}

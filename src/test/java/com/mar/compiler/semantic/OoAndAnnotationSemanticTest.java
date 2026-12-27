@@ -563,14 +563,70 @@ class OoAndAnnotationSemanticTest {
                     class Sub extends Base {}
                     """), "E3082");
 
-            // super(...) not first statement -> E3082
+            // Flexible constructor prologue (JEP 492/513): validation, locals, and own uninitialized field init before super(...)
+            assertNoErrors(analyze("""
+                    class Base {
+                        protected int x;
+                        Base(int x) { this.x = x; }
+                    }
+                    class Sub extends Base {
+                        int y;
+                        Sub(int v) {
+                            if (v < 0) throw new IllegalArgumentException("neg");
+                            int doubled = v * 2;
+                            this.y = doubled;
+                            super(doubled + 1);
+                        }
+                    }
+                    """));
+
+            // Reading 'this' / instance field, writing field with default init, writing superclass field,
+            // returning, or nesting super(...) inside 'if' during prologue -> E3082
             assertHasError(analyze("""
                     class Base { Base(int x) {} }
                     class Sub extends Base {
                         int y;
                         Sub() {
+                            int z = y;
+                            super(z);
+                        }
+                    }
+                    """), "E3082");
+            assertHasError(analyze("""
+                    class Base { Base(int x) {} }
+                    class Sub extends Base {
+                        int y = 5;
+                        Sub() {
                             y = 1;
                             super(2);
+                        }
+                    }
+                    """), "E3082");
+            assertHasError(analyze("""
+                    class Base { protected int bx; Base(int x) { bx = x; } }
+                    class Sub extends Base {
+                        Sub() {
+                            bx = 1;
+                            super(2);
+                        }
+                    }
+                    """), "E3082");
+            assertHasError(analyze("""
+                    class Base { Base(int x) {} }
+                    class Sub extends Base {
+                        Sub(boolean flag) {
+                            if (flag) {
+                                super(1);
+                            }
+                        }
+                    }
+                    """), "E3082");
+            assertHasError(analyze("""
+                    class Base { Base(int x) {} }
+                    class Sub extends Base {
+                        Sub() {
+                            return;
+                            super(1);
                         }
                     }
                     """), "E3082");

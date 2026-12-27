@@ -1,0 +1,299 @@
+import parent mario;
+import validation;
+
+/**
+ * Output stream wrapper that buffers writes in memory before flushing them
+ * to an underlying `OutputStream`, reducing native syscall overhead.
+ *
+ * @see OutputStream
+ * @since 0.1.2
+ */
+public class BufferedOutputStream extends OutputStream {
+  /** Default internal buffer capacity in bytes (8 KiB). */
+  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+
+  private OutputStream out;
+  private ubyte[] buffer;
+  private ulong count;
+
+  /** Number of buffered bytes currently waiting to be flushed. */
+  public ulong bufferedBytes => count;
+
+  /** Total capacity of the internal buffer in bytes. */
+  public ulong bufferCapacity => buffer.length;
+
+  /**
+   * Creates a buffered output stream with the default 8 KiB buffer size.
+   *
+   * @param out Underlying output stream to wrap.
+   * @throws IllegalArgumentException If `out` is `null`.
+   */
+  public BufferedOutputStream(OutputStream out) {
+    this(out, DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered output stream with a custom buffer size.
+   *
+   * @param out Underlying output stream to wrap.
+   * @param bufferSize Size of the internal buffer in bytes (must be greater than 0).
+   * @throws IllegalArgumentException If `out` is `null` or `bufferSize == 0`.
+   */
+  public BufferedOutputStream(OutputStream out, ulong bufferSize) {
+    super(not_null(out, "out").fileDescriptor, false);
+    this.buffer = new ubyte[gt(bufferSize, 0, "Buffer size must be greater than 0.")];
+    this.out = out;
+    this.count = 0;
+  }
+
+  private void flushBuffer() {
+    if (count > 0) {
+      ulong toWrite = count;
+      count = 0;
+      out.write((const byte*) buffer.buffer, 0, toWrite);
+    }
+  }
+
+  /**
+   * Writes `length` bytes starting at `ptr + offset` into the internal buffer,
+   * flushing to the underlying stream when needed.
+   *
+   * All inherited `write(...)`, `print(...)`, and `println(...)` overloads route
+   * through this method.
+   *
+   * @implNote Payloads larger than or equal to the buffer capacity bypass the buffer
+   *           after flushing any pending data to avoid redundant copies.
+   * @param ptr Pointer to the source byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Number of bytes to write.
+   * @return Number of bytes written.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or writing fails.
+   */
+  @Override
+  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    if (length >= buffer.length) {
+      flushBuffer();
+      return out.write(ptr, offset, length);
+    }
+    if (length > buffer.length - count) {
+      flushBuffer();
+    }
+    for (ulong i = 0; i < length; i++) {
+      buffer[count + i] = (ubyte) ptr[offset + i];
+    }
+    count += length;
+    return length;
+  }
+
+  /**
+   * Appends a single byte to the buffer, flushing first if the buffer is full.
+   *
+   * @param value Byte value to write.
+   * @throws IOException If the stream is closed or flushing fails.
+   */
+  @Override
+  public synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    if (count >= buffer.length) {
+      flushBuffer();
+    }
+    buffer[count] = value;
+    count++;
+  }
+
+  /**
+   * Flushes all buffered bytes to the underlying stream and flushes the underlying stream.
+   *
+   * @throws IOException If the stream is closed or flushing fails.
+   */
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+    flushBuffer();
+    out.flush();
+  }
+
+  /**
+   * Flushes any remaining buffered data and closes the underlying stream.
+   *
+   * @throws IOException If flushing or closing fails.
+   */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      flushBuffer();
+      out.flush();
+    } finally {
+      closed = true;
+      out.close();
+    }
+  }
+}
+
+/**
+ * Input stream wrapper that reads chunks into an in-memory buffer to minimize
+ * native read syscalls on small or byte-by-byte reads.
+ *
+ * @see InputStream
+ * @since 0.1.2
+ */
+public class BufferedInputStream extends InputStream {
+  /** Default internal buffer capacity in bytes (8 KiB). */
+  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+
+  private InputStream in;
+  private ubyte[] buffer;
+  private ulong pos;
+  private ulong count;
+
+  /** Total capacity of the internal buffer in bytes. */
+  public ulong bufferCapacity => buffer.length;
+
+  /** Number of unread bytes currently available in the internal buffer. */
+  @Override
+  public ulong available {
+    get {
+      ensureOpen();
+      return (count - pos) + in.available;
+    }
+  }
+
+  /**
+   * Creates a buffered input stream with the default 8 KiB buffer size.
+   *
+   * @param in Underlying input stream to wrap.
+   * @throws IllegalArgumentException If `in` is `null`.
+   */
+  public BufferedInputStream(InputStream in) {
+    this(in, DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered input stream with a custom buffer size.
+   *
+   * @param in Underlying input stream to wrap.
+   * @param bufferSize Size of the internal buffer in bytes (must be greater than 0).
+   * @throws IllegalArgumentException If `in` is `null` or `bufferSize == 0`.
+   */
+  public BufferedInputStream(InputStream in, ulong bufferSize) {
+    super(not_null(in, "in").fileDescriptor, false);
+    this.buffer = new ubyte[gt(bufferSize, 0, "Buffer size must be greater than 0.")];
+    this.in = in;
+    this.pos = 0;
+    this.count = 0;
+  }
+
+  private void fill() {
+    pos = 0;
+    count = in.read(buffer);
+  }
+
+  /**
+   * Reads up to `length` bytes into the memory region starting at `ptr + offset`,
+   * refilling the internal buffer from the underlying stream when empty.
+   *
+   * All inherited `read(...)` overloads route through this method.
+   *
+   * @implNote When the internal buffer is empty and `length` is at least the buffer
+   *           capacity, bytes are read directly from the underlying stream to avoid
+   *           redundant copies.
+   * @param ptr Pointer to the destination byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Maximum number of bytes to read.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed or reading fails.
+   */
+  @Override
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+
+    if (pos >= count) {
+      if (length >= buffer.length) {
+        return in.read(ptr, offset, length);
+      }
+      fill();
+      if (count == 0) {
+        return 0;
+      }
+    }
+
+    ulong avail = count - pos;
+    ulong toCopy = length < avail ? length : avail;
+    for (ulong i = 0; i < toCopy; i++) {
+      ptr[offset + i] = (byte) buffer[pos + i];
+    }
+    pos += toCopy;
+    return toCopy;
+  }
+
+  /**
+   * Reads a single byte from the internal buffer, refilling it when exhausted.
+   *
+   * @return The next byte, or `null` on end-of-stream (EOF).
+   * @throws IOException If the stream is closed or reading fails.
+   */
+  @Override
+  public synchronized ubyte? readByte() {
+    ensureOpen();
+    if (pos >= count) {
+      fill();
+      if (count == 0) {
+        return null;
+      }
+    }
+    ubyte b = buffer[pos];
+    pos++;
+    return b;
+  }
+
+  @Override
+  public synchronized ulong transferTo(OutputStream out) {
+    ensureOpen();
+    if (out == null) {
+      throw new IllegalArgumentException("Target OutputStream cannot be null");
+    }
+    ulong transferred = 0;
+    if (pos < count) {
+      ulong avail = count - pos;
+      out.write((const byte*) buffer.buffer, pos, avail);
+      pos = count;
+      transferred += avail;
+    }
+    transferred += in.transferTo(out);
+    return transferred;
+  }
+
+  /**
+   * Closes this buffered stream and the underlying input stream.
+   *
+   * @throws IOException If closing the underlying stream fails.
+   */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    pos = 0;
+    count = 0;
+    in.close();
+  }
+}

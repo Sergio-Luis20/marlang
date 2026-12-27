@@ -73,7 +73,7 @@ class NumericSuffixTest {
         @Test
         @DisplayName("Tokenizes integer and floating-point suffixes in decimal, hex, binary, and octal")
         void tokenizesValidSuffixes() throws Exception {
-            List<Token> tokens = tokenize("1b 2u8 3s 4u16 5i 6u 7L 8uL 9c 10uc 1f 1.5f .5f32 2d 3.0h 4.0bh 5.0m 0xFFu8 0b1010u 077L 0x1.4p2f");
+            List<Token> tokens = tokenize("1b 2u8 3s 4u16 5i 6u 7L 8uL 9c 10uc 1f 1.5f .5f32 2d 3.0h 5.0m 0xFFu8 0b1010u 077L 0x1.4p2f");
             assertEquals(TokenType.INT_LIT, tokens.get(0).type());
             assertEquals("1b", tokens.get(0).lexeme());
             assertEquals(TokenType.INT_LIT, tokens.get(9).type());
@@ -84,16 +84,16 @@ class NumericSuffixTest {
             assertEquals("1.5f", tokens.get(11).lexeme());
             assertEquals(TokenType.FLOAT_LIT, tokens.get(12).type());
             assertEquals(".5f32", tokens.get(12).lexeme());
-            assertEquals(TokenType.FLOAT_LIT, tokens.get(16).type());
-            assertEquals("5.0m", tokens.get(16).lexeme());
-            assertEquals(TokenType.INT_HEX_LIT, tokens.get(17).type());
-            assertEquals("0xFFu8", tokens.get(17).lexeme());
-            assertEquals(TokenType.INT_BIN_LIT, tokens.get(18).type());
-            assertEquals("0b1010u", tokens.get(18).lexeme());
-            assertEquals(TokenType.INT_OCTAL_LIT, tokens.get(19).type());
-            assertEquals("077L", tokens.get(19).lexeme());
-            assertEquals(TokenType.FLOAT_HEX_LIT, tokens.get(20).type());
-            assertEquals("0x1.4p2f", tokens.get(20).lexeme());
+            assertEquals(TokenType.FLOAT_LIT, tokens.get(15).type());
+            assertEquals("5.0m", tokens.get(15).lexeme());
+            assertEquals(TokenType.INT_HEX_LIT, tokens.get(16).type());
+            assertEquals("0xFFu8", tokens.get(16).lexeme());
+            assertEquals(TokenType.INT_BIN_LIT, tokens.get(17).type());
+            assertEquals("0b1010u", tokens.get(17).lexeme());
+            assertEquals(TokenType.INT_OCTAL_LIT, tokens.get(18).type());
+            assertEquals("077L", tokens.get(18).lexeme());
+            assertEquals(TokenType.FLOAT_HEX_LIT, tokens.get(19).type());
+            assertEquals("0x1.4p2f", tokens.get(19).lexeme());
         }
 
         @Test
@@ -129,7 +129,6 @@ class NumericSuffixTest {
                         var c = -10c;
                         var uc = 10uc;
                         var h = 1.5h;
-                        var bh = 1.5bh;
                         var f = 1.5f;
                         var f0 = 0f;
                         var d = 1.5d;

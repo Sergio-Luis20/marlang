@@ -21,6 +21,7 @@ import com.mar.compiler.semantic.model.GenericTypeTemplate;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.model.BuiltinTypes;
 import com.mar.compiler.semantic.model.DecodedLiteral;
+import com.mar.compiler.semantic.model.PlatformFilter;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
@@ -123,6 +124,13 @@ public final class DeclarationCollector {
     }
 
     public void collect(List<Statement> topLevelDeclarations) {
+        List<Statement> activeTopLevel = new ArrayList<>(topLevelDeclarations.size());
+        for (Statement stmt : topLevelDeclarations) {
+            if (PlatformFilter.isActive(stmt, model.layout().platform(), model.diagnostics())) {
+                activeTopLevel.add(stmt);
+            }
+        }
+        topLevelDeclarations = activeTopLevel;
         List<Statement> typeDecls = new ArrayList<>();
         model.genericInstantiator().setDeferLayoutToCollectionPass(true);
         try {
@@ -164,7 +172,8 @@ public final class DeclarationCollector {
             model.genericInstantiator().setDeferLayoutToCollectionPass(false);
         }
 
-        // Passo 4: coleta funções e variáveis globais (agora podendo referenciar qualquer tipo declarado).
+        // Passo 4: coleta funções e variáveis globais em 2 sub-passos (não-@Actual primeiro, depois @Actual).
+        List<Statement> deferredActuals = new ArrayList<>();
         for (Statement stmt : topLevelDeclarations) {
             switch (stmt) {
                 case ImportDeclarationStatement _,
@@ -176,8 +185,20 @@ public final class DeclarationCollector {
                      EnumDeclarationStatement _,
                      DummyDeclarationStatement _ -> {
                 }
-                case FunctionDeclarationStatement fn -> collectFunction(fn);
-                case VariableDeclarationStatement varDecl -> collectGlobalVariable(varDecl);
+                case FunctionDeclarationStatement fn -> {
+                    if (PlatformFilter.hasActual(fn.annotations())) {
+                        deferredActuals.add(fn);
+                    } else {
+                        collectFunction(fn);
+                    }
+                }
+                case VariableDeclarationStatement varDecl -> {
+                    if (PlatformFilter.hasActual(varDecl.annotations())) {
+                        deferredActuals.add(varDecl);
+                    } else {
+                        collectGlobalVariable(varDecl);
+                    }
+                }
                 default -> model.diagnostics().error(
                         "E2020",
                         stmt.pos(),
@@ -185,6 +206,14 @@ public final class DeclarationCollector {
                 );
             }
         }
+        for (Statement stmt : deferredActuals) {
+            if (stmt instanceof FunctionDeclarationStatement fn) {
+                collectFunction(fn);
+            } else if (stmt instanceof VariableDeclarationStatement varDecl) {
+                collectGlobalVariable(varDecl);
+            }
+        }
+        validateExpectFulfillment();
         validateTopLevelUnsafeCallSiblings();
     }
 
@@ -275,7 +304,8 @@ public final class DeclarationCollector {
         }
         if (registered != null) {
             for (Statement member : extractTypeMembers(stmt)) {
-                if (isTypeDeclarationStatement(member)) {
+                if (isTypeDeclarationStatement(member)
+                        && PlatformFilter.isActive(member, model.layout().platform(), model.diagnostics())) {
                     collectTypeHeader(member, registered, typeDecls);
                 }
             }
@@ -749,6 +779,9 @@ public final class DeclarationCollector {
         CompositeSemanticType owner = ownerOpt.get();
 
         for (VariableDeclarationStatement fieldDecl : dummyDecl.fields()) {
+            if (!PlatformFilter.isActive(fieldDecl, model.layout().platform(), model.diagnostics())) {
+                continue;
+            }
             Set<TokenType> mods = fieldDecl.modifiers();
             validateMemberAccessModifiers(mods, fieldDecl.pos());
             if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_CONST)
@@ -847,6 +880,9 @@ public final class DeclarationCollector {
         CompositeSemanticType owner = ownerOpt.get();
 
         for (VariableDeclarationStatement fieldDecl : annoDecl.fields()) {
+            if (!PlatformFilter.isActive(fieldDecl, model.layout().platform(), model.diagnostics())) {
+                continue;
+            }
             Set<TokenType> mods = fieldDecl.modifiers();
             validateMemberAccessModifiers(mods, fieldDecl.pos());
             if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_WEAK)
@@ -1324,6 +1360,9 @@ public final class DeclarationCollector {
         CompositeSemanticType owner = ownerOpt.get();
 
         for (Statement member : members) {
+            if (!PlatformFilter.isActive(member, model.layout().platform(), model.diagnostics())) {
+                continue;
+            }
             switch (member) {
                 case VariableDeclarationStatement fieldDecl -> collectCompositeField(owner, fieldDecl);
                 case ConstructorDeclarationStatement ctorDecl -> collectCompositeConstructor(owner, ctorDecl);
@@ -2944,6 +2983,11 @@ public final class DeclarationCollector {
             );
         }
 
+        boolean isExpect = PlatformFilter.hasExpect(fn.annotations());
+        boolean isActual = PlatformFilter.hasActual(fn.annotations());
+        if (isExpect && isActual) {
+            model.diagnostics().error("E2070", namePos, "Function '" + name + "' cannot be annotated with both '@Expect' and '@Actual'.");
+        }
         if (isExtern) {
             if (fn.body() != null) {
                 model.diagnostics().error("E2002", namePos, "Extern function '" + name + "' cannot have a body.");
@@ -2951,8 +2995,12 @@ public final class DeclarationCollector {
             if (isInline) {
                 model.diagnostics().error("E2003", namePos, "Extern function '" + name + "' cannot be 'inline'.");
             }
+        } else if (isExpect) {
+            if (fn.body() != null) {
+                model.diagnostics().error("E2070", namePos, "'@Expect' function '" + name + "' must not have a body.");
+            }
         } else if (fn.body() == null) {
-            model.diagnostics().error("E2005", namePos, "Non-extern function '" + name + "' must have a body.");
+            model.diagnostics().error("E2005", namePos, (isActual ? "'@Actual' function '" : "Non-extern function '") + name + "' must have a body.");
         }
 
         SemanticType returnType = typeResolver.resolve(fn.returnType());
@@ -3031,7 +3079,7 @@ public final class DeclarationCollector {
             }
         }
 
-        if (!model.moduleScope().declareFunction(symbol)) {
+        if (!isActual && !model.moduleScope().declareFunction(symbol)) {
             if (isUnsafeCall) {
                 model.diagnostics().error(
                         "E2070",
@@ -3048,9 +3096,50 @@ public final class DeclarationCollector {
             return;
         }
 
+        if (isActual) {
+            FunctionSymbol matchedExpect = null;
+            for (FunctionSymbol cand : existing) {
+                if (model.isExpectFunction(cand) && cand.hasSameParameterSignature(symbol)) {
+                    matchedExpect = cand;
+                    break;
+                }
+            }
+            if (matchedExpect == null) {
+                model.diagnostics().error(
+                        "E2071",
+                        namePos,
+                        "'@Actual' function '" + name + "' has no matching '@Expect' declaration."
+                );
+                return;
+            }
+            if (!matchedExpect.signature().returnType().equals(symbol.signature().returnType())) {
+                model.diagnostics().error(
+                        "E2071",
+                        namePos,
+                        "'@Actual' function '" + name + "' return type '" + symbol.signature().returnType().displayName()
+                                + "' does not match '@Expect' return type '" + matchedExpect.signature().returnType().displayName() + "'."
+                );
+                return;
+            }
+            if (!model.markExpectFunctionFulfilled(matchedExpect)) {
+                model.diagnostics().error(
+                        "E2071",
+                        namePos,
+                        "Duplicate '@Actual' implementation for '@Expect' function '" + name + "'."
+                );
+                return;
+            }
+            model.recordSymbol(fn, matchedExpect);
+            return;
+        }
+
         model.recordSymbol(fn, symbol);
         model.bindDocFromAst(fn, symbol);
         recordDeprecatedIfPresent(symbol, fn.annotations());
+        model.recordSymbolPlatformMask(symbol, PlatformFilter.getEffectivePlatformMask(fn));
+        if (isExpect) {
+            model.recordExpectFunction(symbol);
+        }
     }
 
     private record ResolvedParams(List<SemanticType> types, List<String> names, boolean variadic) {
@@ -3168,6 +3257,13 @@ public final class DeclarationCollector {
             );
         }
 
+        boolean isExpect = PlatformFilter.hasExpect(decl.annotations());
+        boolean isActual = PlatformFilter.hasActual(decl.annotations());
+        if (isExpect && isActual) {
+            model.diagnostics().error("E2070", decl.pos(), "Variable declaration cannot have both '@Expect' and '@Actual'.");
+        }
+        int effectiveMask = PlatformFilter.getEffectivePlatformMask(decl);
+
         for (VariableDeclarator declarator : decl.declarators()) {
             Token name = declarator.name();
             if (isExtern && declarator.initializer() != null) {
@@ -3177,12 +3273,51 @@ public final class DeclarationCollector {
                         "Extern variable '" + name.lexeme() + "' cannot have an initializer."
                 );
             }
-            if (isConst && !isExtern && declarator.initializer() == null) {
+            if (isExpect && declarator.initializer() != null) {
+                model.diagnostics().error(
+                        "E2070",
+                        name.pos(),
+                        "'@Expect' variable '" + name.lexeme() + "' must not have an initializer."
+                );
+            }
+            if (isConst && !isExtern && !isExpect && declarator.initializer() == null) {
                 model.diagnostics().error(
                         "E2017",
                         name.pos(),
                         "Constant variable '" + name.lexeme() + "' must be initialized."
                 );
+            }
+
+            if (isActual) {
+                Optional<VariableSymbol> existingOpt = model.moduleScope().resolveLocalVariable(name.lexeme());
+                if (existingOpt.isEmpty() || !model.isExpectVariable(existingOpt.get())) {
+                    model.diagnostics().error(
+                            "E2071",
+                            name.pos(),
+                            "'@Actual' variable '" + name.lexeme() + "' has no matching '@Expect' declaration."
+                    );
+                    continue;
+                }
+                VariableSymbol expectSym = existingOpt.get();
+                if (!expectSym.type().equals(varType)) {
+                    model.diagnostics().error(
+                            "E2071",
+                            name.pos(),
+                            "'@Actual' variable '" + name.lexeme() + "' type '" + varType.displayName()
+                                    + "' does not match '@Expect' type '" + expectSym.type().displayName() + "'."
+                    );
+                    continue;
+                }
+                if (!model.markExpectVariableFulfilled(expectSym)) {
+                    model.diagnostics().error(
+                            "E2071",
+                            name.pos(),
+                            "Duplicate '@Actual' implementation for '@Expect' variable '" + name.lexeme() + "'."
+                    );
+                    continue;
+                }
+                model.recordVariableDeclaration(declarator, expectSym);
+                continue;
             }
 
             VariableSymbol symbol = new VariableSymbol(
@@ -3204,6 +3339,33 @@ public final class DeclarationCollector {
                 model.recordVariableDeclaration(declarator, symbol);
                 model.bindDocFromAst(decl, symbol);
                 recordDeprecatedIfPresent(symbol, decl.annotations());
+                model.recordSymbolPlatformMask(symbol, effectiveMask);
+                if (isExpect) {
+                    model.recordExpectVariable(symbol);
+                }
+            }
+        }
+    }
+
+    private void validateExpectFulfillment() {
+        for (FunctionSymbol fn : model.expectFunctions()) {
+            if (!model.isExpectFunctionFulfilled(fn)) {
+                model.diagnostics().error(
+                        "E2072",
+                        fn.declarationPos(),
+                        "Missing '@Actual' implementation for '@Expect' function '" + fn.name()
+                                + "' on target platform '" + PlatformFilter.currentOs(model.layout().platform()) + "'."
+                );
+            }
+        }
+        for (VariableSymbol v : model.expectVariables()) {
+            if (!model.isExpectVariableFulfilled(v)) {
+                model.diagnostics().error(
+                        "E2072",
+                        v.declarationPos(),
+                        "Missing '@Actual' implementation for '@Expect' variable '" + v.name()
+                                + "' on target platform '" + PlatformFilter.currentOs(model.layout().platform()) + "'."
+                );
             }
         }
     }

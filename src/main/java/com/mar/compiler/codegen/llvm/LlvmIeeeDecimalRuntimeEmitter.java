@@ -1074,7 +1074,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
 
     /**
      * Exact pure-LLVM-IR IEEE 754 decimal-to-binary parser returning raw bit pattern in {@code i128}.
-     * Supports {@code half} (5, 10), {@code bhalf} (8, 7), {@code float} (8, 23),
+     * Supports {@code half} (5, 10), {@code float} (8, 23),
      * {@code double} (11, 52), and {@code decimal}/{@code fp128} (15, 112) with 448-bit internal
      * precision (exact up to 130+ significant decimal digits + sticky bit, exact ties-to-even,
      * full binary128 exponent range 1e-4966..1.1897e+4932, plus NaN/Infinity/-Infinity/-0).

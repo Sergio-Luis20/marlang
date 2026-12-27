@@ -16,7 +16,7 @@
         <img src="assets/mar-logo.png" alt="M" width="64" height="64">
         <span>Mar Docs</span>
       </a>
-      <span class="version-pill">v0.1.0-alpha</span>
+      <span class="version-pill">v0.1.2-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -45,7 +45,7 @@
           <li><a class="nav-link" href="generics.html">Generics &amp; Protocols<span class="nav-sub">Monomorphization, bounds, PECS &amp; ISP protocols</span></a></li>
           <li><a class="nav-link" href="errors.html">Error Handling<span class="nav-sub">Exceptions, try-with-resources &amp; stack traces</span></a></li>
           <li><a class="nav-link" href="concurrency.html">Concurrency &amp; Low-Level<span class="nav-sub">Lambdas, swap, synchronized, volatile, asm &amp; typeof</span></a></li>
-          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, public import, child/parent &amp; LSP</span></a></li>
+          <li><a class="nav-link" href="modules.html">Modules &amp; Tooling<span class="nav-sub">Imports, @Platform, @Expect/@Actual, docs &amp; LSP</span></a></li>
       </ul>
     </nav>
 
@@ -55,8 +55,8 @@
 <p class="lead">A compiled, statically typed language targeting LLVM IR &mdash; combining deterministic Automatic Reference Counting (ARC), zero-overhead value types, monomorphized generics, structural dummies, and inline assembly.</p>
 
 <div class="callout">
-  <strong>Project Status: Stage 0 Compiler (v0.1.0-alpha)</strong>
-  The core language, ARC runtime, LLVM native backend, and editor-agnostic LSP server are implemented and passing end-to-end tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestones: <code>marstdlib</code>, <code>mario</code> (I/O), OS/virtual threads, and Stage 1 self-hosting in Mar.
+  <strong>Project Status: Stage 0 Compiler (v0.1.2-alpha)</strong>
+  The core language, ARC runtime, pure-IR IEEE 754 <code>decimal</code> (<code>fp128</code>) runtime, conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>, <code>@Expect</code>/<code>@Actual</code>), flexible constructor prologues, native doc comments, LLVM native backend, and editor-agnostic LSP server are implemented and passing end-to-end tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Active milestones: expanding <code>marstdlib</code> (<code>mario</code> I/O, <code>math</code>, <code>validation</code>, strings, collections), OS/virtual threads, and Stage 1 self-hosting in Mar.
 </div>
 
 <h2 id="quick-tour">Quick Tour</h2>
@@ -76,7 +76,7 @@ int main() {
     Point p = Point(3, 4);
     int? maybe = p.normSquared();
     string msg = "Point \{p} has norm^2 = \{maybe ?? 0}\n";
-    printf(c"%s", msg.toCReady());
+    printf(c"%s", msg.toCReady().cString());
     return 0;
 }</code></pre></div>
 <h2 id="design-pillars">Core Design Pillars</h2>

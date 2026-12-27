@@ -6,7 +6,7 @@ import java.util.Locale;
 /**
  * Exact, pure-Java IEEE 754 floating-point encoder (round-to-nearest-even) supporting
  * decimal and hexadecimal floating-point literals (with optional binary exponent {@code p})
- * across {@code half} (binary16), {@code bhalf} (bfloat16), {@code float} (binary32),
+ * across {@code half} (binary16), {@code float} (binary32),
  * {@code double} (binary64), and {@code decimal} (binary128 / LLVM {@code fp128}).
  */
 public final class IeeeFloatCodec {
@@ -21,7 +21,6 @@ public final class IeeeFloatCodec {
          * <ul>
          *   <li>{@code double} / {@code float}: {@code 0x<16 hex>} (IEEE binary64 representation required by LLVM IR)</li>
          *   <li>{@code half}: {@code 0xH<4 hex>}</li>
-         *   <li>{@code bhalf}: {@code 0xR<4 hex>}</li>
          *   <li>{@code decimal} ({@code fp128}): {@code 0xL<lo:16 hex><hi:16 hex>}</li>
          * </ul>
          */
@@ -30,10 +29,6 @@ public final class IeeeFloatCodec {
                 case HALF -> {
                     int bits = (sign << 15) | (biasedExp << 10) | fraction.intValue();
                     yield String.format(Locale.ROOT, "0xH%04X", bits & 0xFFFF);
-                }
-                case BHALF -> {
-                    int bits = (sign << 15) | (biasedExp << 7) | fraction.intValue();
-                    yield String.format(Locale.ROOT, "0xR%04X", bits & 0xFFFF);
                 }
                 case FLOAT -> {
                     int fBits = (sign << 31) | (biasedExp << 23) | fraction.intValue();
@@ -70,10 +65,6 @@ public final class IeeeFloatCodec {
                 case HALF -> {
                     short hBits = (short) ((sign << 15) | (biasedExp << 10) | fraction.intValue());
                     yield Float.float16ToFloat(hBits);
-                }
-                case BHALF -> {
-                    int fBits = ((sign << 15) | (biasedExp << 7) | fraction.intValue()) << 16;
-                    yield Float.intBitsToFloat(fBits);
                 }
                 case DECIMAL -> {
                     if (!isFinite) {
@@ -112,7 +103,6 @@ public final class IeeeFloatCodec {
         int fracBits;
         switch (target) {
             case HALF -> { expBits = 5; fracBits = 10; }
-            case BHALF -> { expBits = 8; fracBits = 7; }
             case FLOAT -> { expBits = 8; fracBits = 23; }
             case DOUBLE -> { expBits = 11; fracBits = 52; }
             case DECIMAL -> { expBits = 15; fracBits = 112; }

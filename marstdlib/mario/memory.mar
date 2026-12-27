@@ -1,0 +1,308 @@
+import parent mario;
+
+/**
+ * In-memory output stream backed by a dynamically growing `ubyte[]` buffer.
+ *
+ * Useful for assembling binary payloads, capturing stream output, or reading
+ * arbitrary-length streams via `toByteArray()` or zero-copy `toSlice()`.
+ *
+ * @see OutputStream
+ * @see ByteArrayInputStream
+ * @since 0.1.2
+ */
+public class ByteArrayOutputStream extends OutputStream {
+  /** Default initial capacity in bytes. */
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 64ul;
+
+  private ubyte[] buffer;
+  private ulong count;
+
+  /** Number of bytes currently written to this stream. */
+  public ulong size => count;
+
+  /** Current allocated capacity of the internal buffer in bytes. */
+  public ulong capacity => buffer.length;
+
+  /**
+   * Creates an in-memory output stream with the default initial capacity (64 bytes).
+   */
+  public ByteArrayOutputStream() {
+    this(DEFAULT_INITIAL_CAPACITY);
+  }
+
+  /**
+   * Creates an in-memory output stream with the given initial buffer capacity.
+   *
+   * @param initialCapacity Initial capacity in bytes (must be greater than 0).
+   * @throws IllegalArgumentException If `initialCapacity == 0`.
+   */
+  public ByteArrayOutputStream(ulong initialCapacity) {
+    super(-1, false);
+    if (initialCapacity == 0) {
+      throw new IllegalArgumentException("Initial capacity must be greater than 0");
+    }
+    this.buffer = new ubyte[initialCapacity];
+    this.count = 0;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("ByteArrayOutputStream is closed");
+    }
+  }
+
+  private void ensureCapacity(ulong minCapacity) {
+    if (minCapacity <= buffer.length) {
+      return;
+    }
+    ulong newCap = buffer.length;
+    while (newCap < minCapacity) {
+      newCap = newCap * 2;
+    }
+    ubyte[] grown = new ubyte[newCap];
+    for (ulong i = 0; i < count; i++) {
+      grown[i] = buffer[i];
+    }
+    buffer = grown;
+  }
+
+  /**
+   * Appends `length` bytes starting at `ptr + offset` into the in-memory buffer.
+   *
+   * @param ptr Pointer to the source byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Number of bytes to write.
+   * @return Number of bytes written.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed.
+   */
+  @Override
+  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    ensureCapacity(count + length);
+    for (ulong i = 0; i < length; i++) {
+      buffer[count + i] = (ubyte) ptr[offset + i];
+    }
+    count += length;
+    return length;
+  }
+
+  /**
+   * Appends a single byte to the in-memory buffer.
+   *
+   * @param value Byte value to write.
+   * @throws IOException If the stream is closed.
+   */
+  @Override
+  public synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    ensureCapacity(count + 1);
+    buffer[count] = value;
+    count++;
+  }
+
+  /**
+   * Resets the byte count to zero without reallocating the internal buffer.
+   */
+  public synchronized void reset() {
+    ensureOpen();
+    count = 0;
+  }
+
+  /**
+   * Returns a zero-copy slice view covering the bytes written so far.
+   *
+   * @apiNote Subsequent writes that trigger buffer reallocation will not invalidate
+   *          previously returned slices, as ARC retains the backing buffer.
+   * @return Slice view of the written bytes (`0..size`).
+   */
+  public synchronized Slice<ubyte> toSlice() {
+    return buffer[0..count];
+  }
+
+  /**
+   * Returns a freshly allocated `ubyte[]` containing a copy of all written bytes.
+   *
+   * @return Copy of the written bytes.
+   */
+  public synchronized ubyte[] toByteArray() {
+    ubyte[] result = new ubyte[count];
+    for (ulong i = 0; i < count; i++) {
+      result[i] = buffer[i];
+    }
+    return result;
+  }
+
+  /**
+   * Decodes the written UTF-8 bytes into a new `string`.
+   *
+   * @return String containing the written UTF-8 bytes.
+   */
+  public synchronized string toString() {
+    return string.fromBytes(buffer[0..count]);
+  }
+
+  /**
+   * Writes all bytes accumulated in this stream into `target`.
+   *
+   * @param target Destination output stream.
+   * @return Number of bytes written to `target`.
+   * @throws IllegalArgumentException If `target` is `null`.
+   * @throws IOException If writing to `target` fails.
+   */
+  public synchronized ulong writeTo(OutputStream target) {
+    if (target == null) {
+      throw new IllegalArgumentException("Target OutputStream cannot be null");
+    }
+    if (count == 0) {
+      return 0;
+    }
+    return target.write((const byte*) buffer.buffer, 0, count);
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * In-memory input stream that reads sequentially from a `ubyte[]` or `Slice<ubyte>`.
+ *
+ * @see InputStream
+ * @see ByteArrayOutputStream
+ * @since 0.1.2
+ */
+public class ByteArrayInputStream extends InputStream {
+  private Slice<ubyte> source;
+  private ulong pos;
+
+  /** Current read cursor position in bytes. */
+  public ulong position => pos;
+
+  /** Number of unread bytes remaining in this stream. */
+  public ulong remaining => pos < source.length ? source.length - pos : 0;
+
+  @Override
+  public ulong available {
+    get {
+      ensureOpen();
+      return remaining;
+    }
+  }
+
+  /**
+   * Creates an in-memory input stream over the given byte array without copying.
+   *
+   * @param data Source byte array to read from.
+   */
+  public ByteArrayInputStream(ubyte[] data) {
+    super(-1, false);
+    this.source = data[0..data.length];
+    this.pos = 0;
+  }
+
+  /**
+   * Creates an in-memory input stream over the given slice view without copying.
+   *
+   * @param data Source slice view to read from.
+   */
+  public ByteArrayInputStream(Slice<ubyte> data) {
+    super(-1, false);
+    this.source = data;
+    this.pos = 0;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("ByteArrayInputStream is closed");
+    }
+  }
+
+  /**
+   * Reads up to `length` bytes into `ptr + offset`.
+   *
+   * @param ptr Pointer to the destination byte buffer.
+   * @param offset Starting byte offset from `ptr`.
+   * @param length Maximum number of bytes to read.
+   * @return Number of bytes read, or `0` on end-of-stream (EOF).
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the stream is closed.
+   */
+  @Override
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0 || pos >= source.length) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    ulong avail = source.length - pos;
+    ulong toCopy = length < avail ? length : avail;
+    const ubyte* srcPtr = source.buffer;
+    for (ulong i = 0; i < toCopy; i++) {
+      ptr[offset + i] = (byte) srcPtr[pos + i];
+    }
+    pos += toCopy;
+    return toCopy;
+  }
+
+  /**
+   * Reads the next byte from the in-memory source.
+   *
+   * @return The next byte, or `null` if end-of-stream (EOF) is reached.
+   * @throws IOException If the stream is closed.
+   */
+  @Override
+  public synchronized ubyte? readByte() {
+    ensureOpen();
+    if (pos >= source.length) {
+      return null;
+    }
+    ubyte b = source[pos];
+    pos++;
+    return b;
+  }
+
+  @Override
+  public synchronized ulong transferTo(OutputStream out) {
+    ensureOpen();
+    if (out == null) {
+      throw new IllegalArgumentException("Target OutputStream cannot be null");
+    }
+    if (pos >= source.length) {
+      return 0;
+    }
+    ulong len = source.length - pos;
+    ulong written = out.write((const byte*) source.buffer, pos, len);
+    pos += written;
+    return written;
+  }
+
+  /**
+   * Rewinds the read cursor back to the beginning of the stream.
+   */
+  public synchronized void reset() {
+    ensureOpen();
+    pos = 0;
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}

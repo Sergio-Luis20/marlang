@@ -35,7 +35,6 @@ public final class LlvmTypeMapper {
                 case LONG, ULONG -> "i64";
                 case CENT, UCENT -> "i128";
                 case HALF -> "half";
-                case BHALF -> "bfloat";
                 case FLOAT -> "float";
                 case DOUBLE -> "double";
                 case DECIMAL -> "fp128";
@@ -83,7 +82,7 @@ public final class LlvmTypeMapper {
         return switch (type) {
             case PrimitiveType p -> switch (p) {
                 case BOOLEAN -> "false";
-                case HALF, BHALF, FLOAT, DOUBLE -> "0.0";
+                case HALF, FLOAT, DOUBLE -> "0.0";
                 case DECIMAL -> "0xL00000000000000000000000000000000";
                 case VOID -> throw new IllegalStateException("void has no zero value");
                 default -> "0";
@@ -118,7 +117,7 @@ public final class LlvmTypeMapper {
 
     public static int floatRank(PrimitiveType type) {
         return switch (type) {
-            case HALF, BHALF -> 1;
+            case HALF -> 1;
             case FLOAT -> 2;
             case DOUBLE -> 3;
             case DECIMAL -> 4;
@@ -142,19 +141,9 @@ public final class LlvmTypeMapper {
                 yield String.format(Locale.ROOT, "0x%016X", Double.doubleToRawLongBits(widened));
             }
             case HALF -> String.format(Locale.ROOT, "0xH%04X", Float.floatToFloat16((float) value) & 0xFFFF);
-            case BHALF -> String.format(Locale.ROOT, "0xR%04X", floatToBFloat16((float) value) & 0xFFFF);
             case DECIMAL -> doubleToFp128Hex(value);
             default -> throw new IllegalArgumentException("Not a float type: " + targetType);
         };
-    }
-
-    private static int floatToBFloat16(float value) {
-        int bits = Float.floatToRawIntBits(value);
-        if ((bits & 0x7FFF_FFFF) > 0x7F80_0000) {
-            return (bits >>> 16) | 0x0040;
-        }
-        int roundingBias = 0x7FFF + ((bits >>> 16) & 1);
-        return (bits + roundingBias) >>> 16;
     }
 
     private static String doubleToFp128Hex(double value) {

@@ -1,0 +1,89 @@
+@file:Platform(osFamily = "unix")
+import parent mario;
+
+// ==================== POSIX Native Bindings (Linux / macOS) ====================
+
+private extern long read(int fd, void* buffer, ulong count);
+private extern long write(int fd, const void* buffer, ulong count);
+private extern int close(int fd);
+private extern int open(const byte* pathname, int flags, uint mode);
+private extern long lseek(int fd, long offset, int whence);
+private extern int fsync(int fd);
+private extern int unlink(const byte* pathname);
+private extern int access(const byte* pathname, int mode);
+
+private const int NATIVE_F_OK = 0;
+
+@Actual internal const int NATIVE_O_RDONLY = 0x0000;
+@Actual internal const int NATIVE_O_WRONLY = 0x0001;
+@Actual internal const int NATIVE_O_RDWR   = 0x0002;
+@Actual internal const int NATIVE_O_BINARY = 0x0000;
+
+@Platform(os = "linux")
+@Actual internal const int NATIVE_O_CREAT  = 0x0040;
+@Platform(os = "linux")
+@Actual internal const int NATIVE_O_EXCL   = 0x0080;
+@Platform(os = "linux")
+@Actual internal const int NATIVE_O_TRUNC  = 0x0200;
+@Platform(os = "linux")
+@Actual internal const int NATIVE_O_APPEND = 0x0400;
+
+@Platform(os = "macos")
+@Actual internal const int NATIVE_O_APPEND = 0x0008;
+@Platform(os = "macos")
+@Actual internal const int NATIVE_O_CREAT  = 0x0200;
+@Platform(os = "macos")
+@Actual internal const int NATIVE_O_TRUNC  = 0x0400;
+@Platform(os = "macos")
+@Actual internal const int NATIVE_O_EXCL   = 0x0800;
+
+@Actual internal const int NATIVE_S_IREAD  = 0x0180; // 0600 owner rw
+@Actual internal const int NATIVE_S_IWRITE = 0x0024; // 0044 group/other r (combined = 0644)
+
+@Actual internal const int NATIVE_SEEK_SET = 0;
+@Actual internal const int NATIVE_SEEK_CUR = 1;
+@Actual internal const int NATIVE_SEEK_END = 2;
+
+@Actual internal int native_read(int fd, void* buffer, uint count) {
+  long n = read(fd, buffer, (ulong) count);
+  return (int) n;
+}
+
+@Actual internal int native_write(int fd, const void* buffer, uint count) {
+  long n = write(fd, buffer, (ulong) count);
+  return (int) n;
+}
+
+@Actual internal int native_close(int fd) {
+  return close(fd);
+}
+
+@Actual internal int native_open(const byte* path, int oflag, int pmode) {
+  return open(path, oflag, (uint) pmode);
+}
+
+@Actual internal long native_seek(int fd, long offset, int origin) {
+  return lseek(fd, offset, origin);
+}
+
+@Actual internal long native_file_length(int fd) {
+  long cur = lseek(fd, 0, NATIVE_SEEK_CUR);
+  if (cur < 0) {
+    return -1;
+  }
+  long end = lseek(fd, 0, NATIVE_SEEK_END);
+  lseek(fd, cur, NATIVE_SEEK_SET);
+  return end;
+}
+
+@Actual internal int native_commit(int fd) {
+  return fsync(fd);
+}
+
+@Actual internal int native_unlink(const byte* path) {
+  return unlink(path);
+}
+
+@Actual internal boolean native_exists(const byte* path) {
+  return access(path, NATIVE_F_OK) == 0;
+}

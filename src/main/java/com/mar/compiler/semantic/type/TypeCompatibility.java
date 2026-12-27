@@ -293,8 +293,7 @@ public final class TypeCompatibility {
             if (rp.rank() > lp.rank()) {
                 return Optional.of(rp);
             }
-            // HALF e BHALF promovem para FLOAT para preservar faixa e precisão.
-            return Optional.of(PrimitiveType.FLOAT);
+            return Optional.of(lp);
         }
         if (lp.isInteger() && rp.isInteger()) {
             if (lp.isSignedInteger() == rp.isSignedInteger()) {
@@ -510,7 +509,7 @@ public final class TypeCompatibility {
         if (type instanceof PrimitiveType p) {
             return switch (p) {
                 case BYTE, UBYTE, SHORT, USHORT, BOOLEAN -> PrimitiveType.INT;
-                case HALF, BHALF, FLOAT -> PrimitiveType.DOUBLE;
+                case HALF, FLOAT -> PrimitiveType.DOUBLE;
                 case CHAR -> PrimitiveType.UINT;
                 default -> p;
             };

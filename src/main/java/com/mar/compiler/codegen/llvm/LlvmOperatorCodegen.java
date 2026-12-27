@@ -180,6 +180,19 @@ final class LlvmOperatorCodegen {
 
         LlvmValue lConv = convertValue(left, resultType, fn);
         LlvmValue rConv = convertValue(right, resultType, fn);
+        if (resultType == PrimitiveType.DECIMAL) {
+            String helper = switch (op) {
+                case PLUS -> { runtime.requireF128Add(); yield LlvmRuntimeEmitter.F128_ADD_FN; }
+                case DASH -> { runtime.requireF128Sub(); yield LlvmRuntimeEmitter.F128_SUB_FN; }
+                case STAR -> { runtime.requireF128Mul(); yield LlvmRuntimeEmitter.F128_MUL_FN; }
+                case SLASH -> { runtime.requireF128Div(); yield LlvmRuntimeEmitter.F128_DIV_FN; }
+                case PERCENT -> { runtime.requireF128Rem(); yield LlvmRuntimeEmitter.F128_REM_FN; }
+                default -> throw new UnsupportedOperationException("Unsupported binary operator for decimal: " + op);
+            };
+            String res = fn.nextTemp("qbin");
+            fn.emit(res + " = call fp128 @" + helper + "(fp128 " + lConv.operand() + ", fp128 " + rConv.operand() + ")");
+            return new LlvmValue("fp128", res, resultType);
+        }
         boolean isFloat = resultType.isFloating();
         boolean isSigned = resultType.isSignedInteger();
 
@@ -1281,7 +1294,7 @@ final class LlvmOperatorCodegen {
     private static int ieeeExpBits(PrimitiveType p) {
         return switch (p) {
             case HALF -> 5;
-            case BHALF, FLOAT -> 8;
+            case FLOAT -> 8;
             case DOUBLE -> 11;
             case DECIMAL -> 15;
             default -> throw new IllegalStateException("Not a floating type: " + p);
@@ -1291,7 +1304,6 @@ final class LlvmOperatorCodegen {
     private static int ieeeFracBits(PrimitiveType p) {
         return switch (p) {
             case HALF -> 10;
-            case BHALF -> 7;
             case FLOAT -> 23;
             case DOUBLE -> 52;
             case DECIMAL -> 112;
@@ -1302,7 +1314,7 @@ final class LlvmOperatorCodegen {
     private static LlvmValue unpackIeee64ToFloat(String raw64, PrimitiveType tp, FunctionBuilder fn) {
         String flTy = LlvmTypeMapper.map(tp);
         return switch (tp) {
-            case HALF, BHALF -> {
+            case HALF -> {
                 String b16 = fn.nextTemp("fb16"), fv = fn.nextTemp("fv");
                 fn.emit(b16 + " = trunc i64 " + raw64 + " to i16");
                 fn.emit(fv + " = bitcast i16 " + b16 + " to " + flTy);
