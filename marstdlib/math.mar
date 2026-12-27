@@ -1,1 +1,4 @@
 import child math.*;
+
+const double PI = PI64;
+const double E = E64;

@@ -1,5 +1,0 @@
-import mario;
-
-void main() {
-  stdout.println("Hello World");
-}

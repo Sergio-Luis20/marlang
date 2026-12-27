@@ -1,1 +1,667 @@
 import parent mario;
+import validation;
+
+/**
+ * Abstract base class for UTF-8 character and text input streams.
+ *
+ * @see InputStreamReader
+ * @see BufferedReader
+ * @see FileReader
+ * @see StringReader
+ * @since 0.1.2
+ */
+public abstract class Reader implements Closeable {
+  /** Unicode Replacement Character (`U+FFFD`) emitted for malformed UTF-8 sequences. */
+  public static const char REPLACEMENT_CHAR = (char) 0xFFFDu;
+
+  protected boolean closed;
+
+  /** Whether this reader has already been closed. */
+  public boolean isClosed => closed;
+
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("Reader is closed");
+    }
+  }
+
+  /**
+   * Reads a single Unicode character from this reader.
+   *
+   * @return The next Unicode scalar value, or `null` on end-of-stream (EOF).
+   * @throws IOException If the reader is closed or an I/O error occurs.
+   */
+  public abstract char? read();
+
+  /**
+   * Reads up to `length` characters into the memory region starting at `ptr + offset`.
+   *
+   * @param ptr Pointer to the destination character buffer.
+   * @param offset Starting character offset from `ptr`.
+   * @param length Maximum number of characters to read.
+   * @return Number of characters read, or `0` on EOF.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the reader is closed or an I/O error occurs.
+   */
+  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination character pointer cannot be null");
+    }
+    ulong total = 0;
+    while (total < length) {
+      char? ch = read();
+      if (ch == null) {
+        break;
+      }
+      ptr[offset + total] = ch!!;
+      total++;
+    }
+    return total;
+  }
+
+  /**
+   * Reads up to `length` characters into the memory region starting at `ptr`.
+   */
+  public synchronized ulong read(char* ptr, ulong length) {
+    return read(ptr, 0, length);
+  }
+
+  /**
+   * Reads up to `buffer.length` characters into the given `char[]` array.
+   */
+  public synchronized ulong read(char[] buffer) {
+    return read((char*) buffer.buffer, 0, buffer.length);
+  }
+
+  /**
+   * Reads up to `buffer.length` characters directly into the given slice view.
+   */
+  public synchronized ulong read(Slice<char> buffer) {
+    return read((char*) buffer.buffer, 0, buffer.length);
+  }
+
+  /**
+   * Reads a single line of text, stripping the trailing line terminator (`\n`, `\r\n`, or `\r`).
+   *
+   * @return The line content without line terminator, or `null` if EOF was reached before any character.
+   * @throws IOException If the reader is closed or an I/O error occurs.
+   */
+  public synchronized string? readLine() {
+    ensureOpen();
+    char? first = read();
+    if (first == null) {
+      return null;
+    }
+    ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(64ul);
+    char c = first!!;
+    while (true) {
+      if (c == '\n' || c == '\r') {
+        return lineBuf.toString();
+      }
+      utf8_append_char(lineBuf, c);
+      char? next = read();
+      if (next == null) {
+        return lineBuf.toString();
+      }
+      c = next!!;
+    }
+  }
+
+  /**
+   * Reads all remaining text from this reader until EOF into a single `string`.
+   *
+   * @return Remaining text (empty string if already at EOF).
+   * @throws IOException If the reader is closed or an I/O error occurs.
+   */
+  public synchronized string readAll() {
+    ensureOpen();
+    StringWriter acc = new StringWriter(256ul);
+    transferTo(acc);
+    return acc.toString();
+  }
+
+  /**
+   * Skips up to `count` characters from this reader.
+   *
+   * @param count Maximum number of characters to skip.
+   * @return Actual number of characters skipped.
+   * @throws IOException If the reader is closed or an I/O error occurs.
+   */
+  public synchronized ulong skip(ulong count) {
+    ensureOpen();
+    ulong skipped = 0;
+    while (skipped < count) {
+      if (read() == null) {
+        break;
+      }
+      skipped++;
+    }
+    return skipped;
+  }
+
+  /**
+   * Reads all remaining characters from this reader and writes them to `out`.
+   *
+   * Does not close either stream.
+   *
+   * @param out Destination text writer.
+   * @return Total number of characters transferred.
+   * @throws NullPointerException If `out` is `null`.
+   * @throws IOException If either stream is closed or an I/O error occurs.
+   */
+  public synchronized ulong transferTo(Writer out) {
+    ensureOpen();
+    not_null(out, "out");
+    char[] chunk = new char[2048ul];
+    ulong transferred = 0;
+    while (true) {
+      ulong n = read(chunk);
+      if (n == 0) {
+        break;
+      }
+      out.write((const char*) chunk.buffer, 0, n);
+      transferred += n;
+    }
+    return transferred;
+  }
+
+  /**
+   * Closes this reader and releases any underlying resources.
+   *
+   * Calling `close()` on an already closed reader has no effect.
+   *
+   * @throws IOException If closing fails.
+   */
+  @Override
+  public abstract void close();
+}
+
+/**
+ * Bridge from byte streams to character streams: reads UTF-8 bytes from an
+ * underlying `InputStream` and decodes them into Unicode scalar values (`char`).
+ *
+ * @see Reader
+ * @see InputStream
+ * @since 0.1.2
+ */
+public class InputStreamReader extends Reader {
+  protected InputStream in;
+  private ubyte? pushedByte;
+
+  /**
+   * Creates a UTF-8 reader wrapping the given `InputStream`.
+   *
+   * @param in Source byte stream.
+   * @throws NullPointerException If `in` is `null`.
+   */
+  public InputStreamReader(InputStream in) {
+    this.in = not_null(in, "in");
+    this.pushedByte = null;
+    this.closed = false;
+  }
+
+  private ubyte? nextByte() {
+    if (pushedByte != null) {
+      ubyte b = pushedByte!!;
+      pushedByte = null;
+      return b;
+    }
+    return in.readByte();
+  }
+
+  private boolean readContinuation(uint* outByte) {
+    ubyte? b = nextByte();
+    if (b == null) {
+      return false;
+    }
+    uint u = (uint) b!!;
+    if ((u & 0xC0u) != 0x80u) {
+      pushedByte = b;
+      return false;
+    }
+    *outByte = u & 0x3Fu;
+    return true;
+  }
+
+  @Override
+  public synchronized char? read() {
+    ensureOpen();
+    ubyte? b0 = nextByte();
+    if (b0 == null) {
+      return null;
+    }
+    uint u0 = (uint) b0!!;
+
+    // 1-byte ASCII: 0xxxxxxx
+    if ((u0 & 0x80u) == 0u) {
+      return (char) u0;
+    }
+
+    // 2-byte UTF-8: 110xxxxx 10xxxxxx
+    if ((u0 & 0xE0u) == 0xC0u) {
+      if (u0 < 0xC2u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      if (!readContinuation(&c1)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) (((u0 & 0x1Fu) << 6) | c1);
+    }
+
+    // 3-byte UTF-8: 1110xxxx 10xxxxxx 10xxxxxx
+    if ((u0 & 0xF0u) == 0xE0u) {
+      uint c1 = 0u;
+      uint c2 = 0u;
+      if (!readContinuation(&c1) || !readContinuation(&c2)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x0Fu) << 12) | (c1 << 6) | c2;
+      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+
+    // 4-byte UTF-8: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+    if ((u0 & 0xF8u) == 0xF0u) {
+      if (u0 > 0xF4u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      uint c2 = 0u;
+      uint c3 = 0u;
+      if (!readContinuation(&c1) || !readContinuation(&c2) || !readContinuation(&c3)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x07u) << 18) | (c1 << 12) | (c2 << 6) | c3;
+      if (cp < 0x10000u || cp > 0x10FFFFu) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+
+    // Stray continuation byte (0x80..0xBF) or invalid leading byte (0xF8..0xFF)
+    return REPLACEMENT_CHAR;
+  }
+
+  @Override
+  public synchronized string? readLine() {
+    ensureOpen();
+    char? first = read();
+    if (first == null) {
+      return null;
+    }
+    ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(64ul);
+    char c = first!!;
+    while (true) {
+      if (c == '\n') {
+        return lineBuf.toString();
+      }
+      if (c == '\r') {
+        ubyte? next = nextByte();
+        if (next != null && next!! != 10ub) {
+          pushedByte = next;
+        }
+        return lineBuf.toString();
+      }
+      utf8_append_char(lineBuf, c);
+      char? nextCh = read();
+      if (nextCh == null) {
+        return lineBuf.toString();
+      }
+      c = nextCh!!;
+    }
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    pushedByte = null;
+    in.close();
+  }
+}
+
+/**
+ * Buffers characters from an underlying `Reader` (or `InputStream`) to provide
+ * efficient character, array, and line-oriented (`readLine()`) reading.
+ *
+ * @see Reader
+ * @see InputStreamReader
+ * @since 0.1.2
+ */
+public class BufferedReader extends Reader {
+  /** Default internal buffer capacity in characters (8192 chars). */
+  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+
+  private Reader in;
+  private char[] buffer;
+  private ulong pos;
+  private ulong count;
+
+  /** Number of unread characters currently buffered in memory. */
+  public ulong bufferedChars => count - pos;
+
+  /** Total capacity of the internal character buffer. */
+  public ulong bufferCapacity => buffer.length;
+
+  /**
+   * Creates a buffered reader wrapping `in` with the default buffer size (8192 chars).
+   */
+  public BufferedReader(Reader in) {
+    this(in, DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered reader wrapping `in` with a custom character buffer size.
+   *
+   * @param in Underlying reader to wrap.
+   * @param bufferSize Internal buffer size in characters (must be greater than 0).
+   */
+  public BufferedReader(Reader in, ulong bufferSize) {
+    this.in = not_null(in, "in");
+    this.buffer = new char[gt(bufferSize, 0ul, "Buffer size must be greater than 0.")];
+    this.pos = 0;
+    this.count = 0;
+    this.closed = false;
+  }
+
+  /**
+   * Creates a buffered UTF-8 reader directly over an `InputStream` (e.g., `stdin` or `FileInputStream`).
+   */
+  public BufferedReader(InputStream in) {
+    this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"))), DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered UTF-8 reader directly over an `InputStream` with a custom buffer size.
+   */
+  public BufferedReader(InputStream in, ulong bufferSize) {
+    ulong sz = gt(bufferSize, 0ul, "Buffer size must be greater than 0.");
+    this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"), sz)), sz);
+  }
+
+  private void fill() {
+    pos = 0;
+    count = in.read(buffer);
+  }
+
+  @Override
+  public synchronized char? read() {
+    ensureOpen();
+    if (pos >= count) {
+      fill();
+      if (count == 0) {
+        return null;
+      }
+    }
+    char c = buffer[pos];
+    pos++;
+    return c;
+  }
+
+  @Override
+  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination character pointer cannot be null");
+    }
+
+    if (pos >= count) {
+      if (length >= buffer.length) {
+        return in.read(ptr, offset, length);
+      }
+      fill();
+      if (count == 0) {
+        return 0;
+      }
+    }
+
+    ulong avail = count - pos;
+    ulong toCopy = length < avail ? length : avail;
+    for (ulong i = 0; i < toCopy; i++) {
+      ptr[offset + i] = buffer[pos + i];
+    }
+    pos += toCopy;
+    return toCopy;
+  }
+
+  @Override
+  public synchronized string? readLine() {
+    ensureOpen();
+    if (pos >= count) {
+      fill();
+      if (count == 0) {
+        return null;
+      }
+    }
+
+    ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(64ul);
+
+    while (true) {
+      while (pos < count) {
+        char c = buffer[pos];
+        pos++;
+        if (c == '\n') {
+          return lineBuf.toString();
+        }
+        if (c == '\r') {
+          if (pos >= count) {
+            fill();
+          }
+          if (pos < count && buffer[pos] == '\n') {
+            pos++;
+          }
+          return lineBuf.toString();
+        }
+        utf8_append_char(lineBuf, c);
+      }
+      fill();
+      if (count == 0) {
+        return lineBuf.toString();
+      }
+    }
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    pos = 0;
+    count = 0;
+    in.close();
+  }
+}
+
+/**
+ * Convenience UTF-8 reader for reading text directly from a filesystem file.
+ *
+ * Internally buffers bytes through a `BufferedInputStream`.
+ *
+ * @see InputStreamReader
+ * @see FileInputStream
+ * @see File
+ * @since 0.1.2
+ */
+public class FileReader extends InputStreamReader {
+  private string filePath;
+
+  /** Filesystem path used to open this reader. */
+  public string path => filePath;
+
+  /**
+   * Opens an existing file for UTF-8 text reading.
+   */
+  public FileReader(string path) {
+    this.filePath = path;
+    super(new BufferedInputStream(new FileInputStream(path)));
+  }
+
+  /**
+   * Opens the given `File` for UTF-8 text reading.
+   */
+  public FileReader(File file) {
+    not_null(file, "file");
+    this(file.path);
+  }
+}
+
+/**
+ * In-memory UTF-8 text reader over a `string`.
+ *
+ * @see Reader
+ * @see StringWriter
+ * @since 0.1.2
+ */
+public class StringReader extends Reader {
+  private string text;
+  private ulong pos;
+
+  /** Current byte cursor position inside the source string. */
+  public ulong bytePosition => pos;
+
+  /** Remaining unread bytes in the source string. */
+  public ulong remainingBytes => pos < text.length ? text.length - pos : 0ul;
+
+  /**
+   * Creates an in-memory UTF-8 reader over `text`.
+   */
+  public StringReader(string text) {
+    this.text = text;
+    this.pos = 0;
+    this.closed = false;
+  }
+
+  private boolean readContByte(const ubyte* buf, ulong len, uint* outByte) {
+    if (pos >= len) {
+      return false;
+    }
+    uint u = (uint) buf[pos];
+    if ((u & 0xC0u) != 0x80u) {
+      return false;
+    }
+    pos++;
+    *outByte = u & 0x3Fu;
+    return true;
+  }
+
+  @Override
+  public synchronized char? read() {
+    ensureOpen();
+    ulong len = text.length;
+    if (pos >= len) {
+      return null;
+    }
+    const ubyte* buf = text.buffer;
+    uint u0 = (uint) buf[pos];
+    pos++;
+
+    if ((u0 & 0x80u) == 0u) {
+      return (char) u0;
+    }
+    if ((u0 & 0xE0u) == 0xC0u) {
+      if (u0 < 0xC2u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      if (!readContByte(buf, len, &c1)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) (((u0 & 0x1Fu) << 6) | c1);
+    }
+    if ((u0 & 0xF0u) == 0xE0u) {
+      uint c1 = 0u;
+      uint c2 = 0u;
+      if (!readContByte(buf, len, &c1) || !readContByte(buf, len, &c2)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x0Fu) << 12) | (c1 << 6) | c2;
+      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+    if ((u0 & 0xF8u) == 0xF0u) {
+      if (u0 > 0xF4u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      uint c2 = 0u;
+      uint c3 = 0u;
+      if (!readContByte(buf, len, &c1) || !readContByte(buf, len, &c2) || !readContByte(buf, len, &c3)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x07u) << 18) | (c1 << 12) | (c2 << 6) | c3;
+      if (cp < 0x10000u || cp > 0x10FFFFu) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+    return REPLACEMENT_CHAR;
+  }
+
+  @Override
+  public synchronized string? readLine() {
+    ensureOpen();
+    ulong len = text.length;
+    if (pos >= len) {
+      return null;
+    }
+    const ubyte* buf = text.buffer;
+    ulong start = pos;
+    while (pos < len) {
+      ubyte b = buf[pos];
+      if (b == 10ub) {
+        ulong lineLen = pos - start;
+        pos++;
+        return string.fromBytes(buf + start, lineLen);
+      }
+      if (b == 13ub) {
+        ulong lineLen = pos - start;
+        pos++;
+        if (pos < len && buf[pos] == 10ub) {
+          pos++;
+        }
+        return string.fromBytes(buf + start, lineLen);
+      }
+      pos++;
+    }
+    return string.fromBytes(buf + start, pos - start);
+  }
+
+  @Override
+  public synchronized string readAll() {
+    ensureOpen();
+    if (pos >= text.length) {
+      return "";
+    }
+    ulong start = pos;
+    pos = text.length;
+    return string.fromBytes(text.buffer + start, text.length - start);
+  }
+
+  /**
+   * Resets the cursor back to the beginning of the string.
+   */
+  public synchronized void reset() {
+    ensureOpen();
+    pos = 0;
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}

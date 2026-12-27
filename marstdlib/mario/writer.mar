@@ -1,0 +1,576 @@
+import parent mario;
+import validation;
+
+// ==================== Internal UTF-8 Encoding Helpers ====================
+
+/**
+ * Encodes a single Unicode scalar `c` into 1..4 UTF-8 bytes at `dest`.
+ *
+ * @param c Unicode scalar value to encode.
+ * @param dest Destination buffer with space for at least 4 bytes.
+ * @return Number of bytes written (`1..4`).
+ */
+internal ulong utf8_encode_char(char c, ubyte* dest) {
+  uint cp = (uint) c;
+  if (cp <= 0x7Fu) {
+    dest[0] = (ubyte) cp;
+    return 1ul;
+  }
+  if (cp <= 0x7FFu) {
+    dest[0] = (ubyte) (0xC0u | (cp >> 6));
+    dest[1] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 2ul;
+  }
+  if (cp <= 0xFFFFu) {
+    dest[0] = (ubyte) (0xE0u | (cp >> 12));
+    dest[1] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+    dest[2] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 3ul;
+  }
+  dest[0] = (ubyte) (0xF0u | (cp >> 18));
+  dest[1] = (ubyte) (0x80u | ((cp >> 12) & 0x3Fu));
+  dest[2] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+  dest[3] = (ubyte) (0x80u | (cp & 0x3Fu));
+  return 4ul;
+}
+
+/**
+ * Appends the UTF-8 encoding of `c` into `acc`.
+ */
+internal void utf8_append_char(ByteArrayOutputStream acc, char c) {
+  ubyte[4] buf;
+  ulong n = utf8_encode_char(c, &buf[0]);
+  acc.write((const byte*) &buf[0], 0, n);
+}
+
+// ==================== Text Writer Hierarchy ====================
+
+/**
+ * Abstract base class for UTF-8 character and text output streams.
+ *
+ * @see OutputStreamWriter
+ * @see BufferedWriter
+ * @see FileWriter
+ * @see StringWriter
+ * @since 0.1.2
+ */
+public abstract class Writer implements Closeable {
+  protected boolean closed;
+
+  /** Whether this writer has already been closed. */
+  public boolean isClosed => closed;
+
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("Writer is closed");
+    }
+  }
+
+  /**
+   * Internal zero-copy bridge for flushing pre-encoded UTF-8 bytes across writers.
+   */
+  internal void writeUtf8Bytes(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    write(string.fromBytes(ptr + offset, length));
+  }
+
+  /**
+   * Writes a single Unicode character to this writer.
+   *
+   * @param c Unicode character to write.
+   * @throws IOException If the writer is closed or an I/O error occurs.
+   */
+  public abstract void write(char c);
+
+  /**
+   * Writes `length` characters starting at `ptr + offset`.
+   *
+   * @param ptr Pointer to source character buffer.
+   * @param offset Starting character offset from `ptr`.
+   * @param length Number of characters to write.
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @throws IOException If the writer is closed or an I/O error occurs.
+   */
+  public synchronized void write(const char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source character pointer cannot be null");
+    }
+    for (ulong i = 0; i < length; i++) {
+      write(ptr[offset + i]);
+    }
+  }
+
+  /**
+   * Writes `length` characters starting at `ptr`.
+   */
+  public synchronized void write(const char* ptr, ulong length) {
+    write(ptr, 0, length);
+  }
+
+  /**
+   * Writes all characters from the given `char[]` array.
+   */
+  public synchronized void write(char[] data) {
+    write((const char*) data.buffer, 0, data.length);
+  }
+
+  /**
+   * Writes all characters from the given slice view without copying.
+   */
+  public synchronized void write(Slice<char> data) {
+    write((const char*) data.buffer, 0, data.length);
+  }
+
+  /**
+   * Writes a UTF-8 string to this writer.
+   *
+   * @param text String to write.
+   * @throws IOException If the writer is closed or an I/O error occurs.
+   */
+  public abstract void write(string text);
+
+  /**
+   * Writes a newline (`'\n'`).
+   *
+   * @throws IOException If writing fails.
+   */
+  public synchronized void newLine() {
+    write('\n');
+  }
+
+  /**
+   * Prints a string without a trailing newline.
+   */
+  public synchronized void print(string text) {
+    write(text);
+  }
+
+  /**
+   * Formats and prints any value without a trailing newline.
+   */
+  public synchronized <T> void print(T value) {
+    write("\{value}");
+  }
+
+  /**
+   * Prints a newline character.
+   */
+  public synchronized void println() {
+    newLine();
+  }
+
+  /**
+   * Prints a string followed by a newline character.
+   */
+  public synchronized void println(string text) {
+    write(text);
+    newLine();
+  }
+
+  /**
+   * Formats and prints any value followed by a newline character.
+   */
+  public synchronized <T> void println(T value) {
+    println("\{value}");
+  }
+
+  /**
+   * Flushes any buffered characters to the underlying sink.
+   *
+   * @throws IOException If the writer is closed or flushing fails.
+   */
+  public abstract void flush();
+
+  /**
+   * Flushes and closes this writer, releasing any underlying resources.
+   *
+   * Calling `close()` on an already closed writer has no effect.
+   *
+   * @throws IOException If flushing or closing fails.
+   */
+  @Override
+  public abstract void close();
+}
+
+/**
+ * Bridge from character streams to byte streams: encodes characters as UTF-8
+ * and writes them to an underlying `OutputStream`.
+ *
+ * @see Writer
+ * @see OutputStream
+ * @since 0.1.2
+ */
+public class OutputStreamWriter extends Writer {
+  protected OutputStream out;
+
+  /**
+   * Creates a UTF-8 writer wrapping the given `OutputStream`.
+   *
+   * @param out Destination byte stream.
+   * @throws NullPointerException If `out` is `null`.
+   */
+  public OutputStreamWriter(OutputStream out) {
+    this.out = not_null(out, "out");
+    this.closed = false;
+  }
+
+  @Override
+  internal synchronized void writeUtf8Bytes(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    out.write(ptr, offset, length);
+  }
+
+  @Override
+  public synchronized void write(char c) {
+    ensureOpen();
+    ubyte[4] buf;
+    ulong n = utf8_encode_char(c, &buf[0]);
+    out.write((const byte*) &buf[0], 0, n);
+  }
+
+  @Override
+  public synchronized void write(const char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source character pointer cannot be null");
+    }
+    ubyte[256] chunk;
+    ulong used = 0;
+    for (ulong i = 0; i < length; i++) {
+      if (used > 252ul) {
+        out.write((const byte*) &chunk[0], 0, used);
+        used = 0;
+      }
+      used += utf8_encode_char(ptr[offset + i], &chunk[used]);
+    }
+    if (used > 0) {
+      out.write((const byte*) &chunk[0], 0, used);
+    }
+  }
+
+  @Override
+  public synchronized void write(string text) {
+    ensureOpen();
+    if (text.length == 0) {
+      return;
+    }
+    out.write(text);
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+    out.flush();
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      out.flush();
+    } finally {
+      closed = true;
+      out.close();
+    }
+  }
+}
+
+/**
+ * Buffers UTF-8 text writes in memory before flushing them to an underlying `Writer`.
+ *
+ * @see Writer
+ * @see OutputStreamWriter
+ * @since 0.1.2
+ */
+public class BufferedWriter extends Writer {
+  /** Default internal UTF-8 buffer capacity in bytes (8 KiB). */
+  public static const ulong DEFAULT_BUFFER_SIZE = 8192ul;
+
+  private Writer out;
+  private ubyte[] buffer;
+  private ulong count;
+
+  /** Number of buffered UTF-8 bytes currently waiting to be flushed. */
+  public ulong bufferedBytes => count;
+
+  /** Total capacity of the internal buffer in bytes. */
+  public ulong bufferCapacity => buffer.length;
+
+  /**
+   * Creates a buffered writer with the default 8 KiB buffer size.
+   */
+  public BufferedWriter(Writer out) {
+    this(out, DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered writer with a custom buffer size in bytes.
+   *
+   * @param out Underlying writer to wrap.
+   * @param bufferSize Internal buffer size in bytes (must be greater than 0).
+   */
+  public BufferedWriter(Writer out, ulong bufferSize) {
+    this.out = not_null(out, "out");
+    this.buffer = new ubyte[gt(bufferSize, 0ul, "Buffer size must be greater than 0.")];
+    this.count = 0;
+    this.closed = false;
+  }
+
+  /**
+   * Creates a buffered UTF-8 writer directly over an `OutputStream` with the default 8 KiB buffer.
+   */
+  public BufferedWriter(OutputStream out) {
+    this(new OutputStreamWriter(not_null(out, "out")), DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered UTF-8 writer directly over an `OutputStream` with a custom buffer size.
+   */
+  public BufferedWriter(OutputStream out, ulong bufferSize) {
+    this(new OutputStreamWriter(not_null(out, "out")), bufferSize);
+  }
+
+  private void flushBuffer() {
+    if (count > 0) {
+      ulong toWrite = count;
+      count = 0;
+      out.writeUtf8Bytes((const byte*) buffer.buffer, 0, toWrite);
+    }
+  }
+
+  @Override
+  internal synchronized void writeUtf8Bytes(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    if (length >= buffer.length) {
+      flushBuffer();
+      out.writeUtf8Bytes(ptr, offset, length);
+      return;
+    }
+    if (length > buffer.length - count) {
+      flushBuffer();
+    }
+    for (ulong i = 0; i < length; i++) {
+      buffer[count + i] = (ubyte) ptr[offset + i];
+    }
+    count += length;
+  }
+
+  @Override
+  public synchronized void write(char c) {
+    ensureOpen();
+    ubyte[4] tmp;
+    ulong n = utf8_encode_char(c, &tmp[0]);
+    if (n > buffer.length) {
+      flushBuffer();
+      out.write(c);
+      return;
+    }
+    if (n > buffer.length - count) {
+      flushBuffer();
+    }
+    for (ulong i = 0; i < n; i++) {
+      buffer[count + i] = tmp[i];
+    }
+    count += n;
+  }
+
+  @Override
+  public synchronized void write(const char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source character pointer cannot be null");
+    }
+    for (ulong i = 0; i < length; i++) {
+      write(ptr[offset + i]);
+    }
+  }
+
+  @Override
+  public synchronized void write(string text) {
+    ensureOpen();
+    if (text.length == 0) {
+      return;
+    }
+    if (text.length >= buffer.length) {
+      flushBuffer();
+      out.write(text);
+      return;
+    }
+    if (text.length > buffer.length - count) {
+      flushBuffer();
+    }
+    const ubyte* src = text.buffer;
+    for (ulong i = 0; i < text.length; i++) {
+      buffer[count + i] = src[i];
+    }
+    count += text.length;
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+    flushBuffer();
+    out.flush();
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      flushBuffer();
+      out.flush();
+    } finally {
+      closed = true;
+      out.close();
+    }
+  }
+}
+
+/**
+ * Convenience UTF-8 writer for writing text directly to a filesystem file.
+ *
+ * Internally buffers writes through a `BufferedOutputStream`.
+ *
+ * @see OutputStreamWriter
+ * @see FileOutputStream
+ * @see File
+ * @since 0.1.2
+ */
+public class FileWriter extends OutputStreamWriter {
+  private string filePath;
+
+  /** Filesystem path used to open this writer. */
+  public string path => filePath;
+
+  /**
+   * Opens or creates a file for UTF-8 writing, truncating any existing contents.
+   */
+  public FileWriter(string path) {
+    this(path, FileOpenMode.TRUNCATE);
+  }
+
+  /**
+   * Opens or creates a file for UTF-8 writing using the specified `FileOpenMode`.
+   */
+  public FileWriter(string path, FileOpenMode mode) {
+    this.filePath = path;
+    super(new BufferedOutputStream(new FileOutputStream(path, mode)));
+  }
+
+  /**
+   * Opens or creates the given `File` for UTF-8 writing, truncating any existing contents.
+   */
+  public FileWriter(File file) {
+    this(file, FileOpenMode.TRUNCATE);
+  }
+
+  /**
+   * Opens or creates the given `File` for UTF-8 writing using the specified `FileOpenMode`.
+   */
+  public FileWriter(File file, FileOpenMode mode) {
+    not_null(file, "file");
+    this(file.path, mode);
+  }
+}
+
+/**
+ * In-memory UTF-8 text writer that collects output into a growable buffer
+ * retrievable via `toString()`.
+ *
+ * @see Writer
+ * @see StringReader
+ * @since 0.1.2
+ */
+public class StringWriter extends Writer {
+  private ByteArrayOutputStream buffer;
+
+  /** Number of UTF-8 bytes currently accumulated in this writer. */
+  public ulong byteLength => buffer.size;
+
+  /**
+   * Creates an in-memory text writer with the default initial capacity (64 bytes).
+   */
+  public StringWriter() {
+    this(ByteArrayOutputStream.DEFAULT_INITIAL_CAPACITY);
+  }
+
+  /**
+   * Creates an in-memory text writer with the specified initial byte capacity.
+   *
+   * @param initialCapacity Initial capacity in bytes (must be greater than 0).
+   */
+  public StringWriter(ulong initialCapacity) {
+    this.buffer = new ByteArrayOutputStream(gt(initialCapacity, 0ul, "Initial capacity must be greater than 0."));
+    this.closed = false;
+  }
+
+  @Override
+  internal synchronized void writeUtf8Bytes(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    buffer.write(ptr, offset, length);
+  }
+
+  @Override
+  public synchronized void write(char c) {
+    ensureOpen();
+    utf8_append_char(buffer, c);
+  }
+
+  @Override
+  public synchronized void write(string text) {
+    ensureOpen();
+    buffer.write(text);
+  }
+
+  /**
+   * Clears all accumulated text without releasing the underlying buffer capacity.
+   */
+  public synchronized void reset() {
+    ensureOpen();
+    buffer.reset();
+  }
+
+  /**
+   * Returns all accumulated text as a `string`.
+   */
+  public synchronized string toString() {
+    return buffer.toString();
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    buffer.close();
+  }
+}
