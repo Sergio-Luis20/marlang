@@ -1,10 +1,12 @@
 /**module
- * UTF-8 string manipulation utilities and mutable `StringBuilder` for Mar.
+ * Rich UTF-8 string manipulation utilities (inspired by Apache Commons
+ * `StringUtils`) and mutable `StringBuilder` for Mar.
  *
- * Byte-indexed functions (`index_of`, `last_index_of`, `slice_bytes`) operate on
- * UTF-8 byte offsets matching `string.length`, while character-indexed functions
- * (`char_count`, `char_at`, `substring`, `to_chars`) operate on Unicode scalar
- * values (`char`).
+ * Byte-indexed operations (`index_of`, `last_index_of`, `slice_bytes`,
+ * `index_of_difference`) use UTF-8 byte offsets matching `string.length`,
+ * whereas character-indexed operations (`char_count`, `char_at`, `substring`,
+ * `left`, `right`, `mid`, `pad_start`, `pad_end`, `center`, `abbreviate`,
+ * `reverse`, `rotate`) operate on Unicode scalar values (`char`).
  *
  * @since 0.1.2
  */

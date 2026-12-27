@@ -1,0 +1,137 @@
+import parent core;
+
+/**
+ * Zero-allocation generic optional value container supporting *any* type `T`
+ * (both non-nullable value types and nullable reference types).
+ *
+ * Unlike built-in `T?` (which only wraps non-nullable value types), `Maybe<T>`
+ * can uniformly represent presence or absence in generic APIs regardless of
+ * whether `T` is a primitive, struct, enum, class, or interface.
+ *
+ * @since 0.1.2
+ */
+struct Maybe<T> {
+  private boolean present;
+  private T val;
+
+  /** Whether this `Maybe<T>` holds a value. */
+  public boolean isPresent => present;
+
+  /** Whether this `Maybe<T>` is empty. */
+  public boolean isEmpty => !present;
+
+  /** Creates an empty `Maybe<T>`. */
+  public Maybe() {
+    this.present = false;
+  }
+
+  /** Creates a populated `Maybe<T>` containing `value`. */
+  public Maybe(T value) {
+    this.present = true;
+    this.val = value;
+  }
+
+  /** Returns an empty `Maybe<T>`. */
+  public static Maybe<T> none() {
+    return Maybe<T>();
+  }
+
+  /** Returns a populated `Maybe<T>` holding `value`. */
+  public static Maybe<T> some(T value) {
+    return Maybe<T>(value);
+  }
+
+  /**
+   * Returns the contained value.
+   *
+   * @throws NoSuchElementException If this `Maybe<T>` is empty.
+   */
+  public T unwrap() {
+    if (!present) {
+      throw new NoSuchElementException("Called unwrap() on an empty Maybe");
+    }
+    return val;
+  }
+
+  /**
+   * Returns the contained value, or throws `NoSuchElementException(message)` if empty.
+   */
+  public T expect(string message) {
+    if (!present) {
+      throw new NoSuchElementException(message);
+    }
+    return val;
+  }
+
+  /** Returns the contained value if present, otherwise returns `fallback`. */
+  public T orElse(T fallback) {
+    return present ? val : fallback;
+  }
+
+  /** Returns the contained value if present, otherwise computes one via `supplier`. */
+  public T orElseGet(Supplier<T> supplier) {
+    if (present) {
+      return val;
+    }
+    if (supplier == null) {
+      throw new NullPointerException("supplier must not be null.");
+    }
+    return supplier.get();
+  }
+
+  /** Invokes `action` with the contained value if present. */
+  public void ifPresent(Consumer<T> action) {
+    if (present) {
+      if (action == null) {
+        throw new NullPointerException("action must not be null.");
+      }
+      action.accept(val);
+    }
+  }
+
+  /** Transforms the contained value via `mapper`, returning an empty `Maybe<R>` if empty. */
+  public <R> Maybe<R> map(Function<T, R> mapper) {
+    if (!present) {
+      return Maybe<R>();
+    }
+    if (mapper == null) {
+      throw new NullPointerException("mapper must not be null.");
+    }
+    return Maybe<R>(mapper.apply(val));
+  }
+
+  /** Transforms the contained value into another `Maybe<R>` without double-wrapping. */
+  public <R> Maybe<R> flatMap(Function<T, Maybe<R>> mapper) {
+    if (!present) {
+      return Maybe<R>();
+    }
+    if (mapper == null) {
+      throw new NullPointerException("mapper must not be null.");
+    }
+    return mapper.apply(val);
+  }
+
+  /** Keeps the value only if it satisfies `predicate`, otherwise returns an empty `Maybe<T>`. */
+  public Maybe<T> filter(Predicate<T> predicate) {
+    if (!present) {
+      return Maybe<T>();
+    }
+    if (predicate == null) {
+      throw new NullPointerException("predicate must not be null.");
+    }
+    return predicate.test(val) ? *this : Maybe<T>();
+  }
+
+  @Override
+  public string toString() {
+    if (!present) {
+      return "Maybe.none";
+    }
+    return "Maybe(\{val})";
+  }
+}
+
+/** Convenience factory returning a populated `Maybe<T>` with inferred type argument. */
+<T> Maybe<T> some(T value) {
+  return Maybe<T>(value);
+}

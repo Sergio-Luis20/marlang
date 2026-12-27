@@ -1,4 +1,5 @@
 import parent mario;
+import validation;
 
 /**
  * Controls how a file is opened for writing by `FileOutputStream`.
@@ -300,6 +301,36 @@ public class File {
     return new FileOutputStream(this, FileOpenMode.APPEND);
   }
 
+  /** Opens a `BufferedReader` for UTF-8 text reading of this file. */
+  public BufferedReader openReader() {
+    return new BufferedReader(new FileReader(this));
+  }
+
+  /** Opens a `BufferedReader` for text reading of this file using `charset`. */
+  public BufferedReader openReader(Charset charset) {
+    return new BufferedReader(new FileReader(this, charset));
+  }
+
+  /** Opens a `FileWriter` for UTF-8 text writing (truncating existing contents). */
+  public FileWriter openWriter() {
+    return new FileWriter(this, FileOpenMode.TRUNCATE);
+  }
+
+  /** Opens a `FileWriter` for UTF-8 text writing using the specified `FileOpenMode`. */
+  public FileWriter openWriter(FileOpenMode mode) {
+    return new FileWriter(this, mode);
+  }
+
+  /** Opens a `FileWriter` for text writing using the specified `Charset`. */
+  public FileWriter openWriter(Charset charset) {
+    return new FileWriter(this, FileOpenMode.TRUNCATE, charset);
+  }
+
+  /** Opens a `FileWriter` for text writing using the specified `FileOpenMode` and `Charset`. */
+  public FileWriter openWriter(FileOpenMode mode, Charset charset) {
+    return new FileWriter(this, mode, charset);
+  }
+
   /** Deletes this file from the filesystem. */
   public void delete() {
     File.delete(filePath);
@@ -325,9 +356,19 @@ public class File {
     return File.readAllText(filePath);
   }
 
+  /** Reads this text file decoded with `charset` into a `string`. */
+  public string readAllText(Charset charset) {
+    return File.readAllText(filePath, charset);
+  }
+
   /** Writes a UTF-8 string to this file, replacing any existing contents. */
   public void writeAllText(string text) {
     File.writeAllText(filePath, text);
+  }
+
+  /** Writes `text` encoded with `charset` to this file, replacing any existing contents. */
+  public void writeAllText(string text, Charset charset) {
+    File.writeAllText(filePath, text, charset);
   }
 
   public string toString() {
@@ -406,14 +447,30 @@ public class File {
 
   /** Reads an entire UTF-8 text file into a `string`. */
   public static string readAllText(string path) {
+    return readAllText(path, Charset.UTF_8);
+  }
+
+  /** Reads an entire text file decoded with `charset` into a `string`. */
+  public static string readAllText(string path, Charset charset) {
+    not_null(charset, "charset");
     ubyte[] raw = readAllBytes(path);
-    return string.fromBytes(raw);
+    return charset.decode(raw);
   }
 
   /** Writes a UTF-8 string to a file, creating or truncating it. */
   public static void writeAllText(string path, string text) {
-    try (FileOutputStream fos = new FileOutputStream(path, FileOpenMode.TRUNCATE)) {
-      fos.write(text);
+    writeAllText(path, text, Charset.UTF_8);
+  }
+
+  /** Writes `text` encoded with `charset` to a file, creating or truncating it. */
+  public static void writeAllText(string path, string text, Charset charset) {
+    not_null(charset, "charset");
+    if (charset.isUtf8) {
+      try (FileOutputStream fos = new FileOutputStream(path, FileOpenMode.TRUNCATE)) {
+        fos.write(text);
+      }
+      return;
     }
+    writeAllBytes(path, charset.encode(text));
   }
 }

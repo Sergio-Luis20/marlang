@@ -1,0 +1,488 @@
+import parent collections;
+
+internal class ArrayListIterator<T> implements Iterator<T> {
+  private ArrayList<T> list;
+  private ulong cursor;
+
+  internal ArrayListIterator(ArrayList<T> list) {
+    this.list = list;
+    this.cursor = 0;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return cursor < list.size();
+  }
+
+  @Override
+  public T next() {
+    if (cursor >= list.size()) {
+      throw new NoSuchElementException("ArrayList iterator exhausted");
+    }
+    T item = list.get(cursor);
+    cursor++;
+    return item;
+  }
+}
+
+/**
+ * Resizable contiguous array-backed `List<T>` with 1.5x geometric growth.
+ *
+ * Implements `WritableSliceable<T>` for native `list[i]`, `list[i] = v`, and
+ * `list[a..b]` syntax, and provides `@UnsafeCall` siblings for bounds-check-free
+ * `get`/`set` inside lexical `unsafe { ... }` blocks.
+ *
+ * @see List
+ * @see ArrayDeque
+ * @since 0.1.2
+ */
+class ArrayList<T> implements List<T> {
+  /** Default initial capacity allocated on first growth. */
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 10ul;
+
+  private T[] data;
+  private ulong count;
+  private T zeroSlot;
+
+  /** Number of elements currently in this list. */
+  public ulong length => count;
+
+  /** Allocated capacity of the internal backing array. */
+  public ulong capacity => data.length;
+
+  /** Creates an empty `ArrayList<T>` with lazy allocation (capacity 0 until first insertion). */
+  public ArrayList() {
+    this.data = new T[0];
+    this.count = 0;
+  }
+
+  /**
+   * Creates an empty `ArrayList<T>` with pre-allocated capacity `initialCapacity`.
+   */
+  public ArrayList(ulong initialCapacity) {
+    this.data = new T[initialCapacity];
+    this.count = 0;
+  }
+
+  /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
+  public ArrayList(T[] items) {
+    this.data = new T[items.length];
+    for (ulong i = 0; i < items.length; i++) {
+      this.data[i] = items[i];
+    }
+    this.count = items.length;
+  }
+
+  /** Creates an `ArrayList<T>` initialized with a copy of all elements in `items`. */
+  public ArrayList(Slice<T> items) {
+    this.data = new T[items.length];
+    for (ulong i = 0; i < items.length; i++) {
+      this.data[i] = items[i];
+    }
+    this.count = items.length;
+  }
+
+  /**
+   * Ensures the backing array can store at least `minCapacity` elements without reallocating.
+   * Uses a 1.5x growth factor (`oldCap + (oldCap >> 1)`) for allocator-friendly memory reuse.
+   */
+  public void ensureCapacity(ulong minCapacity) {
+    if (minCapacity <= data.length) {
+      return;
+    }
+    ulong newCap = data.length;
+    if (newCap < DEFAULT_INITIAL_CAPACITY) {
+      newCap = DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong maxBeforeGrowth = ulong.MAX_VALUE - (ulong.MAX_VALUE >> 2);
+    while (newCap < minCapacity) {
+      ulong growth = newCap >> 1;
+      if (newCap > maxBeforeGrowth || growth == 0) {
+        newCap = minCapacity;
+        break;
+      }
+      newCap = newCap + growth;
+    }
+    T[] grown = new T[newCap];
+    for (ulong i = 0; i < count; i++) {
+      grown[i] = data[i];
+    }
+    data = grown;
+  }
+
+  /** Shrinks the internal backing array to exactly `size()` elements. */
+  public void trimToSize() {
+    if (count == data.length) {
+      return;
+    }
+    T[] trimmed = new T[count];
+    for (ulong i = 0; i < count; i++) {
+      trimmed[i] = data[i];
+    }
+    data = trimmed;
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0;
+  }
+
+  /**
+   * Returns the element at `index`.
+   *
+   * @throws IndexOutOfBoundsException If `index >= size()`.
+   */
+  @Override
+  public T get(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
+    }
+    return data[index];
+  }
+
+  @UnsafeCall
+  @Override
+  public T get(ulong index) {
+    return data[index];
+  }
+
+  /**
+   * Replaces the element at `index` with `value`.
+   *
+   * @throws IndexOutOfBoundsException If `index >= size()`.
+   */
+  @Override
+  public void set(ulong index, T value) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
+    }
+    data[index] = value;
+  }
+
+  @UnsafeCall
+  @Override
+  public void set(ulong index, T value) {
+    data[index] = value;
+  }
+
+  /** Returns the first element, or throws `NoSuchElementException` if empty. */
+  public T first() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayList is empty");
+    }
+    return data[0];
+  }
+
+  /** Returns the last element, or throws `NoSuchElementException` if empty. */
+  public T last() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayList is empty");
+    }
+    return data[count - 1];
+  }
+
+  /** Returns the first element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> tryFirst() {
+    return count == 0 ? Maybe<T>() : Maybe<T>(data[0]);
+  }
+
+  /** Returns the last element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  public Maybe<T> tryLast() {
+    return count == 0 ? Maybe<T>() : Maybe<T>(data[count - 1]);
+  }
+
+  /** Appends `value` to the end of this list. */
+  @Override
+  public boolean add(T value) {
+    ensureCapacity(count + 1);
+    data[count] = value;
+    count++;
+    return true;
+  }
+
+  /** Appends all elements from `items` to the end of this list. */
+  public void addAll(T[] items) {
+    if (items.length == 0) {
+      return;
+    }
+    ensureCapacity(count + items.length);
+    for (ulong i = 0; i < items.length; i++) {
+      data[count + i] = items[i];
+    }
+    count += items.length;
+  }
+
+  /** Appends all elements from a slice view to the end of this list. */
+  public void addAll(Slice<T> items) {
+    if (items.length == 0) {
+      return;
+    }
+    ensureCapacity(count + items.length);
+    for (ulong i = 0; i < items.length; i++) {
+      data[count + i] = items[i];
+    }
+    count += items.length;
+  }
+
+  /** Appends all elements yielded by `other` to the end of this list. */
+  public void addAll(Iterable<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    Iterator<T> it = other.iterator();
+    while (it.hasNext()) {
+      add(it.next());
+    }
+  }
+
+  /**
+   * Inserts `value` at `index` (`0..size()`), shifting subsequent elements right.
+   *
+   * @throws IndexOutOfBoundsException If `index > size()`.
+   */
+  @Override
+  public void insert(ulong index, T value) {
+    if (index > count) {
+      throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for ArrayList of size \{count}");
+    }
+    ensureCapacity(count + 1);
+    ulong i = count;
+    while (i > index) {
+      data[i] = data[i - 1];
+      i--;
+    }
+    data[index] = value;
+    count++;
+  }
+
+  /**
+   * Removes and returns the element at `index`, shifting subsequent elements left.
+   *
+   * @throws IndexOutOfBoundsException If `index >= size()`.
+   */
+  @Override
+  public T removeAt(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
+    }
+    T removed = data[index];
+    for (ulong i = index + 1; i < count; i++) {
+      data[i - 1] = data[i];
+    }
+    count--;
+    data[count] = zeroSlot;
+    return removed;
+  }
+
+  /**
+   * Removes and returns the last element in $O(1)$ time.
+   *
+   * @throws NoSuchElementException If the list is empty.
+   */
+  public T removeLast() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayList is empty");
+    }
+    count--;
+    T removed = data[count];
+    data[count] = zeroSlot;
+    return removed;
+  }
+
+  /**
+   * Removes the element at `index` in $O(1)$ time by swapping in the last element
+   * (does not preserve order of remaining elements).
+   *
+   * @throws IndexOutOfBoundsException If `index >= size()`.
+   */
+  public T swapRemove(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
+    }
+    T removed = data[index];
+    count--;
+    if (index < count) {
+      data[index] = data[count];
+    }
+    data[count] = zeroSlot;
+    return removed;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    ulong? idx = indexOf(value);
+    if (idx == null) {
+      return false;
+    }
+    removeAt(idx!!);
+    return true;
+  }
+
+  /**
+   * Removes all elements satisfying `predicate` in a single $O(n)$ compaction pass.
+   *
+   * @return Number of elements removed.
+   */
+  public ulong removeIf(Predicate<T> predicate) {
+    if (predicate == null) {
+      throw new NullPointerException("predicate must not be null.");
+    }
+    ulong writeIdx = 0;
+    for (ulong readIdx = 0; readIdx < count; readIdx++) {
+      T elem = data[readIdx];
+      if (!predicate.test(elem)) {
+        if (writeIdx != readIdx) {
+          data[writeIdx] = elem;
+        }
+        writeIdx++;
+      }
+    }
+    ulong removed = count - writeIdx;
+    for (ulong i = writeIdx; i < count; i++) {
+      data[i] = zeroSlot;
+    }
+    count = writeIdx;
+    return removed;
+  }
+
+  @Override
+  public ulong? indexOf(T value) {
+    for (ulong i = 0; i < count; i++) {
+      if (data[i] == value) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  @Override
+  public ulong? lastIndexOf(T value) {
+    ulong i = count;
+    while (i > 0) {
+      i--;
+      if (data[i] == value) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return indexOf(value) != null;
+  }
+
+  /** Swaps the elements at indices `i` and `j`. */
+  public void swapAt(ulong i, ulong j) {
+    if (i >= count || j >= count) {
+      throw new IndexOutOfBoundsException("Swap indices (\{i}, \{j}) out of bounds for ArrayList of size \{count}");
+    }
+    if (i == j) {
+      return;
+    }
+    T tmp = data[i];
+    data[i] = data[j];
+    data[j] = tmp;
+  }
+
+  /** Reverses all elements of this list in place. */
+  public void reverse() {
+    if (count <= 1) {
+      return;
+    }
+    ulong lo = 0;
+    ulong hi = count - 1;
+    while (lo < hi) {
+      T tmp = data[lo];
+      data[lo] = data[hi];
+      data[hi] = tmp;
+      lo++;
+      hi--;
+    }
+  }
+
+  /**
+   * Returns a new `ArrayList<T>` containing a copy of elements in `[start, end)`.
+   *
+   * @throws IndexOutOfBoundsException If `start > end` or `end > size()`.
+   */
+  @Override
+  public ArrayList<T> slice(ulong start, ulong end) {
+    if (start > end || end > count) {
+      throw new IndexOutOfBoundsException("Slice range [\{start}, \{end}) out of bounds for ArrayList of size \{count}");
+    }
+    ulong len = end - start;
+    ArrayList<T> sub = new ArrayList<T>(len);
+    for (ulong i = 0; i < len; i++) {
+      sub.data[i] = data[start + i];
+    }
+    sub.count = len;
+    return sub;
+  }
+
+  /** Removes all elements, clearing slots so ARC releases any managed references immediately. */
+  @Override
+  public void clear() {
+    for (ulong i = 0; i < count; i++) {
+      data[i] = zeroSlot;
+    }
+    count = 0;
+  }
+
+  /** Returns a zero-copy `Slice<T>` view over the active elements (`0..size()`). */
+  public Slice<T> toSlice() {
+    return data[0..count];
+  }
+
+  /** Materializes all elements into a freshly allocated `T[]` array. */
+  @Override
+  public T[] toArray() {
+    T[] out = new T[count];
+    for (ulong i = 0; i < count; i++) {
+      out[i] = data[i];
+    }
+    return out;
+  }
+
+  /** Returns a shallow copy of this `ArrayList<T>`. */
+  @Override
+  public ArrayList<T> clone() {
+    return slice(0ul, count);
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new ArrayListIterator<T>(this);
+  }
+
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    for (ulong i = 0; i < count; i++) {
+      action.accept(data[i]);
+    }
+  }
+
+  @Override
+  public string toString() {
+    if (count == 0) {
+      return "[]";
+    }
+    string out = "[";
+    for (ulong i = 0; i < count; i++) {
+      if (i > 0) {
+        out += ", ";
+      }
+      out += "\{data[i]}";
+    }
+    out += "]";
+    return out;
+  }
+}

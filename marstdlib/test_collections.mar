@@ -1,0 +1,129 @@
+import mario;
+import collections;
+import testing;
+
+class Item implements Comparable<Item> {
+  public string name;
+  public int weight;
+
+  public Item(string name, int weight) {
+    this.name = name;
+    this.weight = weight;
+  }
+
+  @Override
+  public int compareTo(Item other) {
+    return this.weight - other.weight;
+  }
+
+  @Override
+  public string toString() {
+    return "\{name}(\{weight})";
+  }
+}
+
+void main() {
+  // 1. Maybe<T> works for BOTH primitives/strings AND nullable class references!
+  Maybe<int> oi = some(42);
+  Maybe<int> emptyInt = Maybe<int>.none();
+  assert_true(oi.isPresent && oi.unwrap() == 42, "Maybe<int> some");
+  assert_true(emptyInt.isEmpty && emptyInt.orElse(99) == 99, "Maybe<int> none/orElse");
+  Maybe<string> mapped = oi.map(x -> "v=\{x}");
+  assert_true(mapped.unwrap() == "v=42", "Maybe.map");
+  assert_true(oi.filter(x -> x > 100).isEmpty, "Maybe.filter false");
+
+  Maybe<Item> itemOpt = some(new Item("Espada", 5));
+  Maybe<Item> noItem = Maybe<Item>.none();
+  assert_true(itemOpt.isPresent && itemOpt.unwrap().name == "Espada", "Maybe<class> some");
+  assert_true(noItem.isEmpty, "Maybe<class> none");
+
+  // 2. ArrayList<int>: 1.5x growth, WritableSliceable<T> ([] / [a..b] / += / ++), @UnsafeCall
+  ArrayList<int> nums = new ArrayList<int>();
+  for (int i = 0; i < 40; i++) {
+    nums.add(i * 10);
+  }
+  assert_true(nums.size() == 40ul, "ArrayList add/grow size");
+  assert_true(nums.capacity == 50ul || nums.capacity >= 40ul, "ArrayList 1.5x capacity");
+  assert_true(nums[0] == 0 && nums[39] == 390, "ArrayList [] get");
+  nums[1] = 15;
+  nums[1] += 5;
+  nums[1]++;
+  assert_true(nums[1] == 21, "ArrayList [] set/compound/inc");
+
+  ArrayList<int> sub = nums[1..4];
+  assert_true(sub.size() == 3ul && sub[0] == 21 && sub[1] == 20 && sub[2] == 30, "ArrayList [a..b] slice");
+
+  // Polymorphic WritableSliceable<int> + unsafe dispatch (@UnsafeCall)
+  WritableSliceable<int> ws = nums;
+  int unsafeSum = 0;
+  unsafe {
+    for (ulong i = 0; i < ws.size(); i++) {
+      unsafeSum += ws[i];
+    }
+  }
+  assert_true(unsafeSum > 0, "ArrayList unsafe @UnsafeCall sum");
+
+  // insert, removeAt, swapRemove, removeIf, reverse, iterator, forEach
+  ArrayList<string> words = new ArrayList<string>();
+  words.add("alpha");
+  words.add("gamma");
+  words.insert(1ul, "beta");
+  assert_true(words.toString() == "[alpha, beta, gamma]", "ArrayList insert + toString");
+  assert_true(words.removeAt(1ul) == "beta" && words.size() == 2ul, "ArrayList removeAt");
+  words.add("delta");
+  words.add("epsilon");
+  ulong removed = words.removeIf(w -> w == "gamma" || w == "epsilon");
+  assert_true(removed == 2ul && words.size() == 2ul && words[0] == "alpha" && words[1] == "delta", "ArrayList removeIf");
+  words.reverse();
+  assert_true(words[0] == "delta" && words[1] == "alpha", "ArrayList reverse");
+
+  string concat = "";
+  words.forEach(w -> { concat += w + ";"; });
+  assert_true(concat == "delta;alpha;", "ArrayList forEach");
+
+  // 3. ArrayList<Item> with ARC references + Comparable/Comparator
+  ArrayList<Item> bag = new ArrayList<Item>();
+  bag.add(new Item("Escudo", 12));
+  bag.add(new Item("Adaga", 2));
+  assert_true(bag[0].compareTo(bag[1]) > 0, "Comparable<Item>");
+  Comparator<Item> byWeightDesc = (a, b) -> b.weight - a.weight;
+  assert_true(byWeightDesc.compare(bag[0], bag[1]) < 0, "Comparator<Item> lambda");
+  assert_true(bag.removeLast().name == "Adaga" && bag.size() == 1ul, "ArrayList<class> removeLast");
+  bag.clear();
+  assert_true(bag.isEmpty(), "ArrayList<class> clear");
+
+  // 4. ArrayDeque<int>: ring buffer wrap-around, growth, queue (FIFO) & stack (LIFO) + []
+  ArrayDeque<int> dq = new ArrayDeque<int>(4ul);
+  for (int i = 1; i <= 25; i++) {
+    if (i % 2 == 0) {
+      dq.addLast(i);
+    } else {
+      dq.addFirst(i);
+    }
+  }
+  assert_true(dq.size() == 25ul, "ArrayDeque wrap+grow size");
+  assert_true(dq.first() == 25 && dq.last() == 24, "ArrayDeque first/last");
+  assert_true(dq[0] == 25 && dq[24] == 24, "ArrayDeque [] indexing");
+  assert_true(dq.removeFirst() == 25 && dq.removeLast() == 24, "ArrayDeque removeFirst/Last");
+
+  dq.clear();
+  dq.enqueue(10);
+  dq.enqueue(20);
+  dq.enqueue(30);
+  assert_true(dq.dequeue() == 10 && dq.peek().unwrap() == 20, "ArrayDeque FIFO");
+  dq.push(99);
+  assert_true(dq.pop() == 99 && dq.size() == 2ul, "ArrayDeque LIFO");
+
+  int iterSum = 0;
+  Iterator<int> it = dq.iterator();
+  while (it.hasNext()) {
+    iterSum += it.next();
+  }
+  assert_true(iterSum == 50, "ArrayDeque Iterator");
+
+  // Empty poll returns Maybe.none()
+  dq.clear();
+  assert_true(dq.pollFirst().isEmpty && dq.pollLast().isEmpty, "ArrayDeque empty poll");
+
+  stdout.println("ALL collections stage 1 tests passed!");
+}

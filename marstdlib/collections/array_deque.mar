@@ -1,0 +1,333 @@
+import parent collections;
+
+internal class ArrayDequeIterator<T> implements Iterator<T> {
+  private ArrayDeque<T> deque;
+  private ulong offset;
+
+  internal ArrayDequeIterator(ArrayDeque<T> deque) {
+    this.deque = deque;
+    this.offset = 0;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return offset < deque.size();
+  }
+
+  @Override
+  public T next() {
+    if (offset >= deque.size()) {
+      throw new NoSuchElementException("ArrayDeque iterator exhausted");
+    }
+    T item = deque.get(offset);
+    offset++;
+    return item;
+  }
+}
+
+/**
+ * Circular-buffer double-ended queue (`Deque<T>`) with power-of-2 capacity
+ * for fast bitmask indexing (`& (cap - 1)`) and $O(1)$ amortized operations
+ * at both ends.
+ *
+ * Also implements `WritableIndexable<ulong, T>` (`deque[i]`, `deque[i] = v`)
+ * with `@UnsafeCall` siblings for unchecked indexing inside `unsafe` blocks.
+ *
+ * @see Deque
+ * @see Queue
+ * @see ArrayList
+ * @since 0.1.2
+ */
+class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T> {
+  /** Default initial ring buffer capacity (power of 2). */
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+
+  private T[] data;
+  private ulong head;
+  private ulong count;
+  private T zeroSlot;
+
+  /** Number of elements currently in this deque. */
+  public ulong length => count;
+
+  /** Allocated capacity of the internal ring buffer (always a power of 2 when non-zero). */
+  public ulong capacity => data.length;
+
+  private static ulong nextPowerOfTwo(ulong minCap) {
+    if (minCap <= DEFAULT_INITIAL_CAPACITY) {
+      return DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong cap = DEFAULT_INITIAL_CAPACITY;
+    ulong maxPow2 = 1ul << 62;
+    while (cap < minCap) {
+      if (cap >= maxPow2) {
+        throw new AllocationException("ArrayDeque capacity overflow");
+      }
+      cap = cap << 1;
+    }
+    return cap;
+  }
+
+  /** Creates an empty `ArrayDeque<T>` with the default capacity (16). */
+  public ArrayDeque() {
+    this(DEFAULT_INITIAL_CAPACITY);
+  }
+
+  /** Creates an empty `ArrayDeque<T>` with capacity rounded up to a power of 2. */
+  public ArrayDeque(ulong initialCapacity) {
+    ulong cap = nextPowerOfTwo(initialCapacity);
+    this.data = new T[cap];
+    this.head = 0;
+    this.count = 0;
+  }
+
+  private void grow() {
+    ulong oldCap = data.length;
+    ulong newCap = oldCap == 0 ? DEFAULT_INITIAL_CAPACITY : (oldCap << 1);
+    T[] grown = new T[newCap];
+    ulong mask = oldCap - 1;
+    for (ulong i = 0; i < count; i++) {
+      grown[i] = data[(head + i) & mask];
+    }
+    data = grown;
+    head = 0;
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0;
+  }
+
+  @Override
+  public T get(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayDeque of size \{count}");
+    }
+    return data[(head + index) & (data.length - 1)];
+  }
+
+  @UnsafeCall
+  @Override
+  public T get(ulong index) {
+    return data[(head + index) & (data.length - 1)];
+  }
+
+  @Override
+  public void set(ulong index, T value) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayDeque of size \{count}");
+    }
+    data[(head + index) & (data.length - 1)] = value;
+  }
+
+  @UnsafeCall
+  @Override
+  public void set(ulong index, T value) {
+    data[(head + index) & (data.length - 1)] = value;
+  }
+
+  @Override
+  public void addFirst(T value) {
+    if (count >= data.length) {
+      grow();
+    }
+    ulong mask = data.length - 1;
+    head = (head - 1) & mask;
+    data[head] = value;
+    count++;
+  }
+
+  @Override
+  public void addLast(T value) {
+    if (count >= data.length) {
+      grow();
+    }
+    ulong mask = data.length - 1;
+    data[(head + count) & mask] = value;
+    count++;
+  }
+
+  @Override
+  public boolean add(T value) {
+    addLast(value);
+    return true;
+  }
+
+  @Override
+  public void enqueue(T value) {
+    addLast(value);
+  }
+
+  @Override
+  public T dequeue() {
+    return removeFirst();
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    return pollFirst();
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    return peekFirst();
+  }
+
+  @Override
+  public void push(T value) {
+    addLast(value);
+  }
+
+  @Override
+  public T pop() {
+    return removeLast();
+  }
+
+  @Override
+  public T removeFirst() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayDeque is empty");
+    }
+    T val = data[head];
+    data[head] = zeroSlot;
+    head = (head + 1) & (data.length - 1);
+    count--;
+    return val;
+  }
+
+  @Override
+  public T removeLast() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayDeque is empty");
+    }
+    count--;
+    ulong tailIdx = (head + count) & (data.length - 1);
+    T val = data[tailIdx];
+    data[tailIdx] = zeroSlot;
+    return val;
+  }
+
+  @Override
+  public Maybe<T> pollFirst() {
+    return count == 0 ? Maybe<T>() : Maybe<T>(removeFirst());
+  }
+
+  @Override
+  public Maybe<T> pollLast() {
+    return count == 0 ? Maybe<T>() : Maybe<T>(removeLast());
+  }
+
+  @Override
+  public Maybe<T> peekFirst() {
+    return count == 0 ? Maybe<T>() : Maybe<T>(data[head]);
+  }
+
+  @Override
+  public Maybe<T> peekLast() {
+    if (count == 0) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(data[(head + count - 1) & (data.length - 1)]);
+  }
+
+  /** Returns the front element, or throws `NoSuchElementException` if empty. */
+  public T first() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayDeque is empty");
+    }
+    return data[head];
+  }
+
+  /** Returns the back element, or throws `NoSuchElementException` if empty. */
+  public T last() {
+    if (count == 0) {
+      throw new NoSuchElementException("ArrayDeque is empty");
+    }
+    return data[(head + count - 1) & (data.length - 1)];
+  }
+
+  @Override
+  public boolean contains(T value) {
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      if (data[(head + i) & mask] == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      if (data[(head + i) & mask] == value) {
+        for (ulong j = i + 1; j < count; j++) {
+          data[(head + j - 1) & mask] = data[(head + j) & mask];
+        }
+        count--;
+        data[(head + count) & mask] = zeroSlot;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public void clear() {
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      data[(head + i) & mask] = zeroSlot;
+    }
+    head = 0;
+    count = 0;
+  }
+
+  @Override
+  public T[] toArray() {
+    T[] out = new T[count];
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      out[i] = data[(head + i) & mask];
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new ArrayDequeIterator<T>(this);
+  }
+
+  @Override
+  public void forEach(Consumer<T> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong mask = data.length - 1;
+    for (ulong i = 0; i < count; i++) {
+      action.accept(data[(head + i) & mask]);
+    }
+  }
+
+  @Override
+  public string toString() {
+    if (count == 0) {
+      return "[]";
+    }
+    ulong mask = data.length - 1;
+    string out = "[";
+    for (ulong i = 0; i < count; i++) {
+      if (i > 0) {
+        out += ", ";
+      }
+      out += "\{data[(head + i) & mask]}";
+    }
+    out += "]";
+    return out;
+  }
+}

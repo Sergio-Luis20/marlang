@@ -1,0 +1,157 @@
+/**module
+ * Lightweight assertion utilities for writing self-contained tests in Mar.
+ *
+ * All assertion failures throw `AssertionError` (a subclass of `Error`) so they
+ * are never accidentally caught by `catch (Exception e)` blocks.
+ *
+ * @since 0.1.2
+ */
+
+/** Unconditionally fails a test with `message`. */
+void fail(string message) {
+  throw new AssertionError(message);
+}
+
+/** Fails with `AssertionError` if `condition` is `false`. */
+void assert_true(boolean condition) {
+  assert_true(condition, "Expected condition to be true");
+}
+
+/** Fails with `AssertionError(message)` if `condition` is `false`. */
+void assert_true(boolean condition, string message) {
+  if (!condition) {
+    throw new AssertionError(message);
+  }
+}
+
+/** Fails with `AssertionError` if `condition` is `true`. */
+void assert_false(boolean condition) {
+  assert_false(condition, "Expected condition to be false");
+}
+
+/** Fails with `AssertionError(message)` if `condition` is `true`. */
+void assert_false(boolean condition, string message) {
+  if (condition) {
+    throw new AssertionError(message);
+  }
+}
+
+/** Fails if `expected != actual`. */
+<T> void assert_equals(T expected, T actual) {
+  if (expected != actual) {
+    throw new AssertionError("Expected <\{expected}> but got <\{actual}>");
+  }
+}
+
+/** Fails with `message` if `expected != actual`. */
+<T> void assert_equals(T expected, T actual, string message) {
+  if (expected != actual) {
+    throw new AssertionError("\{message}: expected <\{expected}> but got <\{actual}>");
+  }
+}
+
+/** Fails if `unexpected == actual`. */
+<T> void assert_not_equals(T unexpected, T actual) {
+  if (unexpected == actual) {
+    throw new AssertionError("Expected value to differ from <\{unexpected}>");
+  }
+}
+
+/** Fails with `message` if `unexpected == actual`. */
+<T> void assert_not_equals(T unexpected, T actual, string message) {
+  if (unexpected == actual) {
+    throw new AssertionError("\{message}: expected value to differ from <\{unexpected}>");
+  }
+}
+
+/** Fails if `|expected - actual| > epsilon` for any `FloatingPoint` type. */
+<T extends FloatingPoint> void assert_approx(T expected, T actual, T epsilon) {
+  T diff = expected - actual;
+  if (diff < 0) {
+    diff = -diff;
+  }
+  if (!(diff <= epsilon)) {
+    throw new AssertionError("Expected <\{expected}> +/- <\{epsilon}> but got <\{actual}>");
+  }
+}
+
+/** Fails with `message` if `|expected - actual| > epsilon` for any `FloatingPoint` type. */
+<T extends FloatingPoint> void assert_approx(T expected, T actual, T epsilon, string message) {
+  T diff = expected - actual;
+  if (diff < 0) {
+    diff = -diff;
+  }
+  if (!(diff <= epsilon)) {
+    throw new AssertionError("\{message}: expected <\{expected}> +/- <\{epsilon}> but got <\{actual}>");
+  }
+}
+
+/** Fails if `expected` and `actual` do not refer to the exact same object (`!==`). */
+void assert_same(object expected, object actual) {
+  assert_same(expected, actual, "Expected identical object references");
+}
+
+/** Fails with `message` if `expected !== actual`. */
+void assert_same(object expected, object actual, string message) {
+  if (expected !== actual) {
+    throw new AssertionError(message);
+  }
+}
+
+/** Fails if `unexpected === actual`. */
+void assert_not_same(object unexpected, object actual) {
+  assert_not_same(unexpected, actual, "Expected distinct object references");
+}
+
+/** Fails with `message` if `unexpected === actual`. */
+void assert_not_same(object unexpected, object actual, string message) {
+  if (unexpected === actual) {
+    throw new AssertionError(message);
+  }
+}
+
+/** Fails if `value != null`. */
+void assert_null(object value) {
+  assert_null(value, "Expected null reference");
+}
+
+/** Fails with `message` if `value != null`. */
+void assert_null(object value, string message) {
+  if (value != null) {
+    throw new AssertionError("\{message}: got <\{value}>");
+  }
+}
+
+/** Fails if `value == null`. */
+void assert_not_null(object value) {
+  assert_not_null(value, "Expected non-null reference");
+}
+
+/** Fails with `message` if `value == null`. */
+void assert_not_null(object value, string message) {
+  if (value == null) {
+    throw new AssertionError(message);
+  }
+}
+
+/**
+ * Executes `action` and asserts that it throws an instance of `E`, returning the caught exception.
+ */
+<E extends Throwable> E assert_throws(Runnable action) {
+  return assert_throws<E>(action, "Expected exception of type '\{typeof(E).name()}' to be thrown");
+}
+
+/**
+ * Executes `action` and asserts that it throws an instance of `E`, returning the caught exception.
+ */
+<E extends Throwable> E assert_throws(Runnable action, string message) {
+  if (action == null) {
+    throw new NullPointerException("action must not be null.");
+  }
+  try {
+    action.run();
+  } catch (E ex) {
+    return ex;
+  }
+  throw new AssertionError(message);
+}

@@ -1,0 +1,207 @@
+import parent core;
+
+/**
+ * Controls how long an annotation is retained by the compiler toolchain.
+ *
+ * @see Retention
+ * @since 0.1.2
+ */
+enum RetentionPolicy : ubyte {
+  /** Discarded after semantic analysis; never emitted into object metadata. */
+  SOURCE = 0,
+  /** Preserved in compiled module metadata, but not retained for runtime reflection. */
+  BINARY = 1,
+  /** Emitted into read-only runtime metadata (`.rodata`) for runtime inspection. */
+  RUNTIME = 2
+}
+
+/**
+ * Program elements to which an annotation may be applied.
+ *
+ * @see Target
+ * @since 0.1.2
+ */
+enum ElementType : uint {
+  /** `class`, `struct`, `union`, `interface`, `enum`, or `dummy` declarations. */
+  TYPE = 1,
+  /** Instance or static fields of a composite type. */
+  FIELD = 2,
+  /** Property declarations (`get`/`set` or computed `=>`). */
+  PROPERTY = 3,
+  /** Individual property `get` or `set` accessors. */
+  PROPERTY_ACCESSOR = 4,
+  /** Constructors of a composite type. */
+  CONSTRUCTOR = 5,
+  /** Instance or static methods of a composite type. */
+  METHOD = 6,
+  /** Top-level free functions. */
+  FUNCTION = 7,
+  /** Function, method, or constructor parameters. */
+  PARAMETER = 8,
+  /** Local variables inside executable blocks. */
+  LOCAL_VARIABLE = 9,
+  /** Module-level global variables and constants. */
+  GLOBAL_VARIABLE = 10,
+  /** `annotation` type declarations. */
+  ANNOTATION_TYPE = 11,
+  /** Variants of an `enum` declaration. */
+  ENUM_VARIANT = 12,
+  /** `import`, `import child`, and `import parent` directives. */
+  IMPORT = 13,
+  /** File-level annotations (`@file:...`). */
+  FILE = 14
+}
+
+/**
+ * Specifies the retention policy of an annotation type.
+ *
+ * @see RetentionPolicy
+ * @since 0.1.2
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.ANNOTATION_TYPE)
+annotation Retention {
+  RetentionPolicy value = RetentionPolicy.BINARY;
+}
+
+/**
+ * Restricts the kinds of declarations to which an annotation type may be applied.
+ *
+ * @see ElementType
+ * @since 0.1.2
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@Target(ElementType.ANNOTATION_TYPE)
+annotation Target {
+  ElementType[] value;
+}
+
+/**
+ * Asserts that a method or property overrides a superclass or interface declaration.
+ *
+ * Emits compile-time error `E2052` if no matching supertype member exists.
+ *
+ * @since 0.1.0
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.METHOD, ElementType.PROPERTY })
+annotation Override {
+}
+
+/**
+ * Marks a declaration as deprecated; referencing it emits warning `W2012`.
+ *
+ * @since 0.1.0
+ */
+@Retention(RetentionPolicy.BINARY)
+@Target({
+  ElementType.TYPE,
+  ElementType.FIELD,
+  ElementType.PROPERTY,
+  ElementType.CONSTRUCTOR,
+  ElementType.METHOD,
+  ElementType.FUNCTION,
+  ElementType.GLOBAL_VARIABLE,
+  ElementType.ANNOTATION_TYPE,
+  ElementType.ENUM_VARIANT
+})
+annotation Deprecated {
+  string message = "";
+  string since = "";
+}
+
+/**
+ * Suppresses specific compiler warnings (e.g. `"all"`, `"throws"`, `"unsafe"`,
+ * `"safe"`, `"deprecated"`, `"uninitialized"`, `"writable-sliceable"`).
+ *
+ * @since 0.1.0
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({
+  ElementType.TYPE,
+  ElementType.FIELD,
+  ElementType.PROPERTY,
+  ElementType.CONSTRUCTOR,
+  ElementType.METHOD,
+  ElementType.FUNCTION,
+  ElementType.PARAMETER,
+  ElementType.LOCAL_VARIABLE,
+  ElementType.GLOBAL_VARIABLE
+})
+annotation SuppressWarnings {
+  string value;
+}
+
+/**
+ * Disambiguates which member exposes a given component type for `has` / `has set`
+ * structural composition queries.
+ *
+ * @since 0.1.0
+ */
+@Retention(RetentionPolicy.BINARY)
+@Target({ ElementType.FIELD, ElementType.PROPERTY, ElementType.METHOD })
+annotation Expose {
+}
+
+/**
+ * Marks an unchecked sibling implementation of a function or method that is
+ * automatically selected inside lexical `unsafe { ... }` blocks and `@UnsafeCall`
+ * bodies.
+ *
+ * @since 0.1.1
+ */
+@Retention(RetentionPolicy.BINARY)
+@Target({ ElementType.FUNCTION, ElementType.METHOD })
+annotation UnsafeCall {
+}
+
+/**
+ * Conditionally includes a file, import, declaration, or member only when the
+ * active compilation `TargetPlatform` matches the filter (`os`, `osFamily`, `arch`).
+ *
+ * @since 0.1.2
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({
+  ElementType.FILE,
+  ElementType.IMPORT,
+  ElementType.TYPE,
+  ElementType.FIELD,
+  ElementType.PROPERTY,
+  ElementType.CONSTRUCTOR,
+  ElementType.METHOD,
+  ElementType.FUNCTION,
+  ElementType.GLOBAL_VARIABLE,
+  ElementType.ENUM_VARIANT
+})
+annotation Platform {
+  string value = "";
+  string os = "";
+  string osFamily = "";
+  string arch = "";
+}
+
+/**
+ * Declares a platform-neutral contract (bodyless free function or uninitialized
+ * global constant) that must be fulfilled by a matching `@Actual` declaration
+ * for each active target platform.
+ *
+ * @see Actual
+ * @since 0.1.2
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.FUNCTION, ElementType.GLOBAL_VARIABLE })
+annotation Expect {
+}
+
+/**
+ * Provides the target-platform implementation fulfilling a matching `@Expect`
+ * contract in the same logical module.
+ *
+ * @see Expect
+ * @since 0.1.2
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.FUNCTION, ElementType.GLOBAL_VARIABLE })
+annotation Actual {
+}

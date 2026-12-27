@@ -1,0 +1,902 @@
+import parent mario;
+import validation;
+
+// ==================== Internal UTF-8 Scalar Helpers ====================
+
+internal ulong utf8_encode_char(char c, ubyte* dest) {
+  uint cp = (uint) c;
+  if (cp <= 0x7Fu) {
+    dest[0] = (ubyte) cp;
+    return 1ul;
+  }
+  if (cp <= 0x7FFu) {
+    dest[0] = (ubyte) (0xC0u | (cp >> 6));
+    dest[1] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 2ul;
+  }
+  if (cp <= 0xFFFFu) {
+    dest[0] = (ubyte) (0xE0u | (cp >> 12));
+    dest[1] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+    dest[2] = (ubyte) (0x80u | (cp & 0x3Fu));
+    return 3ul;
+  }
+  dest[0] = (ubyte) (0xF0u | (cp >> 18));
+  dest[1] = (ubyte) (0x80u | ((cp >> 12) & 0x3Fu));
+  dest[2] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
+  dest[3] = (ubyte) (0x80u | (cp & 0x3Fu));
+  return 4ul;
+}
+
+internal void utf8_append_char(ByteArrayOutputStream acc, char c) {
+  ubyte[4] buf;
+  ulong n = utf8_encode_char(c, &buf[0]);
+  acc.write((const byte*) &buf[0], 0, n);
+}
+
+internal char utf8_decode_at(const ubyte* buf, ulong len, ulong pos, ulong* nextPos) {
+  uint u0 = (uint) buf[pos];
+  if ((u0 & 0x80u) == 0u) {
+    *nextPos = pos + 1;
+    return (char) u0;
+  }
+  if ((u0 & 0xE0u) == 0xC0u) {
+    if (u0 < 0xC2u || pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    *nextPos = pos + 2;
+    return (char) (((u0 & 0x1Fu) << 6) | (b1 & 0x3Fu));
+  }
+  if ((u0 & 0xF0u) == 0xE0u) {
+    if (pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    if (pos + 2 >= len) {
+      *nextPos = pos + 2;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b2 = (uint) buf[pos + 2];
+    if ((b2 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 2;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint cp = ((u0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+    *nextPos = pos + 3;
+    if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+      return Charset.REPLACEMENT_CHAR;
+    }
+    return (char) cp;
+  }
+  if ((u0 & 0xF8u) == 0xF0u) {
+    if (u0 > 0xF4u || pos + 1 >= len) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b1 = (uint) buf[pos + 1];
+    if ((b1 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 1;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    if (pos + 2 >= len) {
+      *nextPos = pos + 2;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b2 = (uint) buf[pos + 2];
+    if ((b2 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 2;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    if (pos + 3 >= len) {
+      *nextPos = pos + 3;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint b3 = (uint) buf[pos + 3];
+    if ((b3 & 0xC0u) != 0x80u) {
+      *nextPos = pos + 3;
+      return Charset.REPLACEMENT_CHAR;
+    }
+    uint cp = ((u0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    *nextPos = pos + 4;
+    if (cp < 0x10000u || cp > 0x10FFFFu) {
+      return Charset.REPLACEMENT_CHAR;
+    }
+    return (char) cp;
+  }
+  *nextPos = pos + 1;
+  return Charset.REPLACEMENT_CHAR;
+}
+
+private boolean utf8_bytes_are_valid(const ubyte* ptr, ulong length) {
+  ulong pos = 0;
+  while (pos < length) {
+    uint u0 = (uint) ptr[pos];
+    if ((u0 & 0x80u) == 0u) {
+      pos++;
+    } else if ((u0 & 0xE0u) == 0xC0u) {
+      if (u0 < 0xC2u || pos + 1 >= length || (((uint) ptr[pos + 1] & 0xC0u) != 0x80u)) {
+        return false;
+      }
+      pos += 2;
+    } else if ((u0 & 0xF0u) == 0xE0u) {
+      if (pos + 2 >= length) {
+        return false;
+      }
+      uint b1 = (uint) ptr[pos + 1];
+      uint b2 = (uint) ptr[pos + 2];
+      if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u) {
+        return false;
+      }
+      uint cp = ((u0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return false;
+      }
+      pos += 3;
+    } else if ((u0 & 0xF8u) == 0xF0u) {
+      if (u0 > 0xF4u || pos + 3 >= length) {
+        return false;
+      }
+      uint b1 = (uint) ptr[pos + 1];
+      uint b2 = (uint) ptr[pos + 2];
+      uint b3 = (uint) ptr[pos + 3];
+      if ((b1 & 0xC0u) != 0x80u || (b2 & 0xC0u) != 0x80u || (b3 & 0xC0u) != 0x80u) {
+        return false;
+      }
+      uint cp = ((u0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) | ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+      if (cp < 0x10000u || cp > 0x10FFFFu) {
+        return false;
+      }
+      pos += 4;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+private boolean charset_name_eq(string input, string expectedLower) {
+  if (input.length != expectedLower.length) {
+    return false;
+  }
+  const ubyte* a = input.buffer;
+  const ubyte* b = expectedLower.buffer;
+  for (ulong i = 0; i < input.length; i++) {
+    ubyte ca = a[i];
+    if (ca >= 65ub && ca <= 90ub) {
+      ca = (ubyte) (ca + 32ub);
+    }
+    if (ca != b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// ==================== Streaming Pushback Byte Reader ====================
+
+/**
+ * Lightweight pushback byte reader over an `InputStream`, used by `Charset.readChar(...)`
+ * to support arbitrary multi-byte encodings without over-consuming lookahead bytes.
+ *
+ * @see Charset
+ * @see InputStreamReader
+ * @since 0.1.2
+ */
+public class ByteReader {
+  /** Maximum number of bytes that can be pushed back at once. */
+  public static const ulong MAX_PUSHBACK = 16ul;
+
+  private InputStream in;
+  private ubyte[16] stack;
+  private ulong pushCount;
+
+  /**
+   * Creates a `ByteReader` wrapping `in`.
+   *
+   * @throws NullPointerException If `in` is `null`.
+   */
+  public ByteReader(InputStream in) {
+    this.in = not_null(in, "in");
+    this.pushCount = 0;
+  }
+
+  /**
+   * Reads the next byte from the pushback stack if non-empty, or from the underlying stream.
+   *
+   * @return Next byte, or `null` on EOF.
+   */
+  public ubyte? readByte() {
+    if (pushCount > 0) {
+      pushCount--;
+      return stack[pushCount];
+    }
+    return in.readByte();
+  }
+
+  /**
+   * Pushes `b` back so the next `readByte()` call returns it (LIFO order).
+   *
+   * @throws IOException If the pushback buffer is full.
+   */
+  public void unreadByte(ubyte b) {
+    if (pushCount >= MAX_PUSHBACK) {
+      throw new IOException("ByteReader pushback buffer overflow");
+    }
+    stack[pushCount] = b;
+    pushCount++;
+  }
+
+  /** Discards any buffered pushback bytes. */
+  public void clearPushback() {
+    pushCount = 0;
+  }
+}
+
+// ==================== Pluggable Charset Base Class ====================
+
+/**
+ * Pluggable character encoding abstraction mapping between Unicode scalar values
+ * (`char` / UTF-8 `string`) and raw byte sequences.
+ *
+ * Built-in standard encodings are exposed as static singletons (`Charset.UTF_8`,
+ * `Charset.US_ASCII`, `Charset.ISO_8859_1`, `Charset.WINDOWS_1252`,
+ * `Charset.UTF_16LE`, `Charset.UTF_16BE`) and can also be resolved by name via
+ * `Charset.forName(...)`.
+ *
+ * Users can define custom encodings by subclassing `Charset` and implementing
+ * `maxBytesPerChar`, `encodeChar(...)`, and `decodeNext(...)`; streaming
+ * `readChar(...)`, `encode(...)`, `decode(...)`, and integration with
+ * `InputStreamReader` / `OutputStreamWriter` / `FileReader` / `FileWriter`
+ * work automatically.
+ *
+ * @see InputStreamReader
+ * @see OutputStreamWriter
+ * @see FileReader
+ * @see FileWriter
+ * @since 0.1.2
+ */
+public abstract class Charset {
+  /** Unicode Replacement Character (`U+FFFD`) emitted on malformed input. */
+  public static const char REPLACEMENT_CHAR = (char) 0xFFFDu;
+
+  /** ASCII `'?'` (`0x3F`) emitted by single-byte charsets for unmappable characters. */
+  public static const ubyte ASCII_REPLACEMENT_BYTE = 63ub;
+
+  /** Standard UTF-8 encoding (Mar's native string encoding). */
+  public static Charset UTF_8 = new Utf8Charset();
+
+  /** 7-bit US-ASCII encoding (`U+0000..U+007F`). */
+  public static Charset US_ASCII = new UsAsciiCharset();
+
+  /** ISO-8859-1 (Latin-1) single-byte encoding (`U+0000..U+00FF`). */
+  public static Charset ISO_8859_1 = new Iso88591Charset();
+
+  /** Windows-1252 (CP1252) Western European single-byte encoding. */
+  public static Charset WINDOWS_1252 = new Windows1252Charset();
+
+  /** UTF-16 Little-Endian encoding (without BOM). */
+  public static Charset UTF_16LE = new Utf16Charset(false);
+
+  /** UTF-16 Big-Endian encoding (without BOM). */
+  public static Charset UTF_16BE = new Utf16Charset(true);
+
+  protected string canonicalName;
+
+  /** Canonical name of this charset (e.g. `"UTF-8"`, `"ISO-8859-1"`). */
+  public string name => canonicalName;
+
+  /** Maximum number of encoded bytes produced for a single Unicode scalar `char`. */
+  public abstract ulong maxBytesPerChar { get; }
+
+  /** Whether this charset is standard UTF-8 (enables zero-reencoding fast paths). */
+  public boolean isUtf8 => false;
+
+  protected Charset(string canonicalName) {
+    this.canonicalName = canonicalName;
+  }
+
+  /**
+   * Returns the platform-neutral default charset (`Charset.UTF_8`).
+   */
+  public static Charset defaultCharset() {
+    return UTF_8;
+  }
+
+  /**
+   * Resolves a standard charset by name or common alias (case-insensitive),
+   * or returns `null` if unknown.
+   */
+  public static Charset forNameOrNull(string name) {
+    if (charset_name_eq(name, "utf-8") || charset_name_eq(name, "utf8")) {
+      return UTF_8;
+    }
+    if (charset_name_eq(name, "us-ascii") || charset_name_eq(name, "ascii")) {
+      return US_ASCII;
+    }
+    if (charset_name_eq(name, "iso-8859-1") || charset_name_eq(name, "iso_8859_1")
+        || charset_name_eq(name, "latin1") || charset_name_eq(name, "latin-1")) {
+      return ISO_8859_1;
+    }
+    if (charset_name_eq(name, "windows-1252") || charset_name_eq(name, "cp1252")
+        || charset_name_eq(name, "win-1252") || charset_name_eq(name, "win1252")) {
+      return WINDOWS_1252;
+    }
+    if (charset_name_eq(name, "utf-16le") || charset_name_eq(name, "utf16le")) {
+      return UTF_16LE;
+    }
+    if (charset_name_eq(name, "utf-16be") || charset_name_eq(name, "utf16be")
+        || charset_name_eq(name, "utf-16") || charset_name_eq(name, "utf16")) {
+      return UTF_16BE;
+    }
+    return null;
+  }
+
+  /**
+   * Resolves a standard charset by name or alias (case-insensitive).
+   *
+   * @throws IllegalArgumentException If no charset matches `name`.
+   */
+  public static Charset forName(string name) {
+    Charset found = forNameOrNull(name);
+    if (found == null) {
+      throw new IllegalArgumentException("Unsupported charset: \{name}");
+    }
+    return found;
+  }
+
+  /** Checks whether a charset name or alias is supported by `Charset.forName(...)`. */
+  public static boolean isSupported(string name) {
+    return forNameOrNull(name) != null;
+  }
+
+  /**
+   * Checks whether `c` can be represented losslessly by this charset.
+   */
+  public boolean canEncode(char c) {
+    return true;
+  }
+
+  /**
+   * Encodes a single Unicode scalar `c` into `dest` (which has room for at least
+   * `maxBytesPerChar` bytes) and returns the number of bytes written.
+   */
+  public abstract ulong encodeChar(char c, ubyte* dest);
+
+  /**
+   * Decodes one Unicode scalar starting at `ptr[offset]` (`offset < length`),
+   * writes the next byte offset to `*nextOffset` (advancing by at least 1 byte),
+   * and returns the decoded `char`.
+   */
+  public abstract char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset);
+
+  /**
+   * Reads and decodes one Unicode scalar from a streaming `ByteReader`.
+   *
+   * Subclasses for variable-length encodings should override this to avoid reading
+   * more bytes than necessary from interactive streams (e.g. `stdin`).
+   *
+   * @return Decoded character, or `null` on EOF.
+   */
+  public char? readChar(ByteReader src) {
+    ulong limit = maxBytesPerChar;
+    if (limit == 0) {
+      limit = 1ul;
+    }
+    if (limit > ByteReader.MAX_PUSHBACK) {
+      limit = ByteReader.MAX_PUSHBACK;
+    }
+    ubyte[16] buf;
+    ulong readLen = 0;
+    while (readLen < limit) {
+      ubyte? b = src.readByte();
+      if (b == null) {
+        break;
+      }
+      buf[readLen] = b!!;
+      readLen++;
+    }
+    if (readLen == 0) {
+      return null;
+    }
+    ulong consumed = 0;
+    char decoded = decodeNext(&buf[0], readLen, 0ul, &consumed);
+    if (consumed == 0) {
+      consumed = 1ul;
+    }
+    ulong i = readLen;
+    while (i > consumed) {
+      i--;
+      src.unreadByte(buf[i]);
+    }
+    return decoded;
+  }
+
+  /**
+   * Encodes a UTF-8 `string` into a newly allocated `ubyte[]` using this charset.
+   */
+  public ubyte[] encode(string text) {
+    if (text.length == 0) {
+      return new ubyte[0];
+    }
+    ulong maxB = maxBytesPerChar;
+    if (maxB == 0) {
+      maxB = 4ul;
+    }
+    ubyte[] charBuf = new ubyte[maxB];
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(text.length);
+    const ubyte* src = text.buffer;
+    ulong len = text.length;
+    ulong pos = 0;
+    while (pos < len) {
+      ulong nextPos = pos;
+      char c = utf8_decode_at(src, len, pos, &nextPos);
+      pos = nextPos;
+      ulong n = encodeChar(c, (ubyte*) charBuf.buffer);
+      if (n > 0) {
+        acc.write((const byte*) charBuf.buffer, 0, n);
+      }
+    }
+    return acc.toByteArray();
+  }
+
+  /**
+   * Decodes `length` bytes starting at `ptr + offset` into a UTF-8 `string`.
+   *
+   * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   */
+  public string decode(const ubyte* ptr, ulong offset, ulong length) {
+    if (length == 0) {
+      return "";
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source byte pointer cannot be null");
+    }
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(length);
+    const ubyte* base = ptr + offset;
+    ulong pos = 0;
+    while (pos < length) {
+      ulong nextPos = pos;
+      char c = decodeNext(base, length, pos, &nextPos);
+      if (nextPos <= pos) {
+        pos++;
+      } else {
+        pos = nextPos;
+      }
+      utf8_append_char(acc, c);
+    }
+    return acc.toString();
+  }
+
+  /** Decodes all bytes of `data` into a UTF-8 `string`. */
+  public string decode(ubyte[] data) {
+    return decode((const ubyte*) data.buffer, 0ul, data.length);
+  }
+
+  /** Decodes all bytes of a slice view into a UTF-8 `string`. */
+  public string decode(Slice<ubyte> data) {
+    return decode((const ubyte*) data.buffer, 0ul, data.length);
+  }
+
+  public string toString() {
+    return canonicalName;
+  }
+}
+
+// ==================== Built-in Standard Charset Implementations ====================
+
+internal class Utf8Charset extends Charset {
+  internal Utf8Charset() {
+    super("UTF-8");
+  }
+
+  @Override
+  public ulong maxBytesPerChar => 4ul;
+
+  @Override
+  public boolean isUtf8 => true;
+
+  @Override
+  public ulong encodeChar(char c, ubyte* dest) {
+    return utf8_encode_char(c, dest);
+  }
+
+  @Override
+  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+    return utf8_decode_at(ptr, length, offset, nextOffset);
+  }
+
+  private boolean readContinuation(ByteReader src, uint* outBits) {
+    ubyte? b = src.readByte();
+    if (b == null) {
+      return false;
+    }
+    uint u = (uint) b!!;
+    if ((u & 0xC0u) != 0x80u) {
+      src.unreadByte(b!!);
+      return false;
+    }
+    *outBits = u & 0x3Fu;
+    return true;
+  }
+
+  @Override
+  public char? readChar(ByteReader src) {
+    ubyte? b0 = src.readByte();
+    if (b0 == null) {
+      return null;
+    }
+    uint u0 = (uint) b0!!;
+    if ((u0 & 0x80u) == 0u) {
+      return (char) u0;
+    }
+    if ((u0 & 0xE0u) == 0xC0u) {
+      if (u0 < 0xC2u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      if (!readContinuation(src, &c1)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) (((u0 & 0x1Fu) << 6) | c1);
+    }
+    if ((u0 & 0xF0u) == 0xE0u) {
+      uint c1 = 0u;
+      uint c2 = 0u;
+      if (!readContinuation(src, &c1) || !readContinuation(src, &c2)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x0Fu) << 12) | (c1 << 6) | c2;
+      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+    if ((u0 & 0xF8u) == 0xF0u) {
+      if (u0 > 0xF4u) {
+        return REPLACEMENT_CHAR;
+      }
+      uint c1 = 0u;
+      uint c2 = 0u;
+      uint c3 = 0u;
+      if (!readContinuation(src, &c1) || !readContinuation(src, &c2) || !readContinuation(src, &c3)) {
+        return REPLACEMENT_CHAR;
+      }
+      uint cp = ((u0 & 0x07u) << 18) | (c1 << 12) | (c2 << 6) | c3;
+      if (cp < 0x10000u || cp > 0x10FFFFu) {
+        return REPLACEMENT_CHAR;
+      }
+      return (char) cp;
+    }
+    return REPLACEMENT_CHAR;
+  }
+
+  @Override
+  public ubyte[] encode(string text) {
+    return text.toBytes();
+  }
+
+  @Override
+  public string decode(const ubyte* ptr, ulong offset, ulong length) {
+    if (length == 0) {
+      return "";
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source byte pointer cannot be null");
+    }
+    const ubyte* base = ptr + offset;
+    if (utf8_bytes_are_valid(base, length)) {
+      return string.fromBytes(base, length);
+    }
+    return super.decode(ptr, offset, length);
+  }
+}
+
+internal class UsAsciiCharset extends Charset {
+  internal UsAsciiCharset() {
+    super("US-ASCII");
+  }
+
+  @Override
+  public ulong maxBytesPerChar => 1ul;
+
+  @Override
+  public boolean canEncode(char c) {
+    return (uint) c <= 0x7Fu;
+  }
+
+  @Override
+  public ulong encodeChar(char c, ubyte* dest) {
+    uint cp = (uint) c;
+    dest[0] = cp <= 0x7Fu ? (ubyte) cp : ASCII_REPLACEMENT_BYTE;
+    return 1ul;
+  }
+
+  @Override
+  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+    *nextOffset = offset + 1;
+    uint b = (uint) ptr[offset];
+    return b <= 0x7Fu ? (char) b : REPLACEMENT_CHAR;
+  }
+
+  @Override
+  public char? readChar(ByteReader src) {
+    ubyte? b = src.readByte();
+    if (b == null) {
+      return null;
+    }
+    uint u = (uint) b!!;
+    return u <= 0x7Fu ? (char) u : REPLACEMENT_CHAR;
+  }
+}
+
+internal class Iso88591Charset extends Charset {
+  internal Iso88591Charset() {
+    super("ISO-8859-1");
+  }
+
+  @Override
+  public ulong maxBytesPerChar => 1ul;
+
+  @Override
+  public boolean canEncode(char c) {
+    return (uint) c <= 0xFFu;
+  }
+
+  @Override
+  public ulong encodeChar(char c, ubyte* dest) {
+    uint cp = (uint) c;
+    dest[0] = cp <= 0xFFu ? (ubyte) cp : ASCII_REPLACEMENT_BYTE;
+    return 1ul;
+  }
+
+  @Override
+  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+    *nextOffset = offset + 1;
+    return (char) ((uint) ptr[offset]);
+  }
+
+  @Override
+  public char? readChar(ByteReader src) {
+    ubyte? b = src.readByte();
+    if (b == null) {
+      return null;
+    }
+    return (char) ((uint) b!!);
+  }
+}
+
+internal class Windows1252Charset extends Charset {
+  internal Windows1252Charset() {
+    super("windows-1252");
+  }
+
+  @Override
+  public ulong maxBytesPerChar => 1ul;
+
+  private static uint decodeC1(ubyte b) {
+    switch (b) {
+      case 0x80ub -> { return 0x20ACu; }
+      case 0x82ub -> { return 0x201Au; }
+      case 0x83ub -> { return 0x0192u; }
+      case 0x84ub -> { return 0x201Eu; }
+      case 0x85ub -> { return 0x2026u; }
+      case 0x86ub -> { return 0x2020u; }
+      case 0x87ub -> { return 0x2021u; }
+      case 0x88ub -> { return 0x02C6u; }
+      case 0x89ub -> { return 0x2030u; }
+      case 0x8Aub -> { return 0x0160u; }
+      case 0x8Bub -> { return 0x2039u; }
+      case 0x8Cub -> { return 0x0152u; }
+      case 0x8Eub -> { return 0x017Du; }
+      case 0x91ub -> { return 0x2018u; }
+      case 0x92ub -> { return 0x2019u; }
+      case 0x93ub -> { return 0x201Cu; }
+      case 0x94ub -> { return 0x201Du; }
+      case 0x95ub -> { return 0x2022u; }
+      case 0x96ub -> { return 0x2013u; }
+      case 0x97ub -> { return 0x2014u; }
+      case 0x98ub -> { return 0x02DCu; }
+      case 0x99ub -> { return 0x2122u; }
+      case 0x9Aub -> { return 0x0161u; }
+      case 0x9Bub -> { return 0x203Au; }
+      case 0x9Cub -> { return 0x0153u; }
+      case 0x9Eub -> { return 0x017Eu; }
+      case 0x9Fub -> { return 0x0178u; }
+      default -> { return 0xFFFDu; }
+    }
+  }
+
+  private static ubyte? encodeExtra(uint cp) {
+    switch (cp) {
+      case 0x20ACu -> { return 0x80ub; }
+      case 0x201Au -> { return 0x82ub; }
+      case 0x0192u -> { return 0x83ub; }
+      case 0x201Eu -> { return 0x84ub; }
+      case 0x2026u -> { return 0x85ub; }
+      case 0x2020u -> { return 0x86ub; }
+      case 0x2021u -> { return 0x87ub; }
+      case 0x02C6u -> { return 0x88ub; }
+      case 0x2030u -> { return 0x89ub; }
+      case 0x0160u -> { return 0x8Aub; }
+      case 0x2039u -> { return 0x8Bub; }
+      case 0x0152u -> { return 0x8Cub; }
+      case 0x017Du -> { return 0x8Eub; }
+      case 0x2018u -> { return 0x91ub; }
+      case 0x2019u -> { return 0x92ub; }
+      case 0x201Cu -> { return 0x93ub; }
+      case 0x201Du -> { return 0x94ub; }
+      case 0x2022u -> { return 0x95ub; }
+      case 0x2013u -> { return 0x96ub; }
+      case 0x2014u -> { return 0x97ub; }
+      case 0x02DCu -> { return 0x98ub; }
+      case 0x2122u -> { return 0x99ub; }
+      case 0x0161u -> { return 0x9Aub; }
+      case 0x203Au -> { return 0x9Bub; }
+      case 0x0153u -> { return 0x9Cub; }
+      case 0x017Eu -> { return 0x9Eub; }
+      case 0x0178u -> { return 0x9Fub; }
+      default -> { return null; }
+    }
+  }
+
+  @Override
+  public boolean canEncode(char c) {
+    uint cp = (uint) c;
+    if (cp <= 0x7Fu || (cp >= 0xA0u && cp <= 0xFFu)) {
+      return true;
+    }
+    return encodeExtra(cp) != null;
+  }
+
+  @Override
+  public ulong encodeChar(char c, ubyte* dest) {
+    uint cp = (uint) c;
+    if (cp <= 0x7Fu || (cp >= 0xA0u && cp <= 0xFFu)) {
+      dest[0] = (ubyte) cp;
+      return 1ul;
+    }
+    ubyte? mapped = encodeExtra(cp);
+    dest[0] = mapped ?? ASCII_REPLACEMENT_BYTE;
+    return 1ul;
+  }
+
+  @Override
+  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+    *nextOffset = offset + 1;
+    ubyte b = ptr[offset];
+    if (b >= 0x80ub && b <= 0x9Fub) {
+      return (char) decodeC1(b);
+    }
+    return (char) ((uint) b);
+  }
+
+  @Override
+  public char? readChar(ByteReader src) {
+    ubyte? b = src.readByte();
+    if (b == null) {
+      return null;
+    }
+    ubyte v = b!!;
+    if (v >= 0x80ub && v <= 0x9Fub) {
+      return (char) decodeC1(v);
+    }
+    return (char) ((uint) v);
+  }
+}
+
+internal class Utf16Charset extends Charset {
+  private boolean bigEndian;
+
+  internal Utf16Charset(boolean bigEndian) {
+    this.bigEndian = bigEndian;
+    super(bigEndian ? "UTF-16BE" : "UTF-16LE");
+  }
+
+  @Override
+  public ulong maxBytesPerChar => 4ul;
+
+  private void writeUnit(uint unit, ubyte* dest) {
+    if (bigEndian) {
+      dest[0] = (ubyte) ((unit >> 8) & 0xFFu);
+      dest[1] = (ubyte) (unit & 0xFFu);
+    } else {
+      dest[0] = (ubyte) (unit & 0xFFu);
+      dest[1] = (ubyte) ((unit >> 8) & 0xFFu);
+    }
+  }
+
+  private uint readUnit(ubyte b0, ubyte b1) {
+    if (bigEndian) {
+      return (((uint) b0) << 8) | (uint) b1;
+    }
+    return (uint) b0 | (((uint) b1) << 8);
+  }
+
+  @Override
+  public ulong encodeChar(char c, ubyte* dest) {
+    uint cp = (uint) c;
+    if (cp <= 0xFFFFu) {
+      writeUnit(cp, dest);
+      return 2ul;
+    }
+    uint adj = cp - 0x10000u;
+    uint high = 0xD800u | (adj >> 10);
+    uint low = 0xDC00u | (adj & 0x3FFu);
+    writeUnit(high, dest);
+    writeUnit(low, dest + 2);
+    return 4ul;
+  }
+
+  @Override
+  public char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset) {
+    if (offset + 1 >= length) {
+      *nextOffset = length;
+      return REPLACEMENT_CHAR;
+    }
+    uint u0 = readUnit(ptr[offset], ptr[offset + 1]);
+    if (u0 >= 0xD800u && u0 <= 0xDBFFu) {
+      if (offset + 3 < length) {
+        uint u1 = readUnit(ptr[offset + 2], ptr[offset + 3]);
+        if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+          *nextOffset = offset + 4;
+          uint cp = 0x10000u + (((u0 - 0xD800u) << 10) | (u1 - 0xDC00u));
+          return (char) cp;
+        }
+      }
+      *nextOffset = offset + 2;
+      return REPLACEMENT_CHAR;
+    }
+    if (u0 >= 0xDC00u && u0 <= 0xDFFFu) {
+      *nextOffset = offset + 2;
+      return REPLACEMENT_CHAR;
+    }
+    *nextOffset = offset + 2;
+    return (char) u0;
+  }
+
+  @Override
+  public char? readChar(ByteReader src) {
+    ubyte? b0 = src.readByte();
+    if (b0 == null) {
+      return null;
+    }
+    ubyte? b1 = src.readByte();
+    if (b1 == null) {
+      return REPLACEMENT_CHAR;
+    }
+    uint u0 = readUnit(b0!!, b1!!);
+    if (u0 >= 0xD800u && u0 <= 0xDBFFu) {
+      ubyte? b2 = src.readByte();
+      if (b2 == null) {
+        return REPLACEMENT_CHAR;
+      }
+      ubyte? b3 = src.readByte();
+      if (b3 == null) {
+        src.unreadByte(b2!!);
+        return REPLACEMENT_CHAR;
+      }
+      uint u1 = readUnit(b2!!, b3!!);
+      if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
+        uint cp = 0x10000u + (((u0 - 0xD800u) << 10) | (u1 - 0xDC00u));
+        return (char) cp;
+      }
+      src.unreadByte(b3!!);
+      src.unreadByte(b2!!);
+      return REPLACEMENT_CHAR;
+    }
+    if (u0 >= 0xDC00u && u0 <= 0xDFFFu) {
+      return REPLACEMENT_CHAR;
+    }
+    return (char) u0;
+  }
+}

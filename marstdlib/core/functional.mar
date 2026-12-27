@@ -1,0 +1,95 @@
+import parent core;
+
+/**
+ * Functional (SAM) interface representing a zero-argument action.
+ *
+ * @see Executor
+ * @since 0.1.1
+ */
+interface Runnable {
+  /** Executes this action. */
+  void run();
+}
+
+/**
+ * Task execution strategy consumed by `swap (executor) { ... }` expressions.
+ *
+ * @see Runnable
+ * @since 0.1.1
+ */
+interface Executor {
+  /** Schedules or runs `task`. */
+  void execute(Runnable task);
+}
+
+/**
+ * Functional (SAM) interface representing an operation accepting a single argument
+ * and returning no result.
+ *
+ * @since 0.1.1
+ */
+interface Consumer<T> {
+  /** Performs this operation on `value`. */
+  void accept(T value);
+}
+
+/**
+ * Functional (SAM) interface representing an operation accepting two arguments
+ * and returning no result.
+ *
+ * @since 0.1.2
+ */
+interface BiConsumer<A, B> {
+  /** Performs this operation on `first` and `second`. */
+  void accept(A first, B second);
+}
+
+/**
+ * Functional (SAM) interface representing a boolean-valued predicate of one argument.
+ *
+ * @since 0.1.1
+ */
+interface Predicate<T> {
+  /** Evaluates this predicate on `value`. */
+  boolean test(T value);
+}
+
+/**
+ * Functional (SAM) interface representing a boolean-valued predicate of two arguments.
+ *
+ * @since 0.1.2
+ */
+interface BiPredicate<A, B> {
+  /** Evaluates this predicate on `first` and `second`. */
+  boolean test(A first, B second);
+}
+
+/**
+ * Functional (SAM) interface representing a transformation from `A` to `B`.
+ *
+ * @since 0.1.1
+ */
+interface Function<A, B> {
+  /** Applies this function to `value`. */
+  B apply(A value);
+}
+
+/**
+ * Functional (SAM) interface representing a function of two arguments producing `R`.
+ *
+ * @since 0.1.2
+ */
+interface BiFunction<A, B, R> {
+  /** Applies this function to `first` and `second`. */
+  R apply(A first, B second);
+}
+
+/**
+ * Functional (SAM) interface representing a deferred provider of values of type `T`.
+ *
+ * @since 0.1.1
+ */
+interface Supplier<T> {
+  /** Produces a value of type `T`. */
+  T get();
+}

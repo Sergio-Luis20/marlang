@@ -1,0 +1,218 @@
+import parent core;
+
+// ==================== Internal C-ABI Runtime Hooks ====================
+
+internal extern ulong __mar_trace_depth();
+internal extern const byte* __mar_trace_fn(ulong index);
+internal extern const byte* __mar_trace_mod(ulong index);
+internal extern const byte* __mar_trace_file(ulong index);
+internal extern int __mar_trace_line(ulong index);
+internal extern void __mar_write_stderr(const byte* ptr, ulong length);
+
+/**
+ * Represents a single call-stack frame captured from Mar's thread-local shadow stack.
+ *
+ * @see Throwable
+ * @since 0.1.0
+ */
+class StackTraceElement {
+  /** Name of the function, method, constructor, or lambda. */
+  public const string functionName;
+
+  /** Qualified logical module name where the frame is defined. */
+  public const string moduleName;
+
+  /** Source file path where the frame is defined (empty if unavailable). */
+  public const string fileName;
+
+  /** 1-based source line number (`0` if unavailable). */
+  public const int line;
+
+  /** Creates a stack trace frame without a physical file name. */
+  public StackTraceElement(string functionName, string moduleName, int line) {
+    this(functionName, moduleName, "", line);
+  }
+
+  /** Creates a stack trace frame with full source location metadata. */
+  public StackTraceElement(string functionName, string moduleName, string fileName, int line) {
+    this.functionName = functionName;
+    this.moduleName = moduleName;
+    this.fileName = fileName;
+    this.line = line;
+  }
+
+  @Override
+  public string toString() {
+    string qual = moduleName.length > 0 ? "\{moduleName}.\{functionName}" : functionName;
+    if (fileName.length > 0) {
+      return line > 0 ? "\{qual} (\{fileName}:\{line})" : "\{qual} (\{fileName})";
+    }
+    return line > 0 ? "\{qual}:\{line}" : qual;
+  }
+}
+
+/**
+ * Root class of all errors and exceptions that can be thrown by `throw` statements
+ * or runtime safety checks.
+ *
+ * Captures the thread-local shadow stack on construction and supports chained
+ * causes (`Caused by:`) and suppressed exceptions (`Suppressed:`, e.g. from
+ * `try-with-resources`).
+ *
+ * @see Error
+ * @see Exception
+ * @see StackTraceElement
+ * @since 0.1.0
+ */
+class Throwable {
+  private static const int MAX_FORMAT_DEPTH = 16;
+
+  private string _message;
+  private Throwable _cause;
+  private Throwable[] _suppressed;
+  private ulong _suppressedCount;
+  private StackTraceElement[] _stackTrace;
+
+  /** Detail message associated with this throwable (empty string if none). */
+  public string message => _message;
+
+  /** Underlying cause that triggered this throwable, or `null` if none. */
+  public Throwable cause => _cause;
+
+  /** Creates a throwable with an empty message and no cause. */
+  public Throwable() {
+    this("", null);
+  }
+
+  /** Creates a throwable with the given detail `message`. */
+  public Throwable(string message) {
+    this(message, null);
+  }
+
+  /** Creates a throwable wrapping `cause`. */
+  public Throwable(Throwable cause) {
+    string msg = cause != null ? cause.toString() : "";
+    this(msg, cause);
+  }
+
+  /** Creates a throwable with the given detail `message` and `cause`. */
+  public Throwable(string message, Throwable cause) {
+    this._message = message;
+    this._cause = cause;
+    this._suppressed = new Throwable[0];
+    this._suppressedCount = 0;
+    this._stackTrace = new StackTraceElement[0];
+    fillInStackTrace();
+  }
+
+  /** Returns the detail message string (empty string if none was provided). */
+  public string getMessage() {
+    return _message;
+  }
+
+  /** Returns the underlying cause of this throwable, or `null` if none. */
+  public Throwable getCause() {
+    return _cause;
+  }
+
+  /**
+   * Attaches a suppressed throwable (for example, an exception thrown by
+   * `Closeable.close()` while another exception is already unwinding).
+   */
+  public synchronized void addSuppressed(Throwable suppressed) {
+    if (suppressed == null || suppressed === this) {
+      return;
+    }
+    if (_suppressedCount >= _suppressed.length) {
+      ulong newCap = _suppressed.length == 0 ? 4ul : _suppressed.length * 2;
+      Throwable[] grown = new Throwable[newCap];
+      for (ulong i = 0; i < _suppressedCount; i++) {
+        grown[i] = _suppressed[i];
+      }
+      _suppressed = grown;
+    }
+    _suppressed[_suppressedCount] = suppressed;
+    _suppressedCount++;
+  }
+
+  /** Returns a freshly allocated array of all suppressed throwables attached to this instance. */
+  public synchronized Throwable[] getSuppressed() {
+    Throwable[] out = new Throwable[_suppressedCount];
+    for (ulong i = 0; i < _suppressedCount; i++) {
+      out[i] = _suppressed[i];
+    }
+    return out;
+  }
+
+  /** Returns the captured stack trace frames (most recent frame at index `0`). */
+  public StackTraceElement[] getStackTrace() {
+    return _stackTrace;
+  }
+
+  /**
+   * Captures the current thread's shadow call stack into this throwable and returns `this`.
+   */
+  public Throwable fillInStackTrace() {
+    ulong depth = __mar_trace_depth();
+    StackTraceElement[] frames = new StackTraceElement[depth];
+    for (ulong i = 0; i < depth; i++) {
+      const byte* fnPtr = __mar_trace_fn(i);
+      const byte* modPtr = __mar_trace_mod(i);
+      const byte* filePtr = __mar_trace_file(i);
+      int line = __mar_trace_line(i);
+      string fnName = fnPtr != null ? string.fromCString(fnPtr) : "<unknown>";
+      string modName = modPtr != null ? string.fromCString(modPtr) : "";
+      string fileName = filePtr != null ? string.fromCString(filePtr) : "";
+      frames[i] = new StackTraceElement(fnName, modName, fileName, line);
+    }
+    _stackTrace = frames;
+    return this;
+  }
+
+  private string formatRecursive(string indent, string prefix, int depth) {
+    if (depth >= MAX_FORMAT_DEPTH) {
+      return "\{indent}\{prefix}<maximum stack trace depth reached>\n";
+    }
+    string header = toString();
+    string out = "\{indent}\{prefix}\{header}\n";
+    for (ulong i = 0; i < _stackTrace.length; i++) {
+      out += "\{indent}    at \{_stackTrace[i]}\n";
+    }
+    string nextIndent = indent + "    ";
+    for (ulong i = 0; i < _suppressedCount; i++) {
+      Throwable sup = _suppressed[i];
+      if (sup != null) {
+        out += sup.formatRecursive(nextIndent, "Suppressed: ", depth + 1);
+      }
+    }
+    if (_cause != null && _cause !== this) {
+      out += _cause.formatRecursive(indent, "Caused by: ", depth + 1);
+    }
+    return out;
+  }
+
+  /**
+   * Formats this throwable, its captured stack trace, suppressed exceptions, and
+   * cause chain into a multi-line human-readable string.
+   */
+  public string formatStackTrace() {
+    return formatRecursive("", "", 0);
+  }
+
+  /** Writes `formatStackTrace()` directly to standard error (`stderr`). */
+  public void printStackTrace() {
+    string formatted = formatStackTrace();
+    if (formatted.length > 0) {
+      __mar_write_stderr((const byte*) formatted.buffer, formatted.length);
+    }
+  }
+
+  @Override
+  public string toString() {
+    string typeName = typeof(this).name();
+    if (_message.length > 0) {
+      return "\{typeName}: \{_message}";
+    }
+    return typeName;
+  }
+}

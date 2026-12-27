@@ -1,0 +1,10 @@
+/**module
+ * Generic data structures and collection contracts for Mar.
+ *
+ * Provides iteration and collection interfaces (`Iterator<T>`, `Iterable<T>`,
+ * `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`) and zero-boxing
+ * monomorphized implementations (`ArrayList<T>`, `ArrayDeque<T>`).
+ *
+ * @since 0.1.2
+ */
+import child collections.*;

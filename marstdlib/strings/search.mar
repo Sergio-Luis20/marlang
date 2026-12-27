@@ -1,0 +1,511 @@
+import parent strings;
+
+// ==================== Internal Character-Set Helper ====================
+
+internal boolean char_in_set(char target, string charSet) {
+  const ubyte* buf = charSet.buffer;
+  ulong len = charSet.length;
+  ulong pos = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    char c = utf8_decode_at(buf, len, pos, &nextPos);
+    if (c == target) {
+      return true;
+    }
+    pos = nextPos;
+  }
+  return false;
+}
+
+// ==================== Forward Search (UTF-8 Byte Offsets) ====================
+
+/**
+ * Finds the first UTF-8 byte offset of `needle` in `s` starting at `fromByte`.
+ *
+ * @return Byte index of the match, or `null` if not found.
+ */
+ulong? index_of(string s, string needle, ulong fromByte) {
+  if (fromByte > s.length) {
+    return null;
+  }
+  if (needle.length == 0) {
+    return fromByte;
+  }
+  if (needle.length > s.length - fromByte) {
+    return null;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong limit = s.length - needle.length;
+  for (ulong i = fromByte; i <= limit; i++) {
+    if (hay[i] == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (hay[i + j] != ndl[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the first UTF-8 byte offset of `needle` in `s`, or `null` if not found. */
+ulong? index_of(string s, string needle) {
+  return index_of(s, needle, 0ul);
+}
+
+/** Finds the first UTF-8 byte offset of character `ch` in `s` starting at `fromByte`. */
+ulong? index_of(string s, char ch, ulong fromByte) {
+  ubyte[4] enc;
+  ulong n = utf8_encode(ch, &enc[0]);
+  if (n == 1ul) {
+    if (fromByte >= s.length) {
+      return null;
+    }
+    ubyte target = enc[0];
+    const ubyte* buf = s.buffer;
+    for (ulong i = fromByte; i < s.length; i++) {
+      if (buf[i] == target) {
+        return i;
+      }
+    }
+    return null;
+  }
+  return index_of(s, string.fromBytes(&enc[0], n), fromByte);
+}
+
+/** Finds the first UTF-8 byte offset of character `ch` in `s`, or `null` if not found. */
+ulong? index_of(string s, char ch) {
+  return index_of(s, ch, 0ul);
+}
+
+/**
+ * Finds the first UTF-8 byte offset of `needle` in `s` starting at `fromByte`,
+ * ignoring ASCII case (`A-Z` / `a-z`).
+ */
+ulong? index_of_ignore_case_ascii(string s, string needle, ulong fromByte) {
+  if (fromByte > s.length) {
+    return null;
+  }
+  if (needle.length == 0) {
+    return fromByte;
+  }
+  if (needle.length > s.length - fromByte) {
+    return null;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ascii_lower_byte(ndl[0]);
+  ulong limit = s.length - needle.length;
+  for (ulong i = fromByte; i <= limit; i++) {
+    if (ascii_lower_byte(hay[i]) == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (ascii_lower_byte(hay[i + j]) != ascii_lower_byte(ndl[j])) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the first UTF-8 byte offset of `needle` in `s`, ignoring ASCII case. */
+ulong? index_of_ignore_case_ascii(string s, string needle) {
+  return index_of_ignore_case_ascii(s, needle, 0ul);
+}
+
+/**
+ * Finds the 1-based `ordinal`-th occurrence of `needle` in `s` (UTF-8 byte offset).
+ *
+ * @param ordinal 1-based occurrence number (`1` = first match, `2` = second, ...).
+ * @return Byte index of the `ordinal`-th occurrence, or `null` if `ordinal == 0` or fewer matches exist.
+ */
+ulong? ordinal_index_of(string s, string needle, ulong ordinal) {
+  if (ordinal == 0) {
+    return null;
+  }
+  if (needle.length == 0) {
+    return 0ul;
+  }
+  ulong found = 0;
+  ulong pos = 0;
+  while (pos <= s.length) {
+    ulong? idx = index_of(s, needle, pos);
+    if (idx == null) {
+      return null;
+    }
+    found++;
+    if (found == ordinal) {
+      return idx;
+    }
+    pos = idx!! + needle.length;
+  }
+  return null;
+}
+
+// ==================== Reverse Search (UTF-8 Byte Offsets) ====================
+
+/**
+ * Finds the last UTF-8 byte offset of `needle` in `s` starting at or before `fromByte`.
+ *
+ * @return Byte index of the match, or `null` if not found.
+ */
+ulong? last_index_of(string s, string needle, ulong fromByte) {
+  if (needle.length > s.length) {
+    return null;
+  }
+  ulong maxStart = s.length - needle.length;
+  ulong start = fromByte < maxStart ? fromByte : maxStart;
+  if (needle.length == 0) {
+    return start;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong i = start + 1;
+  while (i > 0) {
+    i--;
+    if (hay[i] == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (hay[i + j] != ndl[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the last UTF-8 byte offset of `needle` in `s`, or `null` if not found. */
+ulong? last_index_of(string s, string needle) {
+  return last_index_of(s, needle, s.length);
+}
+
+/** Finds the last UTF-8 byte offset of character `ch` in `s` at or before `fromByte`. */
+ulong? last_index_of(string s, char ch, ulong fromByte) {
+  ubyte[4] enc;
+  ulong n = utf8_encode(ch, &enc[0]);
+  if (n == 1ul) {
+    if (s.length == 0) {
+      return null;
+    }
+    ubyte target = enc[0];
+    const ubyte* buf = s.buffer;
+    ulong start = fromByte < s.length - 1 ? fromByte : s.length - 1;
+    ulong i = start + 1;
+    while (i > 0) {
+      i--;
+      if (buf[i] == target) {
+        return i;
+      }
+    }
+    return null;
+  }
+  return last_index_of(s, string.fromBytes(&enc[0], n), fromByte);
+}
+
+/** Finds the last UTF-8 byte offset of character `ch` in `s`, or `null` if not found. */
+ulong? last_index_of(string s, char ch) {
+  return last_index_of(s, ch, s.length);
+}
+
+/** Finds the last UTF-8 byte offset of `needle` in `s`, ignoring ASCII case. */
+ulong? last_index_of_ignore_case_ascii(string s, string needle) {
+  if (needle.length == 0) {
+    return s.length;
+  }
+  if (needle.length > s.length) {
+    return null;
+  }
+  const ubyte* hay = s.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ascii_lower_byte(ndl[0]);
+  ulong i = s.length - needle.length + 1;
+  while (i > 0) {
+    i--;
+    if (ascii_lower_byte(hay[i]) == first) {
+      boolean matched = true;
+      for (ulong j = 1; j < needle.length; j++) {
+        if (ascii_lower_byte(hay[i + j]) != ascii_lower_byte(ndl[j])) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+// ==================== Character-Set & Multi-Needle Search ====================
+
+/**
+ * Finds the first UTF-8 byte offset in `s` of any Unicode character present in `searchChars`.
+ */
+ulong? index_of_any(string s, string searchChars) {
+  if (s.length == 0 || searchChars.length == 0) {
+    return null;
+  }
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    char c = utf8_decode_at(buf, len, pos, &nextPos);
+    if (char_in_set(c, searchChars)) {
+      return pos;
+    }
+    pos = nextPos;
+  }
+  return null;
+}
+
+/**
+ * Finds the first UTF-8 byte offset in `s` of any Unicode character NOT present in `excludedChars`.
+ */
+ulong? index_of_none(string s, string excludedChars) {
+  if (s.length == 0) {
+    return null;
+  }
+  if (excludedChars.length == 0) {
+    return 0ul;
+  }
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    char c = utf8_decode_at(buf, len, pos, &nextPos);
+    if (!char_in_set(c, excludedChars)) {
+      return pos;
+    }
+    pos = nextPos;
+  }
+  return null;
+}
+
+/**
+ * Finds the earliest UTF-8 byte offset in `s` matching any of the provided `needles`.
+ */
+ulong? index_of_any_string(string s, string... needles) {
+  ulong? best = null;
+  for (ulong i = 0; i < needles.length; i++) {
+    ulong? found = index_of(s, needles[i], 0ul);
+    if (found != null) {
+      if (best == null || found!! < best!!) {
+        best = found;
+      }
+    }
+  }
+  return best;
+}
+
+// ==================== Contains & Counting ====================
+
+/** Returns `true` if `s` contains `needle`. */
+boolean contains(string s, string needle) {
+  return index_of(s, needle, 0ul) != null;
+}
+
+/** Returns `true` if `s` contains character `ch`. */
+boolean contains(string s, char ch) {
+  return index_of(s, ch, 0ul) != null;
+}
+
+/** Returns `true` if `s` contains `needle`, ignoring ASCII case. */
+boolean contains_ignore_case_ascii(string s, string needle) {
+  return index_of_ignore_case_ascii(s, needle, 0ul) != null;
+}
+
+/** Returns `true` if `s` contains any Unicode character from `searchChars`. */
+boolean contains_any(string s, string searchChars) {
+  return index_of_any(s, searchChars) != null;
+}
+
+/** Returns `true` if `s` contains any of the provided `needles`. */
+boolean contains_any_string(string s, string... needles) {
+  for (ulong i = 0; i < needles.length; i++) {
+    if (contains(s, needles[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if `s` contains none of the Unicode characters in `invalidChars`. */
+boolean contains_none(string s, string invalidChars) {
+  return index_of_any(s, invalidChars) == null;
+}
+
+/** Returns `true` if every Unicode character in `s` is contained in `validChars`. */
+boolean contains_only(string s, string validChars) {
+  if (s.length == 0) {
+    return true;
+  }
+  if (validChars.length == 0) {
+    return false;
+  }
+  return index_of_none(s, validChars) == null;
+}
+
+/** Returns `true` if `s` contains at least one ASCII whitespace character. */
+boolean contains_whitespace(string s) {
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (is_ascii_whitespace_byte(buf[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Counts non-overlapping occurrences of `needle` in `s`. */
+ulong count_matches(string s, string needle) {
+  if (needle.length == 0 || needle.length > s.length) {
+    return 0ul;
+  }
+  ulong count = 0;
+  ulong pos = 0;
+  while (pos <= s.length - needle.length) {
+    ulong? found = index_of(s, needle, pos);
+    if (found == null) {
+      break;
+    }
+    count++;
+    pos = found!! + needle.length;
+  }
+  return count;
+}
+
+/** Counts occurrences of character `ch` in `s`. */
+ulong count_matches(string s, char ch) {
+  ubyte[4] enc;
+  ulong n = utf8_encode(ch, &enc[0]);
+  if (n == 1ul) {
+    ubyte target = enc[0];
+    const ubyte* buf = s.buffer;
+    ulong count = 0;
+    for (ulong i = 0; i < s.length; i++) {
+      if (buf[i] == target) {
+        count++;
+      }
+    }
+    return count;
+  }
+  return count_matches(s, string.fromBytes(&enc[0], n));
+}
+
+// ==================== Differences, Common Prefix & Common Suffix ====================
+
+/**
+ * Returns the UTF-8 character-boundary byte index where `a` and `b` first differ,
+ * or `null` if the strings are equal.
+ */
+ulong? index_of_difference(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  ulong i = 0;
+  while (i < minLen && ab[i] == bb[i]) {
+    i++;
+  }
+  if (i == a.length && i == b.length) {
+    return null;
+  }
+  return utf8_floor_char_boundary(a, i);
+}
+
+/**
+ * Returns the remainder of `b` starting from where it first differs from `a`,
+ * or `""` if both strings are equal.
+ *
+ * Example: `difference("abcde", "abxyz")` returns `"xyz"`.
+ */
+string difference(string a, string b) {
+  ulong? idx = index_of_difference(a, b);
+  if (idx == null) {
+    return "";
+  }
+  return slice_bytes(b, idx!!, b.length);
+}
+
+/**
+ * Returns the longest valid UTF-8 prefix shared by `a` and `b`.
+ */
+string common_prefix(string a, string b) {
+  ulong? diff = index_of_difference(a, b);
+  if (diff == null) {
+    return a;
+  }
+  return slice_bytes(a, 0ul, diff!!);
+}
+
+/**
+ * Returns the longest valid UTF-8 prefix shared by all provided strings.
+ */
+string common_prefix(string... values) {
+  if (values.length == 0) {
+    return "";
+  }
+  string prefix = values[0];
+  for (ulong i = 1; i < values.length; i++) {
+    prefix = common_prefix(prefix, values[i]);
+    if (prefix.length == 0) {
+      return "";
+    }
+  }
+  return prefix;
+}
+
+/**
+ * Returns the longest valid UTF-8 suffix shared by `a` and `b`.
+ */
+string common_suffix(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  ulong matched = 0;
+  while (matched < minLen && ab[a.length - 1 - matched] == bb[b.length - 1 - matched]) {
+    matched++;
+  }
+  if (matched == 0) {
+    return "";
+  }
+  ulong startByte = utf8_ceil_char_boundary(a, a.length - matched);
+  return slice_bytes(a, startByte, a.length);
+}
+
+/**
+ * Returns the longest valid UTF-8 suffix shared by all provided strings.
+ */
+string common_suffix(string... values) {
+  if (values.length == 0) {
+    return "";
+  }
+  string suffix = values[0];
+  for (ulong i = 1; i < values.length; i++) {
+    suffix = common_suffix(suffix, values[i]);
+    if (suffix.length == 0) {
+      return "";
+    }
+  }
+  return suffix;
+}

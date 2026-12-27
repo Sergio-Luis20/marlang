@@ -2,7 +2,7 @@ import parent mario;
 import validation;
 
 /**
- * Abstract base class for UTF-8 character and text input streams.
+ * Abstract base class for character and text input streams.
  *
  * @see InputStreamReader
  * @see BufferedReader
@@ -11,8 +11,8 @@ import validation;
  * @since 0.1.2
  */
 public abstract class Reader implements Closeable {
-  /** Unicode Replacement Character (`U+FFFD`) emitted for malformed UTF-8 sequences. */
-  public static const char REPLACEMENT_CHAR = (char) 0xFFFDu;
+  /** Unicode Replacement Character (`U+FFFD`) emitted for malformed byte sequences. */
+  public static const char REPLACEMENT_CHAR = Charset.REPLACEMENT_CHAR;
 
   protected boolean closed;
 
@@ -63,23 +63,17 @@ public abstract class Reader implements Closeable {
     return total;
   }
 
-  /**
-   * Reads up to `length` characters into the memory region starting at `ptr`.
-   */
+  /** Reads up to `length` characters into the memory region starting at `ptr`. */
   public synchronized ulong read(char* ptr, ulong length) {
     return read(ptr, 0, length);
   }
 
-  /**
-   * Reads up to `buffer.length` characters into the given `char[]` array.
-   */
+  /** Reads up to `buffer.length` characters into the given `char[]` array. */
   public synchronized ulong read(char[] buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
 
-  /**
-   * Reads up to `buffer.length` characters directly into the given slice view.
-   */
+  /** Reads up to `buffer.length` characters directly into the given slice view. */
   public synchronized ulong read(Slice<char> buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
@@ -181,16 +175,23 @@ public abstract class Reader implements Closeable {
 }
 
 /**
- * Bridge from byte streams to character streams: reads UTF-8 bytes from an
- * underlying `InputStream` and decodes them into Unicode scalar values (`char`).
+ * Bridge from byte streams to character streams: reads bytes from an underlying
+ * `InputStream` and decodes them into Unicode scalar values (`char`) using a
+ * pluggable `Charset` (default `Charset.UTF_8`).
  *
  * @see Reader
+ * @see Charset
  * @see InputStream
  * @since 0.1.2
  */
 public class InputStreamReader extends Reader {
   protected InputStream in;
-  private ubyte? pushedByte;
+  protected Charset cs;
+  private ByteReader byteReader;
+  private char? pushedChar;
+
+  /** Character encoding used by this reader. */
+  public Charset charset => cs;
 
   /**
    * Creates a UTF-8 reader wrapping the given `InputStream`.
@@ -199,94 +200,33 @@ public class InputStreamReader extends Reader {
    * @throws NullPointerException If `in` is `null`.
    */
   public InputStreamReader(InputStream in) {
+    this(in, Charset.UTF_8);
+  }
+
+  /**
+   * Creates a reader wrapping `in` using the specified `Charset`.
+   *
+   * @param in Source byte stream.
+   * @param charset Character encoding to decode bytes with.
+   * @throws NullPointerException If `in` or `charset` is `null`.
+   */
+  public InputStreamReader(InputStream in, Charset charset) {
     this.in = not_null(in, "in");
-    this.pushedByte = null;
+    this.cs = not_null(charset, "charset");
+    this.byteReader = new ByteReader(this.in);
+    this.pushedChar = null;
     this.closed = false;
-  }
-
-  private ubyte? nextByte() {
-    if (pushedByte != null) {
-      ubyte b = pushedByte!!;
-      pushedByte = null;
-      return b;
-    }
-    return in.readByte();
-  }
-
-  private boolean readContinuation(uint* outByte) {
-    ubyte? b = nextByte();
-    if (b == null) {
-      return false;
-    }
-    uint u = (uint) b!!;
-    if ((u & 0xC0u) != 0x80u) {
-      pushedByte = b;
-      return false;
-    }
-    *outByte = u & 0x3Fu;
-    return true;
   }
 
   @Override
   public synchronized char? read() {
     ensureOpen();
-    ubyte? b0 = nextByte();
-    if (b0 == null) {
-      return null;
+    if (pushedChar != null) {
+      char c = pushedChar!!;
+      pushedChar = null;
+      return c;
     }
-    uint u0 = (uint) b0!!;
-
-    // 1-byte ASCII: 0xxxxxxx
-    if ((u0 & 0x80u) == 0u) {
-      return (char) u0;
-    }
-
-    // 2-byte UTF-8: 110xxxxx 10xxxxxx
-    if ((u0 & 0xE0u) == 0xC0u) {
-      if (u0 < 0xC2u) {
-        return REPLACEMENT_CHAR;
-      }
-      uint c1 = 0u;
-      if (!readContinuation(&c1)) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) (((u0 & 0x1Fu) << 6) | c1);
-    }
-
-    // 3-byte UTF-8: 1110xxxx 10xxxxxx 10xxxxxx
-    if ((u0 & 0xF0u) == 0xE0u) {
-      uint c1 = 0u;
-      uint c2 = 0u;
-      if (!readContinuation(&c1) || !readContinuation(&c2)) {
-        return REPLACEMENT_CHAR;
-      }
-      uint cp = ((u0 & 0x0Fu) << 12) | (c1 << 6) | c2;
-      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) cp;
-    }
-
-    // 4-byte UTF-8: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
-    if ((u0 & 0xF8u) == 0xF0u) {
-      if (u0 > 0xF4u) {
-        return REPLACEMENT_CHAR;
-      }
-      uint c1 = 0u;
-      uint c2 = 0u;
-      uint c3 = 0u;
-      if (!readContinuation(&c1) || !readContinuation(&c2) || !readContinuation(&c3)) {
-        return REPLACEMENT_CHAR;
-      }
-      uint cp = ((u0 & 0x07u) << 18) | (c1 << 12) | (c2 << 6) | c3;
-      if (cp < 0x10000u || cp > 0x10FFFFu) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) cp;
-    }
-
-    // Stray continuation byte (0x80..0xBF) or invalid leading byte (0xF8..0xFF)
-    return REPLACEMENT_CHAR;
+    return cs.readChar(byteReader);
   }
 
   @Override
@@ -303,9 +243,9 @@ public class InputStreamReader extends Reader {
         return lineBuf.toString();
       }
       if (c == '\r') {
-        ubyte? next = nextByte();
-        if (next != null && next!! != 10ub) {
-          pushedByte = next;
+        char? next = read();
+        if (next != null && next!! != '\n') {
+          pushedChar = next;
         }
         return lineBuf.toString();
       }
@@ -324,7 +264,8 @@ public class InputStreamReader extends Reader {
       return;
     }
     closed = true;
-    pushedByte = null;
+    pushedChar = null;
+    byteReader.clearPushback();
     in.close();
   }
 }
@@ -352,9 +293,7 @@ public class BufferedReader extends Reader {
   /** Total capacity of the internal character buffer. */
   public ulong bufferCapacity => buffer.length;
 
-  /**
-   * Creates a buffered reader wrapping `in` with the default buffer size (8192 chars).
-   */
+  /** Creates a buffered reader wrapping `in` with the default buffer size (8192 chars). */
   public BufferedReader(Reader in) {
     this(in, DEFAULT_BUFFER_SIZE);
   }
@@ -373,19 +312,25 @@ public class BufferedReader extends Reader {
     this.closed = false;
   }
 
-  /**
-   * Creates a buffered UTF-8 reader directly over an `InputStream` (e.g., `stdin` or `FileInputStream`).
-   */
+  /** Creates a buffered UTF-8 reader directly over an `InputStream`. */
   public BufferedReader(InputStream in) {
-    this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"))), DEFAULT_BUFFER_SIZE);
+    this(in, Charset.UTF_8, DEFAULT_BUFFER_SIZE);
   }
 
-  /**
-   * Creates a buffered UTF-8 reader directly over an `InputStream` with a custom buffer size.
-   */
+  /** Creates a buffered UTF-8 reader directly over an `InputStream` with a custom buffer size. */
   public BufferedReader(InputStream in, ulong bufferSize) {
+    this(in, Charset.UTF_8, bufferSize);
+  }
+
+  /** Creates a buffered reader over an `InputStream` using the specified `Charset`. */
+  public BufferedReader(InputStream in, Charset charset) {
+    this(in, charset, DEFAULT_BUFFER_SIZE);
+  }
+
+  /** Creates a buffered reader over an `InputStream` using the specified `Charset` and buffer size. */
+  public BufferedReader(InputStream in, Charset charset, ulong bufferSize) {
     ulong sz = gt(bufferSize, 0ul, "Buffer size must be greater than 0.");
-    this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"), sz)), sz);
+    this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"), sz), not_null(charset, "charset")), sz);
   }
 
   private void fill() {
@@ -486,11 +431,13 @@ public class BufferedReader extends Reader {
 }
 
 /**
- * Convenience UTF-8 reader for reading text directly from a filesystem file.
+ * Convenience reader for reading text directly from a filesystem file using
+ * UTF-8 (default) or any specified `Charset`.
  *
  * Internally buffers bytes through a `BufferedInputStream`.
  *
  * @see InputStreamReader
+ * @see Charset
  * @see FileInputStream
  * @see File
  * @since 0.1.2
@@ -501,20 +448,27 @@ public class FileReader extends InputStreamReader {
   /** Filesystem path used to open this reader. */
   public string path => filePath;
 
-  /**
-   * Opens an existing file for UTF-8 text reading.
-   */
+  /** Opens an existing file for UTF-8 text reading. */
   public FileReader(string path) {
-    this.filePath = path;
-    super(new BufferedInputStream(new FileInputStream(path)));
+    this(path, Charset.UTF_8);
   }
 
-  /**
-   * Opens the given `File` for UTF-8 text reading.
-   */
+  /** Opens an existing file for text reading using the specified `Charset`. */
+  public FileReader(string path, Charset charset) {
+    not_null(charset, "charset");
+    this.filePath = path;
+    super(new BufferedInputStream(new FileInputStream(path)), charset);
+  }
+
+  /** Opens the given `File` for UTF-8 text reading. */
   public FileReader(File file) {
+    this(file, Charset.UTF_8);
+  }
+
+  /** Opens the given `File` for text reading using the specified `Charset`. */
+  public FileReader(File file, Charset charset) {
     not_null(file, "file");
-    this(file.path);
+    this(file.path, charset);
   }
 }
 
@@ -535,26 +489,11 @@ public class StringReader extends Reader {
   /** Remaining unread bytes in the source string. */
   public ulong remainingBytes => pos < text.length ? text.length - pos : 0ul;
 
-  /**
-   * Creates an in-memory UTF-8 reader over `text`.
-   */
+  /** Creates an in-memory UTF-8 reader over `text`. */
   public StringReader(string text) {
     this.text = text;
     this.pos = 0;
     this.closed = false;
-  }
-
-  private boolean readContByte(const ubyte* buf, ulong len, uint* outByte) {
-    if (pos >= len) {
-      return false;
-    }
-    uint u = (uint) buf[pos];
-    if ((u & 0xC0u) != 0x80u) {
-      return false;
-    }
-    pos++;
-    *outByte = u & 0x3Fu;
-    return true;
   }
 
   @Override
@@ -564,52 +503,10 @@ public class StringReader extends Reader {
     if (pos >= len) {
       return null;
     }
-    const ubyte* buf = text.buffer;
-    uint u0 = (uint) buf[pos];
-    pos++;
-
-    if ((u0 & 0x80u) == 0u) {
-      return (char) u0;
-    }
-    if ((u0 & 0xE0u) == 0xC0u) {
-      if (u0 < 0xC2u) {
-        return REPLACEMENT_CHAR;
-      }
-      uint c1 = 0u;
-      if (!readContByte(buf, len, &c1)) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) (((u0 & 0x1Fu) << 6) | c1);
-    }
-    if ((u0 & 0xF0u) == 0xE0u) {
-      uint c1 = 0u;
-      uint c2 = 0u;
-      if (!readContByte(buf, len, &c1) || !readContByte(buf, len, &c2)) {
-        return REPLACEMENT_CHAR;
-      }
-      uint cp = ((u0 & 0x0Fu) << 12) | (c1 << 6) | c2;
-      if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) cp;
-    }
-    if ((u0 & 0xF8u) == 0xF0u) {
-      if (u0 > 0xF4u) {
-        return REPLACEMENT_CHAR;
-      }
-      uint c1 = 0u;
-      uint c2 = 0u;
-      uint c3 = 0u;
-      if (!readContByte(buf, len, &c1) || !readContByte(buf, len, &c2) || !readContByte(buf, len, &c3)) {
-        return REPLACEMENT_CHAR;
-      }
-      uint cp = ((u0 & 0x07u) << 18) | (c1 << 12) | (c2 << 6) | c3;
-      if (cp < 0x10000u || cp > 0x10FFFFu) {
-        return REPLACEMENT_CHAR;
-      }
-      return (char) cp;
-    }
-    return REPLACEMENT_CHAR;
+    ulong nextPos = pos;
+    char c = utf8_decode_at(text.buffer, len, pos, &nextPos);
+    pos = nextPos;
+    return c;
   }
 
   @Override
@@ -652,9 +549,7 @@ public class StringReader extends Reader {
     return string.fromBytes(text.buffer + start, text.length - start);
   }
 
-  /**
-   * Resets the cursor back to the beginning of the string.
-   */
+  /** Resets the cursor back to the beginning of the string. */
   public synchronized void reset() {
     ensureOpen();
     pos = 0;

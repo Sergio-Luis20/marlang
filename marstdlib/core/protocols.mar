@@ -1,0 +1,102 @@
+import parent core;
+
+/**
+ * Resource lifecycle contract required by `try (Type res = expr)` blocks.
+ *
+ * Implementations should make `close()` idempotent so repeated calls are safe.
+ *
+ * @since 0.1.0
+ */
+interface Closeable {
+  /** Releases any underlying OS, I/O, or synchronization resources held by this object. */
+  void close();
+}
+
+/**
+ * Defines a total natural ordering on instances of type `T`.
+ *
+ * @see Comparator
+ * @since 0.1.2
+ */
+interface Comparable<T> {
+  /**
+   * Compares this object with `other` for order.
+   *
+   * @return Negative if `this < other`, `0` if equal, positive if `this > other`.
+   */
+  int compareTo(T other);
+}
+
+/**
+ * Functional (SAM) interface defining a custom total ordering over values of type `T`.
+ *
+ * Compatible with lambdas: `Comparator<int> desc = (a, b) -> b - a;`.
+ *
+ * @see Comparable
+ * @since 0.1.2
+ */
+interface Comparator<T> {
+  /**
+   * Compares `a` and `b` for order.
+   *
+   * @return Negative if `a < b`, `0` if equal, positive if `a > b`.
+   */
+  int compare(T a, T b);
+}
+
+/**
+ * Read-only indexing protocol enabling native `container[key]` syntax.
+ *
+ * Native arrays (`T[]`, `Slice<T>`, `T[N]`) automatically satisfy `Indexable<ulong, T>`.
+ *
+ * @see WritableIndexable
+ * @since 0.1.1
+ */
+interface Indexable<K, V> {
+  /** Returns the element associated with `index`. */
+  V get(K index);
+
+  /** Returns the number of elements in this container. */
+  ulong size();
+}
+
+/**
+ * Mutable indexing protocol enabling native `container[key] = value` and
+ * compound assignment (`+=`, `++`, etc.) syntax.
+ *
+ * @see Indexable
+ * @see WritableSliceable
+ * @since 0.1.1
+ */
+interface WritableIndexable<K, V> extends Indexable<K, V> {
+  /** Stores `value` at `index`. */
+  void set(K index, V value);
+}
+
+/**
+ * Read-only slicing protocol enabling native `container[start..end]` syntax.
+ *
+ * @see Indexable
+ * @see WritableSliceable
+ * @since 0.1.1
+ */
+interface Sliceable<T> extends Indexable<ulong, T> {
+  /** Returns a sub-sequence covering `[start, end)`. */
+  Sliceable<T> slice(ulong start, ulong end);
+}
+
+/**
+ * Combined mutable indexing and slicing protocol.
+ *
+ * Types implementing both `Sliceable<T>` and `WritableIndexable<ulong, T>` should
+ * implement `WritableSliceable<T>` directly (otherwise the compiler emits `W2010`).
+ *
+ * @see Sliceable
+ * @see WritableIndexable
+ * @since 0.1.1
+ */
+interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T> {
+  /** Returns a mutable sub-sequence covering `[start, end)`. */
+  @Override
+  WritableSliceable<T> slice(ulong start, ulong end);
+}

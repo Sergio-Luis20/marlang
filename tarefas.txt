@@ -1,32 +1,38 @@
 ROADMAP PENDENTE
 15. marstdlib, mario e concorrência
-    - core / fmt: prelude, is_unsafe(), Comparable<T>, Comparator<T>, Equatable<T>, Hashable, Cloneable, Enum<T extends Enum<T>> (ligada implicitamente aos enums), Iterable<T>, Iterator<T>, StringBuilder, formatação e parsing de primitivos.
-    - strings / utf8: utilitários de string (substring, split, trim, padding, replace, startsWith/endsWith, indexOf) e codificação/decodificação UTF-8 / classificação de code points (`char`).
-    - bytes / mem: ByteBuffer / leitura e escrita binária (Big-Endian e Little-Endian), operações seguras de cópia/preenchimento/comparação e intrínsecas de bits (byteSwap, popcount, leadingZeros, rotate).
-    - math: constantes e funções matemáticas padrão (trigonométricas, exponenciais, arredondamento, clamp, min/max).
-    - time: Duration, Instant (relógio monotônico) e SystemTime (UTC epoch) — base para timeouts em rede, processos e sincronização.
-    - random: PRNG rápido/determinístico (Xoshiro256** / PCG64) e entropia do SO (BCryptGenRandom / getrandom).
-    - os / env / path: variáveis de ambiente, diretório de trabalho, exit(code), PID, availableProcessors(), Path cross-platform e operações de diretório/stat.
-    - mario: módulo de I/O multifile (console, File como objeto + streams, Buffered*, ByteArray*, BufferedReader) com backends nativos separados via `@Platform` (Windows UCRT + POSIX) e sobrecarga de Throwable.printStackTrace(...) para streams.
-    - collections: Collection<T>, List<T>, ArrayList<T>, Map<K, V>, HashMap<K, V>, Set<T>, HashSet<T>, EnumSet<E>, EnumMap<K, V> com @UnsafeCall/unsafe.
+    - [CONCLUÍDO] mario: módulo de I/O multifile (console `stdin`/`stdout`/`stderr`, `File`, `InputStream`/`OutputStream`, `Buffered*`, `ByteArray*`, `Reader`/`Writer`, `InputStreamReader`/`OutputStreamWriter`, `BufferedReader`/`BufferedWriter`, `FileReader`/`FileWriter`, `StringReader`/`StringWriter`, `ByteReader` e `Charset` plugável com `UTF_8`, `US_ASCII`, `ISO_8859_1`, `WINDOWS_1252`, `UTF_16LE`, `UTF_16BE`) com backends nativos separados via `@file:Platform` / `@Expect` / `@Actual` (Windows UCRT + POSIX).
+      * Pendente em mario: sobrecarga de `Throwable.printStackTrace(...)` para streams/writers.
+    - [CONCLUÍDO] strings: `StringBuilder`, núcleo `utf8` e utilitários ricos estilo Apache Commons `StringUtils` (`inspect`, `search`, `transform`, fatiamento UTF-8, `split`, `join`, `replace`, `pad`, `abbreviate`, `reverse`, `rotate`, etc.).
+    - [CONCLUÍDO - BASE] validation: validações genéricas (`not_null`, `all_not_null`) e comparadores numéricos por tipo primitivo.
+    - [EM ANDAMENTO] collections:
+      * Etapa 1: `Option<T>`, `Comparable<T>`, `Comparator<T>`, `Iterator<T>`, `Iterable<T>`, `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`, `ArrayList<T>` (fator 1.5x + `WritableSliceable<T>` + `@UnsafeCall`), `ArrayDeque<T>` (buffer circular potência de 2).
+      * Etapa 2: `Map<K, V>`, `Set<T>`, `MapEntry<K, V>`, `HashMap<K, V>` (Open Addressing + Robin Hood Hashing + `WritableIndexable<K, V>`), `HashSet<T>`, `TreeMap<K extends Comparable<K>, V>`, `TreeSet<T extends Comparable<T>>`, `EnumSet<E>`, `EnumMap<K, V>`.
+      * Etapa 3: algoritmos (`sort`, `binary_search`, `reverse`, `fill`, `min`/`max`).
+    - [BASE INICIADA] math: constantes e funções matemáticas padrão (`abs`, `PI`, `E` já iniciados; expandir com trigonométricas, exponenciais, logaritmos, `sqrt`, `pow`, arredondamento, `clamp`, `min`/`max`).
+    - core / fmt: prelude, `is_unsafe()`, `Equatable<T>`, `Hashable`, `Cloneable`, `Enum<T extends Enum<T>>` (ligada implicitamente aos enums) e formatação avançada.
+    - bytes / mem: `ByteBuffer` / leitura e escrita binária (Big-Endian e Little-Endian), operações seguras de cópia/preenchimento/comparação e intrínsecas de bits (`byteSwap`, `popcount`, `leadingZeros`, `rotate`).
+    - time: `Duration`, `Instant` (relógio monotônico) e `SystemTime` (UTC epoch) — base para timeouts em rede, processos e sincronização.
+    - random: PRNG rápido/determinístico (Xoshiro256** / PCG64) e entropia do SO (`BCryptGenRandom` / `getrandom`).
+    - os / env / path: variáveis de ambiente, diretório de trabalho, `exit(code)`, PID, `availableProcessors()`, `Path` cross-platform e operações de diretório/stat.
     - net (socket): TCP e UDP + resolução DNS básica.
-    - process: spawn de processos filhos, redirecionamento de stdin/stdout/stderr, waitFor e exitCode.
-    - Concorrência: OS Threads, Virtual Threads, executores concretos (Executor), primitivas de sincronização/canais, encadeamento de stack trace entre threads/fronteiras de swap e, futuramente, async/await.
-    - testing: utilitário leve de assertions (assertEquals, assertThrows) para testar a própria marstdlib em Mar.
-    - Migração gradual de helpers do LlvmRuntimeEmitter (toString, hashCode, métodos de string, parse, etc.) para arquivos .mar da marstdlib.
-    - Extensões futuras (separadas da marstdlib, ex.: marx): JSON/XML/YAML/TOML, HTTP/WebSocket, TLS/Criptografia, Regex, Compressão, Calendários/Timezones IANA, SQL, Reflection avançada e GUI.
+    - process: spawn de processos filhos, redirecionamento de `stdin`/`stdout`/`stderr`, `waitFor` e `exitCode`.
+    - Concorrência: OS Threads, Virtual Threads, executores concretos (`Executor`), primitivas de sincronização/canais, encadeamento de stack trace entre threads/fronteiras de `swap` e, futuramente, `async`/`await`.
+    - testing: utilitário leve de assertions (`assertEquals`, `assertThrows`) para testar a própria `marstdlib` em Mar.
+    - Migração gradual de helpers do `LlvmRuntimeEmitter` (`toString`, `hashCode`, métodos de `string`, `parse`, etc.) para arquivos `.mar` da `marstdlib`.
+    - Extensões futuras (separadas da `marstdlib`, ex.: `marx`): JSON/XML/YAML/TOML, HTTP/WebSocket, TLS/Criptografia, Regex, Compressão, Calendários/Timezones IANA, SQL, Reflection avançada e GUI.
 16. Compilação condicional (Fase 2)
-    - Fase 1 concluída: `@Platform(os = ..., family = ..., arch = ...)` em `import`, `import child`, declarações top-level e membros de tipos.
+    - [CONCLUÍDO] Fase 1: `@Platform(os = ..., osFamily = ..., arch = ...)` em `import`, `import child`, declarações top-level e membros de tipos, `@file:Platform(...)`, `@Expect` / `@Actual` e isolamento estrito de plataforma (`E2073`).
     - Fase 2 pendente: `const if` (avaliação condicional em tempo de compilação dentro de blocos de código, útil para blocos `asm` ou pequenas divergências entre arquiteturas/SOs sem duplicar funções inteiras).
-17. Self-hosting (Estágio 1): reescrever o compilador Mar na própria linguagem Mar usando a marstdlib (incluindo suporte rico a formatação/HTML/blocos de código no DocumentationParser).
+17. Self-hosting (Estágio 1): reescrever o compilador Mar na própria linguagem Mar usando a `marstdlib` (incluindo suporte rico a formatação/HTML/blocos de código no `DocumentationParser`).
 
 
-PENDÊNCIAS PONTUAIS DO COMPILADOR (ESTÁGIO 0)
+PENDÊNCIAS PONTUAIS E EVOLUÇÕES DO COMPILADOR (ESTÁGIO 0 / ESTÁGIO 1)
 
 Parser e AST
 - Desambiguação de `a * b;` e `a ^ b;` isolados em `isDeclarationStart()`.
 
-Análise Semântica
+Sistema de Tipos e Análise Semântica
+- Supertipos / protocolos numéricos built-in para genéricos monomorfizados (`Number` -> `Integer` (`Signed`, `Unsigned`) e `FloatingPoint`, eventualmente `SignedNumber`), habilitando operadores aritméticos/comparação e adaptação de literais em `<T extends Number>` para unificar `validation` e `math` sem duplicação por tipo primitivo.
 - Meta-annotations (`@Target`, `@Retention`), emissão de metadados retidos em runtime (`.rodata`) e intrínsecas futuras (`@flags` em enum, `@align`).
 - Propagação de `expectedType` em `visitCallExpression` para desambiguar sobrecargas passadas como callback (ex.: `apply(fmt)`).
 - Exaustividade de `switch` sem `default` para `enum` no `FlowValidator`.
@@ -34,5 +40,10 @@ Análise Semântica
 - Revisar promoção de `char` para `uint` em `extern object...` (`promoteCVariadicArgument`) conforme a ABI C do alvo.
 - Revisar acesso de baixo nível / ergonomia de `Slice<T>` e views imutáveis de buffer quando necessário para zero-copy avançado.
 
+Runtime e Diagnósticos de Exceção
+- Qualificar o nome da exceção com o módulo de origem no cabeçalho de stack traces não capturadas e `Throwable.formatStackTrace()` (ex.: `mario.IOException: ...` em vez de apenas `IOException: ...`).
+- Incluir o nome/caminho do arquivo físico `.mar` em `StackTraceElement` e nos frames da shadow stack (ex.: `at mario.ByteReader.readByte (mario/charset.mar:223)`), já que em Mar múltiplos tipos podem coexistir no mesmo arquivo e módulos multifile (`import child`) distribuem tipos por vários arquivos.
+
 LSP e Ferramentas
-- Aprimorar hover e navegação de símbolos em arquivos `import child` inativos na plataforma atual (ex.: abrir `native_io_posix.mar` editando no Windows).
+- [CONCLUÍDO] Troca automática de `TargetPlatform` ao abrir arquivos `import child` com `@file:Platform(...)` / `@Platform(...) import parent ...;`, spans completos de diagnóstico e isolamento de hover multifile.
+- Aprimorar navegação cross-platform (ex.: "go to definition" saltando entre `@Expect` e os `@Actual` de múltiplas plataformas).

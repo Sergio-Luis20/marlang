@@ -1,0 +1,124 @@
+import parent collections;
+
+/**
+ * Zero-allocation generic optional value container supporting *any* type `T`
+ * (both non-nullable value types and nullable reference types).
+ *
+ * Useful in generic collections and APIs where built-in `T?` cannot wrap
+ * already-nullable reference types (`class`, `interface`, `object`).
+ *
+ * @since 0.1.2
+ */
+public struct Option<T> {
+  private boolean present;
+  private T val;
+
+  /** Whether this option holds a value. */
+  public boolean isPresent => present;
+
+  /** Whether this option is empty. */
+  public boolean isEmpty => !present;
+
+  /** Creates an empty `Option<T>`. */
+  public Option() {
+    this.present = false;
+  }
+
+  /** Creates a populated `Option<T>` containing `value`. */
+  public Option(T value) {
+    this.present = true;
+    this.val = value;
+  }
+
+  /** Returns an empty `Option<T>`. */
+  public static Option<T> none() {
+    return Option<T>();
+  }
+
+  /** Returns a populated `Option<T>` holding `value`. */
+  public static Option<T> some(T value) {
+    return Option<T>(value);
+  }
+
+  /**
+   * Returns the contained value.
+   *
+   * @throws NoSuchElementException If this option is empty.
+   */
+  public T unwrap() {
+    if (!present) {
+      throw new NoSuchElementException("Called unwrap() on an empty Option");
+    }
+    return val;
+  }
+
+  /**
+   * Returns the contained value, or throws `NoSuchElementException(message)` if empty.
+   */
+  public T expect(string message) {
+    if (!present) {
+      throw new NoSuchElementException(message);
+    }
+    return val;
+  }
+
+  /** Returns the contained value if present, otherwise returns `fallback`. */
+  public T orElse(T fallback) {
+    return present ? val : fallback;
+  }
+
+  /** Returns the contained value if present, otherwise computes one via `supplier`. */
+  public T orElseGet(Supplier<T> supplier) {
+    if (present) {
+      return val;
+    }
+    if (supplier == null) {
+      throw new NullPointerException("supplier must not be null.");
+    }
+    return supplier.get();
+  }
+
+  /** Invokes `action` with the contained value if present. */
+  public void ifPresent(Consumer<T> action) {
+    if (present) {
+      if (action == null) {
+        throw new NullPointerException("action must not be null.");
+      }
+      action.accept(val);
+    }
+  }
+
+  /** Transforms the contained value via `mapper`, returning an empty `Option<R>` if empty. */
+  public <R> Option<R> map(Function<T, R> mapper) {
+    if (!present) {
+      return Option<R>();
+    }
+    if (mapper == null) {
+      throw new NullPointerException("mapper must not be null.");
+    }
+    return Option<R>(mapper.apply(val));
+  }
+
+  /** Keeps the value only if it satisfies `predicate`, otherwise returns an empty `Option<T>`. */
+  public Option<T> filter(Predicate<T> predicate) {
+  if (!present) {
+    return Option<T>();
+  }
+  if (predicate == null) {
+    throw new NullPointerException("predicate must not be null.");
+  }
+  return predicate.test(val) ? *this : Option<T>();
+}
+
+  public string toString() {
+    if (!present) {
+      return "Option.none";
+    }
+    return "Option(\{val})";
+  }
+}
+
+/** Convenience factory returning a populated `Option<T>` with inferred type argument. */
+<T> Option<T> some(T value) {
+  return Option<T>(value);
+}

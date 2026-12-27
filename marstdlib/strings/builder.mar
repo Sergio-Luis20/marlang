@@ -101,6 +101,25 @@ public class StringBuilder {
   }
 
   /**
+   * Returns the number of Unicode scalar values (`char`) currently stored in this builder.
+   */
+  public ulong charCount() {
+    if (count == 0) {
+      return 0ul;
+    }
+    const ubyte* ptr = (const ubyte*) buffer.buffer;
+    ulong pos = 0;
+    ulong chars = 0;
+    while (pos < count) {
+      ulong nextPos = pos;
+      utf8_decode_at(ptr, count, pos, &nextPos);
+      pos = nextPos;
+      chars++;
+    }
+    return chars;
+  }
+
+  /**
    * Appends `length` UTF-8 bytes starting at `ptr + offset`.
    *
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
@@ -205,6 +224,28 @@ public class StringBuilder {
     return this;
   }
 
+  /** Appends all strings in `parts` separated by `separator`. */
+  public StringBuilder appendJoin(string[] parts, string separator) {
+    for (ulong i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        append(separator);
+      }
+      append(parts[i]);
+    }
+    return this;
+  }
+
+  /** Appends all strings in a slice view separated by `separator`. */
+  public StringBuilder appendJoin(Slice<string> parts, string separator) {
+    for (ulong i = 0; i < parts.length; i++) {
+      if (i > 0) {
+        append(separator);
+      }
+      append(parts[i]);
+    }
+    return this;
+  }
+
   /**
    * Inserts `text` at the given UTF-8 `byteOffset` (`0..byteLength`).
    *
@@ -277,6 +318,30 @@ public class StringBuilder {
   }
 
   /**
+   * Reverses the contents of this builder in place by Unicode scalar values (`char`).
+   */
+  public StringBuilder reverse() {
+    if (count <= 1) {
+      return this;
+    }
+    char[] chars = to_chars(toString());
+    if (chars.length <= 1) {
+      return this;
+    }
+    ulong lo = 0;
+    ulong hi = chars.length - 1;
+    while (lo < hi) {
+      char tmp = chars[lo];
+      chars[lo] = chars[hi];
+      chars[hi] = tmp;
+      lo++;
+      hi--;
+    }
+    clear();
+    return append(from_chars(chars));
+  }
+
+  /**
    * Shortens this builder to `newByteLength` bytes without reallocating.
    *
    * @throws IndexOutOfBoundsException If `newByteLength > byteLength`.
@@ -310,7 +375,6 @@ public class StringBuilder {
   }
 
   /** Materializes the accumulated UTF-8 bytes as a new `string`. */
-  @Override
   public string toString() {
     if (count == 0) {
       return "";

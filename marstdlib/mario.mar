@@ -2,7 +2,8 @@
  * Standard I/O module for Mar.
  *
  * Provides standard streams (`stdin`, `stdout`, `stderr`), buffered and
- * in-memory streams, filesystem access, and UTF-8 text readers.
+ * in-memory streams, filesystem access, pluggable character encodings
+ * (`Charset`), and text readers/writers.
  *
  * @since 0.1.0
  */

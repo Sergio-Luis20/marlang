@@ -1,12 +1,12 @@
 import parent strings;
 
-/** Unicode Replacement Character (`U+FFFD`) used when decoding malformed UTF-8 bytes. */
-public const char UTF8_REPLACEMENT_CHAR = (char) 0xFFFDu;
+/** Unicode Replacement Character (`U+FFFD`) emitted when decoding malformed UTF-8 bytes. */
+const char UTF8_REPLACEMENT_CHAR = (char) 0xFFFDu;
 
 /**
  * Returns the number of UTF-8 bytes required to encode `c` (`1..4`).
  */
-public ulong utf8_encoded_length(char c) {
+ulong utf8_encoded_length(char c) {
   uint cp = (uint) c;
   if (cp <= 0x7Fu) {
     return 1ul;
@@ -24,11 +24,11 @@ public ulong utf8_encoded_length(char c) {
  * Encodes a Unicode scalar `c` into 1..4 UTF-8 bytes starting at `dest`.
  *
  * @param c Unicode scalar value to encode.
- * @param dest Destination buffer with capacity for at least 4 bytes.
+ * @param dest Destination buffer with space for at least 4 bytes.
  * @return Number of bytes written (`1..4`).
  * @throws IllegalArgumentException If `dest` is `null`.
  */
-public ulong utf8_encode(char c, ubyte* dest) {
+ulong utf8_encode(char c, ubyte* dest) {
   if (dest == null) {
     throw new IllegalArgumentException("Destination buffer pointer cannot be null");
   }
@@ -56,7 +56,7 @@ public ulong utf8_encode(char c, ubyte* dest) {
 }
 
 /**
- * Decodes one UTF-8 scalar starting at `buf[pos]` and writes the next byte index to `*nextPos`.
+ * Decodes one UTF-8 scalar starting at `buf[pos]` and writes the next byte offset to `*nextPos`.
  * Always advances by at least 1 byte; malformed sequences yield `UTF8_REPLACEMENT_CHAR`.
  */
 internal char utf8_decode_at(const ubyte* buf, ulong len, ulong pos, ulong* nextPos) {
@@ -146,7 +146,7 @@ internal char utf8_decode_at(const ubyte* buf, ulong len, ulong pos, ulong* next
 /**
  * Validates whether `length` bytes starting at `ptr` form well-formed UTF-8.
  */
-public boolean utf8_is_valid(const ubyte* ptr, ulong length) {
+boolean utf8_is_valid(const ubyte* ptr, ulong length) {
   if (length == 0) {
     return true;
   }
@@ -203,17 +203,17 @@ public boolean utf8_is_valid(const ubyte* ptr, ulong length) {
 }
 
 /** Validates whether `data` contains well-formed UTF-8 bytes. */
-public boolean utf8_is_valid(ubyte[] data) {
+boolean utf8_is_valid(ubyte[] data) {
   return utf8_is_valid((const ubyte*) data.buffer, data.length);
 }
 
 /** Validates whether a slice view contains well-formed UTF-8 bytes. */
-public boolean utf8_is_valid(Slice<ubyte> data) {
+boolean utf8_is_valid(Slice<ubyte> data) {
   return utf8_is_valid((const ubyte*) data.buffer, data.length);
 }
 
 /** Validates whether `s` contains well-formed UTF-8 bytes. */
-public boolean utf8_is_valid(string s) {
+boolean utf8_is_valid(string s) {
   return utf8_is_valid(s.buffer, s.length);
 }
 
@@ -221,7 +221,7 @@ public boolean utf8_is_valid(string s) {
  * Checks whether `byteIndex` lies on a UTF-8 character boundary in `s`
  * (including `0` and `s.length`).
  */
-public boolean utf8_is_char_boundary(string s, ulong byteIndex) {
+boolean utf8_is_char_boundary(string s, ulong byteIndex) {
   if (byteIndex == 0 || byteIndex == s.length) {
     return true;
   }
@@ -233,9 +233,31 @@ public boolean utf8_is_char_boundary(string s, ulong byteIndex) {
 }
 
 /**
+ * Returns the largest valid UTF-8 character boundary in `s` that is `<= byteIndex`.
+ */
+ulong utf8_floor_char_boundary(string s, ulong byteIndex) {
+  ulong pos = byteIndex > s.length ? s.length : byteIndex;
+  while (pos > 0 && !utf8_is_char_boundary(s, pos)) {
+    pos--;
+  }
+  return pos;
+}
+
+/**
+ * Returns the smallest valid UTF-8 character boundary in `s` that is `>= byteIndex`.
+ */
+ulong utf8_ceil_char_boundary(string s, ulong byteIndex) {
+  ulong pos = byteIndex > s.length ? s.length : byteIndex;
+  while (pos < s.length && !utf8_is_char_boundary(s, pos)) {
+    pos++;
+  }
+  return pos;
+}
+
+/**
  * Counts the number of Unicode scalar values (`char`) in `s`.
  */
-public ulong char_count(string s) {
+ulong char_count(string s) {
   const ubyte* buf = s.buffer;
   ulong len = s.length;
   ulong pos = 0;
@@ -254,7 +276,7 @@ public ulong char_count(string s) {
  *
  * @throws IndexOutOfBoundsException If `charIndex >= char_count(s)`.
  */
-public char char_at(string s, ulong charIndex) {
+char char_at(string s, ulong charIndex) {
   const ubyte* buf = s.buffer;
   ulong len = s.length;
   ulong pos = 0;
@@ -272,9 +294,29 @@ public char char_at(string s, ulong charIndex) {
 }
 
 /**
+ * Returns the Unicode scalar value at `charIndex` (0-based) in `s`, or `null` if out of bounds.
+ */
+char? char_at_or_null(string s, ulong charIndex) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  ulong pos = 0;
+  ulong idx = 0;
+  while (pos < len) {
+    ulong nextPos = pos;
+    char c = utf8_decode_at(buf, len, pos, &nextPos);
+    if (idx == charIndex) {
+      return c;
+    }
+    pos = nextPos;
+    idx++;
+  }
+  return null;
+}
+
+/**
  * Decodes all Unicode scalar values of `s` into a newly allocated `char[]`.
  */
-public char[] to_chars(string s) {
+char[] to_chars(string s) {
   ulong total = char_count(s);
   char[] result = new char[total];
   const ubyte* buf = s.buffer;
@@ -295,7 +337,7 @@ public char[] to_chars(string s) {
  *
  * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
  */
-public string from_chars(const char* ptr, ulong length) {
+string from_chars(const char* ptr, ulong length) {
   if (length == 0) {
     return "";
   }
@@ -315,11 +357,11 @@ public string from_chars(const char* ptr, ulong length) {
 }
 
 /** Encodes a `char[]` array into a UTF-8 `string`. */
-public string from_chars(char[] chars) {
+string from_chars(char[] chars) {
   return from_chars((const char*) chars.buffer, chars.length);
 }
 
 /** Encodes a `Slice<char>` view into a UTF-8 `string`. */
-public string from_chars(Slice<char> chars) {
+string from_chars(Slice<char> chars) {
   return from_chars((const char*) chars.buffer, chars.length);
 }

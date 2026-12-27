@@ -1,0 +1,311 @@
+import parent core;
+
+/**
+ * Base class for serious, typically unrecoverable runtime conditions.
+ *
+ * @see Throwable
+ * @see AssertionError
+ * @since 0.1.0
+ */
+class Error extends Throwable {
+  public Error() {
+    super();
+  }
+
+  public Error(string message) {
+    super(message);
+  }
+
+  public Error(Throwable cause) {
+    super(cause);
+  }
+
+  public Error(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an invariant check or test assertion fails.
+ *
+ * Extends `Error` so it is not accidentally swallowed by `catch (Exception e)`.
+ *
+ * @see Error
+ * @since 0.1.3
+ */
+class AssertionError extends Error {
+  public AssertionError() {
+    super("Assertion failed");
+  }
+
+  public AssertionError(string message) {
+    super(message);
+  }
+
+  public AssertionError(Throwable cause) {
+    super(cause);
+  }
+
+  public AssertionError(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when there is no more memory available.
+ * 
+ * @see Error
+ * @since 0.1.3
+ */
+class OutOfMemoryError extends Error {
+  OutOfMemoryError() {
+    super("Out of memory");
+  }
+
+  OutOfMemoryError(string message) {
+    super(message);
+  }
+
+  OutOfMemoryError(Throwable cause) {
+    super(cause);
+  }
+
+  OutOfMemoryError(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when there is no more memory available on the stack.
+ * This usually happens on ultra deep or infinity recursion loops.
+ * 
+ * @see Error
+ * @since 0.1.3
+ */
+class StackOverflowError extends Error {
+  StackOverflowError() {
+    super("Out of memory");
+  }
+
+  StackOverflowError(string message) {
+    super(message);
+  }
+
+  StackOverflowError(Throwable cause) {
+    super(cause);
+  }
+
+  StackOverflowError(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Base class for recoverable application and runtime exceptions.
+ *
+ * @see Throwable
+ * @since 0.1.0
+ */
+class Exception extends Throwable {
+  public Exception() {
+    super();
+  }
+
+  public Exception(string message) {
+    super(message);
+  }
+
+  public Exception(Throwable cause) {
+    super(cause);
+  }
+
+  public Exception(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when dereferencing, asserting (`!!`), or calling a method on `null`.
+ *
+ * @since 0.1.0
+ */
+class NullPointerException extends Exception {
+  public NullPointerException() {
+    super();
+  }
+
+  public NullPointerException(string message) {
+    super(message);
+  }
+
+  public NullPointerException(Throwable cause) {
+    super(cause);
+  }
+
+  public NullPointerException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when a checked runtime cast or dynamic value unboxing fails.
+ *
+ * @since 0.1.0
+ */
+class CastException extends Exception {
+  public CastException() {
+    super();
+  }
+
+  public CastException(string message) {
+    super(message);
+  }
+
+  public CastException(Throwable cause) {
+    super(cause);
+  }
+
+  public CastException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an array, slice, string, or collection index or range is out of bounds.
+ *
+ * @since 0.1.0
+ */
+class IndexOutOfBoundsException extends Exception {
+  public IndexOutOfBoundsException() {
+    super();
+  }
+
+  public IndexOutOfBoundsException(string message) {
+    super(message);
+  }
+
+  public IndexOutOfBoundsException(Throwable cause) {
+    super(cause);
+  }
+
+  public IndexOutOfBoundsException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an invalid or out-of-range argument is passed to a function or constructor.
+ *
+ * @since 0.1.0
+ */
+class IllegalArgumentException extends Exception {
+  public IllegalArgumentException() {
+    super();
+  }
+
+  public IllegalArgumentException(string message) {
+    super(message);
+  }
+
+  public IllegalArgumentException(Throwable cause) {
+    super(cause);
+  }
+
+  public IllegalArgumentException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an operation is invoked while an object is in an invalid state.
+ *
+ * @since 0.1.3
+ */
+class IllegalStateException extends Exception {
+  public IllegalStateException() {
+    super();
+  }
+
+  public IllegalStateException(string message) {
+    super(message);
+  }
+
+  public IllegalStateException(Throwable cause) {
+    super(cause);
+  }
+
+  public IllegalStateException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when attempting to access a missing element (e.g. empty `Maybe<T>.unwrap()`,
+ * exhausted `Iterator`, or empty collection).
+ *
+ * @since 0.1.3
+ */
+class NoSuchElementException extends Exception {
+  public NoSuchElementException() {
+    super();
+  }
+
+  public NoSuchElementException(string message) {
+    super(message);
+  }
+
+  public NoSuchElementException(Throwable cause) {
+    super(cause);
+  }
+
+  public NoSuchElementException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when heap allocation fails or an allocation size calculation overflows.
+ *
+ * @since 0.1.0
+ */
+class AllocationException extends Exception {
+  public AllocationException() {
+    super();
+  }
+
+  public AllocationException(string message) {
+    super(message);
+  }
+
+  public AllocationException(Throwable cause) {
+    super(cause);
+  }
+
+  public AllocationException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when an unsupported operation is invoked (e.g. mutating a read-only view
+ * or static dummy layout).
+ *
+ * @since 0.1.0
+ */
+class UnsupportedOperationException extends Exception {
+  public UnsupportedOperationException() {
+    super();
+  }
+
+  public UnsupportedOperationException(string message) {
+    super(message);
+  }
+
+  public UnsupportedOperationException(Throwable cause) {
+    super(cause);
+  }
+
+  public UnsupportedOperationException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}

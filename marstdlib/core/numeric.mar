@@ -1,0 +1,77 @@
+import parent core;
+
+/**
+ * Built-in numeric protocol satisfied by all 14 primitive numeric types
+ * (`byte`, `ubyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`,
+ * `cent`, `ucent`, `half`, `float`, `double`, `decimal`).
+ *
+ * Inside monomorphized generics bounded by `Number`, standard arithmetic
+ * (`+`, `-`, `*`, `/`, `%`), relational comparisons (`<`, `<=`, `>`, `>=`),
+ * and numeric literal adaptation (`0`, `1`) are resolved with zero boxing.
+ *
+ * @see Integer
+ * @see SignedNumber
+ * @see Signed
+ * @see Unsigned
+ * @see FloatingPoint
+ * @since 0.1.2
+ */
+interface Number {
+}
+
+/**
+ * Numeric protocol satisfied by all 10 primitive integer types
+ * (`byte`, `ubyte`, `short`, `ushort`, `int`, `uint`, `long`, `ulong`,
+ * `cent`, `ucent`), additionally enabling bitwise (`&`, `|`, `^`, `~`) and
+ * shift (`<<`, `>>`) operations in generic bounds.
+ *
+ * @see Number
+ * @see Signed
+ * @see Unsigned
+ * @since 0.1.2
+ */
+interface Integer extends Number {
+}
+
+/**
+ * Numeric protocol satisfied by all primitive types that can represent negative
+ * values (all `Signed` integers and all `FloatingPoint` types), enabling unary
+ * negation (`-x`) in generic bounds.
+ *
+ * @see Signed
+ * @see FloatingPoint
+ * @since 0.1.2
+ */
+interface SignedNumber extends Number {
+}
+
+/**
+ * Numeric protocol satisfied by all signed primitive integer types
+ * (`byte`, `short`, `int`, `long`, `cent`).
+ *
+ * @see Integer
+ * @see SignedNumber
+ * @since 0.1.2
+ */
+interface Signed extends Integer, SignedNumber {
+}
+
+/**
+ * Numeric protocol satisfied by all unsigned primitive integer types
+ * (`ubyte`, `ushort`, `uint`, `ulong`, `ucent`).
+ *
+ * @see Integer
+ * @since 0.1.2
+ */
+interface Unsigned extends Integer {
+}
+
+/**
+ * Numeric protocol satisfied by all IEEE 754 floating-point primitive types
+ * (`half`, `float`, `double`, `decimal`).
+ *
+ * @see SignedNumber
+ * @since 0.1.2
+ */
+interface FloatingPoint extends SignedNumber {
+}

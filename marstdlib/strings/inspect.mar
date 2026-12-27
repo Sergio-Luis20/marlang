@@ -1,0 +1,461 @@
+import parent strings;
+
+// ==================== Internal ASCII Classification Helpers ====================
+
+internal boolean is_ascii_whitespace_byte(ubyte b) {
+  return b == 32ub || b == 9ub || b == 10ub || b == 13ub || b == 11ub || b == 12ub;
+}
+
+internal boolean is_ascii_upper_byte(ubyte b) {
+  return b >= 65ub && b <= 90ub;
+}
+
+internal boolean is_ascii_lower_byte(ubyte b) {
+  return b >= 97ub && b <= 122ub;
+}
+
+internal boolean is_ascii_alpha_byte(ubyte b) {
+  return is_ascii_upper_byte(b) || is_ascii_lower_byte(b);
+}
+
+internal boolean is_ascii_digit_byte(ubyte b) {
+  return b >= 48ub && b <= 57ub;
+}
+
+internal boolean is_ascii_hex_byte(ubyte b) {
+  return is_ascii_digit_byte(b)
+      || (b >= 65ub && b <= 70ub)
+      || (b >= 97ub && b <= 102ub);
+}
+
+internal ubyte ascii_lower_byte(ubyte b) {
+  if (is_ascii_upper_byte(b)) {
+    return (ubyte) (b + 32ub);
+  }
+  return b;
+}
+
+internal ubyte ascii_upper_byte(ubyte b) {
+  if (is_ascii_lower_byte(b)) {
+    return (ubyte) (b - 32ub);
+  }
+  return b;
+}
+
+// ==================== Emptiness, Blankness & Defaults ====================
+
+/** Returns `true` if `s` has zero length. */
+boolean is_empty(string s) {
+  return s.length == 0;
+}
+
+/** Returns `true` if `s` has at least one byte. */
+boolean is_not_empty(string s) {
+  return s.length > 0;
+}
+
+/** Returns `true` if `s` is empty or contains only ASCII whitespace characters. */
+boolean is_blank(string s) {
+  const ubyte* buf = s.buffer;
+  ulong len = s.length;
+  for (ulong i = 0; i < len; i++) {
+    if (!is_ascii_whitespace_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains at least one non-whitespace byte. */
+boolean is_not_blank(string s) {
+  return !is_blank(s);
+}
+
+/** Returns `true` if all provided strings are empty (or none are provided). */
+boolean is_all_empty(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (values[i].length > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if any of the provided strings is empty. */
+boolean is_any_empty(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (values[i].length == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if none of the provided strings are empty. */
+boolean is_none_empty(string... values) {
+  return !is_any_empty(values);
+}
+
+/** Returns `true` if all provided strings are blank (or none are provided). */
+boolean is_all_blank(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (!is_blank(values[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if any of the provided strings is blank. */
+boolean is_any_blank(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (is_blank(values[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if none of the provided strings are blank. */
+boolean is_none_blank(string... values) {
+  return !is_any_blank(values);
+}
+
+/** Returns `fallback` if `s` is empty, otherwise returns `s`. */
+string default_if_empty(string s, string fallback) {
+  return s.length == 0 ? fallback : s;
+}
+
+/** Returns `fallback` if `s` is blank, otherwise returns `s`. */
+string default_if_blank(string s, string fallback) {
+  return is_blank(s) ? fallback : s;
+}
+
+/** Returns the first non-empty string in `values`, or `null` if all are empty. */
+string? first_non_empty(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (values[i].length > 0) {
+      return values[i];
+    }
+  }
+  return null;
+}
+
+/** Returns the first non-blank string in `values`, or `null` if all are blank. */
+string? first_non_blank(string... values) {
+  for (ulong i = 0; i < values.length; i++) {
+    if (!is_blank(values[i])) {
+      return values[i];
+    }
+  }
+  return null;
+}
+
+// ==================== ASCII Character-Class Checks ====================
+
+/** Returns `true` if every byte in `s` is 7-bit ASCII (`0x00..0x7F`). */
+boolean is_ascii(string s) {
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (buf[i] >= 128ub) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` is non-empty and contains only ASCII letters (`A-Z`, `a-z`). */
+boolean is_alpha_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_alpha_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains only ASCII letters or `' '` (returns `true` for `""`, matching `StringUtils.isAlphaSpace`). */
+boolean is_alpha_space_ascii(string s) {
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_alpha_byte(buf[i]) && buf[i] != 32ub) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` is non-empty and contains only ASCII decimal digits (`0-9`). */
+boolean is_numeric_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_digit_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains only ASCII decimal digits or `' '`. */
+boolean is_numeric_space_ascii(string s) {
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_digit_byte(buf[i]) && buf[i] != 32ub) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` is non-empty and contains only ASCII letters or digits. */
+boolean is_alphanumeric_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_alpha_byte(buf[i]) && !is_ascii_digit_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains only ASCII letters, digits, or `' '`. */
+boolean is_alphanumeric_space_ascii(string s) {
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_alpha_byte(buf[i]) && !is_ascii_digit_byte(buf[i]) && buf[i] != 32ub) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` is non-empty and contains only ASCII hexadecimal digits (`0-9`, `a-f`, `A-F`). */
+boolean is_hex_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_hex_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains only ASCII whitespace characters (including `""`). */
+boolean is_whitespace_ascii(string s) {
+  return is_blank(s);
+}
+
+/** Returns `true` if `s` is non-empty and every byte is a lowercase ASCII letter (`a-z`). */
+boolean is_all_lower_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_lower_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` is non-empty and every byte is an uppercase ASCII letter (`A-Z`). */
+boolean is_all_upper_ascii(string s) {
+  if (s.length == 0) {
+    return false;
+  }
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (!is_ascii_upper_byte(buf[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` contains both at least one uppercase and at least one lowercase ASCII letter. */
+boolean is_mixed_case_ascii(string s) {
+  boolean hasUpper = false;
+  boolean hasLower = false;
+  const ubyte* buf = s.buffer;
+  for (ulong i = 0; i < s.length; i++) {
+    if (is_ascii_upper_byte(buf[i])) {
+      hasUpper = true;
+    } else if (is_ascii_lower_byte(buf[i])) {
+      hasLower = true;
+    }
+    if (hasUpper && hasLower) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// ==================== Comparisons, Equality & Affix Checks ====================
+
+/**
+ * Lexicographically compares two UTF-8 strings (equivalent to Unicode scalar order).
+ *
+ * @return Negative if `a < b`, `0` if `a == b`, positive if `a > b`.
+ */
+int compare(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  for (ulong i = 0; i < minLen; i++) {
+    if (ab[i] != bb[i]) {
+      return (int) ab[i] - (int) bb[i];
+    }
+  }
+  if (a.length < b.length) {
+    return -1;
+  }
+  if (a.length > b.length) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Lexicographically compares two strings ignoring ASCII case (`A-Z` / `a-z`). */
+int compare_ignore_case_ascii(string a, string b) {
+  const ubyte* ab = a.buffer;
+  const ubyte* bb = b.buffer;
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  for (ulong i = 0; i < minLen; i++) {
+    ubyte ca = ascii_lower_byte(ab[i]);
+    ubyte cb = ascii_lower_byte(bb[i]);
+    if (ca != cb) {
+      return (int) ca - (int) cb;
+    }
+  }
+  if (a.length < b.length) {
+    return -1;
+  }
+  if (a.length > b.length) {
+    return 1;
+  }
+  return 0;
+}
+
+/** Checks equality between `a` and `b` ignoring ASCII case (`A-Z` / `a-z`). */
+boolean equals_ignore_case_ascii(string a, string b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  return compare_ignore_case_ascii(a, b) == 0;
+}
+
+/** Returns `true` if `s` equals any of the provided `candidates`. */
+boolean equals_any(string s, string... candidates) {
+  for (ulong i = 0; i < candidates.length; i++) {
+    if (s == candidates[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if `s` equals any of the provided `candidates`, ignoring ASCII case. */
+boolean equals_any_ignore_case_ascii(string s, string... candidates) {
+  for (ulong i = 0; i < candidates.length; i++) {
+    if (equals_ignore_case_ascii(s, candidates[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if `s` starts with `prefix`. */
+boolean starts_with(string s, string prefix) {
+  if (prefix.length > s.length) {
+    return false;
+  }
+  const ubyte* sb = s.buffer;
+  const ubyte* pb = prefix.buffer;
+  for (ulong i = 0; i < prefix.length; i++) {
+    if (sb[i] != pb[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` starts with `prefix`, ignoring ASCII case. */
+boolean starts_with_ignore_case_ascii(string s, string prefix) {
+  if (prefix.length > s.length) {
+    return false;
+  }
+  const ubyte* sb = s.buffer;
+  const ubyte* pb = prefix.buffer;
+  for (ulong i = 0; i < prefix.length; i++) {
+    if (ascii_lower_byte(sb[i]) != ascii_lower_byte(pb[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` starts with any of the provided `prefixes`. */
+boolean starts_with_any(string s, string... prefixes) {
+  for (ulong i = 0; i < prefixes.length; i++) {
+    if (starts_with(s, prefixes[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Returns `true` if `s` ends with `suffix`. */
+boolean ends_with(string s, string suffix) {
+  if (suffix.length > s.length) {
+    return false;
+  }
+  ulong offset = s.length - suffix.length;
+  const ubyte* sb = s.buffer;
+  const ubyte* eb = suffix.buffer;
+  for (ulong i = 0; i < suffix.length; i++) {
+    if (sb[offset + i] != eb[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` ends with `suffix`, ignoring ASCII case. */
+boolean ends_with_ignore_case_ascii(string s, string suffix) {
+  if (suffix.length > s.length) {
+    return false;
+  }
+  ulong offset = s.length - suffix.length;
+  const ubyte* sb = s.buffer;
+  const ubyte* eb = suffix.buffer;
+  for (ulong i = 0; i < suffix.length; i++) {
+    if (ascii_lower_byte(sb[offset + i]) != ascii_lower_byte(eb[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `s` ends with any of the provided `suffixes`. */
+boolean ends_with_any(string s, string... suffixes) {
+  for (ulong i = 0; i < suffixes.length; i++) {
+    if (ends_with(s, suffixes[i])) {
+      return true;
+    }
+  }
+  return false;
+}

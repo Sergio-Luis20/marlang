@@ -46,6 +46,13 @@ public class BufferedOutputStream extends OutputStream {
     this.count = 0;
   }
 
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("BufferedOutputStream is closed");
+    }
+  }
+
   private void flushBuffer() {
     if (count > 0) {
       ulong toWrite = count;
@@ -192,6 +199,13 @@ public class BufferedInputStream extends InputStream {
     this.in = in;
     this.pos = 0;
     this.count = 0;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("BufferedInputStream is closed");
+    }
   }
 
   private void fill() {

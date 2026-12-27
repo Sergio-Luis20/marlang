@@ -1,52 +1,8 @@
 import parent mario;
 import validation;
 
-// ==================== Internal UTF-8 Encoding Helpers ====================
-
 /**
- * Encodes a single Unicode scalar `c` into 1..4 UTF-8 bytes at `dest`.
- *
- * @param c Unicode scalar value to encode.
- * @param dest Destination buffer with space for at least 4 bytes.
- * @return Number of bytes written (`1..4`).
- */
-internal ulong utf8_encode_char(char c, ubyte* dest) {
-  uint cp = (uint) c;
-  if (cp <= 0x7Fu) {
-    dest[0] = (ubyte) cp;
-    return 1ul;
-  }
-  if (cp <= 0x7FFu) {
-    dest[0] = (ubyte) (0xC0u | (cp >> 6));
-    dest[1] = (ubyte) (0x80u | (cp & 0x3Fu));
-    return 2ul;
-  }
-  if (cp <= 0xFFFFu) {
-    dest[0] = (ubyte) (0xE0u | (cp >> 12));
-    dest[1] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
-    dest[2] = (ubyte) (0x80u | (cp & 0x3Fu));
-    return 3ul;
-  }
-  dest[0] = (ubyte) (0xF0u | (cp >> 18));
-  dest[1] = (ubyte) (0x80u | ((cp >> 12) & 0x3Fu));
-  dest[2] = (ubyte) (0x80u | ((cp >> 6) & 0x3Fu));
-  dest[3] = (ubyte) (0x80u | (cp & 0x3Fu));
-  return 4ul;
-}
-
-/**
- * Appends the UTF-8 encoding of `c` into `acc`.
- */
-internal void utf8_append_char(ByteArrayOutputStream acc, char c) {
-  ubyte[4] buf;
-  ulong n = utf8_encode_char(c, &buf[0]);
-  acc.write((const byte*) &buf[0], 0, n);
-}
-
-// ==================== Text Writer Hierarchy ====================
-
-/**
- * Abstract base class for UTF-8 character and text output streams.
+ * Abstract base class for character and text output streams.
  *
  * @see OutputStreamWriter
  * @see BufferedWriter
@@ -200,15 +156,21 @@ public abstract class Writer implements Closeable {
 }
 
 /**
- * Bridge from character streams to byte streams: encodes characters as UTF-8
- * and writes them to an underlying `OutputStream`.
+ * Bridge from character streams to byte streams: encodes characters using a
+ * `Charset` (default `Charset.UTF_8`) and writes them to an underlying `OutputStream`.
  *
  * @see Writer
+ * @see Charset
  * @see OutputStream
  * @since 0.1.2
  */
 public class OutputStreamWriter extends Writer {
   protected OutputStream out;
+  protected Charset cs;
+  private ubyte[] scratch;
+
+  /** Character encoding used by this writer. */
+  public Charset charset => cs;
 
   /**
    * Creates a UTF-8 writer wrapping the given `OutputStream`.
@@ -217,8 +179,51 @@ public class OutputStreamWriter extends Writer {
    * @throws NullPointerException If `out` is `null`.
    */
   public OutputStreamWriter(OutputStream out) {
+    this(out, Charset.UTF_8);
+  }
+
+  /**
+   * Creates a writer wrapping `out` using the specified `Charset`.
+   *
+   * @param out Destination byte stream.
+   * @param charset Character encoding to use.
+   * @throws NullPointerException If `out` or `charset` is `null`.
+   */
+  public OutputStreamWriter(OutputStream out, Charset charset) {
     this.out = not_null(out, "out");
+    this.cs = not_null(charset, "charset");
+    ulong cap = this.cs.maxBytesPerChar;
+    if (cap < 256ul) {
+      cap = 256ul;
+    }
+    this.scratch = new ubyte[cap];
     this.closed = false;
+  }
+
+  private void transcodeUtf8ToStream(const ubyte* src, ulong length) {
+    ulong maxB = cs.maxBytesPerChar;
+    if (maxB == 0) {
+      maxB = 4ul;
+    }
+    if (maxB > scratch.length) {
+      scratch = new ubyte[maxB];
+    }
+    ulong flushLimit = scratch.length - maxB;
+    ulong used = 0;
+    ulong pos = 0;
+    while (pos < length) {
+      ulong nextPos = pos;
+      char c = utf8_decode_at(src, length, pos, &nextPos);
+      pos = nextPos;
+      if (used > flushLimit) {
+        out.write((const byte*) scratch.buffer, 0, used);
+        used = 0;
+      }
+      used += cs.encodeChar(c, (ubyte*) scratch.buffer + used);
+    }
+    if (used > 0) {
+      out.write((const byte*) scratch.buffer, 0, used);
+    }
   }
 
   @Override
@@ -227,15 +232,30 @@ public class OutputStreamWriter extends Writer {
     if (length == 0) {
       return;
     }
-    out.write(ptr, offset, length);
+    if (cs.isUtf8) {
+      out.write(ptr, offset, length);
+      return;
+    }
+    transcodeUtf8ToStream((const ubyte*) (ptr + offset), length);
   }
 
   @Override
   public synchronized void write(char c) {
     ensureOpen();
-    ubyte[4] buf;
-    ulong n = utf8_encode_char(c, &buf[0]);
-    out.write((const byte*) &buf[0], 0, n);
+    if (cs.isUtf8) {
+      ubyte[4] buf;
+      ulong n = utf8_encode_char(c, &buf[0]);
+      out.write((const byte*) &buf[0], 0, n);
+      return;
+    }
+    ulong maxB = cs.maxBytesPerChar;
+    if (maxB > scratch.length) {
+      scratch = new ubyte[maxB];
+    }
+    ulong n = cs.encodeChar(c, (ubyte*) scratch.buffer);
+    if (n > 0) {
+      out.write((const byte*) scratch.buffer, 0, n);
+    }
   }
 
   @Override
@@ -247,17 +267,24 @@ public class OutputStreamWriter extends Writer {
     if (ptr == null) {
       throw new IllegalArgumentException("Source character pointer cannot be null");
     }
-    ubyte[256] chunk;
+    ulong maxB = cs.maxBytesPerChar;
+    if (maxB == 0) {
+      maxB = 4ul;
+    }
+    if (maxB > scratch.length) {
+      scratch = new ubyte[maxB];
+    }
+    ulong flushLimit = scratch.length - maxB;
     ulong used = 0;
     for (ulong i = 0; i < length; i++) {
-      if (used > 252ul) {
-        out.write((const byte*) &chunk[0], 0, used);
+      if (used > flushLimit) {
+        out.write((const byte*) scratch.buffer, 0, used);
         used = 0;
       }
-      used += utf8_encode_char(ptr[offset + i], &chunk[used]);
+      used += cs.encodeChar(ptr[offset + i], (ubyte*) scratch.buffer + used);
     }
     if (used > 0) {
-      out.write((const byte*) &chunk[0], 0, used);
+      out.write((const byte*) scratch.buffer, 0, used);
     }
   }
 
@@ -267,7 +294,11 @@ public class OutputStreamWriter extends Writer {
     if (text.length == 0) {
       return;
     }
-    out.write(text);
+    if (cs.isUtf8) {
+      out.write(text);
+      return;
+    }
+    transcodeUtf8ToStream(text.buffer, text.length);
   }
 
   @Override
@@ -343,6 +374,20 @@ public class BufferedWriter extends Writer {
    */
   public BufferedWriter(OutputStream out, ulong bufferSize) {
     this(new OutputStreamWriter(not_null(out, "out")), bufferSize);
+  }
+
+  /**
+   * Creates a buffered writer over an `OutputStream` using the specified `Charset`.
+   */
+  public BufferedWriter(OutputStream out, Charset charset) {
+    this(new OutputStreamWriter(not_null(out, "out"), not_null(charset, "charset")), DEFAULT_BUFFER_SIZE);
+  }
+
+  /**
+   * Creates a buffered writer over an `OutputStream` using the specified `Charset` and buffer size.
+   */
+  public BufferedWriter(OutputStream out, Charset charset, ulong bufferSize) {
+    this(new OutputStreamWriter(not_null(out, "out"), not_null(charset, "charset")), bufferSize);
   }
 
   private void flushBuffer() {
@@ -450,11 +495,13 @@ public class BufferedWriter extends Writer {
 }
 
 /**
- * Convenience UTF-8 writer for writing text directly to a filesystem file.
+ * Convenience writer for writing text directly to a filesystem file using
+ * UTF-8 (default) or any specified `Charset`.
  *
  * Internally buffers writes through a `BufferedOutputStream`.
  *
  * @see OutputStreamWriter
+ * @see Charset
  * @see FileOutputStream
  * @see File
  * @since 0.1.2
@@ -465,34 +512,47 @@ public class FileWriter extends OutputStreamWriter {
   /** Filesystem path used to open this writer. */
   public string path => filePath;
 
-  /**
-   * Opens or creates a file for UTF-8 writing, truncating any existing contents.
-   */
+  /** Opens or creates a file for UTF-8 writing, truncating any existing contents. */
   public FileWriter(string path) {
-    this(path, FileOpenMode.TRUNCATE);
+    this(path, FileOpenMode.TRUNCATE, Charset.UTF_8);
   }
 
-  /**
-   * Opens or creates a file for UTF-8 writing using the specified `FileOpenMode`.
-   */
+  /** Opens or creates a file for UTF-8 writing using the specified `FileOpenMode`. */
   public FileWriter(string path, FileOpenMode mode) {
+    this(path, mode, Charset.UTF_8);
+  }
+
+  /** Opens or creates a file for writing with the given `Charset`, truncating any existing contents. */
+  public FileWriter(string path, Charset charset) {
+    this(path, FileOpenMode.TRUNCATE, charset);
+  }
+
+  /** Opens or creates a file for writing using the specified `FileOpenMode` and `Charset`. */
+  public FileWriter(string path, FileOpenMode mode, Charset charset) {
+    not_null(charset, "charset");
     this.filePath = path;
-    super(new BufferedOutputStream(new FileOutputStream(path, mode)));
+    super(new BufferedOutputStream(new FileOutputStream(path, mode)), charset);
   }
 
-  /**
-   * Opens or creates the given `File` for UTF-8 writing, truncating any existing contents.
-   */
+  /** Opens or creates the given `File` for UTF-8 writing, truncating any existing contents. */
   public FileWriter(File file) {
-    this(file, FileOpenMode.TRUNCATE);
+    this(file, FileOpenMode.TRUNCATE, Charset.UTF_8);
   }
 
-  /**
-   * Opens or creates the given `File` for UTF-8 writing using the specified `FileOpenMode`.
-   */
+  /** Opens or creates the given `File` for UTF-8 writing using the specified `FileOpenMode`. */
   public FileWriter(File file, FileOpenMode mode) {
+    this(file, mode, Charset.UTF_8);
+  }
+
+  /** Opens or creates the given `File` for writing using the specified `Charset`. */
+  public FileWriter(File file, Charset charset) {
+    this(file, FileOpenMode.TRUNCATE, charset);
+  }
+
+  /** Opens or creates the given `File` for writing using the specified `FileOpenMode` and `Charset`. */
+  public FileWriter(File file, FileOpenMode mode, Charset charset) {
     not_null(file, "file");
-    this(file.path, mode);
+    this(file.path, mode, charset);
   }
 }
 
@@ -510,9 +570,7 @@ public class StringWriter extends Writer {
   /** Number of UTF-8 bytes currently accumulated in this writer. */
   public ulong byteLength => buffer.size;
 
-  /**
-   * Creates an in-memory text writer with the default initial capacity (64 bytes).
-   */
+  /** Creates an in-memory text writer with the default initial capacity (64 bytes). */
   public StringWriter() {
     this(ByteArrayOutputStream.DEFAULT_INITIAL_CAPACITY);
   }
@@ -545,17 +603,13 @@ public class StringWriter extends Writer {
     buffer.write(text);
   }
 
-  /**
-   * Clears all accumulated text without releasing the underlying buffer capacity.
-   */
+  /** Clears all accumulated text without releasing the underlying buffer capacity. */
   public synchronized void reset() {
     ensureOpen();
     buffer.reset();
   }
 
-  /**
-   * Returns all accumulated text as a `string`.
-   */
+  /** Returns all accumulated text as a `string`. */
   public synchronized string toString() {
     return buffer.toString();
   }
