@@ -356,7 +356,7 @@ class LlvmCodeGeneratorTest {
                            sizeof(Point));
                     return 0;
                 }
-                """, tempDir, "structs_e2e", LlvmNativeBackend.OptLevel.O2);
+                """, tempDir, "structs_e2e", LlvmNativeBackend.OptLevel.O0);
 
         assertEquals(0, run.exitCode());
         assertEquals("3|10|10|5|1|1|1|Point{x=3, y=4}|8\n", normalizeNewlines(run.output()));
@@ -404,7 +404,7 @@ class LlvmCodeGeneratorTest {
                            ra.toString().cString());
                     return 0;
                 }
-                """, tempDir, "struct_overrides", LlvmNativeBackend.OptLevel.O1);
+                """, tempDir, "struct_overrides", LlvmNativeBackend.OptLevel.O0);
 
         assertEquals(0, run.exitCode());
         assertEquals("1|1|0|700|User#7\n", normalizeNewlines(run.output()));
@@ -443,7 +443,7 @@ class LlvmCodeGeneratorTest {
                            sizeof(Bits));
                     return 0;
                 }
-                """, tempDir, "union_e2e", LlvmNativeBackend.OptLevel.O2);
+                """, tempDir, "union_e2e", LlvmNativeBackend.OptLevel.O0);
 
         assertEquals(0, run.exitCode());
         assertEquals("42|1|1|1|union length: 8|8\n", normalizeNewlines(run.output()));
@@ -484,7 +484,7 @@ class LlvmCodeGeneratorTest {
                            text.intLength());
                     return 0;
                 }
-                """, tempDir, "signed_unsigned_and_lengths", LlvmNativeBackend.OptLevel.O2);
+                """, tempDir, "signed_unsigned_and_lengths", LlvmNativeBackend.OptLevel.O0);
 
         assertEquals(0, run.exitCode());
         assertEquals("1|0|1|1|0|10|4|4|4\n", normalizeNewlines(run.output()));

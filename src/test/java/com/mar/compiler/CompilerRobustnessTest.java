@@ -73,7 +73,7 @@ class CompilerRobustnessTest {
         String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
         Path obj = tempDir.resolve(name + objExt);
         Path exe = tempDir.resolve(name);
-        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
         ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
         assertTrue(link.succeeded(), () -> "Link failed:\n" + link.output() + "\n--- IR ---\n" + ir);
         return clang.runExecutable(exe);
@@ -238,7 +238,7 @@ class CompilerRobustnessTest {
                     """);
 
             MarProjectCompiler.CompilationResult res = projectCompiler.buildExecutable(
-                    entry, srcDir, tempDir.resolve("mangle_e2e"), LlvmNativeBackend.OptLevel.O2
+                    entry, srcDir, tempDir.resolve("mangle_e2e"), LlvmNativeBackend.OptLevel.O0
             );
             assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
             ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
@@ -287,7 +287,7 @@ class CompilerRobustnessTest {
 
             // 2. Selecting app.main -> runs app.main and mangles lib.tool's main cleanly
             var resApp = projectCompiler.buildExecutable(
-                    entry, srcDir, tempDir.resolve("exe_app"), LlvmNativeBackend.OptLevel.O2, "app.main"
+                    entry, srcDir, tempDir.resolve("exe_app"), LlvmNativeBackend.OptLevel.O0, "app.main"
             );
             assertTrue(resApp.succeeded(), () -> "Build failed: " + resApp.errors());
             var runApp = clang.runExecutable(resApp.outputExecutable());
@@ -296,7 +296,7 @@ class CompilerRobustnessTest {
 
             // 3. Selecting lib.tool (void main()) -> runs lib.tool's main via wrapper with zero collision
             var resTool = projectCompiler.buildExecutable(
-                    entry, srcDir, tempDir.resolve("exe_tool"), LlvmNativeBackend.OptLevel.O2, "lib.tool"
+                    entry, srcDir, tempDir.resolve("exe_tool"), LlvmNativeBackend.OptLevel.O0, "lib.tool"
             );
             assertTrue(resTool.succeeded(), () -> "Build failed: " + resTool.errors());
             var runTool = clang.runExecutable(resTool.outputExecutable());

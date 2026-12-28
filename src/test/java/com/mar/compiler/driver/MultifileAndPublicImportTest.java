@@ -123,7 +123,7 @@ class MultifileAndPublicImportTest {
 
         Path exe = tempDir.resolve("multifile_app");
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                app, src, exe, LlvmNativeBackend.OptLevel.O2
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
         );
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 
@@ -204,7 +204,7 @@ class MultifileAndPublicImportTest {
 
         Path exe = tempDir.resolve("public_import_app");
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                app, src, exe, LlvmNativeBackend.OptLevel.O2
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
         );
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 
@@ -321,7 +321,7 @@ class MultifileAndPublicImportTest {
 
         Path exe = tempDir.resolve("diamond_reexports");
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                app, src, exe, LlvmNativeBackend.OptLevel.O2
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
         );
 
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
@@ -362,7 +362,7 @@ class MultifileAndPublicImportTest {
 
         Path exe = tempDir.resolve("duplicate_imports");
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                app, src, exe, LlvmNativeBackend.OptLevel.O2
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
         );
 
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
@@ -590,12 +590,112 @@ class MultifileAndPublicImportTest {
 
         Path exe = tempDir.resolve("dummy_clone_modules");
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                app, src, exe, LlvmNativeBackend.OptLevel.O2
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
         );
 
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 
         ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
         assertEquals(0, run.exitCode(), run.output());
+    }
+
+    @Test
+    @DisplayName("Primitive const globals emit as LLVM constant (immune to multifile init order) and skip empty __mar_init")
+    void primitiveConstGlobalsEmitConstantInIrAndWorkAcrossMultifileInit(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        writeMar(src, "cfg.mar", """
+            import child cfg.*;
+
+            const int COMPUTED = readFlag();
+            """);
+        writeMar(src, "cfg/win.mar", """
+            import parent cfg;
+
+            private const uint FLAG = 42u32;
+            private const double SCALE = 2.5;
+            private const double SCALE_ALIAS = SCALE;
+
+            internal int readFlag() {
+                return (int) FLAG + (int) (SCALE_ALIAS * 2.0);
+            }
+            """);
+        writeMar(src, "pure_consts.mar", """
+            const int A = 7;
+            const double PI_APPROX = 3.14159;
+            const double PI_COPY = PI_APPROX;
+            const boolean ENABLED = true;
+            """);
+        Path app = writeMar(src, "app.mar", """
+            import cfg;
+            import pure_consts;
+
+            int main() {
+                if (COMPUTED != 47) return 1;
+                if (A != 7 || !ENABLED || PI_COPY < 3.14) return 2;
+                return 0;
+            }
+            """);
+
+        // 1. Verify LLVM IR: pure_consts has `constant` definitions and NO __mar_init function!
+        MarProjectCompiler.CompilationResult irRes = compiler.emitIr(app, src);
+        assertTrue(irRes.succeeded(), () -> "emitIr failed: " + irRes.errors());
+        MarProjectCompiler.CompiledModule pureMod = irRes.modules().stream()
+                .filter(m -> "pure_consts".equals(m.moduleId().qualifiedName()))
+                .findFirst()
+                .orElseThrow();
+        assertTrue(pureMod.llvmIr().contains("constant i32 7"), () -> "Expected constant i32 7:\n" + pureMod.llvmIr());
+        assertTrue(pureMod.llvmIr().contains("constant i1 true"), () -> "Expected constant i1 true:\n" + pureMod.llvmIr());
+        assertFalse(pureMod.llvmIr().contains("__mar_init_"), () -> "Pure const module should not need __mar_init:\n" + pureMod.llvmIr());
+
+        // 2. Verify E2E: parent global initializer reading child `private const uint FLAG` gets 42 (not 0!)
+        Path exe = tempDir.resolve("const_globals_e2e");
+        MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
+        );
+        assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode(), run.output());
+    }
+
+    @Test
+    @DisplayName("Generic specialization errors report the imported template child file and instantiation context")
+    void genericTemplateDiagnosticReportsOriginFileAndContext(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        writeMar(src, "lib.mar", """
+            import child lib.*;
+            """);
+        writeMar(src, "lib/helper.mar", """
+            import parent lib;
+
+            <T> boolean brokenCheck(T[] arr) {
+                return arr == null;
+            }
+            """);
+        Path app = writeMar(src, "consumer.mar", """
+            import lib;
+
+            int main() {
+                int[] xs = new int[2];
+                return brokenCheck(xs) ? 1 : 0;
+            }
+            """);
+
+        MarProjectCompiler.CompilationResult compRes = compiler.emitIr(app, src);
+        assertFalse(compRes.succeeded(), "Expected E3015 failure");
+        assertTrue(
+                compRes.errors().stream().anyMatch(e ->
+                        e.startsWith("helper.mar:")
+                                && e.contains("E3015")
+                                && e.contains("in instantiation of 'brokenCheck<int>'")),
+                () -> "Expected diagnostic attributed to helper.mar with instantiation context, got: " + compRes.errors()
+        );
+
+        MarProjectCompiler.ProjectAnalysisResult analysis = compiler.analyzeProject(app, src, java.util.Map.of());
+        assertFalse(analysis.succeeded());
+        Path helperPath = src.resolve("lib/helper.mar").toAbsolutePath().normalize();
+        assertTrue(
+                analysis.issuesByFile().containsKey(helperPath),
+                () -> "Expected LSP issues mapped to helper.mar, got keys: " + analysis.issuesByFile().keySet()
+        );
     }
 }

@@ -174,6 +174,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     private final Set<CompositeSemanticType> emittedBuiltins;
     private final Set<FieldSymbol> constantInitializedStaticFields =
             Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<VariableSymbol> constantInitializedGlobals =
+            Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<VariableSymbol, Expression> globalInitializersBySymbol = new IdentityHashMap<>();
     private LlvmCodeGenerator coreCodeGenerator;
 
     private boolean hasGlobalInitializer = false;
@@ -401,7 +404,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             } else if (stmt instanceof VariableDeclarationStatement varDecl) {
                 if (!PlatformFilter.hasExpect(varDecl.annotations())) {
                     globalDecls.add(varDecl);
-                    emitGlobalDeclaration(varDecl);
+                    for (VariableDeclarator declarator : varDecl.declarators()) {
+                        if (declarator.initializer() != null) {
+                            model.getVariableDeclaration(declarator)
+                                    .ifPresent(sym -> globalInitializersBySymbol.put(sym, declarator.initializer()));
+                        }
+                    }
                 }
             } else if (stmt instanceof FunctionDeclarationStatement fnDecl
                     && !fnDecl.isGeneric()
@@ -409,6 +417,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 functionDecls.add(fnDecl);
                 emitExternFunctionIfNeeded(fnDecl);
             }
+        }
+
+        for (VariableDeclarationStatement varDecl : globalDecls) {
+            emitGlobalDeclaration(varDecl);
         }
 
         for (GenericSpecialization.TypeSpecialization spec : model.typeSpecializations()) {
@@ -495,9 +507,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 module.declareExtern(sym.name(), llvmName + " = external global " + llvmType);
             } else {
                 String linkage = (sym.isModulePrivate() && model.moduleId().isAnonymous()) ? "internal " : "";
-                module.addGlobalDefinition(
-                        llvmName + " = " + linkage + "global " + llvmType + " " + LlvmTypeMapper.zeroValue(sym.type())
-                );
+                String constInit = (sym.isConst() && !sym.modifiers().contains(TokenType.KW_VOLATILE))
+                        ? tryFormatPrimitiveStaticConst(sym.type(), declarator.initializer())
+                        : null;
+                if (constInit != null) {
+                    constantInitializedGlobals.add(sym);
+                    module.addGlobalDefinition(
+                            llvmName + " = " + linkage + "constant " + llvmType + " " + constInit
+                    );
+                } else {
+                    module.addGlobalDefinition(
+                            llvmName + " = " + linkage + "global " + llvmType + " " + LlvmTypeMapper.zeroValue(sym.type())
+                    );
+                }
             }
         }
     }
@@ -4044,13 +4066,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     ) {
         boolean anyGlobalInit = globalDecls.stream()
                 .flatMap(d -> d.declarators().stream())
-                .anyMatch(d -> d.initializer() != null);
+                .anyMatch(d -> d.initializer() != null
+                        && !model.getVariableDeclaration(d).map(constantInitializedGlobals::contains).orElse(false));
         boolean anyStaticFieldInit = typeDecls.stream()
                 .flatMap(d -> getCompositeMembers(d).stream())
                 .anyMatch(m -> {
                     if (m instanceof VariableDeclarationStatement v) {
                         return v.declarators().stream().anyMatch(dec -> dec.initializer() != null
-                                && model.getFieldDeclaration(dec).map(FieldSymbol::isStatic).orElse(false));
+                                && model.getFieldDeclaration(dec)
+                                        .map(f -> f.isStatic() && !constantInitializedStaticFields.contains(f))
+                                        .orElse(false));
                     }
                     if (m instanceof PropertyDeclarationStatement p && p.initializer() != null) {
                         return model.getPropertyDeclaration(p)
@@ -4118,6 +4143,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     continue;
                 }
                 VariableSymbol sym = model.getVariableDeclaration(declarator).orElseThrow();
+                if (constantInitializedGlobals.contains(sym)) {
+                    continue;
+                }
                 storeInitializedSlot(
                         declarator.initializer(), sym.type(), globalAddresses.get(sym),
                         isPackedValueType(sym.type()), sym.modifiers().contains(TokenType.KW_WEAK), ctx
@@ -4133,20 +4161,46 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private String tryFormatPrimitiveStaticConst(SemanticType fieldType, Expression initExpr) {
+        return tryFormatPrimitiveStaticConst(fieldType, initExpr, false, Collections.newSetFromMap(new IdentityHashMap<>()));
+    }
+
+    private String tryFormatPrimitiveStaticConst(
+            SemanticType fieldType,
+            Expression initExpr,
+            boolean negate,
+            Set<VariableSymbol> visiting
+    ) {
         if (!(fieldType instanceof PrimitiveType pt) || pt.isVoid() || initExpr == null) {
             return null;
         }
-        boolean negate = false;
+        boolean effNegate = negate;
         Expression target = initExpr;
-        if (target instanceof UnaryExpression u) {
+        while (target instanceof UnaryExpression u) {
             if (u.operator().type() == TokenType.DASH) {
-                negate = true;
+                effNegate = !effNegate;
                 target = u.operand();
             } else if (u.operator().type() == TokenType.PLUS) {
                 target = u.operand();
             } else {
                 return null;
             }
+        }
+        if (target instanceof IdentifierExpression id) {
+            Optional<Symbol> symOpt = model.getSymbol(id);
+            if (symOpt.isPresent()
+                    && symOpt.get() instanceof VariableSymbol refSym
+                    && refSym.isConst()
+                    && !refSym.modifiers().contains(TokenType.KW_VOLATILE)
+                    && refSym.type().equals(pt)
+                    && globalInitializersBySymbol.containsKey(refSym)
+                    && visiting.add(refSym)) {
+                try {
+                    return tryFormatPrimitiveStaticConst(pt, globalInitializersBySymbol.get(refSym), effNegate, visiting);
+                } finally {
+                    visiting.remove(refSym);
+                }
+            }
+            return null;
         }
         if (!(target instanceof LiteralExpression lit)) {
             return null;
@@ -4157,16 +4211,25 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         return switch (decodedOpt.get()) {
             case DecodedLiteral.IntLiteral(java.math.BigInteger val) -> {
-                if (!pt.isInteger()) yield null;
-                java.math.BigInteger v = negate ? val.negate() : val;
-                yield v.toString();
+                java.math.BigInteger v = effNegate ? val.negate() : val;
+                if (pt.isInteger()) {
+                    yield pt.fitsIn(v) ? v.toString() : null;
+                }
+                if (pt.isFloating() && v.abs().bitLength() <= 53) {
+                    yield LlvmTypeMapper.formatFloatConstant(v.doubleValue(), pt);
+                }
+                yield null;
+            }
+            case DecodedLiteral.FloatLiteral fl -> {
+                if (!pt.isFloating()) yield null;
+                yield LlvmTypeMapper.formatFloatConstant(fl, pt, effNegate);
             }
             case DecodedLiteral.BoolLiteral(boolean val) -> {
-                if (negate || pt != PrimitiveType.BOOLEAN) yield null;
+                if (effNegate || pt != PrimitiveType.BOOLEAN) yield null;
                 yield val ? "true" : "false";
             }
             case DecodedLiteral.CharLiteral(int cp) -> {
-                if (negate || !pt.isChar()) yield null;
+                if (effNegate || !pt.isChar()) yield null;
                 yield Integer.toString(cp);
             }
             default -> null;

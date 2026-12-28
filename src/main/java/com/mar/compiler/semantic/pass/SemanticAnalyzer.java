@@ -205,9 +205,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
                 activeGenericHasBindings.push(hasBindings);
                 model.pushTemplateContext(defModel);
+                model.diagnostics().pushInstantiationContext(
+                        spec.template().ownerModule(),
+                        spec.concreteType().displayName()
+                );
                 try {
                     spec.clonedAst().accept(this, specCtx);
                 } finally {
+                    model.diagnostics().popInstantiationContext();
                     model.popTemplateContext(defModel);
                     activeGenericHasBindings.pop();
                 }
@@ -223,9 +228,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 List<SemanticModel.GenericHasBinding> hasBindings = model.getSpecializationHasBindings(spec.clonedAst());
                 activeGenericHasBindings.push(hasBindings);
                 model.pushTemplateContext(defModel);
+                String fnInstDesc = (spec.template().ownerType() != null
+                        ? spec.template().ownerType().displayName() + "."
+                        : "") + spec.concreteSymbol().name();
+                model.diagnostics().pushInstantiationContext(spec.template().ownerModule(), fnInstDesc);
                 try {
                     spec.clonedAst().accept(this, specCtx);
                 } finally {
+                    model.diagnostics().popInstantiationContext();
                     model.popTemplateContext(defModel);
                     activeGenericHasBindings.pop();
                 }

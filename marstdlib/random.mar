@@ -1,0 +1,25 @@
+/**module
+ * Random number generation, probability distributions, and cryptographic OS
+ * entropy for Mar.
+ *
+ * Defines the `Random` interface (with default implementations covering all
+ * numeric primitives, unbiased bounded ranges, normal/exponential
+ * distributions, byte filling, shuffling, and random selection), along with
+ * `XoshiroRandom` (fast deterministic Xoshiro256**), `SyncRandom` (thread-safe
+ * synchronized PRNG), `SecureRandom` (OS-backed CSPRNG), and the shared
+ * thread-safe global instance `rng`.
+ *
+ * @since 0.1.5
+ */
+import child random.*;
+import math;
+
+/**
+ * Shared process-wide thread-safe random number generator seeded from OS
+ * cryptographic entropy.
+ *
+ * Declared as `const SyncRandom` (which implements `Random`) so direct calls
+ * avoid interface-table indirection while still passing directly to any API
+ * accepting `Random`.
+ */
+const SyncRandom rng = new SyncRandom();

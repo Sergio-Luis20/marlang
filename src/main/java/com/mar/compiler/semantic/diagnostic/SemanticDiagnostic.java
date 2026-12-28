@@ -1,6 +1,7 @@
 package com.mar.compiler.semantic.diagnostic;
 
 import com.mar.compiler.Position;
+import com.mar.compiler.semantic.model.ModuleId;
 
 import java.util.Objects;
 
@@ -8,7 +9,8 @@ public record SemanticDiagnostic(
         Severity severity,
         String code,
         Position pos,
-        String message
+        String message,
+        ModuleId originModule
 ) {
     public enum Severity {
         ERROR,
@@ -20,6 +22,10 @@ public record SemanticDiagnostic(
         Objects.requireNonNull(code, "code cannot be null");
         Objects.requireNonNull(pos, "pos cannot be null");
         Objects.requireNonNull(message, "message cannot be null");
+    }
+
+    public SemanticDiagnostic(Severity severity, String code, Position pos, String message) {
+        this(severity, code, pos, message, null);
     }
 
     public boolean isError() {

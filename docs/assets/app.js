@@ -367,7 +367,7 @@
             "title": "Standard Library (marstdlib)",
             "page": "Modules & Tooling",
             "url": "modules.html#marstdlib",
-            "desc": "Implicit core prelude (@Inline/InlineMode, TextSink), mario I/O, strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math (exact, 24 trig/hyperbolic), and time (Duration, Instant, Stopwatch, SystemTime, Date, LocalTime, DateTime, UtcOffset, OffsetDateTime, format/parse)."
+            "desc": "Implicit core prelude (@Inline/InlineMode, TextSink), mario I/O, strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math (exact, 24 trig/hyperbolic), time (Duration, Instant, Stopwatch, SystemTime, Date, LocalTime, DateTime, UtcOffset, OffsetDateTime, format/parse), and random (Random, XoshiroRandom, SyncRandom, SecureRandom, global rng)."
         },
     ];
 
@@ -539,7 +539,8 @@
     "ArrayList","ArrayDeque","HashMap","HashSet","TreeMap","TreeSet",
     "InlineMode","TextSink","FrexpResult","SinCosResult",
     "Duration","Instant","Stopwatch","SystemTime","DayOfWeek","Month",
-    "Date","LocalTime","DateTime","UtcOffset","OffsetDateTime"
+    "Date","LocalTime","DateTime","UtcOffset","OffsetDateTime",
+    "Random","XoshiroRandom","SyncRandom","SecureRandom"
   ]);
 
     const MAR_TOKEN_RE = new RegExp(

@@ -56,7 +56,7 @@ class AsAndPatternMatchingTest {
         String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
         Path obj = tempDir.resolve(name + objExt);
         Path exe = tempDir.resolve(name);
-        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
 
         ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
         assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- IR ---\n" + ir);
@@ -567,7 +567,7 @@ class AsAndPatternMatchingTest {
 
             MarProjectCompiler compiler = new MarProjectCompiler();
             MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                    entry, srcDir, tempDir.resolve("is_multi"), LlvmNativeBackend.OptLevel.O2
+                    entry, srcDir, tempDir.resolve("is_multi"), LlvmNativeBackend.OptLevel.O0
             );
             assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 

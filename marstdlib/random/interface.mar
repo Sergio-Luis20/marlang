@@ -1,0 +1,802 @@
+import parent random;
+
+/**
+ * Unified contract for random number generators in Mar.
+ *
+ * Implementations only need to provide `randULong()` (and may optionally
+ * override `fillBytes` for bulk OS/CSPRNG reads); every other primitive,
+ * unbiased bounded range, probability distribution, byte filler, and
+ * collection helper (`shuffle`, `choose`) is supplied as a `default` method.
+ *
+ * @see XoshiroRandom
+ * @see SyncRandom
+ * @see SecureRandom
+ * @since 0.1.5
+ */
+interface Random {
+
+  // ==================== Core Entropy Primitive ====================
+
+  /** Returns a uniformly distributed 64-bit unsigned integer across `[0, ulong.MAX_VALUE]`. */
+  ulong randULong();
+
+  // ==================== Boolean & Bernoulli ====================
+
+  /** Returns a uniformly distributed `boolean` (`true` or `false` with equal probability). */
+  default boolean randBoolean() {
+    return (randULong() >> 63ul) != 0ul;
+  }
+
+  /**
+   * Returns `true` with probability `probability` (`0.0 <= probability <= 1.0`).
+   *
+   * @throws IllegalArgumentException If `probability` is `NAN` or outside `[0.0, 1.0]`.
+   */
+  default boolean randChance(double probability) {
+    if (double.isNaN(probability) || probability < 0.0 || probability > 1.0) {
+      throw new IllegalArgumentException("probability must be in [0.0, 1.0], got \{probability}");
+    }
+    if (probability == 0.0) return false;
+    if (probability == 1.0) return true;
+    return randDouble() < probability;
+  }
+
+  // ==================== Unbounded Integer Primitives ====================
+
+  /** Returns a uniformly distributed `byte` across `[byte.MIN_VALUE, byte.MAX_VALUE]`. */
+  default byte randByte() {
+    return (byte) (randULong() >> 56ul);
+  }
+
+  /** Returns a uniformly distributed `ubyte` across `[0, 255]`. */
+  default ubyte randUByte() {
+    return (ubyte) (randULong() >> 56ul);
+  }
+
+  /** Returns a uniformly distributed `short` across `[short.MIN_VALUE, short.MAX_VALUE]`. */
+  default short randShort() {
+    return (short) (randULong() >> 48ul);
+  }
+
+  /** Returns a uniformly distributed `ushort` across `[0, 65535]`. */
+  default ushort randUShort() {
+    return (ushort) (randULong() >> 48ul);
+  }
+
+  /** Returns a uniformly distributed `int` across `[int.MIN_VALUE, int.MAX_VALUE]`. */
+  default int randInt() {
+    return (int) (randULong() >> 32ul);
+  }
+
+  /** Returns a uniformly distributed `uint` across `[0, uint.MAX_VALUE]`. */
+  default uint randUInt() {
+    return (uint) (randULong() >> 32ul);
+  }
+
+  /** Returns a uniformly distributed `long` across `[long.MIN_VALUE, long.MAX_VALUE]`. */
+  default long randLong() {
+    return (long) randULong();
+  }
+
+  /** Returns a uniformly distributed 128-bit signed `cent` across `[cent.MIN_VALUE, cent.MAX_VALUE]`. */
+  default cent randCent() {
+    return (cent) randUCent();
+  }
+
+  /** Returns a uniformly distributed 128-bit unsigned `ucent` across `[0, ucent.MAX_VALUE]`. */
+  default ucent randUCent() {
+    ucent hi = (ucent) randULong();
+    ucent lo = (ucent) randULong();
+    return (hi << 64u128) | lo;
+  }
+
+  // ==================== Unbiased Bounded Integer Primitives ====================
+
+  /**
+   * Returns an unbiased `ulong` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound == 0`.
+   */
+  default ulong randULong(ulong bound) {
+    if (bound == 0ul) {
+      throw new IllegalArgumentException("bound must be positive.");
+    }
+    if ((bound & (bound - 1ul)) == 0ul) {
+      return randULong() & (bound - 1ul);
+    }
+    ulong threshold = (0ul - bound) % bound;
+    while (true) {
+      ulong r = randULong();
+      if (r >= threshold) {
+        return r % bound;
+      }
+    }
+  }
+
+  /**
+   * Returns an unbiased `ulong` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default ulong randULong(ulong min, ulong max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    return min + randULong(max - min);
+  }
+
+  /**
+   * Returns an unbiased `long` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound <= 0`.
+   */
+  default long randLong(long bound) {
+    if (bound <= 0l) {
+      throw new IllegalArgumentException("bound must be positive, got \{bound}.");
+    }
+    return (long) randULong((ulong) bound);
+  }
+
+  /**
+   * Returns an unbiased `long` in `[min, max)` (overflow-safe across the full `long` range).
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default long randLong(long min, long max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    ulong span = (ulong) max - (ulong) min;
+    return (long) ((ulong) min + randULong(span));
+  }
+
+  /**
+   * Returns an unbiased `uint` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound == 0`.
+   */
+  default uint randUInt(uint bound) {
+    if (bound == 0u32) {
+      throw new IllegalArgumentException("bound must be positive.");
+    }
+    return (uint) randULong((ulong) bound);
+  }
+
+  /**
+   * Returns an unbiased `uint` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default uint randUInt(uint min, uint max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    return min + (uint) randULong((ulong) (max - min));
+  }
+
+  /**
+   * Returns an unbiased `int` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound <= 0`.
+   */
+  default int randInt(int bound) {
+    if (bound <= 0) {
+      throw new IllegalArgumentException("bound must be positive, got \{bound}.");
+    }
+    return (int) randULong((ulong) bound);
+  }
+
+  /**
+   * Returns an unbiased `int` in `[min, max)` (overflow-safe across `[int.MIN_VALUE, int.MAX_VALUE]`).
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default int randInt(int min, int max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    ulong span = (ulong) ((long) max - (long) min);
+    return (int) ((long) min + (long) randULong(span));
+  }
+
+  /**
+   * Returns an unbiased `ushort` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound == 0`.
+   */
+  default ushort randUShort(ushort bound) {
+    if (bound == 0u16) {
+      throw new IllegalArgumentException("bound must be positive.");
+    }
+    return (ushort) randULong((ulong) bound);
+  }
+
+  /**
+   * Returns an unbiased `ushort` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default ushort randUShort(ushort min, ushort max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    return (ushort) ((ulong) min + randULong((ulong) (max - min)));
+  }
+
+  /**
+   * Returns an unbiased `short` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound <= 0`.
+   */
+  default short randShort(short bound) {
+    if (bound <= (short) 0) {
+      throw new IllegalArgumentException("bound must be positive, got \{bound}.");
+    }
+    return (short) randULong((ulong) (int) bound);
+  }
+
+  /**
+   * Returns an unbiased `short` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default short randShort(short min, short max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    ulong span = (ulong) ((int) max - (int) min);
+    return (short) ((int) min + (int) randULong(span));
+  }
+
+  /**
+   * Returns an unbiased `ubyte` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound == 0`.
+   */
+  default ubyte randUByte(ubyte bound) {
+    if (bound == 0u8) {
+      throw new IllegalArgumentException("bound must be positive.");
+    }
+    return (ubyte) randULong((ulong) bound);
+  }
+
+  /**
+   * Returns an unbiased `ubyte` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default ubyte randUByte(ubyte min, ubyte max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    return (ubyte) ((ulong) min + randULong((ulong) (max - min)));
+  }
+
+  /**
+   * Returns an unbiased `byte` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound <= 0`.
+   */
+  default byte randByte(byte bound) {
+    if (bound <= (byte) 0) {
+      throw new IllegalArgumentException("bound must be positive, got \{bound}.");
+    }
+    return (byte) randULong((ulong) (int) bound);
+  }
+
+  /**
+   * Returns an unbiased `byte` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default byte randByte(byte min, byte max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    ulong span = (ulong) ((int) max - (int) min);
+    return (byte) ((int) min + (int) randULong(span));
+  }
+
+  /**
+   * Returns an unbiased 128-bit `ucent` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound == 0`.
+   */
+  default ucent randUCent(ucent bound) {
+    if (bound == 0u128) {
+      throw new IllegalArgumentException("bound must be positive.");
+    }
+    if ((bound & (bound - 1u128)) == 0u128) {
+      return randUCent() & (bound - 1u128);
+    }
+    ucent threshold = (0u128 - bound) % bound;
+    while (true) {
+      ucent r = randUCent();
+      if (r >= threshold) {
+        return r % bound;
+      }
+    }
+  }
+
+  /**
+   * Returns an unbiased 128-bit `ucent` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default ucent randUCent(ucent min, ucent max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    return min + randUCent(max - min);
+  }
+
+  /**
+   * Returns an unbiased 128-bit `cent` in `[0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound <= 0`.
+   */
+  default cent randCent(cent bound) {
+    if (bound <= 0c) {
+      throw new IllegalArgumentException("bound must be positive, got \{bound}.");
+    }
+    return (cent) randUCent((ucent) bound);
+  }
+
+  /**
+   * Returns an unbiased 128-bit `cent` in `[min, max)` (overflow-safe across the full `cent` range).
+   *
+   * @throws IllegalArgumentException If `min >= max`.
+   */
+  default cent randCent(cent min, cent max) {
+    if (min >= max) {
+      throw new IllegalArgumentException("Invalid range: min (\{min}) >= max (\{max}).");
+    }
+    ucent span = (ucent) max - (ucent) min;
+    return (cent) ((ucent) min + randUCent(span));
+  }
+
+  // ==================== Uniform Floating-Point Primitives ====================
+
+  /** Returns a uniformly distributed `half` in `[0.0h, 1.0h)` using 11 random significand bits. */
+  default half randHalf() {
+    // 2^-11 = 0.00048828125
+    return (half) ((double) (randULong() >> 53ul) * 0.00048828125);
+  }
+
+  /**
+   * Returns a uniformly distributed `half` in `[0.0h, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound` is not finite or `bound <= 0.0h`.
+   */
+  default half randHalf(half bound) {
+    if (!half.isFinite(bound) || bound <= 0.0h) {
+      throw new IllegalArgumentException("bound must be finite and positive, got \{bound}.");
+    }
+    return randHalf(0.0h, bound);
+  }
+
+  /**
+   * Returns a uniformly distributed `half` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min` or `max` is not finite or `min >= max`.
+   */
+  default half randHalf(half min, half max) {
+    if (!half.isFinite(min) || !half.isFinite(max) || min >= max) {
+      throw new IllegalArgumentException("Invalid half range: [\{min}, \{max}).");
+    }
+    double r = (double) randHalf();
+    double dMin = (double) min;
+    double dMax = (double) max;
+    half val = (half) (dMin + (dMax - dMin) * r);
+    if (val >= max) {
+      val = nextafter(max, half.NEG_INF);
+    }
+    return val;
+  }
+
+  /** Returns a uniformly distributed `float` in `[0.0f, 1.0f)` using 24 random significand bits. */
+  default float randFloat() {
+    // 2^-24 = 5.960464477539063e-8
+    return (float) ((double) (randULong() >> 40ul) * 5.9604644775390625e-8);
+  }
+
+  /**
+   * Returns a uniformly distributed `float` in `[0.0f, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound` is not finite or `bound <= 0.0f`.
+   */
+  default float randFloat(float bound) {
+    if (!float.isFinite(bound) || bound <= 0.0f) {
+      throw new IllegalArgumentException("bound must be finite and positive, got \{bound}.");
+    }
+    return randFloat(0.0f, bound);
+  }
+
+  /**
+   * Returns a uniformly distributed `float` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min` or `max` is not finite or `min >= max`.
+   */
+  default float randFloat(float min, float max) {
+    if (!float.isFinite(min) || !float.isFinite(max) || min >= max) {
+      throw new IllegalArgumentException("Invalid float range: [\{min}, \{max}).");
+    }
+    double r = (double) randFloat();
+    double dMin = (double) min;
+    double dMax = (double) max;
+    float val = (float) (dMin + (dMax - dMin) * r);
+    if (val >= max) {
+      val = nextafter(max, float.NEG_INF);
+    }
+    return val;
+  }
+
+  /** Returns a uniformly distributed `double` in `[0.0, 1.0)` using 53 random significand bits. */
+  default double randDouble() {
+    // 2^-53 = 1.1102230246251565e-16
+    return (double) (randULong() >> 11ul) * 1.1102230246251565e-16;
+  }
+
+  /**
+   * Returns a uniformly distributed `double` in `[0.0, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound` is not finite or `bound <= 0.0`.
+   */
+  default double randDouble(double bound) {
+    if (!double.isFinite(bound) || bound <= 0.0) {
+      throw new IllegalArgumentException("bound must be finite and positive, got \{bound}.");
+    }
+    return randDouble(0.0, bound);
+  }
+
+  /**
+   * Returns a uniformly distributed `double` in `[min, max)` (overflow-safe for wide spans).
+   *
+   * @throws IllegalArgumentException If `min` or `max` is not finite or `min >= max`.
+   */
+  default double randDouble(double min, double max) {
+    if (!double.isFinite(min) || !double.isFinite(max) || min >= max) {
+      throw new IllegalArgumentException("Invalid double range: [\{min}, \{max}).");
+    }
+    double r = randDouble();
+    double diff = max - min;
+    double val = double.isFinite(diff) ? (min + diff * r) : (min * (1.0 - r) + max * r);
+    if (val >= max) {
+      val = nextafter(max, double.NEG_INF);
+    }
+    return val;
+  }
+
+  /** Returns a uniformly distributed 128-bit `decimal` in `[0.0m, 1.0m)` using 113 random significand bits. */
+  default decimal randDecimal() {
+    ucent bits113 = randUCent() >> 15u128;
+    return ldexp((decimal) bits113, -113);
+  }
+
+  /**
+   * Returns a uniformly distributed 128-bit `decimal` in `[0.0m, bound)`.
+   *
+   * @throws IllegalArgumentException If `bound` is not finite or `bound <= 0.0m`.
+   */
+  default decimal randDecimal(decimal bound) {
+    if (!decimal.isFinite(bound) || bound <= 0.0m) {
+      throw new IllegalArgumentException("bound must be finite and positive, got \{bound}.");
+    }
+    return randDecimal(0.0m, bound);
+  }
+
+  /**
+   * Returns a uniformly distributed 128-bit `decimal` in `[min, max)`.
+   *
+   * @throws IllegalArgumentException If `min` or `max` is not finite or `min >= max`.
+   */
+  default decimal randDecimal(decimal min, decimal max) {
+    if (!decimal.isFinite(min) || !decimal.isFinite(max) || min >= max) {
+      throw new IllegalArgumentException("Invalid decimal range: [\{min}, \{max}).");
+    }
+    decimal r = randDecimal();
+    decimal diff = max - min;
+    decimal val = decimal.isFinite(diff) ? (min + diff * r) : (min * (1.0m - r) + max * r);
+    if (val >= max) {
+      val = nextafter(max, decimal.NEG_INF);
+    }
+    return val;
+  }
+
+  // ==================== Probability Distributions ====================
+
+  /**
+   * Returns a standard normally (Gaussian) distributed `double` with mean `0.0`
+   * and standard deviation `1.0` via stateless Box-Muller transform.
+   */
+  default double randNormal() {
+    // u1 in (0, 1] avoids ln(0)
+    double u1 = 1.0 - randDouble();
+    double u2 = randDouble();
+    return sqrt(-2.0 * ln(u1)) * cos(TAU64 * u2);
+  }
+
+  /**
+   * Returns a normally (Gaussian) distributed `double` with the given `mean`
+   * and `stdDev` (`stdDev >= 0.0`).
+   *
+   * @throws IllegalArgumentException If `mean` or `stdDev` is not finite or `stdDev < 0.0`.
+   */
+  default double randNormal(double mean, double stdDev) {
+    if (!double.isFinite(mean) || !double.isFinite(stdDev) || stdDev < 0.0) {
+      throw new IllegalArgumentException("Invalid normal distribution parameters: mean=\{mean}, stdDev=\{stdDev}");
+    }
+    if (stdDev == 0.0) {
+      return mean;
+    }
+    return mean + stdDev * randNormal();
+  }
+
+  /**
+   * Returns an exponentially distributed `double` with rate parameter `lambda > 0.0`.
+   *
+   * @throws IllegalArgumentException If `lambda` is not finite or `lambda <= 0.0`.
+   */
+  default double randExponential(double lambda) {
+    if (!double.isFinite(lambda) || lambda <= 0.0) {
+      throw new IllegalArgumentException("lambda must be finite and positive, got \{lambda}.");
+    }
+    double u = 1.0 - randDouble();
+    return -ln(u) / lambda;
+  }
+
+  // ==================== Bulk Byte Generation ====================
+
+  /** Fills `dest` with random unsigned bytes. */
+  default void fillBytes(ubyte[] dest) {
+    ulong len = dest.length;
+    if (len == 0) {
+      return;
+    }
+    ulong i = 0ul;
+    while (i + 8ul <= len) {
+      ulong v = randULong();
+      dest[i]       = (ubyte) (v & 0xFFul);
+      dest[i + 1ul] = (ubyte) ((v >> 8ul) & 0xFFul);
+      dest[i + 2ul] = (ubyte) ((v >> 16ul) & 0xFFul);
+      dest[i + 3ul] = (ubyte) ((v >> 24ul) & 0xFFul);
+      dest[i + 4ul] = (ubyte) ((v >> 32ul) & 0xFFul);
+      dest[i + 5ul] = (ubyte) ((v >> 40ul) & 0xFFul);
+      dest[i + 6ul] = (ubyte) ((v >> 48ul) & 0xFFul);
+      dest[i + 7ul] = (ubyte) ((v >> 56ul) & 0xFFul);
+      i += 8ul;
+    }
+    if (i < len) {
+      ulong v = randULong();
+      while (i < len) {
+        dest[i] = (ubyte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Fills `dest` slice with random unsigned bytes. */
+  default void fillBytes(Slice<ubyte> dest) {
+    ulong len = dest.length;
+    ulong i = 0ul;
+    while (i + 8ul <= len) {
+      ulong v = randULong();
+      dest[i]       = (ubyte) (v & 0xFFul);
+      dest[i + 1ul] = (ubyte) ((v >> 8ul) & 0xFFul);
+      dest[i + 2ul] = (ubyte) ((v >> 16ul) & 0xFFul);
+      dest[i + 3ul] = (ubyte) ((v >> 24ul) & 0xFFul);
+      dest[i + 4ul] = (ubyte) ((v >> 32ul) & 0xFFul);
+      dest[i + 5ul] = (ubyte) ((v >> 40ul) & 0xFFul);
+      dest[i + 6ul] = (ubyte) ((v >> 48ul) & 0xFFul);
+      dest[i + 7ul] = (ubyte) ((v >> 56ul) & 0xFFul);
+      i += 8ul;
+    }
+    if (i < len) {
+      ulong v = randULong();
+      while (i < len) {
+        dest[i] = (ubyte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Fills `dest` with random signed bytes. */
+  default void fillBytes(byte[] dest) {
+    ulong len = dest.length;
+    if (len == 0) {
+      return;
+    }
+    ulong i = 0ul;
+    while (i + 8ul <= len) {
+      ulong v = randULong();
+      dest[i]       = (byte) (v & 0xFFul);
+      dest[i + 1ul] = (byte) ((v >> 8ul) & 0xFFul);
+      dest[i + 2ul] = (byte) ((v >> 16ul) & 0xFFul);
+      dest[i + 3ul] = (byte) ((v >> 24ul) & 0xFFul);
+      dest[i + 4ul] = (byte) ((v >> 32ul) & 0xFFul);
+      dest[i + 5ul] = (byte) ((v >> 40ul) & 0xFFul);
+      dest[i + 6ul] = (byte) ((v >> 48ul) & 0xFFul);
+      dest[i + 7ul] = (byte) ((v >> 56ul) & 0xFFul);
+      i += 8ul;
+    }
+    if (i < len) {
+      ulong v = randULong();
+      while (i < len) {
+        dest[i] = (byte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Fills `dest` slice with random signed bytes. */
+  default void fillBytes(Slice<byte> dest) {
+    ulong len = dest.length;
+    ulong i = 0ul;
+    while (i + 8ul <= len) {
+      ulong v = randULong();
+      dest[i]       = (byte) (v & 0xFFul);
+      dest[i + 1ul] = (byte) ((v >> 8ul) & 0xFFul);
+      dest[i + 2ul] = (byte) ((v >> 16ul) & 0xFFul);
+      dest[i + 3ul] = (byte) ((v >> 24ul) & 0xFFul);
+      dest[i + 4ul] = (byte) ((v >> 32ul) & 0xFFul);
+      dest[i + 5ul] = (byte) ((v >> 40ul) & 0xFFul);
+      dest[i + 6ul] = (byte) ((v >> 48ul) & 0xFFul);
+      dest[i + 7ul] = (byte) ((v >> 56ul) & 0xFFul);
+      i += 8ul;
+    }
+    if (i < len) {
+      ulong v = randULong();
+      while (i < len) {
+        dest[i] = (byte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Fills any `WritableIndexable<ulong, ubyte>` container (such as `ArrayList<ubyte>`) with random unsigned bytes. */
+  default void fillBytes(WritableIndexable<ulong, ubyte> dest) {
+    if (dest == null) {
+      throw new NullPointerException("dest must not be null.");
+    }
+    ulong len = dest.size();
+    ulong i = 0ul;
+    while (i < len) {
+      ulong v = randULong();
+      for (int k = 0; k < 8 && i < len; k++) {
+        dest[i] = (ubyte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Fills any `WritableIndexable<ulong, byte>` container (such as `ArrayList<byte>`) with random signed bytes. */
+  default void fillBytes(WritableIndexable<ulong, byte> dest) {
+    if (dest == null) {
+      throw new NullPointerException("dest must not be null.");
+    }
+    ulong len = dest.size();
+    ulong i = 0ul;
+    while (i < len) {
+      ulong v = randULong();
+      for (int k = 0; k < 8 && i < len; k++) {
+        dest[i] = (byte) (v & 0xFFul);
+        v = v >> 8ul;
+        i++;
+      }
+    }
+  }
+
+  /** Allocates and returns a new `ubyte[]` of length `count` filled with random bytes. */
+  default ubyte[] randBytes(ulong count) {
+    ubyte[] buf = new ubyte[count];
+    if (count > 0ul) {
+      fillBytes(buf);
+    }
+    return buf;
+  }
+
+  // ==================== Sequence Shuffling & Selection ====================
+
+  /** Shuffles `items` in-place with uniform probability using the Fisher-Yates algorithm. */
+  default <T> void shuffle(T[] items) {
+    ulong n = items.length;
+    if (n <= 1ul) {
+      return;
+    }
+    ulong i = n - 1ul;
+    while (i > 0ul) {
+      ulong j = randULong(i + 1ul);
+      if (i != j) {
+        T tmp = items[i];
+        items[i] = items[j];
+        items[j] = tmp;
+      }
+      i--;
+    }
+  }
+
+  /** Shuffles `items` slice in-place with uniform probability using the Fisher-Yates algorithm. */
+  default <T> void shuffle(Slice<T> items) {
+    ulong n = items.length;
+    if (n <= 1ul) {
+      return;
+    }
+    ulong i = n - 1ul;
+    while (i > 0ul) {
+      ulong j = randULong(i + 1ul);
+      if (i != j) {
+        T tmp = items[i];
+        items[i] = items[j];
+        items[j] = tmp;
+      }
+      i--;
+    }
+  }
+
+  /** Shuffles any `WritableIndexable<ulong, T>` container (such as `ArrayList<T>`) in-place using Fisher-Yates. */
+  default <T> void shuffle(WritableIndexable<ulong, T> items) {
+    if (items == null) {
+      throw new NullPointerException("items must not be null.");
+    }
+    ulong n = items.size();
+    if (n <= 1ul) {
+      return;
+    }
+    ulong i = n - 1ul;
+    while (i > 0ul) {
+      ulong j = randULong(i + 1ul);
+      if (i != j) {
+        T tmp = items[i];
+        items[i] = items[j];
+        items[j] = tmp;
+      }
+      i--;
+    }
+  }
+
+  /**
+   * Returns a uniformly chosen random element from `items`.
+   *
+   * @throws IllegalArgumentException If `items` is empty.
+   */
+  default <T> T choose(T[] items) {
+    if (items.length == 0ul) {
+      throw new IllegalArgumentException("Cannot choose from an empty array.");
+    }
+    return items[randULong(items.length)];
+  }
+
+  /**
+   * Returns a uniformly chosen random element from `items` slice.
+   *
+   * @throws IllegalArgumentException If `items` is empty.
+   */
+  default <T> T choose(Slice<T> items) {
+    if (items.length == 0ul) {
+      throw new IllegalArgumentException("Cannot choose from an empty slice.");
+    }
+    return items[randULong(items.length)];
+  }
+
+  /**
+   * Returns a uniformly chosen random element from any `Indexable<ulong, T>` container.
+   *
+   * @throws NullPointerException If `items` is `null`.
+   * @throws IllegalArgumentException If `items` is empty.
+   */
+  default <T> T choose(Indexable<ulong, T> items) {
+    if (items == null) {
+      throw new NullPointerException("items must not be null.");
+    }
+    ulong n = items.size();
+    if (n == 0ul) {
+      throw new IllegalArgumentException("Cannot choose from an empty sequence.");
+    }
+    return items[randULong(n)];
+  }
+}

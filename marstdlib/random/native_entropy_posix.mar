@@ -1,0 +1,49 @@
+@file:Platform(osFamily = "unix")
+import parent random;
+
+// ==================== POSIX CSPRNG Bindings (Linux getrandom / macOS arc4random_buf) ====================
+
+@Platform(os = "linux")
+private extern long getrandom(void* buf, ulong buflen, uint flags);
+
+@Platform(os = "macos")
+private extern void arc4random_buf(void* buf, ulong nbytes);
+
+@Platform(os = "linux")
+@Actual internal boolean native_fill_entropy(ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return true;
+  }
+  if (buf == null) {
+    return false;
+  }
+  ulong offset = 0ul;
+  while (offset < len) {
+    long n = getrandom((void*) (buf + offset), len - offset, 0u32);
+    if (n > 0l) {
+      offset += (ulong) n;
+    } else if (n == 0l) {
+      return false;
+    } else {
+      // Retry transiently on EINTR or bail after repeated failures
+      long retry = getrandom((void*) (buf + offset), len - offset, 0u32);
+      if (retry <= 0l) {
+        return false;
+      }
+      offset += (ulong) retry;
+    }
+  }
+  return true;
+}
+
+@Platform(os = "macos")
+@Actual internal boolean native_fill_entropy(ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return true;
+  }
+  if (buf == null) {
+    return false;
+  }
+  arc4random_buf((void*) buf, len);
+  return true;
+}

@@ -585,6 +585,9 @@ public final class MarProjectCompiler {
         };
 
         List<AnalyzedModule> analyzedModules = new ArrayList<>(topoOrder.size());
+        Map<ModuleId, Path> rootFileByModuleId = new HashMap<>();
+        Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
+        Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
         for (Path file : topoOrder) {
             ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
             List<Statement> stmts = logicalModuleStatements.getOrDefault(file, List.of());
@@ -596,6 +599,8 @@ public final class MarProjectCompiler {
                 List<Statement> partList = rawParsedFiles.get(part);
                 perFile.put(part, partList != null ? partList : List.of());
             }
+            rootFileByModuleId.put(moduleId, file);
+            perFileByModuleId.put(moduleId, perFile);
 
             SemanticModel model = new SemanticModel(layout, moduleId);
             attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, issuesByFile);
@@ -607,14 +612,17 @@ public final class MarProjectCompiler {
             modelsByPath.put(file, model);
             analyzedModules.add(new AnalyzedModule(moduleId, file, parts, perFile, stmts, model));
 
-            PositionIndex posIndex = parts.isEmpty() ? null : buildPositionIndex(perFile);
             for (SemanticDiagnostic diag : model.diagnostics().errors()) {
-                Path ownerFile = resolveDiagnosticFile(diag.pos(), file, posIndex);
+                Path ownerFile = resolveDiagnosticFileForModule(
+                        diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
+                );
                 addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), false));
                 errors.add(ownerFile.getFileName() + ": " + diag.format());
             }
             for (SemanticDiagnostic diag : model.diagnostics().warnings()) {
-                Path ownerFile = resolveDiagnosticFile(diag.pos(), file, posIndex);
+                Path ownerFile = resolveDiagnosticFileForModule(
+                        diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
+                );
                 addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), true));
             }
         }
@@ -765,10 +773,23 @@ public final class MarProjectCompiler {
             }
         };
 
+        Map<ModuleId, Path> rootFileByModuleId = new HashMap<>();
+        Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
+        Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
         for (Path file : topoOrder) {
             ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
             List<Statement> stmts = logicalModuleStatements.get(file);
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
+            Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
+            List<Statement> rootList = rawParsedFiles.get(file);
+            perFile.put(file, rootList != null ? rootList : List.of());
+            for (Path part : parts) {
+                List<Statement> partList = rawParsedFiles.get(part);
+                perFile.put(part, partList != null ? partList : List.of());
+            }
+            rootFileByModuleId.put(moduleId, file);
+            perFileByModuleId.put(moduleId, perFile);
+
             SemanticModel model = new SemanticModel(layout, moduleId);
             attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, ignoredIssues);
 
@@ -779,20 +800,11 @@ public final class MarProjectCompiler {
 
             modelsByPath.put(file, model);
             if (model.hasErrors()) {
-                PositionIndex posIndex = null;
-                if (!parts.isEmpty()) {
-                    Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
-                    List<Statement> rootList = rawParsedFiles.get(file);
-                    perFile.put(file, rootList != null ? rootList : List.of());
-                    for (Path part : parts) {
-                        List<Statement> partList = rawParsedFiles.get(part);
-                        perFile.put(part, partList != null ? partList : List.of());
-                    }
-                    posIndex = buildPositionIndex(perFile);
-                }
                 for (SemanticDiagnostic diag : model.diagnostics().errors()) {
-                    Path ownerFile = resolveDiagnosticFile(diag.pos(), file, posIndex);
-                    errors.add(ownerFile.getFileName() + ": " + diag);
+                    Path ownerFile = resolveDiagnosticFileForModule(
+                            diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
+                    );
+                    errors.add(ownerFile.getFileName() + ": " + diag.format());
                 }
             }
         }
@@ -1669,6 +1681,27 @@ public final class MarProjectCompiler {
                 }
             }
         }
+    }
+
+    private static Path resolveDiagnosticFileForModule(
+            SemanticDiagnostic diag,
+            ModuleId currentModule,
+            Path defaultFile,
+            Map<ModuleId, Path> rootFileByModuleId,
+            Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId,
+            Map<ModuleId, PositionIndex> posIndexByModuleId
+    ) {
+        ModuleId originMod = diag.originModule();
+        ModuleId targetMod = (originMod != null && rootFileByModuleId.containsKey(originMod))
+                ? originMod
+                : currentModule;
+        Path fallbackFile = rootFileByModuleId.getOrDefault(targetMod, defaultFile);
+        Map<Path, List<Statement>> perFile = perFileByModuleId.get(targetMod);
+        if (perFile == null || perFile.size() <= 1) {
+            return fallbackFile;
+        }
+        PositionIndex posIndex = posIndexByModuleId.computeIfAbsent(targetMod, _ -> buildPositionIndex(perFile));
+        return resolveDiagnosticFile(diag.pos(), fallbackFile, posIndex);
     }
 
     private static Path resolveDiagnosticFile(Position pos, Path defaultFile, PositionIndex posIndex) {

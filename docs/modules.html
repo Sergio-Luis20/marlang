@@ -366,13 +366,28 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                             pattern-based <code>format</code>/<code>parse_*</code>.
                         </td>
                     </tr>
+                    <tr>
+                        <td><code>random</code></td>
+                        <td>Cross-platform CSPRNG entropy via <code>@file:Platform</code>/<code>@Expect</code>/<code>@Actual</code>
+                            (Windows dynamic <code>BCryptGenRandom</code>/<code>RtlGenRandom</code>, Linux <code>getrandom</code>,
+                            macOS <code>arc4random_buf</code>): unified <code>Random</code> interface with default methods
+                            covering all 15 numeric primitives (except <code>char</code>), unbiased rejection-sampled bounds
+                            for every integer &amp; floating-point type, <code>randChance</code>, stateless Box-Muller
+                            <code>randNormal</code>, <code>randExponential</code>, bulk <code>fillBytes</code>/<code>randBytes</code>,
+                            and Fisher-Yates <code>shuffle</code>/<code>choose</code> (supporting arrays, <code>Slice&lt;T&gt;</code>,
+                            and <code>Indexable</code>/<code>WritableIndexable</code>), plus <code>XoshiroRandom</code>
+                            (Xoshiro256** with <code>jump</code>/<code>split</code>/<code>clone</code>),
+                            thread-safe <code>SyncRandom</code>, OS-backed <code>SecureRandom</code>, and the shared
+                            global <code>rng</code> instance.
+                        </td>
+                    </tr>
                     </tbody>
                 </table>
             </div>
             <h2 id="roadmap">Roadmap</h2>
             <ol>
                 <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash;
-                    <code>random</code>, <code>os</code>/<code>env</code>/<code>path</code>, <code>process</code>,
+                    <code>os</code>/<code>env</code>/<code>path</code>, <code>process</code>,
                     <code>bytes</code> &amp; SIMD/vectorization primitives (building on <code>mem</code>), collection
                     algorithms &amp; immutable/synchronized views, <code>collections.concurrent</code>, and OS/virtual
                     threads.

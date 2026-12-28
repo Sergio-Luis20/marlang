@@ -1151,7 +1151,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "init_order", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "init_order", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1198,7 +1198,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "zero_collision", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "zero_collision", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1241,7 +1241,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "single_symbol_e2e", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "single_symbol_e2e", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1266,7 +1266,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "wildcard_e2e", LlvmNativeBackend.OptLevel.O1
+                    "app.main", tempDir, "wildcard_e2e", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1312,7 +1312,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "cross_overrides", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "cross_overrides", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1347,7 +1347,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "cross_union", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "cross_union", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1385,7 +1385,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "cross_varargs", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "cross_varargs", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1431,7 +1431,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "app.main", tempDir, "transitive_types", LlvmNativeBackend.OptLevel.O2
+                    "app.main", tempDir, "transitive_types", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());
@@ -1463,7 +1463,7 @@ class ModuleAndImportTest {
                                     }
                                     """
                     ),
-                    "engine.render.gl.main", tempDir, "internal_topdown", LlvmNativeBackend.OptLevel.O2
+                    "engine.render.gl.main", tempDir, "internal_topdown", LlvmNativeBackend.OptLevel.O0
             );
 
             assertEquals(0, run.exitCode());

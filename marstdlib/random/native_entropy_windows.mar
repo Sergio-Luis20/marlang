@@ -1,0 +1,72 @@
+@file:Platform(os = "windows")
+import parent random;
+
+// ==================== Windows CSPRNG Bindings (dynamic BCrypt / RtlGenRandom) ====================
+
+private extern void* LoadLibraryA(const byte* lpLibFileName);
+private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
+
+private const uint BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2u32;
+
+private void* cached_bcrypt_fn;
+private void* cached_rtl_fn;
+private boolean entropy_resolved;
+
+private void resolve_win_entropy() {
+  if (entropy_resolved) {
+    return;
+  }
+  void* bcryptMod = LoadLibraryA(c"bcrypt.dll");
+  if (bcryptMod != null) {
+    cached_bcrypt_fn = GetProcAddress(bcryptMod, c"BCryptGenRandom");
+  }
+  if (cached_bcrypt_fn == null) {
+    void* advMod = LoadLibraryA(c"advapi32.dll");
+    if (advMod != null) {
+      cached_rtl_fn = GetProcAddress(advMod, c"SystemFunction036");
+    }
+  }
+  entropy_resolved = true;
+}
+
+@Actual internal boolean native_fill_entropy(ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return true;
+  }
+  if (buf == null) {
+    return false;
+  }
+  resolve_win_entropy();
+
+  ulong offset = 0ul;
+  if (cached_bcrypt_fn != null) {
+    const uint BCRYPT_USE_SYSTEM_PREFERRED_RNG = 2u32;
+    int(void*, ubyte*, uint, uint) genFn = (int(void*, ubyte*, uint, uint)) cached_bcrypt_fn;
+    while (offset < len) {
+      ulong rem = len - offset;
+      uint chunk = rem > 0x7FFFFFFFul ? 0x7FFFFFFFu32 : (uint) rem;
+      int status = genFn(null, buf + offset, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+      if (status < 0) {
+        return false;
+      }
+      offset += (ulong) chunk;
+    }
+    return true;
+  }
+
+  if (cached_rtl_fn != null) {
+    ubyte(void*, uint) rtlFn = (ubyte(void*, uint)) cached_rtl_fn;
+    while (offset < len) {
+      ulong rem = len - offset;
+      uint chunk = rem > 0x7FFFFFFFul ? 0x7FFFFFFFu32 : (uint) rem;
+      ubyte ok = rtlFn((void*) (buf + offset), chunk);
+      if (ok == 0u8) {
+        return false;
+      }
+      offset += (ulong) chunk;
+    }
+    return true;
+  }
+
+  return false;
+}

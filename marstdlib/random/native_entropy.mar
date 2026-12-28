@@ -1,0 +1,11 @@
+import parent random;
+
+// ==================== Cross-Platform OS Cryptographic Entropy Contract ====================
+
+/**
+ * Fills `len` bytes starting at `buf` with cryptographically strong random bytes
+ * provided by the operating system.
+ *
+ * @return `true` on success, `false` if the OS entropy source failed.
+ */
+@Expect internal boolean native_fill_entropy(ubyte* buf, ulong len);

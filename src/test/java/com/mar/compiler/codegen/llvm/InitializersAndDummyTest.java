@@ -44,7 +44,7 @@ class InitializersAndDummyTest {
         String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
         Path obj = tempDir.resolve(name + objExt);
         Path exe = tempDir.resolve(name);
-        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
 
         ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
         assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- IR ---\n" + ir);

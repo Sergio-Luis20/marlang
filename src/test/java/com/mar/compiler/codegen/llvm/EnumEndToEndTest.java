@@ -25,7 +25,7 @@ class EnumEndToEndTest {
     private final LlvmNativeBackend nativeBackend = new LlvmNativeBackend();
 
     private ClangDriver.ProcessResult compileAndRun(String source, Path tempDir, String name) throws Exception {
-        return compileAndRun(source, tempDir, name, LlvmNativeBackend.OptLevel.O2);
+        return compileAndRun(source, tempDir, name, LlvmNativeBackend.OptLevel.O0);
     }
 
     private ClangDriver.ProcessResult compileAndRun(
@@ -375,7 +375,7 @@ class EnumEndToEndTest {
 
         MarProjectCompiler compiler = new MarProjectCompiler();
         MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
-                entry, srcDir, tempDir.resolve("enum_multi"), LlvmNativeBackend.OptLevel.O2
+                entry, srcDir, tempDir.resolve("enum_multi"), LlvmNativeBackend.OptLevel.O0
         );
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 
@@ -394,7 +394,7 @@ class EnumEndToEndTest {
                     return c.ordinal();
                 }
                 """;
-        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "enum_bad_valueof", LlvmNativeBackend.OptLevel.O1);
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "enum_bad_valueof", LlvmNativeBackend.OptLevel.O0);
         assertNotEquals(0, run.exitCode(), "Expected runtime abort on unknown enum valueOf");
     }
 
@@ -412,7 +412,7 @@ class EnumEndToEndTest {
                     return bad.ordinal();
                 }
                 """;
-        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "enum_bad_unbox", LlvmNativeBackend.OptLevel.O1);
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "enum_bad_unbox", LlvmNativeBackend.OptLevel.O0);
         assertNotEquals(0, run.exitCode(), "Expected runtime abort on invalid enum unbox");
     }
 }

@@ -1,0 +1,256 @@
+import parent random;
+
+// ==================== Internal Seed & Bit-Rotation Helpers ====================
+
+@Inline(InlineMode.ALWAYS)
+private ulong rotl64(ulong x, ulong k) {
+  return (x << k) | (x >> (64ul - k));
+}
+
+@Inline(InlineMode.ALWAYS)
+private ulong splitmix64_next(ulong* state) {
+  ulong s = *state + 0x9E3779B97F4A7C15ul;
+  *state = s;
+  ulong z = s;
+  z = (z ^ (z >> 30ul)) * 0xBF58476D1CE4E5B9ul;
+  z = (z ^ (z >> 27ul)) * 0x94D049BB133111EBul;
+  return z ^ (z >> 31ul);
+}
+
+internal ulong os_entropy_u64() {
+  ubyte[8] raw;
+  if (!native_fill_entropy(&raw[0], 8ul)) {
+    throw new IllegalStateException("Failed to read OS cryptographic entropy.");
+  }
+  return (ulong) raw[0]
+      | (((ulong) raw[1]) << 8ul)
+      | (((ulong) raw[2]) << 16ul)
+      | (((ulong) raw[3]) << 24ul)
+      | (((ulong) raw[4]) << 32ul)
+      | (((ulong) raw[5]) << 40ul)
+      | (((ulong) raw[6]) << 48ul)
+      | (((ulong) raw[7]) << 56ul);
+}
+
+// ==================== XoshiroRandom (Fast Deterministic PRNG) ====================
+
+/**
+ * Fast, high-quality, non-cryptographic pseudo-random number generator
+ * implementing **Xoshiro256\*\*** (256-bit state, period `2^256 - 1`).
+ *
+ * Not thread-safe; for concurrent access from multiple threads use `SyncRandom`,
+ * or fork independent streams per thread using `jump()` / `split()`.
+ *
+ * @see SyncRandom
+ * @see SecureRandom
+ * @since 0.1.5
+ */
+class XoshiroRandom implements Random, Cloneable {
+  private ulong s0;
+  private ulong s1;
+  private ulong s2;
+  private ulong s3;
+
+  /** Creates a `XoshiroRandom` seeded with 256 bits of OS cryptographic entropy. */
+  public XoshiroRandom() {
+    ubyte[32] seedBytes;
+    if (!native_fill_entropy(&seedBytes[0], 32ul)) {
+      throw new IllegalStateException("Failed to seed XoshiroRandom from OS entropy.");
+    }
+    this.s0 = read_u64_le(&seedBytes[0]);
+    this.s1 = read_u64_le(&seedBytes[8]);
+    this.s2 = read_u64_le(&seedBytes[16]);
+    this.s3 = read_u64_le(&seedBytes[24]);
+    ensureNonZeroState();
+  }
+
+  /** Creates a deterministic `XoshiroRandom` initialized from `seed` via SplitMix64. */
+  public XoshiroRandom(ulong seed) {
+    ulong sm = seed;
+    this.s0 = splitmix64_next(&sm);
+    this.s1 = splitmix64_next(&sm);
+    this.s2 = splitmix64_next(&sm);
+    this.s3 = splitmix64_next(&sm);
+    ensureNonZeroState();
+  }
+
+  /** Creates a deterministic `XoshiroRandom` initialized from signed `seed` via SplitMix64. */
+  public XoshiroRandom(long seed) {
+    this((ulong) seed);
+  }
+
+  /** Creates a `XoshiroRandom` from an explicit 256-bit state `(s0, s1, s2, s3)`. */
+  public XoshiroRandom(ulong s0, ulong s1, ulong s2, ulong s3) {
+    this.s0 = s0;
+    this.s1 = s1;
+    this.s2 = s2;
+    this.s3 = s3;
+    ensureNonZeroState();
+  }
+
+  private void ensureNonZeroState() {
+    if ((s0 | s1 | s2 | s3) == 0ul) {
+      ulong sm = 0x9E3779B97F4A7C15ul;
+      s0 = splitmix64_next(&sm);
+      s1 = splitmix64_next(&sm);
+      s2 = splitmix64_next(&sm);
+      s3 = splitmix64_next(&sm);
+    }
+  }
+
+  private static ulong read_u64_le(const ubyte* p) {
+    return (ulong) p[0]
+        | (((ulong) p[1]) << 8ul)
+        | (((ulong) p[2]) << 16ul)
+        | (((ulong) p[3]) << 24ul)
+        | (((ulong) p[4]) << 32ul)
+        | (((ulong) p[5]) << 40ul)
+        | (((ulong) p[6]) << 48ul)
+        | (((ulong) p[7]) << 56ul);
+  }
+
+  /** Reseeds this generator deterministically from `seed`. */
+  public void reseed(ulong seed) {
+    ulong sm = seed;
+    s0 = splitmix64_next(&sm);
+    s1 = splitmix64_next(&sm);
+    s2 = splitmix64_next(&sm);
+    s3 = splitmix64_next(&sm);
+    ensureNonZeroState();
+  }
+
+  @Override
+  @Inline
+  public ulong randULong() {
+    ulong result = rotl64(s1 * 5ul, 7ul) * 9ul;
+    ulong t = s1 << 17ul;
+    s2 ^= s0;
+    s3 ^= s1;
+    s1 ^= s2;
+    s0 ^= s3;
+    s2 ^= t;
+    s3 = rotl64(s3, 45ul);
+    return result;
+  }
+
+  /**
+   * Advances the generator state by `2^128` steps — equivalent to `2^128` calls
+   * to `randULong()`, producing non-overlapping parallel streams.
+   */
+  public void jump() {
+    ulong[4] jumpPoly = {
+      0x180EC6D33CFD0ABAul,
+      0xD5A61266F0C9392Cul,
+      0xA9582618E03FC9AAul,
+      0x39ABDC4529B1661Cul
+    };
+    ulong n0 = 0ul;
+    ulong n1 = 0ul;
+    ulong n2 = 0ul;
+    ulong n3 = 0ul;
+    for (int i = 0; i < 4; i++) {
+      ulong w = jumpPoly[i];
+      for (int b = 0; b < 64; b++) {
+        if ((w & (1ul << (ulong) b)) != 0ul) {
+          n0 ^= s0;
+          n1 ^= s1;
+          n2 ^= s2;
+          n3 ^= s3;
+        }
+        randULong();
+      }
+    }
+    s0 = n0;
+    s1 = n1;
+    s2 = n2;
+    s3 = n3;
+  }
+
+  /**
+   * Returns a cloned independent stream by cloning the current state and
+   * advancing the clone by `2^128` steps via `jump()`.
+   */
+  public XoshiroRandom split() {
+    XoshiroRandom child = new XoshiroRandom(s0, s1, s2, s3);
+    child.jump();
+    return child;
+  }
+
+  @Override
+  public XoshiroRandom clone() {
+    return new XoshiroRandom(s0, s1, s2, s3);
+  }
+}
+
+// ==================== SyncRandom (Thread-Safe PRNG) ====================
+
+/**
+ * Thread-safe pseudo-random number generator backed by `XoshiroRandom` and
+ * guarded by reentrant synchronization (`synchronized`).
+ *
+ * Safe to share across threads (and used as the backing implementation for the
+ * global `rng` instance).
+ *
+ * @see XoshiroRandom
+ * @see SecureRandom
+ * @since 0.1.5
+ */
+class SyncRandom implements Random {
+  private XoshiroRandom inner;
+
+  /** Creates a thread-safe `SyncRandom` seeded from OS cryptographic entropy. */
+  public SyncRandom() {
+    this.inner = new XoshiroRandom();
+  }
+
+  /** Creates a thread-safe deterministic `SyncRandom` seeded from `seed`. */
+  public SyncRandom(ulong seed) {
+    this.inner = new XoshiroRandom(seed);
+  }
+
+  /** Creates a thread-safe deterministic `SyncRandom` seeded from signed `seed`. */
+  public SyncRandom(long seed) {
+    this.inner = new XoshiroRandom(seed);
+  }
+
+  /** Reseeds this generator deterministically from `seed` under synchronization. */
+  public synchronized void reseed(ulong seed) {
+    inner.reseed(seed);
+  }
+
+  @Override
+  public synchronized ulong randULong() {
+    return inner.randULong();
+  }
+
+  @Override
+  public synchronized ucent randUCent() {
+    return inner.randUCent();
+  }
+
+  @Override
+  public synchronized void fillBytes(ubyte[] dest) {
+    inner.fillBytes(dest);
+  }
+
+  @Override
+  public synchronized void fillBytes(Slice<ubyte> dest) {
+    inner.fillBytes(dest);
+  }
+
+  @Override
+  public synchronized void fillBytes(byte[] dest) {
+    inner.fillBytes(dest);
+  }
+
+  @Override
+  public synchronized void fillBytes(Slice<byte> dest) {
+    inner.fillBytes(dest);
+  }
+
+  /** Forks an independent non-synchronized `XoshiroRandom` stream advanced by `2^128` steps. */
+  public synchronized XoshiroRandom split() {
+    inner.jump();
+    return inner.clone();
+  }
+}

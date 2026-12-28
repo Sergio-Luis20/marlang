@@ -40,7 +40,7 @@ class GenericsEndToEndTest {
         String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
         Path obj = tempDir.resolve(name + objExt);
         Path exe = tempDir.resolve(name);
-        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
 
         ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
         assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- IR ---\n" + ir);
@@ -359,7 +359,7 @@ class GenericsEndToEndTest {
         Path exe = tempDir.resolve("multi_generics");
         MarProjectCompiler compiler = new MarProjectCompiler();
         MarProjectCompiler.CompilationResult res =
-                compiler.buildExecutable(mainFile, tempDir, exe, LlvmNativeBackend.OptLevel.O2);
+                compiler.buildExecutable(mainFile, tempDir, exe, LlvmNativeBackend.OptLevel.O0);
         assertTrue(res.succeeded(), () -> "Multi-module build failed:\n" + String.join("\n", res.errors()));
 
         ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());

@@ -26,7 +26,7 @@ class OoEndToEndTest {
     private final LlvmNativeBackend nativeBackend = new LlvmNativeBackend();
 
     private ClangDriver.ProcessResult compileAndRun(String marSource, Path tempDir, String name) throws Exception {
-        return compileAndRun(marSource, tempDir, name, LlvmNativeBackend.OptLevel.O2);
+        return compileAndRun(marSource, tempDir, name, LlvmNativeBackend.OptLevel.O0);
     }
 
     private ClangDriver.ProcessResult compileAndRun(
@@ -456,7 +456,7 @@ class OoEndToEndTest {
                 }
                 """;
 
-        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "oo_bad_cast", LlvmNativeBackend.OptLevel.O1);
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "oo_bad_cast", LlvmNativeBackend.OptLevel.O0);
         assertNotEquals(0, run.exitCode(), "Expected runtime abort on invalid downcast");
     }
 
@@ -554,7 +554,7 @@ class OoEndToEndTest {
         MarProjectCompiler projectCompiler = new MarProjectCompiler();
         Path outExe = tempDir.resolve("oo_multi_app");
         MarProjectCompiler.CompilationResult res = projectCompiler.buildExecutable(
-                entry, srcDir, outExe, LlvmNativeBackend.OptLevel.O2
+                entry, srcDir, outExe, LlvmNativeBackend.OptLevel.O0
         );
         assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
 

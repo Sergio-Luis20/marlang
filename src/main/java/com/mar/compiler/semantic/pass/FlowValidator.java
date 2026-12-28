@@ -40,11 +40,27 @@ public final class FlowValidator {
             validateTopLevelOrSpecialized(stmt);
         }
         for (GenericSpecialization.TypeSpecialization spec : model.typeSpecializations()) {
-            validateTopLevelOrSpecialized(spec.clonedAst());
+            model.diagnostics().pushInstantiationContext(
+                    spec.template().ownerModule(),
+                    spec.concreteType().displayName()
+            );
+            try {
+                validateTopLevelOrSpecialized(spec.clonedAst());
+            } finally {
+                model.diagnostics().popInstantiationContext();
+            }
         }
         for (GenericSpecialization.FunctionSpecialization spec : model.functionSpecializations()) {
             if (spec.clonedAst().body() != null) {
-                validateFunction(spec.clonedAst());
+                String fnInstDesc = (spec.template().ownerType() != null
+                        ? spec.template().ownerType().displayName() + "."
+                        : "") + spec.concreteSymbol().name();
+                model.diagnostics().pushInstantiationContext(spec.template().ownerModule(), fnInstDesc);
+                try {
+                    validateFunction(spec.clonedAst());
+                } finally {
+                    model.diagnostics().popInstantiationContext();
+                }
             }
         }
     }

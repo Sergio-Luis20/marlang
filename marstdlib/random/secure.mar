@@ -1,0 +1,89 @@
+import parent random;
+
+/**
+ * Cryptographically strong, thread-safe random number generator backed directly
+ * by the operating system's CSPRNG (`BCryptGenRandom` on Windows, `getrandom`
+ * on Linux, `arc4random_buf` on macOS).
+ *
+ * Suitable for security tokens, nonces, salts, session IDs, and cryptographic
+ * key generation. Uses an internal 256-byte synchronized entropy buffer to
+ * amortize OS syscalls for scalar reads (`randULong()`, `randInt()`, etc.),
+ * while bulk `fillBytes(...)` calls read directly from the OS entropy source.
+ *
+ * @see XoshiroRandom
+ * @see SyncRandom
+ * @since 0.1.5
+ */
+class SecureRandom implements Random {
+  private ubyte[256] pool;
+  private ulong poolPos;
+
+  /** Creates a new `SecureRandom` backed by the OS CSPRNG. */
+  public SecureRandom() {
+    this.poolPos = 256ul;
+  }
+
+  private void refillPool() {
+    if (!native_fill_entropy(&pool[0], 256ul)) {
+      throw new IllegalStateException("OS cryptographic entropy source failed.");
+    }
+    poolPos = 0ul;
+  }
+
+  @Override
+  public synchronized ulong randULong() {
+    if (poolPos + 8ul > 256ul) {
+      refillPool();
+    }
+    ulong i = poolPos;
+    poolPos = i + 8ul;
+    return (ulong) pool[i]
+        | (((ulong) pool[i + 1ul]) << 8ul)
+        | (((ulong) pool[i + 2ul]) << 16ul)
+        | (((ulong) pool[i + 3ul]) << 24ul)
+        | (((ulong) pool[i + 4ul]) << 32ul)
+        | (((ulong) pool[i + 5ul]) << 40ul)
+        | (((ulong) pool[i + 6ul]) << 48ul)
+        | (((ulong) pool[i + 7ul]) << 56ul);
+  }
+
+  @Override
+  public synchronized void fillBytes(ubyte[] dest) {
+    if (dest.length == 0) {
+      return;
+    }
+    if (!native_fill_entropy(&dest[0], dest.length)) {
+      throw new IllegalStateException("OS cryptographic entropy source failed.");
+    }
+  }
+
+  @Override
+  public synchronized void fillBytes(Slice<ubyte> dest) {
+    if (dest.length == 0) {
+      return;
+    }
+    if (!native_fill_entropy(&dest[0], dest.length)) {
+      throw new IllegalStateException("OS cryptographic entropy source failed.");
+    }
+  }
+
+  @Override
+  public synchronized void fillBytes(byte[] dest) {
+    if (dest.length == 0) {
+      return;
+    }
+    if (!native_fill_entropy((ubyte*) &dest[0], dest.length)) {
+      throw new IllegalStateException("OS cryptographic entropy source failed.");
+    }
+  }
+
+  @Override
+  public synchronized void fillBytes(Slice<byte> dest) {
+    if (dest.length == 0) {
+      return;
+    }
+    if (!native_fill_entropy((ubyte*) &dest[0], dest.length)) {
+      throw new IllegalStateException("OS cryptographic entropy source failed.");
+    }
+  }
+}

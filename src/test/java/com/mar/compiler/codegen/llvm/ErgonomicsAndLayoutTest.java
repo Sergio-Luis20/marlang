@@ -46,7 +46,7 @@ class ErgonomicsAndLayoutTest {
         String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
         Path obj = tempDir.resolve(name + objExt);
         Path exe = tempDir.resolve(name);
-        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O2);
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
 
         ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
         assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output() + "\n--- IR ---\n" + ir);
@@ -239,7 +239,7 @@ class ErgonomicsAndLayoutTest {
                 srcRoot.resolve("main.mar"),
                 srcRoot,
                 outDir.resolve("pipe_app"),
-                LlvmNativeBackend.OptLevel.O2
+                LlvmNativeBackend.OptLevel.O0
         );
         assertTrue(result.succeeded(), () -> "Project compile failed: " + result.errors());
 

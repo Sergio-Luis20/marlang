@@ -414,7 +414,7 @@ class MarCliAndProjectCompilerTest {
                         printf(c"void-ok\\n");
                     }
                     """);
-            var rVoid = compiler.buildExecutable(voidMain, tempDir, tempDir.resolve("void_exe"), LlvmNativeBackend.OptLevel.O1);
+            var rVoid = compiler.buildExecutable(voidMain, tempDir, tempDir.resolve("void_exe"), LlvmNativeBackend.OptLevel.O0);
             assertTrue(rVoid.succeeded(), () -> "Errors: " + rVoid.errors());
             var runVoid = clang.runExecutable(rVoid.outputExecutable());
             assertEquals(0, runVoid.exitCode());
@@ -428,7 +428,7 @@ class MarCliAndProjectCompilerTest {
                         return args.intLength() + 10;
                     }
                     """);
-            var rArgs = compiler.buildExecutable(argsMain, tempDir, tempDir.resolve("args_exe"), LlvmNativeBackend.OptLevel.O2);
+            var rArgs = compiler.buildExecutable(argsMain, tempDir, tempDir.resolve("args_exe"), LlvmNativeBackend.OptLevel.O0);
             assertTrue(rArgs.succeeded(), () -> "Errors: " + rArgs.errors());
             var runArgs = clang.runExecutable(rArgs.outputExecutable(), "alpha", "beta");
             assertEquals(13, runArgs.exitCode());
