@@ -8,6 +8,7 @@
  * @since 0.1.0
  */
 import child mario.*;
+import validation;
 
 InputStream stdin = new InputStream(0, false);
 OutputStream stdout = new OutputStream(1, false);

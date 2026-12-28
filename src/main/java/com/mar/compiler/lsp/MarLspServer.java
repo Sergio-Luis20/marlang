@@ -1,5 +1,8 @@
 package com.mar.compiler.lsp;
 
+import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
+import com.mar.compiler.driver.MarProjectCompiler.CompilationResult;
+import com.mar.compiler.driver.MarProjectCompiler.CompilationTimings;
 import com.mar.compiler.driver.MarProjectCompiler.FrontendIssue;
 import com.mar.compiler.lsp.MarWorkspaceService.TargetLocation;
 
@@ -76,6 +79,8 @@ public final class MarLspServer {
                 case "textDocument/definition" -> handleDefinition(id, params);
                 case "textDocument/documentSymbol" -> handleDocumentSymbol(id, params);
                 case "textDocument/completion" -> handleCompletion(id, params);
+                case "mar/compileForRun" -> handleCompileForRun(id, params);
+                case "mar/buildFile" -> handleBuildFile(id, params);
                 default -> {
                     if (isRequest) {
                         sendError(id, -32601, "Method not found: " + method);
@@ -117,11 +122,15 @@ public final class MarLspServer {
                 "documentSymbolProvider", true,
                 "completionProvider", JsonCodec.obj(
                         "triggerCharacters", List.of(".", "?")
+                ),
+                "experimental", JsonCodec.obj(
+                        "marCompileForRun", true,
+                        "marBuildFile", true
                 )
         );
         Map<String, Object> result = JsonCodec.obj(
                 "capabilities", capabilities,
-                "serverInfo", JsonCodec.obj("name", "mar-lsp", "version", "0.1.0")
+                "serverInfo", JsonCodec.obj("name", "mar-lsp", "version", "0.2.0")
         );
         sendResult(id, result);
     }
@@ -234,6 +243,137 @@ public final class MarLspServer {
         int ch = JsonCodec.asInt(pos.get("character"), 0);
         List<Map<String, Object>> items = workspace.completion(path, line, ch);
         sendResult(id, JsonCodec.obj("isIncomplete", false, "items", items));
+    }
+
+    private void handleCompileForRun(Object id, Map<String, Object> params) throws IOException {
+        Path file = extractTargetPath(params);
+        if (file == null) {
+            sendError(id, -32602, "Missing 'uri' or 'file' parameter for mar/compileForRun.");
+            return;
+        }
+        LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O0;
+        String rawOpt = params != null ? JsonCodec.asString(params.get("optLevel")) : null;
+        if (rawOpt != null && !rawOpt.isBlank()) {
+            Optional<LlvmNativeBackend.OptLevel> parsed = LlvmNativeBackend.OptLevel.parse(rawOpt);
+            if (parsed.isEmpty()) {
+                sendError(id, -32602, "Invalid optLevel '" + rawOpt + "'. Expected -O0, -O1, -O2, or -O3.");
+                return;
+            }
+            optLevel = parsed.get();
+        }
+
+        Path sourceRoot = extractOptionalPath(params, "sourceRoot");
+        Path cacheDir = extractOptionalPath(params, "cacheDir");
+        String entryModule = params != null ? JsonCodec.asString(params.get("entryModule")) : null;
+        boolean useCache = params == null || JsonCodec.asBoolean(params.get("useCache"), true);
+        boolean verifyIr = params != null && JsonCodec.asBoolean(params.get("verifyIr"), false);
+        boolean useFastLinker = params == null || JsonCodec.asBoolean(params.get("useFastLinker"), true);
+        boolean reportTimings = params != null && JsonCodec.asBoolean(params.get("reportTimings"), false);
+
+        CompilationResult res = workspace.compileForRun(
+                file, sourceRoot, entryModule, optLevel, useCache, verifyIr, useFastLinker, reportTimings, cacheDir
+        );
+        sendResult(id, serializeCompilationResult(res, optLevel));
+    }
+
+    private void handleBuildFile(Object id, Map<String, Object> params) throws IOException {
+        Path file = extractTargetPath(params);
+        if (file == null) {
+            sendError(id, -32602, "Missing 'uri' or 'file' parameter for mar/buildFile.");
+            return;
+        }
+        LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O2;
+        String rawOpt = params != null ? JsonCodec.asString(params.get("optLevel")) : null;
+        if (rawOpt != null && !rawOpt.isBlank()) {
+            Optional<LlvmNativeBackend.OptLevel> parsed = LlvmNativeBackend.OptLevel.parse(rawOpt);
+            if (parsed.isEmpty()) {
+                sendError(id, -32602, "Invalid optLevel '" + rawOpt + "'. Expected -O0, -O1, -O2, or -O3.");
+                return;
+            }
+            optLevel = parsed.get();
+        }
+
+        Path sourceRoot = extractOptionalPath(params, "sourceRoot");
+        Path outputPath = extractOptionalPath(params, "output");
+        Path cacheDir = extractOptionalPath(params, "cacheDir");
+        String entryModule = params != null ? JsonCodec.asString(params.get("entryModule")) : null;
+        boolean useCache = params == null || JsonCodec.asBoolean(params.get("useCache"), true);
+        boolean verifyIr = params != null && JsonCodec.asBoolean(params.get("verifyIr"), false);
+        boolean useFastLinker = params == null || JsonCodec.asBoolean(params.get("useFastLinker"), true);
+        boolean reportTimings = params != null && JsonCodec.asBoolean(params.get("reportTimings"), false);
+
+        CompilationResult res = workspace.buildFile(
+                file, sourceRoot, outputPath, entryModule, optLevel, useCache, verifyIr, useFastLinker, reportTimings, cacheDir
+        );
+        sendResult(id, serializeCompilationResult(res, optLevel));
+    }
+
+    private static Map<String, Object> serializeCompilationResult(
+            CompilationResult res,
+            LlvmNativeBackend.OptLevel requestedOptLevel
+    ) {
+        Map<String, Object> timingsObj = null;
+        CompilationTimings t = res.timings();
+        if (t != null) {
+            timingsObj = JsonCodec.obj(
+                    "parseAndDiscoverMs", nanosToMs(t.discoveryAndParseNanos()),
+                    "semanticAndFlowMs", nanosToMs(t.semanticAnalysisNanos()),
+                    "irCodegenMs", nanosToMs(t.irGenerationNanos()),
+                    "objEmitMs", nanosToMs(t.objectEmissionNanos()),
+                    "linkMs", nanosToMs(t.linkNanos()),
+                    "totalMs", nanosToMs(t.totalNanos()),
+                    "totalModules", t.totalModules(),
+                    "irCacheHits", t.irCacheHits(),
+                    "objectCacheHits", t.objectCacheHits(),
+                    "executableCacheHit", t.executableCacheHit(),
+                    "manifestCacheHit", t.manifestCacheHit(),
+                    "reusedLspAnalysis", t.reusedLspAnalysis(),
+                    "linkerUsed", t.linkerUsed() != null ? t.linkerUsed() : "",
+                    "optLevel", t.optLevel() != null ? t.optLevel().cliFlag() : requestedOptLevel.cliFlag(),
+                    "summary", t.formatSummary(null, null)
+            );
+        }
+        return JsonCodec.obj(
+                "succeeded", res.succeeded(),
+                "executable", res.outputExecutable() != null ? res.outputExecutable().toAbsolutePath().toString() : null,
+                "optLevel", requestedOptLevel.cliFlag(),
+                "errors", res.errors() != null ? res.errors() : List.of(),
+                "timings", timingsObj
+        );
+    }
+
+    private static double nanosToMs(long nanos) {
+        return Math.round((nanos / 1_000_000.0) * 10.0) / 10.0;
+    }
+
+    private static Path extractTargetPath(Map<String, Object> params) {
+        if (params == null) {
+            return null;
+        }
+        Path fromTd = extractDocPath(params);
+        if (fromTd != null) {
+            return fromTd;
+        }
+        String uri = JsonCodec.asString(params.get("uri"));
+        if (uri != null && !uri.isBlank()) {
+            return MarWorkspaceService.uriToPath(uri);
+        }
+        String file = JsonCodec.asString(params.get("file"));
+        if (file != null && !file.isBlank()) {
+            return MarWorkspaceService.uriToPath(file);
+        }
+        return null;
+    }
+
+    private static Path extractOptionalPath(Map<String, Object> params, String key) {
+        if (params == null) {
+            return null;
+        }
+        String raw = JsonCodec.asString(params.get(key));
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return MarWorkspaceService.uriToPath(raw);
     }
 
     private void publishAllDiagnostics(Map<Path, List<FrontendIssue>> byFile) throws IOException {

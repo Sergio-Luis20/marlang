@@ -84,6 +84,22 @@
                 </li>
             </ul>
 
+            <h2 id="memory-initialization">Initialization Semantics &amp; Allocators</h2>
+            <p>The runtime separates zero-initialized and uninitialized allocation paths so ARC safety invariants are
+                never violated while POD buffers avoid redundant zero-fill overhead:</p>
+            <ul>
+                <li><strong>Zero-initialized by default:</strong> ARC-containing stack slots, heap arrays of
+                    ARC-managed elements (e.g., <code>new Box[n]</code>), classes, static/dynamic dummies, and enums
+                    use zeroed allocation (<code>__mar_arc_alloc</code> / <code>__mar_raw_calloc</code>) to guarantee
+                    valid reference headers and predictable Java-style default field values.
+                </li>
+                <li><strong>Uninitialized fast paths for PODs:</strong> plain-old-data stack locals and heap arrays of
+                    primitive/POD elements (e.g., <code>new int[n]</code>, <code>new ubyte[n]</code>) use uninitialized
+                    allocation (<code>__mar_arc_alloc_uninit</code> / <code>__mar_raw_alloc</code>), avoiding
+                    unnecessary memory clearing on hot buffer paths while still tracking the backing buffer under ARC.
+                </li>
+            </ul>
+
             <h2 id="managed-vs-raw">Stack Values, <code>T^</code>, <code>T*</code> &amp; <code>weak</code></h2>
             <div class="table-wrap">
                 <table>

@@ -47,6 +47,10 @@ Copy or symlink `editors/vscode` into your VS Code extensions folder and reload 
 | `mar.lsp.socketHost` | `"127.0.0.1"` | TCP host used in `socket` mode |
 | `mar.lsp.socketPort` | `5007` | TCP port used in `socket` mode |
 | `mar.lsp.trace.server` | `"off"` | JSON-RPC trace level (`off`, `messages`, `verbose`) |
+| `mar.run.useLsp` | `true` | Compile via the warm LSP server before running (falls back to CLI if unavailable) |
+| `mar.run.optLevel` | `"-O0"` | Optimization level used by `Mar: Run File` (`-O0`, `-O1`, `-O2`, `-O3`) |
+| `mar.build.optLevel` | `"-O2"` | Optimization level used by `Mar: Build File` (`-O0`, `-O1`, `-O2`, `-O3`) |
+| `mar.run.showTimings` | `false` | Log detailed compilation timings (LSP output channel or CLI `--timings`) |
 
 ## Packaging a `.vsix` for GitHub Releases
 

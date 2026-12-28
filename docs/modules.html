@@ -269,6 +269,15 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                     a compatible <code>TargetPlatform</code>, enabling full type checking and hover for POSIX backends
                     while developing on Windows (and vice versa).
                 </li>
+                <li><strong>Warm IDE compilation (<code>mar/compileForRun</code> &amp; <code>mar/buildFile</code>):</strong>
+                    advertised under <code>capabilities.experimental</code>, allowing editors to compile directly on
+                    the warm LSP JVM with configurable <code>-O0</code>..<code>-O3</code> (defaulting to
+                    <code>-O0</code> for run and <code>-O2</code> for build). Reuses the validated in-memory
+                    <code>ProjectAnalysisResult</code> alongside the transitive IR cache, content-addressed
+                    <code>.obj</code>/<code>.exe</code> cache, and source-manifest fast path, invalidating
+                    automatically on any file edit, overlay change, stdlib shadow change, wildcard directory change, or
+                    compiler JAR rebuild.
+                </li>
             </ul>
             <h2 id="marstdlib">Standard Library (<code>marstdlib</code>)</h2>
             <p>Mar ships a growing modular standard library built directly on top of monomorphized generics, ARC, <code>@Platform</code>/<code>@Expect</code>,
@@ -327,6 +336,12 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                         </td>
                     </tr>
                     <tr>
+                        <td><code>mem</code></td>
+                        <td>Low-level memory operations and high-throughput buffer utilities for
+                            <code>marstdlib</code> and performance-sensitive code.
+                        </td>
+                    </tr>
+                    <tr>
                         <td><code>math</code></td>
                         <td>Foundational IEEE 754 constants (<code>PI16</code>..<code>PI128</code>,
                             <code>E16</code>..<code>E128</code>) and generic numeric helpers (expanding next).
@@ -338,8 +353,8 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
             <h2 id="roadmap">Roadmap</h2>
             <ol>
                 <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash; full
-                    <code>math</code> module, low-level performance &amp; vectorization primitives (fast bulk
-                    array/memory ops and SIMD), immutable/synchronized collection views,
+                    <code>math</code> module, <code>bytes</code> &amp; SIMD/vectorization primitives (building on
+                    <code>mem</code>), collection algorithms &amp; immutable/synchronized views,
                     <code>collections.concurrent</code>, and OS/virtual threads.
                 </li>
                 <li><strong>Stage 16 (Phase 2):</strong> Compile-time <code>const if (platform.*)</code> blocks and

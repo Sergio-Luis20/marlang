@@ -20,9 +20,14 @@ import com.mar.compiler.ast.concrete.subnodes.Parameter;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.concrete.type.MemberType;
 import com.mar.compiler.ast.concrete.type.SimpleType;
+import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
+import com.mar.compiler.driver.BuildCache;
 import com.mar.compiler.driver.MarProjectCompiler;
 import com.mar.compiler.driver.MarProjectCompiler.AnalyzedModule;
+import com.mar.compiler.driver.MarProjectCompiler.BuildOptions;
+import com.mar.compiler.driver.MarProjectCompiler.CompilationResult;
 import com.mar.compiler.driver.MarProjectCompiler.FrontendIssue;
+import com.mar.compiler.driver.MarProjectCompiler.GraphMetadata;
 import com.mar.compiler.driver.MarProjectCompiler.ProjectAnalysisResult;
 import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.symbol.*;
@@ -218,6 +223,157 @@ public final class MarWorkspaceService {
             }
         }
         return file.getParent();
+    }
+
+    // ==================== WARM COMPILE (RUN / BUILD) ====================
+
+    /**
+     * Compiles {@code file} for immediate execution using the warm JVM/LLVM backend and caches.
+     * Reuses the latest cached {@link ProjectAnalysisResult} when it is still valid and fresh,
+     * otherwise compiles directly through {@link MarProjectCompiler#compileForRun}.
+     *
+     * @param optLevel optional optimization level; defaults to {@code -O0} when {@code null}.
+     */
+    public CompilationResult compileForRun(
+            Path file,
+            Path explicitSourceRoot,
+            String entryModuleName,
+            LlvmNativeBackend.OptLevel optLevel,
+            boolean useCache,
+            boolean verifyIr,
+            boolean useFastLinker,
+            boolean reportTimings,
+            Path explicitCacheDir
+    ) {
+        Path norm = file.toAbsolutePath().normalize();
+        Path effectiveRoot = explicitSourceRoot != null
+                ? explicitSourceRoot.toAbsolutePath().normalize()
+                : effectiveSourceRoot(norm);
+        BuildOptions options = BuildOptions.forRun(optLevel)
+                .withUseCache(useCache)
+                .withVerifyIr(verifyIr)
+                .withUseFastLinker(useFastLinker)
+                .withReportTimings(reportTimings)
+                .withCacheDir(explicitCacheDir);
+
+        Map<Path, String> overlays = Map.copyOf(openDocuments);
+        ProjectAnalysisResult reusable = findReusableAnalysisForCompile(norm, effectiveRoot, overlays);
+        if (reusable != null) {
+            return compiler.compileFromAnalysis(
+                    norm, effectiveRoot, null, entryModuleName, options, overlays, reusable
+            );
+        }
+        return compiler.compileForRun(norm, effectiveRoot, entryModuleName, options, overlays);
+    }
+
+    /**
+     * Builds a standalone native executable for {@code file} using the warm JVM/LLVM backend.
+     *
+     * @param outputExecutable optional output path; defaults to the sibling binary path of {@code file}.
+     * @param optLevel         optional optimization level; defaults to {@code -O2} when {@code null}.
+     */
+    public CompilationResult buildFile(
+            Path file,
+            Path explicitSourceRoot,
+            Path outputExecutable,
+            String entryModuleName,
+            LlvmNativeBackend.OptLevel optLevel,
+            boolean useCache,
+            boolean verifyIr,
+            boolean useFastLinker,
+            boolean reportTimings,
+            Path explicitCacheDir
+    ) {
+        Path norm = file.toAbsolutePath().normalize();
+        Path effectiveRoot = explicitSourceRoot != null
+                ? explicitSourceRoot.toAbsolutePath().normalize()
+                : effectiveSourceRoot(norm);
+        Path finalOut = outputExecutable != null
+                ? outputExecutable.toAbsolutePath().normalize()
+                : defaultExecutablePath(norm);
+        BuildOptions options = BuildOptions.forBuild(optLevel)
+                .withUseCache(useCache)
+                .withVerifyIr(verifyIr)
+                .withUseFastLinker(useFastLinker)
+                .withReportTimings(reportTimings)
+                .withCacheDir(explicitCacheDir);
+
+        Map<Path, String> overlays = Map.copyOf(openDocuments);
+        ProjectAnalysisResult reusable = findReusableAnalysisForCompile(norm, effectiveRoot, overlays);
+        if (reusable != null) {
+            return compiler.compileFromAnalysis(
+                    norm, effectiveRoot, finalOut, entryModuleName, options, overlays, reusable
+            );
+        }
+        return compiler.buildExecutable(norm, effectiveRoot, finalOut, entryModuleName, options, overlays);
+    }
+
+    private ProjectAnalysisResult findReusableAnalysisForCompile(
+            Path normEntry,
+            Path effectiveRoot,
+            Map<Path, String> overlays
+    ) {
+        CachedAnalysis cached = latestAnalyses.get(normEntry);
+        if (cached == null || cached.version() != workspaceVersion.get()) {
+            return null;
+        }
+        ProjectAnalysisResult res = cached.result();
+        if (res == null || !res.succeeded() || res.modules().isEmpty()) {
+            return null;
+        }
+        if (!sameFile(normEntry, res.rootModuleFile())) {
+            return null;
+        }
+        if (res.modules().getFirst().model().layout().platform() != compiler.layout().platform()) {
+            return null;
+        }
+        GraphMetadata meta = res.graphMetadata();
+        if (meta == null || !sameFile(effectiveRoot, meta.sourceRoot())) {
+            return null;
+        }
+        if (!isGraphMetadataStillFresh(meta, overlays)) {
+            return null;
+        }
+        return res;
+    }
+
+    private static boolean isGraphMetadataStillFresh(GraphMetadata meta, Map<Path, String> overlays) {
+        try {
+            for (var entry : meta.sourceHashesByFile().entrySet()) {
+                Path p = entry.getKey();
+                String content = overlays.get(p);
+                if (content == null) {
+                    if (!Files.isRegularFile(p)) {
+                        return false;
+                    }
+                    content = Files.readString(p, StandardCharsets.UTF_8);
+                }
+                if (!entry.getValue().equals(BuildCache.sha256Hex(content))) {
+                    return false;
+                }
+            }
+            for (Path absent : meta.absentPrimaryPaths()) {
+                if (overlays.containsKey(absent) || Files.isRegularFile(absent)) {
+                    return false;
+                }
+            }
+            for (var dirEntry : meta.wildcardDirHashes().entrySet()) {
+                if (!dirEntry.getValue().equals(BuildCache.hashDirectoryMarListing(dirEntry.getKey(), overlays))) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private static Path defaultExecutablePath(Path inputFile) {
+        String name = inputFile.getFileName().toString();
+        if (name.endsWith(".mar")) {
+            name = name.substring(0, name.length() - 4);
+        }
+        return inputFile.toAbsolutePath().normalize().resolveSibling(name);
     }
 
     // ==================== HOVER ====================

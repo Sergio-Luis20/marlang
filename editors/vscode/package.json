@@ -2,7 +2,7 @@
   "name": "mar-lang",
   "displayName": "Mar Language Support",
   "description": "Syntax highlighting and LSP client for the Mar programming language.",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "publisher": "mar-lang",
   "icon": "images/mar-icon.png",
   "engines": {
@@ -15,6 +15,7 @@
     "onLanguage:mar",
     "onCommand:mar.restartServer",
     "onCommand:mar.runFile",
+    "onCommand:mar.runFileWithOptimization",
     "onCommand:mar.buildFile"
   ],
   "main": "./out/extension.js",
@@ -47,6 +48,10 @@
         "command": "mar.runFile",
         "title": "Mar: Run File",
         "icon": "$(play)"
+      },
+      {
+        "command": "mar.runFileWithOptimization",
+        "title": "Mar: Run File with Optimization..."
       },
       {
         "command": "mar.buildFile",
@@ -126,6 +131,44 @@
           ],
           "default": "off",
           "description": "Traces the communication between VS Code and the Mar Language Server."
+        },
+        "mar.run.useLsp": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compile via the already-warm Mar Language Server before launching the executable (falls back to CLI if LSP is unavailable)."
+        },
+        "mar.run.optLevel": {
+          "type": "string",
+          "enum": [
+            "-O0",
+            "-O1",
+            "-O2",
+            "-O3"
+          ],
+          "enumDescriptions": [
+            "Fastest compile time (recommended for development runs).",
+            "Basic LLVM optimizations.",
+            "Standard LLVM optimizations.",
+            "Aggressive LLVM optimizations."
+          ],
+          "default": "-O0",
+          "description": "Optimization level used by 'Mar: Run File' (both warm LSP and CLI fallback)."
+        },
+        "mar.build.optLevel": {
+          "type": "string",
+          "enum": [
+            "-O0",
+            "-O1",
+            "-O2",
+            "-O3"
+          ],
+          "default": "-O2",
+          "description": "Optimization level used by 'Mar: Build File' (both warm LSP and CLI fallback)."
+        },
+        "mar.run.showTimings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Log detailed compilation phase timings (to the Mar Language Server output channel in LSP mode, or '--timings' in CLI mode)."
         }
       }
     }

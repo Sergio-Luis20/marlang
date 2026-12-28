@@ -1,12 +1,18 @@
 package com.mar.compiler.codegen.llvm;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class ClangDriver {
+
+    public static final String ENV_LINKER = "MAR_LINKER";
 
     public record ProcessResult(int exitCode, String output) {
         public boolean succeeded() {
@@ -15,6 +21,9 @@ public final class ClangDriver {
     }
 
     private final String clangExecutable;
+    private volatile Boolean cachedClangAvailable;
+    private volatile Boolean cachedLldAvailable;
+    private volatile boolean lldFallbackTriggered = false;
 
     public ClangDriver() {
         this("clang");
@@ -25,11 +34,15 @@ public final class ClangDriver {
     }
 
     public static boolean isWindows() {
-        return System.getProperty("os.name", "").toLowerCase().contains("win");
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    public static boolean isMacOs() {
+        return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("mac");
     }
 
     public static Path normalizeExecutablePath(Path outputPath) {
-        if (isWindows() && !outputPath.getFileName().toString().toLowerCase().endsWith(".exe")) {
+        if (isWindows() && !outputPath.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".exe")) {
             return outputPath.resolveSibling(outputPath.getFileName() + ".exe");
         }
         return outputPath;
@@ -49,7 +62,7 @@ public final class ClangDriver {
 
     public ProcessResult runExecutable(Path executable, String... args) throws IOException, InterruptedException {
         Path finalExe = normalizeExecutablePath(executable);
-        List<String> command = new java.util.ArrayList<>(1 + args.length);
+        List<String> command = new ArrayList<>(1 + args.length);
         command.add(finalExe.toAbsolutePath().toString());
         command.addAll(List.of(args));
         return runCommand(command);
@@ -62,7 +75,7 @@ public final class ClangDriver {
             String... args
     ) throws IOException, InterruptedException {
         Path finalExe = normalizeExecutablePath(executable);
-        List<String> command = new java.util.ArrayList<>(1 + args.length);
+        List<String> command = new ArrayList<>(1 + args.length);
         command.add(finalExe.toAbsolutePath().toString());
         command.addAll(List.of(args));
 
@@ -92,33 +105,142 @@ public final class ClangDriver {
     }
 
     public boolean isClangAvailable() {
+        Boolean cached = cachedClangAvailable;
+        if (cached != null) {
+            return cached;
+        }
+        boolean available;
         try {
-            return runCommand(List.of(clangExecutable, "--version")).succeeded();
+            available = runCommand(List.of(clangExecutable, "--version")).succeeded();
         } catch (IOException | InterruptedException e) {
+            available = false;
+        }
+        cachedClangAvailable = available;
+        return available;
+    }
+
+    /**
+     * Zero-process detection of whether LLD is available for {@code -fuse-ld=lld}.
+     */
+    public boolean isLldAvailable() {
+        if (lldFallbackTriggered) {
             return false;
         }
+        String override = System.getenv(ENV_LINKER);
+        if (override != null && !override.isBlank()) {
+            String trimmed = override.trim().toLowerCase(Locale.ROOT);
+            if ("default".equals(trimmed) || "none".equals(trimmed)) {
+                return false;
+            }
+            if ("lld".equals(trimmed)) {
+                return true;
+            }
+        }
+        Boolean cached = cachedLldAvailable;
+        if (cached != null) {
+            return cached;
+        }
+        boolean found = detectLldOnPath();
+        cachedLldAvailable = found;
+        return found;
+    }
+
+    public String activeLinkerLabel(boolean useFastLinker) {
+        if (useFastLinker && isLldAvailable()) {
+            return "clang+lld";
+        }
+        return "clang";
     }
 
     public ProcessResult linkObjectFile(Path objectFile, Path outputExecutable) throws IOException, InterruptedException {
-        Path finalExe = normalizeExecutablePath(outputExecutable);
-        return runCommand(List.of(
-                clangExecutable,
-                objectFile.toAbsolutePath().toString(),
-                "-o",
-                finalExe.toAbsolutePath().toString()
-        ));
+        return linkObjectFiles(List.of(objectFile), outputExecutable, true);
     }
 
     public ProcessResult linkObjectFiles(List<Path> objectFiles, Path outputExecutable) throws IOException, InterruptedException {
+        return linkObjectFiles(objectFiles, outputExecutable, true);
+    }
+
+    public ProcessResult linkObjectFiles(
+            List<Path> objectFiles,
+            Path outputExecutable,
+            boolean useFastLinker
+    ) throws IOException, InterruptedException {
         Path finalExe = normalizeExecutablePath(outputExecutable);
-        List<String> command = new java.util.ArrayList<>(objectFiles.size() + 3);
+        boolean tryLld = useFastLinker && isLldAvailable();
+        ProcessResult result = runCommand(buildLinkCommand(objectFiles, finalExe, tryLld));
+        if (!result.succeeded() && tryLld && isLldInvocationFailure(result.output())) {
+            lldFallbackTriggered = true;
+            cachedLldAvailable = false;
+            result = runCommand(buildLinkCommand(objectFiles, finalExe, false));
+        }
+        return result;
+    }
+
+    private List<String> buildLinkCommand(List<Path> objectFiles, Path finalExe, boolean useLld) {
+        List<String> command = new ArrayList<>(objectFiles.size() + 4);
         command.add(clangExecutable);
+        if (useLld) {
+            command.add("-fuse-ld=lld");
+        }
         for (Path obj : objectFiles) {
             command.add(obj.toAbsolutePath().toString());
         }
         command.add("-o");
         command.add(finalExe.toAbsolutePath().toString());
-        return runCommand(command);
+        return command;
+    }
+
+    private static boolean isLldInvocationFailure(String output) {
+        if (output == null || output.isEmpty()) {
+            return false;
+        }
+        String lower = output.toLowerCase(Locale.ROOT);
+        return lower.contains("invalid linker name")
+                || lower.contains("unable to execute command")
+                || lower.contains("lld-link") && lower.contains("not found")
+                || lower.contains("ld.lld") && lower.contains("not found")
+                || lower.contains("fuse-ld=lld");
+    }
+
+    private boolean detectLldOnPath() {
+        List<String> lldNames = isWindows()
+                ? List.of("lld-link.exe", "lld-link")
+                : (isMacOs() ? List.of("ld64.lld", "lld") : List.of("ld.lld", "lld"));
+
+        // 1. Check sibling directory if clangExecutable is an explicit path
+        try {
+            Path clangPath = Paths.get(clangExecutable);
+            if (clangPath.getParent() != null) {
+                for (String name : lldNames) {
+                    if (Files.isRegularFile(clangPath.getParent().resolve(name))) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        // 2. Scan PATH without spawning any child process
+        String pathEnv = System.getenv("PATH");
+        if (pathEnv == null || pathEnv.isBlank()) {
+            return false;
+        }
+        String[] dirs = pathEnv.split(java.util.regex.Pattern.quote(File.pathSeparator));
+        for (String rawDir : dirs) {
+            if (rawDir == null || rawDir.isBlank()) {
+                continue;
+            }
+            try {
+                Path dir = Paths.get(rawDir.trim());
+                for (String name : lldNames) {
+                    if (Files.isRegularFile(dir.resolve(name))) {
+                        return true;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     private ProcessResult runCommand(List<String> command) throws IOException, InterruptedException {

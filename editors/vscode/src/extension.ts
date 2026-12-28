@@ -5,8 +5,37 @@ import {
   LanguageClient,
   LanguageClientOptions,
   ServerOptions,
+  State,
   StreamInfo,
 } from "vscode-languageclient/node";
+
+type OptLevel = "-O0" | "-O1" | "-O2" | "-O3";
+
+interface MarCompileTimings {
+  parseAndDiscoverMs: number;
+  semanticAndFlowMs: number;
+  irCodegenMs: number;
+  objEmitMs: number;
+  linkMs: number;
+  totalMs: number;
+  totalModules: number;
+  irCacheHits: number;
+  objectCacheHits: number;
+  executableCacheHit: boolean;
+  manifestCacheHit: boolean;
+  reusedLspAnalysis: boolean;
+  linkerUsed: string;
+  optLevel: string;
+  summary: string;
+}
+
+interface MarCompileResponse {
+  succeeded: boolean;
+  executable?: string | null;
+  optLevel?: string;
+  errors?: string[];
+  timings?: MarCompileTimings | null;
+}
 
 let client: LanguageClient | undefined;
 let outputChannel: vscode.OutputChannel | undefined;
@@ -24,8 +53,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
-      vscode.commands.registerCommand("mar.runFile", () => runCompilerCommand("run")),
-      vscode.commands.registerCommand("mar.buildFile", () => runCompilerCommand("build"))
+    vscode.commands.registerCommand("mar.runFile", () => runCompilerCommand("run")),
+    vscode.commands.registerCommand("mar.runFileWithOptimization", () =>
+      runFileWithOptimizationPrompt()
+    ),
+    vscode.commands.registerCommand("mar.buildFile", () => runCompilerCommand("build"))
   );
 
   context.subscriptions.push(
@@ -40,11 +72,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
 
   context.subscriptions.push(
-      vscode.window.onDidCloseTerminal((closed) => {
-        if (closed === runTerminal) {
-          runTerminal = undefined;
-        }
-      })
+    vscode.window.onDidCloseTerminal((closed) => {
+      if (closed === runTerminal) {
+        runTerminal = undefined;
+      }
+    })
   );
 
   await enqueue(() => startClient());
@@ -178,7 +210,49 @@ function formatError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-async function runCompilerCommand(action: "run" | "build"): Promise<void> {
+async function runFileWithOptimizationPrompt(): Promise<void> {
+  const defaultOpt = getConfiguredOptLevel("run");
+  const picks: Array<vscode.QuickPickItem & { opt: OptLevel }> = [
+    { label: "-O0", description: "Fastest compile time (dev default)", opt: "-O0" },
+    { label: "-O1", description: "Basic LLVM optimizations", opt: "-O1" },
+    { label: "-O2", description: "Standard LLVM optimizations", opt: "-O2" },
+    { label: "-O3", description: "Aggressive LLVM optimizations", opt: "-O3" },
+  ];
+  const chosen = await vscode.window.showQuickPick(picks, {
+    placeHolder: `Select optimization level for this run (configured default: ${defaultOpt})`,
+  });
+  if (!chosen) {
+    return;
+  }
+  await runCompilerCommand("run", chosen.opt);
+}
+
+function getConfiguredOptLevel(action: "run" | "build"): OptLevel {
+  const marConfig = vscode.workspace.getConfiguration("mar");
+  const fallback: OptLevel = action === "run" ? "-O0" : "-O2";
+  const key = action === "run" ? "run.optLevel" : "build.optLevel";
+  const raw = marConfig.get<string>(key, fallback);
+  if (raw === "-O0" || raw === "-O1" || raw === "-O2" || raw === "-O3") {
+    return raw;
+  }
+  return fallback;
+}
+
+function lspSupportsMethod(activeClient: LanguageClient, action: "run" | "build"): boolean {
+  const caps = activeClient.initializeResult?.capabilities as
+    | { experimental?: { marCompileForRun?: boolean; marBuildFile?: boolean } }
+    | undefined;
+  const exp = caps?.experimental;
+  if (!exp) {
+    return false;
+  }
+  return action === "run" ? exp.marCompileForRun === true : exp.marBuildFile === true;
+}
+
+async function runCompilerCommand(
+  action: "run" | "build",
+  optLevelOverride?: OptLevel
+): Promise<void> {
   const editor = vscode.window.activeTextEditor;
   if (!editor || editor.document.languageId !== "mar") {
     vscode.window.showWarningMessage("Open a .mar file to run or build.");
@@ -193,24 +267,150 @@ async function runCompilerCommand(action: "run" | "build"): Promise<void> {
   }
 
   const filePath = editor.document.uri.fsPath;
+  const fileUri = editor.document.uri.toString();
   const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
   const cwd = folder?.uri.fsPath ?? path.dirname(filePath);
 
-  const config = vscode.workspace.getConfiguration("mar.lsp");
-  const command = config.get<string>("command", "mar");
-  const extraArgs = config.get<string[]>("args", []);
-  const rawSourceRoot = config.get<string>("sourceRoot", "").trim();
-
-  const args = [...extraArgs, action, filePath];
-  if (rawSourceRoot.length > 0) {
-    const resolvedRoot = !path.isAbsolute(rawSourceRoot)
+  const lspConfig = vscode.workspace.getConfiguration("mar.lsp");
+  const marConfig = vscode.workspace.getConfiguration("mar");
+  const rawSourceRoot = lspConfig.get<string>("sourceRoot", "").trim();
+  const resolvedRoot =
+    rawSourceRoot.length > 0
+      ? !path.isAbsolute(rawSourceRoot)
         ? path.resolve(cwd, rawSourceRoot)
-        : rawSourceRoot;
+        : rawSourceRoot
+      : undefined;
+
+  const optLevel = optLevelOverride ?? getConfiguredOptLevel(action);
+  const useLsp = marConfig.get<boolean>("run.useLsp", true);
+  const showTimings = marConfig.get<boolean>("run.showTimings", false);
+
+  const activeClient = client;
+  if (
+    useLsp &&
+    activeClient &&
+    activeClient.state === State.Running &&
+    lspSupportsMethod(activeClient, action)
+  ) {
+    const handled = await runViaWarmLsp(
+      activeClient,
+      action,
+      fileUri,
+      filePath,
+      cwd,
+      resolvedRoot,
+      optLevel,
+      showTimings
+    );
+    if (handled) {
+      return;
+    }
+  }
+
+  runViaCli(action, filePath, cwd, resolvedRoot, optLevel, showTimings, lspConfig);
+}
+
+async function runViaWarmLsp(
+  activeClient: LanguageClient,
+  action: "run" | "build",
+  fileUri: string,
+  filePath: string,
+  cwd: string,
+  resolvedRoot: string | undefined,
+  optLevel: OptLevel,
+  showTimings: boolean
+): Promise<boolean> {
+  const method = action === "run" ? "mar/compileForRun" : "mar/buildFile";
+  const status = vscode.window.setStatusBarMessage(
+    `$(sync~spin) Mar: ${action === "run" ? "Compiling" : "Building"} ${path.basename(filePath)} (${optLevel})...`
+  );
+
+  try {
+    const params: Record<string, unknown> = {
+      uri: fileUri,
+      optLevel,
+      reportTimings: showTimings,
+    };
+    if (resolvedRoot) {
+      params.sourceRoot = resolvedRoot;
+    }
+
+    const res = await activeClient.sendRequest<MarCompileResponse>(method, params);
+    status.dispose();
+
+    if (showTimings && res.timings?.summary) {
+      outputChannel?.append(res.timings.summary);
+    }
+
+    if (!res.succeeded || !res.executable) {
+      const errs =
+        res.errors && res.errors.length > 0 ? res.errors : ["Compilation failed."];
+      outputChannel?.appendLine(
+        `[mar ${action}] Failed for ${filePath} (${optLevel}):`
+      );
+      for (const line of errs) {
+        outputChannel?.appendLine(`  ${line}`);
+      }
+      outputChannel?.show(true);
+      vscode.window.showErrorMessage(`Mar ${action} failed: ${errs[0]}`);
+      return true;
+    }
+
+    const totalMs = res.timings ? `${res.timings.totalMs.toFixed(0)} ms` : "";
+    if (action === "build") {
+      outputChannel?.appendLine(
+        `[mar build] Built ${res.executable} (${res.optLevel ?? optLevel}${totalMs ? `, ${totalMs}` : ""})`
+      );
+      vscode.window.setStatusBarMessage(
+        `$(check) Mar: Built ${path.basename(res.executable)} (${res.optLevel ?? optLevel}${totalMs ? `, ${totalMs}` : ""})`,
+        5000
+      );
+      return true;
+    }
+
+    if (totalMs) {
+      vscode.window.setStatusBarMessage(
+        `$(check) Mar: Compiled in ${totalMs} (${res.optLevel ?? optLevel})`,
+        4000
+      );
+    }
+
+    const terminal = vscode.window.activeTerminal ?? getOrCreateRunTerminal(cwd);
+    terminal.show(false);
+    terminal.sendText(formatShellCommand(res.executable, []), true);
+    return true;
+  } catch (err) {
+    status.dispose();
+    const msg = formatError(err);
+    outputChannel?.appendLine(
+      `[mar ${action}] Warm LSP compile unavailable (${msg}); falling back to CLI.`
+    );
+    return false;
+  }
+}
+
+function runViaCli(
+  action: "run" | "build",
+  filePath: string,
+  cwd: string,
+  resolvedRoot: string | undefined,
+  optLevel: OptLevel,
+  showTimings: boolean,
+  lspConfig: vscode.WorkspaceConfiguration
+): void {
+  const command = lspConfig.get<string>("command", "mar");
+  const extraArgs = lspConfig.get<string[]>("args", []);
+
+  const args = [...extraArgs, action, filePath, optLevel];
+  if (resolvedRoot) {
     args.push("--src", resolvedRoot);
+  }
+  if (showTimings) {
+    args.push("--timings");
   }
 
   const terminal = vscode.window.activeTerminal ?? getOrCreateRunTerminal(cwd);
-  terminal.show(false); // troque para true se quiser manter o foco no código
+  terminal.show(false);
   terminal.sendText(formatShellCommand(command, args), true);
 }
 
@@ -226,14 +426,14 @@ function formatShellCommand(command: string, args: string[]): string {
   const shell = (vscode.env.shell || "").toLowerCase();
   const isPowerShell = shell.includes("powershell") || shell.includes("pwsh");
   const isCmd =
-      process.platform === "win32" &&
-      !isPowerShell &&
-      !shell.includes("bash") &&
-      !shell.includes("sh");
+    process.platform === "win32" &&
+    !isPowerShell &&
+    !shell.includes("bash") &&
+    !shell.includes("sh");
 
   if (isPowerShell) {
     const quotePs = (s: string) =>
-        /^[A-Za-z0-9_.:\\/-]+$/.test(s) ? s : `'${s.replace(/'/g, "''")}'`;
+      /^[A-Za-z0-9_.:\\/-]+$/.test(s) ? s : `'${s.replace(/'/g, "''")}'`;
     const cmdPart = quotePs(command);
     const prefix = cmdPart.startsWith("'") ? `& ${cmdPart}` : cmdPart;
     return [prefix, ...args.map(quotePs)].join(" ");
@@ -241,11 +441,11 @@ function formatShellCommand(command: string, args: string[]): string {
 
   if (isCmd) {
     const quoteCmd = (s: string) =>
-        /[\s"&|<>^()]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s;
+      /[\s"&|<>^()]/.test(s) ? `"${s.replace(/"/g, '\\"')}"` : s;
     return [quoteCmd(command), ...args.map(quoteCmd)].join(" ");
   }
 
   const quotePosix = (s: string) =>
-      /^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
+    /^[A-Za-z0-9_./:=+-]+$/.test(s) ? s : `'${s.replace(/'/g, "'\\''")}'`;
   return [quotePosix(command), ...args.map(quotePosix)].join(" ");
 }

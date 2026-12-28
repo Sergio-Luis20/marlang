@@ -37,13 +37,19 @@
             "title": "Compiler CLI Reference",
             "page": "Getting Started",
             "url": "index.html#cli-reference",
-            "desc": "Mar is a compiled, statically typed systems and application language targeting LLVM, combining deterministic ARC memory management with low-level control."
+            "desc": "CLI commands mar build, mar run (-O0 default), mar ir, mar lsp, --stdlib, --timings, --no-cache, --verify-ir, and --no-lld."
+        },
+        {
+            "title": "Incremental Build Cache & Performance Flags",
+            "page": "Getting Started",
+            "url": "index.html#build-cache",
+            "desc": "Content-addressed ~/.mar/cache (obj, ir, exe, manifest), parallel LLVM object emission, automatic LLD (-fuse-ld=lld) detection, MAR_CACHE_DIR, MAR_LINKER, and --timings."
         },
         {
             "title": "VS Code Extension",
             "page": "Getting Started",
             "url": "index.html#vscode-extension",
-            "desc": "Mar is a compiled, statically typed systems and application language targeting LLVM, combining deterministic ARC memory management with low-level control."
+            "desc": "VS Code TextMate highlighting, stdio/socket LSP client, one-click warm LSP Run & Build, mar.run.optLevel (-O0..-O3), mar.build.optLevel, mar.run.showTimings, and Run File with Optimization."
         },
         {
             "title": "Naming Conventions",
@@ -104,6 +110,12 @@
             "page": "Memory & Safety",
             "url": "memory.html#arc",
             "desc": "Deterministic thread-safe ARC, T^ heap boxing, raw pointers T*, weak references, defer cleanups, lexical unsafe/safe blocks, @UnsafeCall, and bounds checking."
+        },
+        {
+            "title": "Initialization Semantics & Allocators",
+            "page": "Memory & Safety",
+            "url": "memory.html#memory-initialization",
+            "desc": "Zeroed allocation (__mar_arc_alloc / __mar_raw_calloc) for ARC types, classes, dummies, and enums vs. fast uninitialized allocation (__mar_arc_alloc_uninit / __mar_raw_alloc) for POD stack locals and POD heap arrays."
         },
         {
             "title": "Stack Values, T^, T* & weak",
@@ -343,7 +355,7 @@
             "title": "Language Server Protocol (LSP)",
             "page": "Modules & Tooling",
             "url": "modules.html#lsp",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Zero-dependency JSON-RPC 2.0 LSP server (stdio/socket), diagnostics, hover, definition, completion, auto TargetPlatform switching, and warm IDE compilation (mar/compileForRun, mar/buildFile)."
         },
         {
             "title": "Roadmap",

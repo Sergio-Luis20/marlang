@@ -11,6 +11,7 @@ import com.mar.compiler.lsp.StdioLspTransport;
 import com.mar.compiler.semantic.type.TargetLayout;
 import com.mar.compiler.semantic.type.TargetPlatform;
 
+import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -46,7 +47,11 @@ public final class Main {
 		Path stdlibDir = null;
 		String entryModule = null;
 		String targetTriple = null;
-		LlvmNativeBackend.OptLevel optLevel = LlvmNativeBackend.OptLevel.O2;
+		LlvmNativeBackend.OptLevel explicitOptLevel = null;
+		boolean useCache = true;
+		boolean verifyIr = false;
+		boolean useFastLinker = true;
+		boolean reportTimings = false;
 		List<String> programArgs = new ArrayList<>();
 
 		for (int i = 1; i < args.length; i++) {
@@ -91,10 +96,14 @@ public final class Main {
 					}
 					targetTriple = args[++i];
 				}
-				case "-O0" -> optLevel = LlvmNativeBackend.OptLevel.O0;
-				case "-O1" -> optLevel = LlvmNativeBackend.OptLevel.O1;
-				case "-O2" -> optLevel = LlvmNativeBackend.OptLevel.O2;
-				case "-O3" -> optLevel = LlvmNativeBackend.OptLevel.O3;
+				case "-O0" -> explicitOptLevel = LlvmNativeBackend.OptLevel.O0;
+				case "-O1" -> explicitOptLevel = LlvmNativeBackend.OptLevel.O1;
+				case "-O2" -> explicitOptLevel = LlvmNativeBackend.OptLevel.O2;
+				case "-O3" -> explicitOptLevel = LlvmNativeBackend.OptLevel.O3;
+				case "--no-cache" -> useCache = false;
+				case "--verify-ir" -> verifyIr = true;
+				case "--no-lld" -> useFastLinker = false;
+				case "--timings" -> reportTimings = true;
 				default -> {
 					if (arg.startsWith("-")) {
 						System.err.println("Unknown option: " + arg);
@@ -115,15 +124,31 @@ public final class Main {
 			return 1;
 		}
 
+		long jvmUptimeBeforeCompileMs = ManagementFactory.getRuntimeMXBean().getUptime();
 		TargetLayout targetLayout = targetTriple != null
 				? TargetLayout.forPlatform(TargetPlatform.fromTriple(targetTriple))
 				: TargetLayout.DEFAULT_64BIT;
-		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), new ClangDriver(), stdlibDir);
+		ClangDriver clangDriver = new ClangDriver();
+		MarProjectCompiler compiler = new MarProjectCompiler(targetLayout, new LlvmNativeBackend(), clangDriver, stdlibDir);
 
 		return switch (command) {
 			case "ir" -> handleIr(compiler, inputFile, sourceRoot, entryModule);
-			case "build" -> handleBuild(compiler, inputFile, sourceRoot, outputFile, optLevel, entryModule);
-			case "run" -> handleRun(compiler, inputFile, sourceRoot, optLevel, programArgs, entryModule);
+			case "build" -> {
+				MarProjectCompiler.BuildOptions options = MarProjectCompiler.BuildOptions.forBuild(explicitOptLevel)
+						.withUseCache(useCache)
+						.withVerifyIr(verifyIr)
+						.withUseFastLinker(useFastLinker)
+						.withReportTimings(reportTimings);
+				yield handleBuild(compiler, inputFile, sourceRoot, outputFile, entryModule, options, jvmUptimeBeforeCompileMs);
+			}
+			case "run" -> {
+				MarProjectCompiler.BuildOptions options = MarProjectCompiler.BuildOptions.forRun(explicitOptLevel)
+						.withUseCache(useCache)
+						.withVerifyIr(verifyIr)
+						.withUseFastLinker(useFastLinker)
+						.withReportTimings(reportTimings);
+				yield handleRun(compiler, clangDriver, inputFile, sourceRoot, programArgs, entryModule, options, jvmUptimeBeforeCompileMs);
+			}
 			default -> {
 				System.err.println("Unknown command: " + command);
 				printUsage();
@@ -150,43 +175,59 @@ public final class Main {
 			Path inputFile,
 			Path sourceRoot,
 			Path outputFile,
-			LlvmNativeBackend.OptLevel optLevel,
-			String entryModule
+			String entryModule,
+			MarProjectCompiler.BuildOptions options,
+			long jvmUptimeBeforeCompileMs
 	) {
 		Path finalOut = outputFile != null ? outputFile : defaultExecutablePath(inputFile);
-		MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, finalOut, optLevel, entryModule);
+		MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, finalOut, entryModule, options);
 		if (!res.succeeded()) {
 			res.errors().forEach(System.err::println);
 			return 1;
 		}
 		System.out.println("Built: " + res.outputExecutable().toAbsolutePath());
+		if (options.reportTimings() && res.timings() != null) {
+			System.err.print(res.timings().formatSummary(jvmUptimeBeforeCompileMs, null));
+		}
 		return 0;
 	}
 
 	private static int handleRun(
 			MarProjectCompiler compiler,
+			ClangDriver driver,
 			Path inputFile,
 			Path sourceRoot,
-			LlvmNativeBackend.OptLevel optLevel,
 			List<String> programArgs,
-			String entryModule
+			String entryModule,
+			MarProjectCompiler.BuildOptions options,
+			long jvmUptimeBeforeCompileMs
 	) {
 		Path tempDir = null;
 		try {
-			tempDir = Files.createTempDirectory("mar-run-");
-			Path exe = tempDir.resolve("app");
-			MarProjectCompiler.CompilationResult res = compiler.buildExecutable(inputFile, sourceRoot, exe, optLevel, entryModule);
+			MarProjectCompiler.CompilationResult res;
+			if (options.useCache() && options.allowCachedExecutable()) {
+				res = compiler.compileForRun(inputFile, sourceRoot, entryModule, options);
+			} else {
+				tempDir = Files.createTempDirectory("mar-run-");
+				Path exe = tempDir.resolve("app");
+				res = compiler.buildExecutable(inputFile, sourceRoot, exe, entryModule, options);
+			}
 			if (!res.succeeded()) {
 				res.errors().forEach(System.err::println);
 				return 1;
 			}
-			ClangDriver driver = new ClangDriver();
-			return driver.runExecutableInteractive(
+			long tRunStart = System.nanoTime();
+			int exitCode = driver.runExecutableInteractive(
 					res.outputExecutable(),
 					System.out,
 					System.err,
 					programArgs.toArray(String[]::new)
 			);
+			long runNanos = System.nanoTime() - tRunStart;
+			if (options.reportTimings() && res.timings() != null) {
+				System.err.print(res.timings().formatSummary(jvmUptimeBeforeCompileMs, runNanos));
+			}
+			return exitCode;
 		} catch (Exception e) {
 			System.err.println("Run failed: " + e.getMessage());
 			return 1;
@@ -283,10 +324,14 @@ public final class Main {
 	private static void printUsage() {
 		System.err.println("""
                 Usage:
-                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--target <triple>]
-                  mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [-- <args...>]
+                  mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--target <triple>] [--no-cache] [--verify-ir] [--no-lld] [--timings]
+                  mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--no-cache] [--verify-ir] [--no-lld] [--timings] [-- <args...>]
                   mar ir    <file.mar> [--src <dir>] [--stdlib <dir>] [--target <triple>]
                   mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>]
+
+                Defaults:
+                  run   uses -O0 (fast dev compile) with on-disk .obj/.exe cache
+                  build uses -O2 (optimized binary) with on-disk .obj cache
                 """);
 	}
 }

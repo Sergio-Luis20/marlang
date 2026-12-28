@@ -74,9 +74,10 @@
                 <code>@Expect</code>/<code>@Actual</code>), flexible constructor prologues, native doc comments, LLVM
                 native backend, editor-agnostic LSP server, and foundational <code>marstdlib</code> modules
                 (<code>core</code>, <code>mario</code>, <code>strings</code>, <code>validation</code>,
-                <code>testing</code>, and <code>collections</code>) are implemented and passing end-to-end tests in the
-                Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestones: expanding <code>math</code>, low-level
-                performance/vectorization primitives, <code>collections.concurrent</code> &amp; OS/virtual threads, and
+                <code>testing</code>, <code>collections</code>, and <code>mem</code>) are implemented and passing
+                end-to-end tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler, backed by an incremental on-disk
+                build cache and warm LSP compilation. Next milestones: expanding <code>math</code>,
+                <code>bytes</code>/SIMD primitives, <code>collections.concurrent</code> &amp; OS/virtual threads, and
                 Stage 1 self-hosting in Mar.
             </div>
 
@@ -149,7 +150,9 @@ int main() {
             <ul>
                 <li><strong>Java 25+</strong> (required to run the Stage 0 compiler JAR or build from source)</li>
                 <li><strong>Clang</strong> available on <code>PATH</code> (used by the driver to link native object
-                    files into executables)
+                    files into executables; if <strong>LLD</strong> — <code>lld-link</code>, <code>ld.lld</code>, or
+                    <code>ld64.lld</code> — is also present, it is auto-detected and enabled via
+                    <code>-fuse-ld=lld</code> for faster linking, with automatic fallback to the default linker)
                 </li>
                 <li><strong>Maven 3.9+</strong> (only needed when building from source)</li>
                 <li><strong>Node.js 20+</strong> (only needed when compiling the VS Code extension from source)</li>
@@ -176,32 +179,69 @@ int main() {
                     </thead>
                     <tbody>
                     <tr>
-                        <td><code>mar build &lt;file.mar&gt; [-o &lt;out&gt;] [-O0..O3] [--src &lt;dir&gt;] [--target
+                        <td><code>mar build &lt;file.mar&gt; [-o &lt;out&gt;] [-O0..O3] [--src &lt;dir&gt;] [--stdlib
+                            &lt;dir&gt;] [--target &lt;triple&gt;] [--no-cache] [--verify-ir] [--no-lld]
+                            [--timings]</code></td>
+                        <td>Compiles a single file or multifile project into a native executable (defaults to
+                            <code>-O2</code>, reusing the incremental on-disk cache).
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>mar run &lt;file.mar&gt; [-O0..O3] [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;]
+                            [--no-cache] [--verify-ir] [--no-lld] [--timings] [-- &lt;args...&gt;]</code>
+                        </td>
+                        <td>Compiles with fast dev defaults (<code>-O0</code> + cached <code>.obj</code>/<code>.exe</code>
+                            and source-manifest fast path), executes the binary, and forwards arguments after
+                            <code>--</code>.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>mar ir &lt;file.mar&gt; [--src &lt;dir&gt;] [--stdlib &lt;dir&gt;] [--target
                             &lt;triple&gt;]</code></td>
-                        <td>Compiles a single file or multifile project into a native executable.</td>
-                    </tr>
-                    <tr>
-                        <td><code>mar run &lt;file.mar&gt; [-O0..O3] [--src &lt;dir&gt;] [-- &lt;args...&gt;]</code>
-                        </td>
-                        <td>Compiles to a temporary binary, executes it, and forwards arguments after <code>--</code>.
-                        </td>
-                    </tr>
-                    <tr>
-                        <td><code>mar ir &lt;file.mar&gt; [--src &lt;dir&gt;] [--target &lt;triple&gt;]</code></td>
                         <td>Runs the frontend and prints generated LLVM IR to stdout.</td>
                     </tr>
                     <tr>
-                        <td><code>mar lsp [--stdio | --socket &lt;port&gt;] [--src &lt;dir&gt;]</code></td>
-                        <td>Starts the editor-agnostic JSON-RPC 2.0 Language Server.</td>
+                        <td><code>mar lsp [--stdio | --socket &lt;port&gt;] [--src &lt;dir&gt;] [--stdlib
+                            &lt;dir&gt;]</code></td>
+                        <td>Starts the editor-agnostic JSON-RPC 2.0 Language Server (also serving warm IDE
+                            <code>mar/compileForRun</code> and <code>mar/buildFile</code> requests).
+                        </td>
                     </tr>
                     </tbody>
                 </table>
             </div>
 
+            <h3 id="build-cache">Incremental Build Cache &amp; Performance Flags</h3>
+            <p>Both <code>mar build</code> and <code>mar run</code> reuse a content-addressed on-disk cache under
+                <code>~/.mar/cache/</code> (overridable via <code>MAR_CACHE_DIR</code>) with four layers:
+                <code>obj/</code> (native object files keyed by target triple, host CPU, opt level, and IR),
+                <code>ir/</code> (transitive IR cache for unchanged non-entry modules), <code>exe/</code> (cached
+                <code>run</code> binaries with automatic pruning), and <code>manifest/</code> (source-fingerprint
+                manifests that skip frontend, IR, LLVM emission, and linking on unchanged runs). Uncached modules emit
+                object files in parallel across available CPU cores.</p>
+            <ul>
+                <li><code>--timings</code> &mdash; prints a per-phase millisecond breakdown (JVM startup, parse,
+                    semantic, IR codegen, LLVM object emission, linking, and program execution) to <code>stderr</code>.
+                </li>
+                <li><code>--no-cache</code> &mdash; bypasses all on-disk caches and builds into a fresh temporary
+                    directory.
+                </li>
+                <li><code>--verify-ir</code> &mdash; runs <code>LLVMVerifyModule</code> on every emitted module (off by
+                    default in CLI runs for speed; always enabled in unit tests).
+                </li>
+                <li><code>--no-lld</code> &mdash; disables automatic <code>-fuse-ld=lld</code> detection (also
+                    controllable via <code>MAR_LINKER=default|lld</code>).
+                </li>
+            </ul>
+
             <h2 id="vscode-extension">VS Code Extension</h2>
             <p>The repository ships a lightweight VS Code extension under <code>editors/vscode/</code> providing full
-                TextMate syntax highlighting and a thin LSP client supporting both <code>stdio</code> (default) and TCP
-                <code>socket</code> modes.</p>
+                TextMate syntax highlighting, a thin LSP client supporting both <code>stdio</code> (default) and TCP
+                <code>socket</code> modes, and one-click <strong>Run</strong> (<code>Mar: Run File</code>) /
+                <strong>Build</strong> (<code>Mar: Build File</code>) commands that compile directly on the already-warm
+                LSP JVM (avoiding cold JVM/LLVM startup and automatically falling back to the CLI if the LSP is
+                disabled). For one-off optimization overrides without changing settings, use
+                <code>Mar: Run File with Optimization...</code> from the Command Palette.</p>
             <div class="code-block">
                 <div class="code-header"><span>Build VS Code extension</span>
                     <button class="copy-btn" type="button">Copy</button>
@@ -213,14 +253,18 @@ npm run compile
 npx @vscode/vsce package</code></pre>
             </div>
             <p>Point VS Code to your compiler JAR in <code>settings.json</code> if <code>mar</code> is not on
-                <code>PATH</code>:</p>
+                <code>PATH</code>, and optionally configure run/build optimization levels:</p>
             <div class="code-block">
                 <div class="code-header"><span>VS Code settings.json</span>
                     <button class="copy-btn" type="button">Copy</button>
                 </div>
                 <pre><code class="lang-json">{
   "mar.lsp.command": "java",
-  "mar.lsp.args": ["-jar", "/absolute/path/to/mar-compiler.jar"]
+  "mar.lsp.args": ["-jar", "/absolute/path/to/mar-compiler.jar"],
+  "mar.run.useLsp": true,
+  "mar.run.optLevel": "-O0",
+  "mar.build.optLevel": "-O2",
+  "mar.run.showTimings": false
 }</code></pre>
             </div>
             <h2 id="naming-conventions">Naming Conventions</h2>

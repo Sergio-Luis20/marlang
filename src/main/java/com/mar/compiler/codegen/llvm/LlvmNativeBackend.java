@@ -7,13 +7,18 @@ import org.bytedeco.llvm.LLVM.*;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 
 import static org.bytedeco.llvm.global.LLVM.*;
 
 public final class LlvmNativeBackend {
 
     private static volatile boolean initialized = false;
+    private static volatile String cachedDefaultTriple;
+    private static volatile String cachedHostCpu;
+    private static volatile String cachedHostFeatures;
 
     public enum OptLevel {
         O0("default<O0>", LLVMCodeGenLevelNone),
@@ -27,6 +32,30 @@ public final class LlvmNativeBackend {
         OptLevel(String passPipeline, int codeGenLevel) {
             this.passPipeline = passPipeline;
             this.codeGenLevel = codeGenLevel;
+        }
+
+        public String cliFlag() {
+            return "-" + name();
+        }
+
+        /**
+         * Parses an optimization level string (e.g. {@code "-O0"}, {@code "O2"}, {@code "3"}).
+         */
+        public static Optional<OptLevel> parse(String raw) {
+            if (raw == null || raw.isBlank()) {
+                return Optional.empty();
+            }
+            String norm = raw.trim().toUpperCase(Locale.ROOT);
+            if (norm.startsWith("-")) {
+                norm = norm.substring(1);
+            }
+            return switch (norm) {
+                case "O0", "0" -> Optional.of(O0);
+                case "O1", "1" -> Optional.of(O1);
+                case "O2", "2" -> Optional.of(O2);
+                case "O3", "3" -> Optional.of(O3);
+                default -> Optional.empty();
+            };
         }
     }
 
@@ -47,10 +76,38 @@ public final class LlvmNativeBackend {
                     LLVMInitializeNativeTarget();
                     LLVMInitializeNativeAsmPrinter();
                     LLVMInitializeNativeAsmParser();
+
+                    BytePointer triplePtr = LLVMGetDefaultTargetTriple();
+                    cachedDefaultTriple = consumeMessage(triplePtr);
+
+                    BytePointer cpuPtr = LLVMGetHostCPUName();
+                    cachedHostCpu = consumeMessage(cpuPtr);
+
+                    BytePointer featuresPtr = LLVMGetHostCPUFeatures();
+                    cachedHostFeatures = consumeMessage(featuresPtr);
+
                     initialized = true;
                 }
             }
         }
+    }
+
+    public String defaultTargetTriple() {
+        ensureInitialized();
+        return cachedDefaultTriple;
+    }
+
+    public String hostCpuName() {
+        ensureInitialized();
+        return cachedHostCpu;
+    }
+
+    public String resolveEffectiveTriple(TargetPlatform platform) {
+        ensureInitialized();
+        if (platform != null && platform.targetTriple() != null && !platform.targetTriple().isBlank()) {
+            return platform.targetTriple();
+        }
+        return cachedDefaultTriple;
     }
 
     public void verifyIr(String llvmIr) {
@@ -69,33 +126,39 @@ public final class LlvmNativeBackend {
     }
 
     public Path emitObjectFile(String llvmIr, Path outputObjectFile, OptLevel optLevel) {
-        return emitObjectFile(llvmIr, outputObjectFile, optLevel, null);
+        return emitObjectFile(llvmIr, outputObjectFile, optLevel, null, true);
     }
 
     public Path emitObjectFile(String llvmIr, Path outputObjectFile, OptLevel optLevel, TargetPlatform platform) {
+        return emitObjectFile(llvmIr, outputObjectFile, optLevel, platform, true);
+    }
+
+    public Path emitObjectFile(
+            String llvmIr,
+            Path outputObjectFile,
+            OptLevel optLevel,
+            TargetPlatform platform,
+            boolean verifyIr
+    ) {
         Objects.requireNonNull(llvmIr, "llvmIr cannot be null");
         Objects.requireNonNull(outputObjectFile, "outputObjectFile cannot be null");
         Objects.requireNonNull(optLevel, "optLevel cannot be null");
+        ensureInitialized();
 
         LLVMContextRef context = LLVMContextCreate();
         LLVMModuleRef module = null;
-        BytePointer triple = null;
-        boolean tripleOwnedByLlvm = false;
-        BytePointer cpu = null;
-        BytePointer features = null;
         LLVMTargetMachineRef targetMachine = null;
         LLVMTargetDataRef dataLayout = null;
+        String effectiveTriple = resolveEffectiveTriple(platform);
 
-        try {
+        try (BytePointer triple = new BytePointer(effectiveTriple, StandardCharsets.UTF_8);
+             BytePointer cpu = new BytePointer(cachedHostCpu, StandardCharsets.UTF_8);
+             BytePointer features = new BytePointer(cachedHostFeatures, StandardCharsets.UTF_8)) {
             module = parseModule(context, llvmIr);
-            verifyModule(module);
-
-            if (platform != null && platform.targetTriple() != null && !platform.targetTriple().isBlank()) {
-                triple = new BytePointer(platform.targetTriple(), StandardCharsets.UTF_8);
-            } else {
-                triple = LLVMGetDefaultTargetTriple();
-                tripleOwnedByLlvm = true;
+            if (verifyIr) {
+                verifyModule(module);
             }
+
             LLVMSetTarget(module, triple);
 
             LLVMTargetRef target = new LLVMTargetRef();
@@ -105,8 +168,6 @@ public final class LlvmNativeBackend {
                 throw new LlvmBackendException("LLVMGetTargetFromTriple failed: " + msg);
             }
 
-            cpu = LLVMGetHostCPUName();
-            features = LLVMGetHostCPUFeatures();
             targetMachine = LLVMCreateTargetMachine(
                     target,
                     triple,
@@ -143,13 +204,6 @@ public final class LlvmNativeBackend {
             }
             if (targetMachine != null && !targetMachine.isNull()) {
                 LLVMDisposeTargetMachine(targetMachine);
-            }
-            disposeMessage(features);
-            disposeMessage(cpu);
-            if (tripleOwnedByLlvm) {
-                disposeMessage(triple);
-            } else if (triple != null) {
-                triple.close();
             }
             if (module != null && !module.isNull()) {
                 LLVMDisposeModule(module);

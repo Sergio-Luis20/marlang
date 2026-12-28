@@ -70,6 +70,13 @@ public final class JsonCodec {
         return fallback;
     }
 
+    public static boolean asBoolean(Object value, boolean fallback) {
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        return fallback;
+    }
+
     private static void writeValue(Object value, StringBuilder sb) {
         if (value == null) {
             sb.append("null");

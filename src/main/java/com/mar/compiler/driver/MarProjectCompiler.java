@@ -28,6 +28,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -46,12 +51,165 @@ public final class MarProjectCompiler {
     ) {
     }
 
+    public record BuildOptions(
+            LlvmNativeBackend.OptLevel optLevel,
+            boolean useCache,
+            Path cacheDir,
+            boolean verifyIr,
+            boolean parallelCodegen,
+            boolean useFastLinker,
+            boolean allowCachedExecutable,
+            boolean reportTimings
+    ) {
+        public BuildOptions {
+            Objects.requireNonNull(optLevel, "optLevel cannot be null");
+        }
+
+        public static BuildOptions forRun() {
+            return forRun(LlvmNativeBackend.OptLevel.O0);
+        }
+
+        public static BuildOptions forRun(LlvmNativeBackend.OptLevel optLevel) {
+            LlvmNativeBackend.OptLevel effective = optLevel != null ? optLevel : LlvmNativeBackend.OptLevel.O0;
+            return new BuildOptions(effective, true, null, false, true, true, true, false);
+        }
+
+        public static BuildOptions forBuild() {
+            return forBuild(LlvmNativeBackend.OptLevel.O2);
+        }
+
+        public static BuildOptions forBuild(LlvmNativeBackend.OptLevel optLevel) {
+            LlvmNativeBackend.OptLevel effective = optLevel != null ? optLevel : LlvmNativeBackend.OptLevel.O2;
+            return new BuildOptions(effective, true, null, false, true, true, false, false);
+        }
+
+        public BuildOptions withOptLevel(LlvmNativeBackend.OptLevel level) {
+            return new BuildOptions(Objects.requireNonNull(level), useCache, cacheDir, verifyIr, parallelCodegen, useFastLinker, allowCachedExecutable, reportTimings);
+        }
+
+        public BuildOptions withUseCache(boolean enabled) {
+            return new BuildOptions(optLevel, enabled, cacheDir, verifyIr, parallelCodegen, useFastLinker, allowCachedExecutable && enabled, reportTimings);
+        }
+
+        public BuildOptions withCacheDir(Path dir) {
+            return new BuildOptions(optLevel, useCache, dir, verifyIr, parallelCodegen, useFastLinker, allowCachedExecutable, reportTimings);
+        }
+
+        public BuildOptions withVerifyIr(boolean enabled) {
+            return new BuildOptions(optLevel, useCache, cacheDir, enabled, parallelCodegen, useFastLinker, allowCachedExecutable, reportTimings);
+        }
+
+        public BuildOptions withParallelCodegen(boolean enabled) {
+            return new BuildOptions(optLevel, useCache, cacheDir, verifyIr, enabled, useFastLinker, allowCachedExecutable, reportTimings);
+        }
+
+        public BuildOptions withUseFastLinker(boolean enabled) {
+            return new BuildOptions(optLevel, useCache, cacheDir, verifyIr, parallelCodegen, enabled, allowCachedExecutable, reportTimings);
+        }
+
+        public BuildOptions withAllowCachedExecutable(boolean enabled) {
+            return new BuildOptions(optLevel, useCache, cacheDir, verifyIr, parallelCodegen, useFastLinker, enabled, reportTimings);
+        }
+
+        public BuildOptions withReportTimings(boolean enabled) {
+            return new BuildOptions(optLevel, useCache, cacheDir, verifyIr, parallelCodegen, useFastLinker, allowCachedExecutable, enabled);
+        }
+    }
+
+    public record CompilationTimings(
+            long discoveryAndParseNanos,
+            long semanticAnalysisNanos,
+            long irGenerationNanos,
+            long objectEmissionNanos,
+            int totalModules,
+            int irCacheHits,
+            int objectCacheHits,
+            long linkNanos,
+            boolean executableCacheHit,
+            boolean manifestCacheHit,
+            boolean reusedLspAnalysis,
+            String linkerUsed,
+            LlvmNativeBackend.OptLevel optLevel,
+            long totalNanos
+    ) {
+        public CompilationTimings(
+                long discoveryAndParseNanos,
+                long semanticAnalysisNanos,
+                long irGenerationNanos,
+                long objectEmissionNanos,
+                int totalModules,
+                int objectCacheHits,
+                long linkNanos,
+                boolean executableCacheHit,
+                String linkerUsed,
+                LlvmNativeBackend.OptLevel optLevel,
+                long totalNanos
+        ) {
+            this(
+                    discoveryAndParseNanos,
+                    semanticAnalysisNanos,
+                    irGenerationNanos,
+                    objectEmissionNanos,
+                    totalModules,
+                    0,
+                    objectCacheHits,
+                    linkNanos,
+                    executableCacheHit,
+                    false,
+                    false,
+                    linkerUsed,
+                    optLevel,
+                    totalNanos
+            );
+        }
+
+        public String formatSummary(Long jvmUptimeBeforeCompileMs, Long runNanos) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("[mar timings] opt=").append(optLevel != null ? optLevel.cliFlag() : "-O0");
+            if (linkerUsed != null && !linkerUsed.isBlank()) {
+                sb.append(" linker=").append(linkerUsed);
+            }
+            if (manifestCacheHit) {
+                sb.append(" (manifest cache hit)");
+            } else if (reusedLspAnalysis) {
+                sb.append(" (lsp analysis reused)");
+            }
+            sb.append(System.lineSeparator());
+            if (jvmUptimeBeforeCompileMs != null) {
+                sb.append(String.format(Locale.ROOT, "  jvm startup:       %6d ms%n", jvmUptimeBeforeCompileMs));
+            }
+            sb.append(String.format(Locale.ROOT, "  parse & discover:  %6.1f ms (%d modules)%n", discoveryAndParseNanos / 1_000_000.0, totalModules));
+            sb.append(String.format(Locale.ROOT, "  semantic & flow:   %6.1f ms%n", semanticAnalysisNanos / 1_000_000.0));
+            if (irCacheHits > 0) {
+                sb.append(String.format(Locale.ROOT, "  llvm ir codegen:   %6.1f ms (%d/%d cached)%n", irGenerationNanos / 1_000_000.0, irCacheHits, totalModules));
+            } else {
+                sb.append(String.format(Locale.ROOT, "  llvm ir codegen:   %6.1f ms%n", irGenerationNanos / 1_000_000.0));
+            }
+            sb.append(String.format(Locale.ROOT, "  llvm obj emit:     %6.1f ms (%d/%d cached)%n", objectEmissionNanos / 1_000_000.0, objectCacheHits, totalModules));
+            sb.append(String.format(Locale.ROOT, "  link:              %6.1f ms%s%n", linkNanos / 1_000_000.0, executableCacheHit ? " (exe cache hit)" : ""));
+            sb.append(String.format(Locale.ROOT, "  compile total:     %6.1f ms%n", totalNanos / 1_000_000.0));
+            if (runNanos != null) {
+                sb.append(String.format(Locale.ROOT, "  program run:       %6.1f ms%n", runNanos / 1_000_000.0));
+            }
+            return sb.toString();
+        }
+    }
+
     public record CompilationResult(
             boolean succeeded,
             List<CompiledModule> modules,
             List<String> errors,
-            Path outputExecutable
+            Path outputExecutable,
+            CompilationTimings timings
     ) {
+        public CompilationResult(
+                boolean succeeded,
+                List<CompiledModule> modules,
+                List<String> errors,
+                Path outputExecutable
+        ) {
+            this(succeeded, modules, errors, outputExecutable, null);
+        }
     }
 
     public record FrontendIssue(
@@ -73,13 +231,61 @@ public final class MarProjectCompiler {
     ) {
     }
 
+    public record GraphMetadata(
+            Path sourceRoot,
+            Path stdlibRoot,
+            Map<Path, String> sourceHashesByFile,
+            Map<Path, List<Path>> directDepsByModule,
+            Set<Path> absentPrimaryPaths,
+            Map<Path, String> wildcardDirHashes
+    ) {
+    }
+
     public record ProjectAnalysisResult(
             boolean succeeded,
             Path rootModuleFile,
             List<AnalyzedModule> modules,
             Map<Path, List<FrontendIssue>> issuesByFile,
-            List<String> globalErrors
+            List<String> globalErrors,
+            GraphMetadata graphMetadata
     ) {
+        public ProjectAnalysisResult(
+                boolean succeeded,
+                Path rootModuleFile,
+                List<AnalyzedModule> modules,
+                Map<Path, List<FrontendIssue>> issuesByFile,
+                List<String> globalErrors
+        ) {
+            this(succeeded, rootModuleFile, modules, issuesByFile, globalErrors, null);
+        }
+    }
+
+    private static final class DiscoveryTracker {
+        final Map<Path, String> sourceHashesByFile = new LinkedHashMap<>();
+        final Map<Path, Set<Path>> directDepsByModule = new LinkedHashMap<>();
+        final Set<Path> absentPrimaryPaths = new LinkedHashSet<>();
+        final Map<Path, String> wildcardDirHashes = new LinkedHashMap<>();
+
+        void recordDependency(Path moduleFile, Path dependencyFile) {
+            if (moduleFile != null && dependencyFile != null && !moduleFile.equals(dependencyFile)) {
+                directDepsByModule.computeIfAbsent(moduleFile, _ -> new LinkedHashSet<>()).add(dependencyFile);
+            }
+        }
+
+        GraphMetadata toMetadata(Path sourceRoot, Path stdlibRoot) {
+            Map<Path, List<Path>> depsCopy = new LinkedHashMap<>(directDepsByModule.size());
+            for (var e : directDepsByModule.entrySet()) {
+                depsCopy.put(e.getKey(), List.copyOf(e.getValue()));
+            }
+            return new GraphMetadata(
+                    sourceRoot,
+                    stdlibRoot,
+                    Map.copyOf(sourceHashesByFile),
+                    Map.copyOf(depsCopy),
+                    Set.copyOf(absentPrimaryPaths),
+                    Map.copyOf(wildcardDirHashes)
+            );
+        }
     }
 
     private record ParsedFileMeta(
@@ -99,6 +305,14 @@ public final class MarProjectCompiler {
     private final LlvmNativeBackend nativeBackend;
     private final ClangDriver clangDriver;
     private final Path explicitStdlibRoot;
+    private final Map<String, BuildCache.CachedIr> inMemoryIrCache = Collections.synchronizedMap(
+            new LinkedHashMap<>(64, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, BuildCache.CachedIr> eldest) {
+                    return size() > 256;
+                }
+            }
+    );
 
     public MarProjectCompiler() {
         this(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver(), null);
@@ -133,7 +347,7 @@ public final class MarProjectCompiler {
     }
 
     public CompilationResult emitIr(Path entryFile, Path sourceRoot, String entryModuleName) {
-        return compileInternal(entryFile, sourceRoot, null, LlvmNativeBackend.OptLevel.O0, false, entryModuleName);
+        return compileInternal(entryFile, sourceRoot, null, BuildOptions.forRun(LlvmNativeBackend.OptLevel.O0), false, entryModuleName, Map.of());
     }
 
     public CompilationResult buildExecutable(
@@ -152,7 +366,132 @@ public final class MarProjectCompiler {
             LlvmNativeBackend.OptLevel optLevel,
             String entryModuleName
     ) {
-        return compileInternal(entryFile, sourceRoot, outputExecutable, optLevel, true, entryModuleName);
+        BuildOptions opts = BuildOptions.forBuild(optLevel).withVerifyIr(true);
+        return buildExecutable(entryFile, sourceRoot, outputExecutable, entryModuleName, opts);
+    }
+
+    public CompilationResult buildExecutable(
+            Path entryFile,
+            Path sourceRoot,
+            Path outputExecutable,
+            String entryModuleName,
+            BuildOptions options
+    ) {
+        return buildExecutable(entryFile, sourceRoot, outputExecutable, entryModuleName, options, Map.of());
+    }
+
+    public CompilationResult buildExecutable(
+            Path entryFile,
+            Path sourceRoot,
+            Path outputExecutable,
+            String entryModuleName,
+            BuildOptions options,
+            Map<Path, String> inMemoryOverlays
+    ) {
+        BuildOptions effective = options != null ? options : BuildOptions.forBuild();
+        return compileInternal(entryFile, sourceRoot, outputExecutable, effective, true, entryModuleName, inMemoryOverlays);
+    }
+
+    /**
+     * Compiles {@code entryFile} into an executable suitable for immediate execution,
+     * reusing the on-disk manifest, IR, object, and executable caches when enabled in {@code options}.
+     */
+    public CompilationResult compileForRun(
+            Path entryFile,
+            Path sourceRoot,
+            String entryModuleName,
+            BuildOptions options
+    ) {
+        return compileForRun(entryFile, sourceRoot, entryModuleName, options, Map.of());
+    }
+
+    /**
+     * Compiles {@code entryFile} with optional in-memory file overlays (supporting warm LSP/IDE runs
+     * with configurable {@link LlvmNativeBackend.OptLevel}, defaulting to {@code -O0} when omitted).
+     */
+    public CompilationResult compileForRun(
+            Path entryFile,
+            Path sourceRoot,
+            String entryModuleName,
+            BuildOptions options,
+            Map<Path, String> inMemoryOverlays
+    ) {
+        BuildOptions effective = options != null ? options : BuildOptions.forRun();
+        return compileInternal(entryFile, sourceRoot, null, effective, true, entryModuleName, inMemoryOverlays);
+    }
+
+    /**
+     * Compiles directly from a validated, up-to-date {@link ProjectAnalysisResult} (e.g. from the warm LSP),
+     * skipping discovery, lexing, parsing, semantic analysis, and flow validation. Still checks the
+     * source-manifest fast path first when compiling for {@code run}.
+     */
+    public CompilationResult compileFromAnalysis(
+            Path entryFile,
+            Path sourceRoot,
+            Path outputExecutable,
+            String entryModuleName,
+            BuildOptions options,
+            Map<Path, String> inMemoryOverlays,
+            ProjectAnalysisResult analysis
+    ) {
+        long tStart = System.nanoTime();
+        BuildOptions effective = options != null
+                ? options
+                : (outputExecutable == null ? BuildOptions.forRun() : BuildOptions.forBuild());
+        Path absEntry = entryFile.toAbsolutePath().normalize();
+        Map<Path, String> overlays = normalizeOverlays(inMemoryOverlays);
+        Path absRoot = (sourceRoot != null ? sourceRoot : absEntry.getParent()).toAbsolutePath().normalize();
+        GraphMetadata meta = analysis != null ? analysis.graphMetadata() : null;
+        Path stdlibRoot = meta != null ? meta.stdlibRoot() : null;
+        if (stdlibRoot == null) {
+            try {
+                stdlibRoot = StdlibResolver.resolve(explicitStdlibRoot, absRoot).orElse(null);
+            } catch (StdlibResolver.InvalidStdlibException e) {
+                return new CompilationResult(false, List.of(), List.of(e.getMessage()), null);
+            }
+        }
+
+        // Fast path: unchanged source manifest skips even IR/obj/link
+        CompilationResult manifestHit = tryManifestFastPath(
+                absEntry, absRoot, stdlibRoot, entryModuleName, effective, outputExecutable, overlays, tStart, true
+        );
+        if (manifestHit != null) {
+            return manifestHit;
+        }
+
+        if (analysis == null || !analysis.succeeded() || analysis.modules().isEmpty()) {
+            return compileInternal(entryFile, sourceRoot, outputExecutable, effective, true, entryModuleName, inMemoryOverlays);
+        }
+
+        List<Path> topoOrder = new ArrayList<>(analysis.modules().size());
+        Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
+        Map<Path, List<Path>> partFilesByRoot = new LinkedHashMap<>();
+        Map<Path, SemanticModel> modelsByPath = new LinkedHashMap<>();
+        for (AnalyzedModule am : analysis.modules()) {
+            topoOrder.add(am.rootFile());
+            logicalModuleStatements.put(am.rootFile(), am.mergedStatements());
+            partFilesByRoot.put(am.rootFile(), am.partFiles());
+            modelsByPath.put(am.rootFile(), am.model());
+        }
+
+        return compileBackend(
+                absEntry,
+                absRoot,
+                stdlibRoot,
+                entryModuleName,
+                effective,
+                true,
+                outputExecutable,
+                topoOrder,
+                logicalModuleStatements,
+                partFilesByRoot,
+                modelsByPath,
+                meta,
+                0L,
+                0L,
+                tStart,
+                true
+        );
     }
 
     /**
@@ -193,9 +532,10 @@ public final class MarProjectCompiler {
         Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
         Map<Path, List<Path>> partFilesByRoot = new LinkedHashMap<>();
         Map<Path, Path> childToParentMap = new LinkedHashMap<>();
+        DiscoveryTracker tracker = new DiscoveryTracker();
 
         Path effectiveEntry = absFocus;
-        List<Statement> focusStmts = parseFileCached(absFocus, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
+        List<Statement> focusStmts = parseFileCached(absFocus, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker);
         if (focusStmts != null) {
             List<ImportDeclarationStatement> pDirs = findDirectives(focusStmts, ImportDeclarationStatement.Kind.PARENT);
             if (pDirs.size() == 1) {
@@ -216,7 +556,7 @@ public final class MarProjectCompiler {
         if (focusStmts != null) {
             discoverAndParse(
                     effectiveEntry, absRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
-                    partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
+                    partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile, tracker
             );
         }
 
@@ -224,14 +564,14 @@ public final class MarProjectCompiler {
         ImportBinder.ModuleResolver resolver = new ImportBinder.ModuleResolver() {
             @Override
             public Optional<SemanticModel> resolveModule(List<String> segments) {
-                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, overlays);
+                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, overlays, null);
                 return Optional.ofNullable(modelsByPath.get(candidate));
             }
 
             @Override
             public List<SemanticModel> resolveWildcardDirectory(List<String> directorySegments) {
                 List<SemanticModel> found = new ArrayList<>();
-                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, overlays)) {
+                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, overlays, null)) {
                     if (childToParentMap.containsKey(file)) {
                         continue;
                     }
@@ -280,19 +620,82 @@ public final class MarProjectCompiler {
         }
 
         boolean succeeded = errors.isEmpty();
-        return new ProjectAnalysisResult(succeeded, effectiveEntry, analyzedModules, issuesByFile, errors);
+        return new ProjectAnalysisResult(
+                succeeded,
+                effectiveEntry,
+                analyzedModules,
+                issuesByFile,
+                errors,
+                tracker.toMetadata(absRoot, stdlibRoot)
+        );
+    }
+
+    private CompilationResult tryManifestFastPath(
+            Path absEntry,
+            Path absRoot,
+            Path stdlibRoot,
+            String entryModuleName,
+            BuildOptions options,
+            Path outputExecutable,
+            Map<Path, String> overlays,
+            long tStart,
+            boolean reusedLspAnalysis
+    ) {
+        if (!options.useCache()
+                || !options.allowCachedExecutable()
+                || outputExecutable != null
+                || options.verifyIr()) {
+            return null;
+        }
+        BuildCache cache = BuildCache.open(options.cacheDir()).orElse(null);
+        if (cache == null) {
+            return null;
+        }
+        String effectiveTriple = nativeBackend.resolveEffectiveTriple(layout.platform());
+        String hostCpu = nativeBackend.hostCpuName();
+        String linkerLabel = clangDriver.activeLinkerLabel(options.useFastLinker());
+        String compilerFp = BuildCache.compilerFingerprint();
+        String manifestKey = cache.computeManifestKey(
+                absEntry, absRoot, stdlibRoot, entryModuleName,
+                effectiveTriple, hostCpu, options.optLevel(), linkerLabel, compilerFp
+        );
+        Optional<BuildCache.ManifestHit> hitOpt = cache.findValidManifestExecutable(manifestKey, overlays, compilerFp);
+        if (hitOpt.isEmpty()) {
+            return null;
+        }
+        BuildCache.ManifestHit hit = hitOpt.get();
+        CompilationTimings timings = new CompilationTimings(
+                0L,
+                0L,
+                0L,
+                0L,
+                hit.moduleCount(),
+                hit.moduleCount(),
+                hit.moduleCount(),
+                0L,
+                true,
+                true,
+                reusedLspAnalysis,
+                linkerLabel,
+                options.optLevel(),
+                System.nanoTime() - tStart
+        );
+        return new CompilationResult(true, List.of(), List.of(), hit.executable(), timings);
     }
 
     private CompilationResult compileInternal(
             Path entryFile,
             Path sourceRoot,
             Path outputExecutable,
-            LlvmNativeBackend.OptLevel optLevel,
+            BuildOptions options,
             boolean linkExecutable,
-            String entryModuleName
+            String entryModuleName,
+            Map<Path, String> inMemoryOverlays
     ) {
+        long tStart = System.nanoTime();
         Path absEntry = entryFile.toAbsolutePath().normalize();
-        if (!Files.isRegularFile(absEntry)) {
+        Map<Path, String> overlays = normalizeOverlays(inMemoryOverlays);
+        if (!overlays.containsKey(absEntry) && !Files.isRegularFile(absEntry)) {
             return new CompilationResult(false, List.of(), List.of("Source file not found: " + absEntry), null);
         }
 
@@ -303,6 +706,16 @@ public final class MarProjectCompiler {
         } catch (StdlibResolver.InvalidStdlibException e) {
             return new CompilationResult(false, List.of(), List.of(e.getMessage()), null);
         }
+
+        if (linkExecutable) {
+            CompilationResult manifestHit = tryManifestFastPath(
+                    absEntry, absRoot, stdlibRoot, entryModuleName, options, outputExecutable, overlays, tStart, false
+            );
+            if (manifestHit != null) {
+                return manifestHit;
+            }
+        }
+
         List<String> errors = new ArrayList<>();
         Map<Path, List<FrontendIssue>> ignoredIssues = new LinkedHashMap<>();
 
@@ -311,31 +724,35 @@ public final class MarProjectCompiler {
         Map<Path, List<Statement>> logicalModuleStatements = new LinkedHashMap<>();
         Map<Path, List<Path>> partFilesByRoot = new LinkedHashMap<>();
         Map<Path, Path> childToParentMap = new LinkedHashMap<>();
+        DiscoveryTracker tracker = new DiscoveryTracker();
 
         List<Path> topoOrder = new ArrayList<>();
         Set<Path> visiting = new LinkedHashSet<>();
         Set<Path> visited = new HashSet<>();
 
+        long tParseStart = System.nanoTime();
         discoverAndParse(
-                absEntry, absRoot, stdlibRoot, Map.of(), rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
-                partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, ignoredIssues
+                absEntry, absRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
+                partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, ignoredIssues, tracker
         );
+        long parseNanos = System.nanoTime() - tParseStart;
         if (!errors.isEmpty()) {
             return new CompilationResult(false, List.of(), errors, null);
         }
 
+        long tSemStart = System.nanoTime();
         Map<Path, SemanticModel> modelsByPath = new LinkedHashMap<>();
         ImportBinder.ModuleResolver resolver = new ImportBinder.ModuleResolver() {
             @Override
             public Optional<SemanticModel> resolveModule(List<String> segments) {
-                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, Map.of());
+                Path candidate = resolveModuleFileWithFallback(absRoot, stdlibRoot, segments, overlays, null);
                 return Optional.ofNullable(modelsByPath.get(candidate));
             }
 
             @Override
             public List<SemanticModel> resolveWildcardDirectory(List<String> directorySegments) {
                 List<SemanticModel> found = new ArrayList<>();
-                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, Map.of())) {
+                for (Path file : listMarFilesInWildcardDirectory(absRoot, stdlibRoot, directorySegments, overlays, null)) {
                     if (childToParentMap.containsKey(file)) {
                         continue;
                     }
@@ -380,9 +797,50 @@ public final class MarProjectCompiler {
             }
         }
 
+        long semNanos = System.nanoTime() - tSemStart;
         if (!errors.isEmpty()) {
             return new CompilationResult(false, List.of(), errors, null);
         }
+
+        return compileBackend(
+                absEntry,
+                absRoot,
+                stdlibRoot,
+                entryModuleName,
+                options,
+                linkExecutable,
+                outputExecutable,
+                topoOrder,
+                logicalModuleStatements,
+                partFilesByRoot,
+                modelsByPath,
+                tracker.toMetadata(absRoot, stdlibRoot),
+                parseNanos,
+                semNanos,
+                tStart,
+                false
+        );
+    }
+
+    private CompilationResult compileBackend(
+            Path absEntry,
+            Path absRoot,
+            Path stdlibRoot,
+            String entryModuleName,
+            BuildOptions options,
+            boolean linkExecutable,
+            Path outputExecutable,
+            List<Path> topoOrder,
+            Map<Path, List<Statement>> logicalModuleStatements,
+            Map<Path, List<Path>> partFilesByRoot,
+            Map<Path, SemanticModel> modelsByPath,
+            GraphMetadata graphMetadata,
+            long parseNanos,
+            long semNanos,
+            long tStart,
+            boolean reusedLspAnalysis
+    ) {
+        LlvmNativeBackend.OptLevel optLevel = options.optLevel();
 
         List<Path> mainModules = new ArrayList<>();
         for (Path file : topoOrder) {
@@ -438,8 +896,22 @@ public final class MarProjectCompiler {
             modelsByPath.get(file).setEntryModule(file.equals(selectedEntryFile));
         }
 
+        BuildCache cache = (linkExecutable && options.useCache())
+                ? BuildCache.open(options.cacheDir()).orElse(null)
+                : null;
+        String effectiveTriple = linkExecutable ? nativeBackend.resolveEffectiveTriple(layout.platform()) : "";
+        String hostCpu = linkExecutable ? nativeBackend.hostCpuName() : "";
+        String compilerFp = BuildCache.compilerFingerprint();
+
+        boolean useIrCache = linkExecutable && cache != null && !options.verifyIr() && graphMetadata != null;
+        Map<Path, String> transitiveIrKeys = useIrCache
+                ? computeTransitiveIrKeys(topoOrder, partFilesByRoot, modelsByPath, graphMetadata, cache, compilerFp, effectiveTriple)
+                : Map.of();
+
+        long tIrStart = System.nanoTime();
         Map<Path, CompiledModule> compiledByPath = new LinkedHashMap<>();
         List<String> dependencyInits = new ArrayList<>();
+        int irCacheHits = 0;
 
         for (Path file : topoOrder) {
             if (file.equals(selectedEntryFile)) {
@@ -447,9 +919,42 @@ public final class MarProjectCompiler {
             }
             SemanticModel model = modelsByPath.get(file);
             List<Statement> stmts = logicalModuleStatements.get(file);
-            String ir = new LlvmCodeGenerator(model).generate(stmts);
+            String irKey = transitiveIrKeys.get(file);
+            String ir = null;
+            String initFn = null;
+
+            if (useIrCache && irKey != null) {
+                BuildCache.CachedIr memHit = inMemoryIrCache.get(irKey);
+                if (memHit != null) {
+                    ir = memHit.llvmIr();
+                    initFn = memHit.initFunctionName();
+                    irCacheHits++;
+                } else {
+                    Optional<BuildCache.CachedIr> diskHit = cache.findCachedIr(irKey);
+                    if (diskHit.isPresent()) {
+                        ir = diskHit.get().llvmIr();
+                        initFn = diskHit.get().initFunctionName();
+                        inMemoryIrCache.put(irKey, diskHit.get());
+                        irCacheHits++;
+                    }
+                }
+            }
+
+            if (ir == null) {
+                ir = new LlvmCodeGenerator(model).generate(stmts);
+                initFn = model.getModuleInitFunctionName().orElse(null);
+                if (useIrCache && irKey != null) {
+                    inMemoryIrCache.put(irKey, new BuildCache.CachedIr(ir, initFn));
+                    cache.storeCachedIrBestEffort(irKey, ir, initFn);
+                }
+            } else if (initFn != null && !initFn.isBlank()) {
+                model.setModuleInitFunctionName(initFn);
+            }
+
             compiledByPath.put(file, new CompiledModule(model.moduleId(), file, stmts, model, ir));
-            model.getModuleInitFunctionName().ifPresent(dependencyInits::add);
+            if (initFn != null && !initFn.isBlank()) {
+                dependencyInits.add(initFn);
+            }
         }
 
         SemanticModel entryModel = modelsByPath.get(selectedEntryFile);
@@ -465,43 +970,183 @@ public final class MarProjectCompiler {
         for (Path file : topoOrder) {
             compiledModules.add(compiledByPath.get(file));
         }
+        long irNanos = System.nanoTime() - tIrStart;
 
         if (!linkExecutable) {
-            return new CompilationResult(true, compiledModules, List.of(), null);
+            CompilationTimings timings = new CompilationTimings(
+                    parseNanos, semNanos, irNanos, 0L, compiledModules.size(), irCacheHits, 0,
+                    0L, false, false, reusedLspAnalysis, "", optLevel,
+                    System.nanoTime() - tStart
+            );
+            return new CompilationResult(true, compiledModules, List.of(), null, timings);
         }
 
-        if (!clangDriver.isClangAvailable()) {
-            return new CompilationResult(false, compiledModules, List.of("clang is not available on PATH."), null);
-        }
+        String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
 
         Path tempObjDir = null;
         try {
-            tempObjDir = Files.createTempDirectory("mar-build-");
-            String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
-            List<Path> objFiles = new ArrayList<>(compiledModules.size());
+            long tObjStart = System.nanoTime();
+            int moduleCount = compiledModules.size();
+            Path[] objFilesArr = new Path[moduleCount];
+            List<String> orderedObjectKeys = new ArrayList<>(moduleCount);
+            List<Integer> missIndices = new ArrayList<>();
+            int cacheHits = 0;
 
-            for (int i = 0; i < compiledModules.size(); i++) {
+            for (int i = 0; i < moduleCount; i++) {
                 CompiledModule mod = compiledModules.get(i);
-                Path objFile = tempObjDir.resolve("mod_" + i + "_" + mod.moduleId().moduleSimpleName() + objExt);
-                nativeBackend.emitObjectFile(mod.llvmIr(), objFile, optLevel, layout.platform());
-                objFiles.add(objFile);
+                if (cache != null) {
+                    String objKey = cache.computeObjectKey(effectiveTriple, hostCpu, optLevel, mod.llvmIr());
+                    orderedObjectKeys.add(objKey);
+                    Optional<Path> cachedObj = cache.findCachedObject(objKey, objExt);
+                    if (cachedObj.isPresent()) {
+                        objFilesArr[i] = cachedObj.get();
+                        cacheHits++;
+                    } else {
+                        missIndices.add(i);
+                    }
+                } else {
+                    orderedObjectKeys.add(null);
+                    missIndices.add(i);
+                }
             }
 
-            ClangDriver.ProcessResult linkRes = clangDriver.linkObjectFiles(objFiles, outputExecutable);
-            if (!linkRes.succeeded()) {
-                return new CompilationResult(
-                        false,
-                        compiledModules,
-                        List.of("Linking failed:\n" + linkRes.output()),
-                        null
+            if (cache == null && !missIndices.isEmpty()) {
+                tempObjDir = Files.createTempDirectory("mar-build-");
+            }
+            final Path uncachedDir = tempObjDir;
+            final BuildCache activeCache = cache;
+
+            if (missIndices.size() == 1) {
+                int idx = missIndices.getFirst();
+                objFilesArr[idx] = emitSingleModuleObject(
+                        compiledModules.get(idx), idx, orderedObjectKeys.get(idx), objExt,
+                        activeCache, uncachedDir, optLevel, options.verifyIr()
+                );
+            } else if (missIndices.size() > 1) {
+                if (options.parallelCodegen()) {
+                    int threads = Math.min(missIndices.size(), Math.max(1, Runtime.getRuntime().availableProcessors()));
+                    ExecutorService pool = Executors.newFixedThreadPool(threads, r -> {
+                        Thread t = new Thread(r, "mar-llvm-codegen");
+                        t.setDaemon(true);
+                        return t;
+                    });
+                    try {
+                        List<Future<Path>> futures = new ArrayList<>(missIndices.size());
+                        for (int idx : missIndices) {
+                            final int moduleIdx = idx;
+                            Callable<Path> task = () -> emitSingleModuleObject(
+                                    compiledModules.get(moduleIdx), moduleIdx, orderedObjectKeys.get(moduleIdx), objExt,
+                                    activeCache, uncachedDir, optLevel, options.verifyIr()
+                            );
+                            futures.add(pool.submit(task));
+                        }
+                        for (int k = 0; k < missIndices.size(); k++) {
+                            int idx = missIndices.get(k);
+                            objFilesArr[idx] = futures.get(k).get();
+                        }
+                    } catch (ExecutionException ee) {
+                        Throwable cause = ee.getCause();
+                        if (cause instanceof Exception ex) {
+                            throw ex;
+                        }
+                        throw new RuntimeException(cause);
+                    } finally {
+                        pool.shutdownNow();
+                    }
+                } else {
+                    for (int idx : missIndices) {
+                        objFilesArr[idx] = emitSingleModuleObject(
+                                compiledModules.get(idx), idx, orderedObjectKeys.get(idx), objExt,
+                                activeCache, uncachedDir, optLevel, options.verifyIr()
+                        );
+                    }
+                }
+            }
+
+            List<Path> objFiles = Arrays.asList(objFilesArr);
+            long objNanos = System.nanoTime() - tObjStart;
+
+            long tLinkStart = System.nanoTime();
+            boolean useCachedExe = options.allowCachedExecutable() && outputExecutable == null && cache != null;
+            String linkerLabel = clangDriver.activeLinkerLabel(options.useFastLinker());
+            Path finalExe;
+            boolean exeCacheHit = false;
+
+            if (useCachedExe) {
+                String exeKey = cache.computeExecutableKey(effectiveTriple, linkerLabel, orderedObjectKeys);
+                Optional<Path> cachedExe = cache.findCachedExecutable(exeKey);
+                if (cachedExe.isPresent()) {
+                    finalExe = cachedExe.get();
+                    exeCacheHit = true;
+                } else {
+                    Path targetExe = cache.executableFilePath(exeKey);
+                    String tmpExt = ClangDriver.isWindows() ? ".tmp.exe" : ".tmp";
+                    Path tmpExe = cache.createTempSibling(targetExe, tmpExt);
+                    try {
+                        ClangDriver.ProcessResult linkRes = linkWithFriendlyErrors(objFiles, tmpExe, options.useFastLinker());
+                        if (!linkRes.succeeded()) {
+                            Files.deleteIfExists(tmpExe);
+                            return new CompilationResult(
+                                    false,
+                                    compiledModules,
+                                    List.of(linkRes.output()),
+                                    null
+                            );
+                        }
+                        finalExe = cache.publishAtomic(tmpExe, targetExe);
+                        cache.pruneExecutablesBestEffort();
+                    } catch (Exception linkEx) {
+                        Files.deleteIfExists(tmpExe);
+                        throw linkEx;
+                    }
+                }
+            } else {
+                Path targetOut = outputExecutable != null
+                        ? outputExecutable
+                        : Files.createTempDirectory("mar-run-").resolve("app");
+                ClangDriver.ProcessResult linkRes = linkWithFriendlyErrors(objFiles, targetOut, options.useFastLinker());
+                if (!linkRes.succeeded()) {
+                    return new CompilationResult(
+                            false,
+                            compiledModules,
+                            List.of(linkRes.output()),
+                            null
+                    );
+                }
+                finalExe = ClangDriver.normalizeExecutablePath(targetOut);
+            }
+
+            long linkNanos = System.nanoTime() - tLinkStart;
+            String actualLinkerLabel = clangDriver.activeLinkerLabel(options.useFastLinker());
+
+            if (useCachedExe && !options.verifyIr() && graphMetadata != null) {
+                String manifestKey = cache.computeManifestKey(
+                        absEntry, absRoot, stdlibRoot, entryModuleName,
+                        effectiveTriple, hostCpu, optLevel, actualLinkerLabel, compilerFp
+                );
+                cache.storeManifestBestEffort(
+                        manifestKey,
+                        finalExe,
+                        moduleCount,
+                        compilerFp,
+                        graphMetadata.sourceHashesByFile(),
+                        graphMetadata.absentPrimaryPaths(),
+                        graphMetadata.wildcardDirHashes()
                 );
             }
+
+            CompilationTimings timings = new CompilationTimings(
+                    parseNanos, semNanos, irNanos, objNanos, moduleCount, irCacheHits, cacheHits,
+                    linkNanos, exeCacheHit, false, reusedLspAnalysis, actualLinkerLabel, optLevel,
+                    System.nanoTime() - tStart
+            );
 
             return new CompilationResult(
                     true,
                     compiledModules,
                     List.of(),
-                    ClangDriver.normalizeExecutablePath(outputExecutable)
+                    finalExe,
+                    timings
             );
         } catch (Exception e) {
             return new CompilationResult(false, compiledModules, List.of("Build failed: " + e.getMessage()), null);
@@ -510,13 +1155,75 @@ public final class MarProjectCompiler {
         }
     }
 
+    private static Map<Path, String> computeTransitiveIrKeys(
+            List<Path> topoOrder,
+            Map<Path, List<Path>> partFilesByRoot,
+            Map<Path, SemanticModel> modelsByPath,
+            GraphMetadata graphMetadata,
+            BuildCache cache,
+            String compilerFp,
+            String effectiveTriple
+    ) {
+        Map<Path, String> keys = new LinkedHashMap<>();
+        Map<Path, String> fileHashes = graphMetadata.sourceHashesByFile();
+        Map<Path, List<Path>> depsMap = graphMetadata.directDepsByModule();
+
+        for (Path file : topoOrder) {
+            String rootHash = fileHashes.get(file);
+            if (rootHash == null) {
+                continue;
+            }
+            List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
+            List<Map.Entry<String, String>> partHashes = new ArrayList<>(parts.size());
+            boolean complete = true;
+            for (Path part : parts) {
+                String ph = fileHashes.get(part);
+                if (ph == null) {
+                    complete = false;
+                    break;
+                }
+                partHashes.add(Map.entry(part.toString(), ph));
+            }
+            if (!complete) {
+                continue;
+            }
+
+            List<Path> deps = depsMap.getOrDefault(file, List.of());
+            List<String> depKeys = new ArrayList<>(deps.size());
+            for (Path dep : deps) {
+                String dk = keys.get(dep);
+                if (dk == null) {
+                    complete = false;
+                    break;
+                }
+                depKeys.add(dk);
+            }
+            if (!complete) {
+                continue;
+            }
+
+            SemanticModel model = modelsByPath.get(file);
+            String irKey = cache.computeModuleIrKey(
+                    compilerFp,
+                    effectiveTriple,
+                    model.moduleId().qualifiedName(),
+                    rootHash,
+                    partHashes,
+                    depKeys
+            );
+            keys.put(file, irKey);
+        }
+        return keys;
+    }
+
     private List<Statement> parseFileCached(
             Path file,
             Map<Path, String> overlays,
             Map<Path, List<Statement>> rawParsedFiles,
             Map<Path, ParsedFileMeta> parsedMetaByFile,
             List<String> errors,
-            Map<Path, List<FrontendIssue>> issuesByFile
+            Map<Path, List<FrontendIssue>> issuesByFile,
+            DiscoveryTracker tracker
     ) {
         if (rawParsedFiles.containsKey(file)) {
             return rawParsedFiles.get(file);
@@ -526,18 +1233,14 @@ public final class MarProjectCompiler {
             Map<Token, List<com.mar.compiler.parser.DocumentationParser.RawDocComment>> leadingDocs;
             List<com.mar.compiler.parser.DocumentationParser.RawDocComment> rawModuleDocs;
             String overlay = overlays.get(file);
-            if (overlay != null) {
-                try (Lexer lexer = new Lexer(overlay)) {
-                    tokens = lexer.getTokens();
-                    leadingDocs = lexer.getLeadingDocComments();
-                    rawModuleDocs = lexer.getModuleDocComments();
-                }
-            } else {
-                try (Lexer lexer = new Lexer(Files.newBufferedReader(file, StandardCharsets.UTF_8))) {
-                    tokens = lexer.getTokens();
-                    leadingDocs = lexer.getLeadingDocComments();
-                    rawModuleDocs = lexer.getModuleDocComments();
-                }
+            String content = overlay != null ? overlay : Files.readString(file, StandardCharsets.UTF_8);
+            if (tracker != null) {
+                tracker.sourceHashesByFile.put(file, BuildCache.sha256Hex(content));
+            }
+            try (Lexer lexer = new Lexer(content)) {
+                tokens = lexer.getTokens();
+                leadingDocs = lexer.getLeadingDocComments();
+                rawModuleDocs = lexer.getModuleDocComments();
             }
             Parser parser = new Parser(tokens, leadingDocs, rawModuleDocs);
             List<Statement> rawStmts = parser.parseStatements(_ -> true);
@@ -588,9 +1291,10 @@ public final class MarProjectCompiler {
             Map<Path, List<Statement>> rawParsedFiles,
             Map<Path, ParsedFileMeta> parsedMetaByFile,
             List<String> errors,
-            Map<Path, List<FrontendIssue>> issuesByFile
+            Map<Path, List<FrontendIssue>> issuesByFile,
+            DiscoveryTracker tracker
     ) {
-        List<Statement> stmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
+        List<Statement> stmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker);
         return stmts != null && !findDirectives(stmts, ImportDeclarationStatement.Kind.PARENT).isEmpty();
     }
 
@@ -608,7 +1312,8 @@ public final class MarProjectCompiler {
             Set<Path> visiting,
             Set<Path> visited,
             List<String> errors,
-            Map<Path, List<FrontendIssue>> issuesByFile
+            Map<Path, List<FrontendIssue>> issuesByFile,
+            DiscoveryTracker tracker
     ) {
         if (visited.contains(file)) {
             return;
@@ -620,7 +1325,7 @@ public final class MarProjectCompiler {
             return;
         }
 
-        List<Statement> rootStmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
+        List<Statement> rootStmts = parseFileCached(file, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker);
         if (rootStmts == null) {
             visiting.remove(file);
             return;
@@ -640,7 +1345,7 @@ public final class MarProjectCompiler {
             Path declaredParentFile = resolveModuleFile(fileOwnerRoot, pDir.pathSegments().stream().map(Token::lexeme).toList());
             boolean handshakeConfirmed = false;
             if (fileExists(declaredParentFile, overlays)) {
-                List<Statement> pStmts = parseFileCached(declaredParentFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
+                List<Statement> pStmts = parseFileCached(declaredParentFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker);
                 if (pStmts != null) {
                     handshakeConfirmed = parentDeclaresChild(declaredParentFile, pStmts, file, fileOwnerRoot);
                 }
@@ -676,6 +1381,9 @@ public final class MarProjectCompiler {
             List<Path> candidateParts = new ArrayList<>();
             if (cImp.wildcard()) {
                 Path dir = resolveDirectory(fileOwnerRoot, segs);
+                if (tracker != null) {
+                    tracker.wildcardDirHashes.put(dir, BuildCache.hashDirectoryMarListing(dir, overlays));
+                }
                 for (Path p : listMarFilesInDirectory(dir, overlays)) {
                     if (!p.equals(file)) {
                         candidateParts.add(p);
@@ -708,7 +1416,7 @@ public final class MarProjectCompiler {
                 if (!ownedChildren.add(childFile)) {
                     continue;
                 }
-                List<Statement> childStmts = parseFileCached(childFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile);
+                List<Statement> childStmts = parseFileCached(childFile, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker);
                 if (childStmts == null || childStmts.isEmpty()) {
                     ownedChildren.remove(childFile);
                     continue;
@@ -780,34 +1488,40 @@ public final class MarProjectCompiler {
             }
             List<String> segments = imp.pathSegments().stream().map(Token::lexeme).toList();
             if (imp.wildcard()) {
-                for (Path target : listMarFilesInWildcardDirectory(sourceRoot, stdlibRoot, segments, overlays)) {
+                for (Path target : listMarFilesInWildcardDirectory(sourceRoot, stdlibRoot, segments, overlays, tracker)) {
                     if (target.equals(file) || ownedChildren.contains(target)) {
                         continue;
                     }
-                    if (isChildPartFile(target, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile)) {
+                    if (isChildPartFile(target, overlays, rawParsedFiles, parsedMetaByFile, errors, issuesByFile, tracker)) {
                         continue;
+                    }
+                    if (tracker != null) {
+                        tracker.recordDependency(file, target);
                     }
                     discoverAndParse(
                             target, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
-                            partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
+                            partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile, tracker
                     );
                 }
             } else {
-                Path exactFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments, overlays);
+                Path exactFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments, overlays, tracker);
                 if (fileExists(exactFile, overlays) && !exactFile.equals(file)) {
                     if (ownedChildren.contains(exactFile)) {
                         recordStructuralError(file, imp.pos(), "E2112",
                                 "Cannot import own child part '" + imp.qualifiedPath() + "' as a regular module.",
                                 errors, issuesByFile);
                     } else {
+                        if (tracker != null) {
+                            tracker.recordDependency(file, exactFile);
+                        }
                         discoverAndParse(
                                 exactFile, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
-                                partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
+                                partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile, tracker
                         );
                     }
                 }
                 if (segments.size() >= 2) {
-                    Path parentFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments.subList(0, segments.size() - 1), overlays);
+                    Path parentFile = resolveModuleFileWithFallback(sourceRoot, stdlibRoot, segments.subList(0, segments.size() - 1), overlays, tracker);
                     if (fileExists(parentFile, overlays) && !parentFile.equals(file)) {
                         if (ownedChildren.contains(parentFile)) {
                             recordStructuralError(file, imp.pos(), "E2112",
@@ -815,9 +1529,12 @@ public final class MarProjectCompiler {
                                             + String.join(".", segments.subList(0, segments.size() - 1)) + "'.",
                                     errors, issuesByFile);
                         } else {
+                            if (tracker != null) {
+                                tracker.recordDependency(file, parentFile);
+                            }
                             discoverAndParse(
                                     parentFile, sourceRoot, stdlibRoot, overlays, rawParsedFiles, parsedMetaByFile, logicalModuleStatements,
-                                    partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile
+                                    partFilesByRoot, childToParentMap, topoOrder, visiting, visited, errors, issuesByFile, tracker
                             );
                         }
                     }
@@ -1030,7 +1747,8 @@ public final class MarProjectCompiler {
             Path sourceRoot,
             Path stdlibRoot,
             List<String> segments,
-            Map<Path, String> overlays
+            Map<Path, String> overlays,
+            DiscoveryTracker tracker
     ) {
         Path primary = resolveModuleFile(sourceRoot, segments);
         if (fileExists(primary, overlays) || stdlibRoot == null) {
@@ -1040,20 +1758,35 @@ public final class MarProjectCompiler {
             return primary;
         }
         Path fallback = resolveModuleFile(stdlibRoot, segments);
-        return fileExists(fallback, overlays) ? fallback : primary;
+        if (fileExists(fallback, overlays)) {
+            if (tracker != null) {
+                tracker.absentPrimaryPaths.add(primary);
+            }
+            return fallback;
+        }
+        return primary;
     }
 
     private static List<Path> listMarFilesInWildcardDirectory(
             Path sourceRoot,
             Path stdlibRoot,
             List<String> segments,
-            Map<Path, String> overlays
+            Map<Path, String> overlays,
+            DiscoveryTracker tracker
     ) {
-        List<Path> primary = listMarFilesInDirectory(resolveDirectory(sourceRoot, segments), overlays);
+        Path primaryDir = resolveDirectory(sourceRoot, segments);
+        if (tracker != null) {
+            tracker.wildcardDirHashes.put(primaryDir, BuildCache.hashDirectoryMarListing(primaryDir, overlays));
+        }
+        List<Path> primary = listMarFilesInDirectory(primaryDir, overlays);
         if (!primary.isEmpty() || stdlibRoot == null) {
             return primary;
         }
-        return listMarFilesInDirectory(resolveDirectory(stdlibRoot, segments), overlays);
+        Path stdlibDir = resolveDirectory(stdlibRoot, segments);
+        if (tracker != null) {
+            tracker.wildcardDirHashes.put(stdlibDir, BuildCache.hashDirectoryMarListing(stdlibDir, overlays));
+        }
+        return listMarFilesInDirectory(stdlibDir, overlays);
     }
 
     private static Path resolveDirectory(Path sourceRoot, List<String> segments) {
@@ -1083,6 +1816,48 @@ public final class MarProjectCompiler {
             }
         }
         return new ArrayList<>(found);
+    }
+
+    private Path emitSingleModuleObject(
+            CompiledModule mod,
+            int index,
+            String objKey,
+            String objExt,
+            BuildCache cache,
+            Path uncachedDir,
+            LlvmNativeBackend.OptLevel optLevel,
+            boolean verifyIr
+    ) throws IOException {
+        if (cache != null && objKey != null) {
+            Path finalObj = cache.objectFilePath(objKey, objExt);
+            Path tmpObj = cache.createTempSibling(finalObj, objExt);
+            try {
+                nativeBackend.emitObjectFile(mod.llvmIr(), tmpObj, optLevel, layout.platform(), verifyIr);
+                return cache.publishAtomic(tmpObj, finalObj);
+            } catch (Exception e) {
+                Files.deleteIfExists(tmpObj);
+                throw e;
+            }
+        }
+        Path objFile = uncachedDir.resolve("mod_" + index + "_" + mod.moduleId().moduleSimpleName() + objExt);
+        nativeBackend.emitObjectFile(mod.llvmIr(), objFile, optLevel, layout.platform(), verifyIr);
+        return objFile;
+    }
+
+    private ClangDriver.ProcessResult linkWithFriendlyErrors(
+            List<Path> objFiles,
+            Path outputExecutable,
+            boolean useFastLinker
+    ) throws InterruptedException {
+        try {
+            ClangDriver.ProcessResult res = clangDriver.linkObjectFiles(objFiles, outputExecutable, useFastLinker);
+            if (!res.succeeded()) {
+                return new ClangDriver.ProcessResult(res.exitCode(), "Linking failed:\n" + res.output());
+            }
+            return res;
+        } catch (IOException e) {
+            return new ClangDriver.ProcessResult(1, "clang is not available on PATH.");
+        }
     }
 
     private static void deleteDirectoryQuietly(Path dir) {

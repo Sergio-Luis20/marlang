@@ -1,5 +1,4 @@
 import parent mario;
-import validation;
 
 /**
  * Abstract base class for character and text output streams.
