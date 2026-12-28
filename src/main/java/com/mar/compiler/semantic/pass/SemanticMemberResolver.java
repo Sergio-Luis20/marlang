@@ -101,9 +101,22 @@ final class SemanticMemberResolver {
             return resolvePrimitiveStaticMemberAccess(expr, idExpr, context);
         }
 
-        // Caso 0a: qualificador de módulo (ex.: vec.PI, vec.dot(...), vec.Vec2(...)).
+        // Caso 0a: qualificador de módulo ou parâmetro de tipo genérico vinculado (ex.: vec.PI, T.POS_INF, T.isNaN(x)).
         if (expr.object() instanceof IdentifierExpression idExpr
                 && !sa.isValueIdentifierInScope(idExpr.token().lexeme(), context)) {
+            SemanticType boundType = context.typeBindings().get(idExpr.token().lexeme());
+            if (boundType != null) {
+                SemanticType unwrappedBound = QualifiedSemanticType.unwrap(boundType);
+                if (unwrappedBound instanceof PrimitiveType boundPrim && !boundPrim.isVoid()) {
+                    return resolvePrimitiveStaticMemberAccessForPrimitive(expr, idExpr, boundPrim, context);
+                }
+                if (unwrappedBound == StringSemanticType.INSTANCE) {
+                    return resolveStringStaticMemberAccess(expr, idExpr, context);
+                }
+                if (unwrappedBound instanceof CompositeSemanticType boundComp) {
+                    return resolveStaticTypeMemberAccess(expr, idExpr, new TypeSymbol(boundComp), context);
+                }
+            }
             Optional<SemanticModel> aliasOpt = model.getImportedModuleAlias(idExpr.token().lexeme());
             if (aliasOpt.isPresent()) {
                 return resolveModuleMemberAccess(expr, idExpr, aliasOpt.get(), context);
@@ -773,52 +786,7 @@ final class SemanticMemberResolver {
             AnalysisContext context
     ) {
         if (typeId.token().type() == TokenType.KW_STRING) {
-            model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
-            if (expr.safe()) {
-                model.diagnostics().error(
-                        "E3065",
-                        expr.identifier().pos(),
-                        "Safe member access '?.' cannot be used on type 'string'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            String memberName = expr.identifier().lexeme();
-            PrimitiveStaticMember psm = switch (memberName) {
-                case "fromBytes" -> new PrimitiveStaticMember(
-                        StringSemanticType.INSTANCE,
-                        PrimitiveStaticMember.Kind.STRING_FROM_BYTES,
-                        memberName,
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(new SliceSemanticType(PrimitiveType.UBYTE)))
-                );
-                case "fromCString" -> new PrimitiveStaticMember(
-                        StringSemanticType.INSTANCE,
-                        PrimitiveStaticMember.Kind.STRING_FROM_C_STRING,
-                        memberName,
-                        new FunctionSemanticType(
-                                StringSemanticType.INSTANCE,
-                                List.of(new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.BYTE, true, false)))
-                        )
-                );
-                default -> null;
-            };
-            if (psm == null) {
-                model.diagnostics().error(
-                        "E3066",
-                        expr.identifier().pos(),
-                        "Type 'string' has no static member named '" + memberName + "'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            if (!context.isExpectingCallee()) {
-                model.diagnostics().error(
-                        "E3067",
-                        expr.identifier().pos(),
-                        "Static method 'string." + memberName + "' must be called with '()'."
-                );
-                return ErrorType.INSTANCE;
-            }
-            model.recordPrimitiveStaticMember(expr, psm);
-            return psm.type();
+            return resolveStringStaticMemberAccess(expr, typeId, context);
         }
         Optional<PrimitiveType> primOpt = PrimitiveType.fromTokenType(typeId.token().type());
         if (primOpt.isEmpty() || primOpt.get().isVoid()) {
@@ -829,7 +797,68 @@ final class SemanticMemberResolver {
             );
             return ErrorType.INSTANCE;
         }
-        PrimitiveType prim = primOpt.get();
+        return resolvePrimitiveStaticMemberAccessForPrimitive(expr, typeId, primOpt.get(), context);
+    }
+
+    private SemanticType resolveStringStaticMemberAccess(
+            MemberAccessExpression expr,
+            IdentifierExpression typeId,
+            AnalysisContext context
+    ) {
+        model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
+        if (expr.safe()) {
+            model.diagnostics().error(
+                    "E3065",
+                    expr.identifier().pos(),
+                    "Safe member access '?.' cannot be used on type 'string'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        String memberName = expr.identifier().lexeme();
+        PrimitiveStaticMember psm = switch (memberName) {
+            case "fromBytes" -> new PrimitiveStaticMember(
+                    StringSemanticType.INSTANCE,
+                    PrimitiveStaticMember.Kind.STRING_FROM_BYTES,
+                    memberName,
+                    new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(new SliceSemanticType(PrimitiveType.UBYTE)))
+            );
+            case "fromCString" -> new PrimitiveStaticMember(
+                    StringSemanticType.INSTANCE,
+                    PrimitiveStaticMember.Kind.STRING_FROM_C_STRING,
+                    memberName,
+                    new FunctionSemanticType(
+                            StringSemanticType.INSTANCE,
+                            List.of(new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.BYTE, true, false)))
+                    )
+            );
+            default -> null;
+        };
+        if (psm == null) {
+            model.diagnostics().error(
+                    "E3066",
+                    expr.identifier().pos(),
+                    "Type 'string' has no static member named '" + memberName + "'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        if (!context.isExpectingCallee()) {
+            model.diagnostics().error(
+                    "E3067",
+                    expr.identifier().pos(),
+                    "Static method 'string." + memberName + "' must be called with '()'."
+            );
+            return ErrorType.INSTANCE;
+        }
+        model.recordPrimitiveStaticMember(expr, psm);
+        return psm.type();
+    }
+
+    private SemanticType resolvePrimitiveStaticMemberAccessForPrimitive(
+            MemberAccessExpression expr,
+            IdentifierExpression typeId,
+            PrimitiveType prim,
+            AnalysisContext context
+    ) {
         model.recordExpressionType(typeId, prim);
 
         if (expr.safe()) {
@@ -886,9 +915,9 @@ final class SemanticMemberResolver {
                 case "MIN_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_VALUE, name, prim);
                 case "MAX_VALUE" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MAX_VALUE, name, prim);
                 case "MIN_NORMAL" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.MIN_NORMAL, name, prim);
-                case "NaN" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NAN, name, prim);
-                case "INFINITY", "POSITIVE_INFINITY" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.POSITIVE_INFINITY, name, prim);
-                case "NEGATIVE_INFINITY" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NEGATIVE_INFINITY, name, prim);
+                case "NAN" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NAN, name, prim);
+                case "POS_INF" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.POS_INF, name, prim);
+                case "NEG_INF" -> new PrimitiveStaticMember(prim, PrimitiveStaticMember.Kind.NEG_INF, name, prim);
                 case "isNaN" -> new PrimitiveStaticMember(
                         prim, PrimitiveStaticMember.Kind.IS_NAN, name,
                         new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of(prim))

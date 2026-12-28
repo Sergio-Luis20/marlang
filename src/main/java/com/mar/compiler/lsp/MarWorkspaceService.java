@@ -63,7 +63,7 @@ public final class MarWorkspaceService {
 
     private static final List<String> MAR_KEYWORDS = List.of(
             "public", "private", "protected", "internal", "static", "const", "weak", "volatile",
-            "final", "abstract", "override", "default", "inline", "extern", "synchronized", "packed",
+            "final", "abstract", "override", "default", "extern", "synchronized", "packed",
             "class", "struct", "union", "interface", "enum", "annotation", "dummy", "record", "sealed", "nonsealed",
             "extends", "implements", "permits", "import", "as", "is", "has", "new", "this", "super", "null",
             "true", "false", "if", "else", "while", "do", "for", "switch", "case", "break", "continue",
@@ -1302,6 +1302,13 @@ public final class MarWorkspaceService {
             return new ArrayList<>(items.values());
         }
 
+        // 2a-ter. Built-in static constants & methods on primitive types (e.g. 'double.', 'int.')
+        PrimitiveType staticPrim = resolvePrimitiveByName(receiverName);
+        if (staticPrim != null) {
+            collectPrimitiveStaticMembers(staticPrim, memberPrefix, items);
+            return new ArrayList<>(items.values());
+        }
+
         // 2b. Static access on a type name (e.g. 'User.' or 'Color.')
         CompositeSemanticType staticType = resolveTypeNameInModel(receiverName, model);
         if (staticType != null) {
@@ -1332,6 +1339,53 @@ public final class MarWorkspaceService {
             collectMembersOfType(receiverType, memberPrefix, items);
         }
         return new ArrayList<>(items.values());
+    }
+
+    private static PrimitiveType resolvePrimitiveByName(String name) {
+        if (name == null || name.isEmpty()) {
+            return null;
+        }
+        for (PrimitiveType pt : PrimitiveType.values()) {
+            if (!pt.isVoid() && pt.displayName().equals(name)) {
+                return pt;
+            }
+        }
+        return null;
+    }
+
+    private static void collectPrimitiveStaticMembers(
+            PrimitiveType prim,
+            String prefix,
+            Map<String, Map<String, Object>> items
+    ) {
+        String pName = prim.displayName();
+        if ("BITS".startsWith(prefix)) {
+            items.putIfAbsent("BITS", makeCompletionItem("BITS", 21, "int"));
+        }
+        if ("BYTES".startsWith(prefix)) {
+            items.putIfAbsent("BYTES", makeCompletionItem("BYTES", 21, "ulong"));
+        }
+        if (prim.isInteger()) {
+            if ("MIN_VALUE".startsWith(prefix)) items.putIfAbsent("MIN_VALUE", makeCompletionItem("MIN_VALUE", 21, pName));
+            if ("MAX_VALUE".startsWith(prefix)) items.putIfAbsent("MAX_VALUE", makeCompletionItem("MAX_VALUE", 21, pName));
+            if ("parse".startsWith(prefix)) items.putIfAbsent("parse", makeCompletionItem("parse", 2, pName + " (string)"));
+        } else if (prim.isFloating()) {
+            if ("MIN_VALUE".startsWith(prefix)) items.putIfAbsent("MIN_VALUE", makeCompletionItem("MIN_VALUE", 21, pName));
+            if ("MAX_VALUE".startsWith(prefix)) items.putIfAbsent("MAX_VALUE", makeCompletionItem("MAX_VALUE", 21, pName));
+            if ("MIN_NORMAL".startsWith(prefix)) items.putIfAbsent("MIN_NORMAL", makeCompletionItem("MIN_NORMAL", 21, pName));
+            if ("NAN".startsWith(prefix)) items.putIfAbsent("NAN", makeCompletionItem("NAN", 21, pName));
+            if ("POS_INF".startsWith(prefix)) items.putIfAbsent("POS_INF", makeCompletionItem("POS_INF", 21, pName));
+            if ("NEG_INF".startsWith(prefix)) items.putIfAbsent("NEG_INF", makeCompletionItem("NEG_INF", 21, pName));
+            if ("isNaN".startsWith(prefix)) items.putIfAbsent("isNaN", makeCompletionItem("isNaN", 2, "boolean (" + pName + ")"));
+            if ("isInfinite".startsWith(prefix)) items.putIfAbsent("isInfinite", makeCompletionItem("isInfinite", 2, "boolean (" + pName + ")"));
+            if ("isFinite".startsWith(prefix)) items.putIfAbsent("isFinite", makeCompletionItem("isFinite", 2, "boolean (" + pName + ")"));
+            if ("parse".startsWith(prefix)) items.putIfAbsent("parse", makeCompletionItem("parse", 2, pName + " (string)"));
+        } else if (prim.isChar()) {
+            if ("MIN_VALUE".startsWith(prefix)) items.putIfAbsent("MIN_VALUE", makeCompletionItem("MIN_VALUE", 21, pName));
+            if ("MAX_VALUE".startsWith(prefix)) items.putIfAbsent("MAX_VALUE", makeCompletionItem("MAX_VALUE", 21, pName));
+        } else if (prim.isBoolean()) {
+            if ("parse".startsWith(prefix)) items.putIfAbsent("parse", makeCompletionItem("parse", 2, "boolean (string)"));
+        }
     }
 
     private void collectMembersOfType(SemanticType rawType, String prefix, Map<String, Map<String, Object>> items) {

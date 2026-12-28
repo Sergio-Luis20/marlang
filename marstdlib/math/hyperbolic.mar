@@ -1,0 +1,510 @@
+import parent math;
+
+// ==================== Primary Hyperbolic Functions (sinh, cosh, tanh) ====================
+
+/** Returns the hyperbolic sine `sinh(x)`, preserving `-0.0` and avoiding premature overflow. */
+double sinh(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax < 1.0e-8) return x;
+  double res;
+  if (ax < 22.0) {
+    double t = expm1(ax);
+    res = 0.5 * (t + t / (t + 1.0));
+  } else if (ax <= 710.4758600739439) {
+    // 0.5 * exp(ax) == exp(ax - ln(2)), avoiding premature overflow in [709.78, 710.47]
+    res = exp(ax - LN2_64);
+  } else {
+    res = double.POS_INF;
+  }
+  return copysign(res, x);
+}
+
+/** Returns the hyperbolic sine `sinh(x)`, preserving `-0.0` and avoiding premature overflow. */
+@Inline
+float sinh(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) sinh((double) x);
+}
+
+/** Returns the hyperbolic sine `sinh(x)`, preserving `-0.0` and avoiding premature overflow. */
+@Inline
+half sinh(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) sinh((double) x);
+}
+
+/** Returns the hyperbolic sine `sinh(x)`, preserving `-0.0` and avoiding premature overflow. */
+decimal sinh(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  decimal res;
+  if (ax < 42.0m) {
+    decimal t = expm1(ax);
+    res = 0.5m * (t + t / (t + 1.0m));
+  } else if (ax <= 11357.2165534747038948m) {
+    res = exp(ax - LN2_128);
+  } else {
+    res = decimal.POS_INF;
+  }
+  return copysign(res, x);
+}
+
+/** Returns the hyperbolic cosine `cosh(x)` (`cosh(±Inf) == +Inf`, `cosh(±0.0) == 1.0`). */
+double cosh(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (double.isInfinite(x)) return double.POS_INF;
+  if (x == 0.0) return 1.0;
+  double ax = fabs(x);
+  if (ax < 1.0e-8) return 1.0;
+  if (ax < 22.0) {
+    double e = exp(ax);
+    return 0.5 * (e + 1.0 / e);
+  }
+  if (ax <= 710.4758600739439) {
+    return exp(ax - LN2_64);
+  }
+  return double.POS_INF;
+}
+
+/** Returns the hyperbolic cosine `cosh(x)` (`cosh(±Inf) == +Inf`, `cosh(±0.0) == 1.0`). */
+@Inline
+float cosh(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (float.isInfinite(x)) return float.POS_INF;
+  if (x == 0.0f) return 1.0f;
+  return (float) cosh((double) x);
+}
+
+/** Returns the hyperbolic cosine `cosh(x)` (`cosh(±Inf) == +Inf`, `cosh(±0.0) == 1.0`). */
+@Inline
+half cosh(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (half.isInfinite(x)) return half.POS_INF;
+  if (x == 0.0h) return 1.0h;
+  return (half) cosh((double) x);
+}
+
+/** Returns the hyperbolic cosine `cosh(x)` (`cosh(±Inf) == +Inf`, `cosh(±0.0) == 1.0`). */
+decimal cosh(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (decimal.isInfinite(x)) return decimal.POS_INF;
+  if (x == 0.0m) return 1.0m;
+  decimal ax = fabs(x);
+  if (ax < 42.0m) {
+    decimal e = exp(ax);
+    return 0.5m * (e + 1.0m / e);
+  }
+  if (ax <= 11357.2165534747038948m) {
+    return exp(ax - LN2_128);
+  }
+  return decimal.POS_INF;
+}
+
+/** Returns the hyperbolic tangent `tanh(x)`, preserving `-0.0` and `tanh(±Inf) == ±1.0`. */
+double tanh(double x) {
+  if (double.isNaN(x) || x == 0.0) return x;
+  if (double.isInfinite(x)) return copysign(1.0, x);
+  double ax = fabs(x);
+  if (ax < 1.0e-8) return x;
+  if (ax >= 22.0) return copysign(1.0, x);
+  double t = expm1(2.0 * ax);
+  return copysign(t / (t + 2.0), x);
+}
+
+/** Returns the hyperbolic tangent `tanh(x)`, preserving `-0.0` and `tanh(±Inf) == ±1.0`. */
+@Inline
+float tanh(float x) {
+  if (float.isNaN(x) || x == 0.0f) return x;
+  if (float.isInfinite(x)) return copysign(1.0f, x);
+  return (float) tanh((double) x);
+}
+
+/** Returns the hyperbolic tangent `tanh(x)`, preserving `-0.0` and `tanh(±Inf) == ±1.0`. */
+@Inline
+half tanh(half x) {
+  if (half.isNaN(x) || x == 0.0h) return x;
+  if (half.isInfinite(x)) return copysign(1.0h, x);
+  return (half) tanh((double) x);
+}
+
+/** Returns the hyperbolic tangent `tanh(x)`, preserving `-0.0` and `tanh(±Inf) == ±1.0`. */
+decimal tanh(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m) return x;
+  if (decimal.isInfinite(x)) return copysign(1.0m, x);
+  decimal ax = fabs(x);
+  if (ax >= 42.0m) return copysign(1.0m, x);
+  decimal t = expm1(2.0m * ax);
+  return copysign(t / (t + 2.0m), x);
+}
+
+// ==================== Reciprocal Hyperbolic Functions (sech, csch, coth) ====================
+
+/** Returns the hyperbolic secant `1 / cosh(x)` (`sech(±0.0) == 1.0`, `sech(±Inf) == +0.0`). */
+@Inline
+double sech(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (double.isInfinite(x)) return 0.0;
+  if (x == 0.0) return 1.0;
+  return 1.0 / cosh(x);
+}
+
+/** Returns the hyperbolic secant `1 / cosh(x)` (`sech(±0.0) == 1.0`, `sech(±Inf) == +0.0`). */
+@Inline
+float sech(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (float.isInfinite(x)) return 0.0f;
+  if (x == 0.0f) return 1.0f;
+  return (float) sech((double) x);
+}
+
+/** Returns the hyperbolic secant `1 / cosh(x)` (`sech(±0.0) == 1.0`, `sech(±Inf) == +0.0`). */
+@Inline
+half sech(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (half.isInfinite(x)) return 0.0h;
+  if (x == 0.0h) return 1.0h;
+  return (half) sech((double) x);
+}
+
+/** Returns the hyperbolic secant `1 / cosh(x)` (`sech(±0.0) == 1.0`, `sech(±Inf) == +0.0`). */
+@Inline
+decimal sech(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (decimal.isInfinite(x)) return 0.0m;
+  if (x == 0.0m) return 1.0m;
+  return 1.0m / cosh(x);
+}
+
+/** Returns the hyperbolic cosecant `1 / sinh(x)` (`csch(±0.0) == ±Inf`, `csch(±Inf) == ±0.0`). */
+@Inline
+double csch(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  if (double.isInfinite(x)) return copysign(0.0, x);
+  return 1.0 / sinh(x);
+}
+
+/** Returns the hyperbolic cosecant `1 / sinh(x)` (`csch(±0.0) == ±Inf`, `csch(±Inf) == ±0.0`). */
+@Inline
+float csch(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  if (float.isInfinite(x)) return copysign(0.0f, x);
+  return (float) csch((double) x);
+}
+
+/** Returns the hyperbolic cosecant `1 / sinh(x)` (`csch(±0.0) == ±Inf`, `csch(±Inf) == ±0.0`). */
+@Inline
+half csch(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  if (half.isInfinite(x)) return copysign(0.0h, x);
+  return (half) csch((double) x);
+}
+
+/** Returns the hyperbolic cosecant `1 / sinh(x)` (`csch(±0.0) == ±Inf`, `csch(±Inf) == ±0.0`). */
+@Inline
+decimal csch(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  if (decimal.isInfinite(x)) return copysign(0.0m, x);
+  return 1.0m / sinh(x);
+}
+
+/** Returns the hyperbolic cotangent `1 / tanh(x)` (`coth(±0.0) == ±Inf`, `coth(±Inf) == ±1.0`). */
+@Inline
+double coth(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  if (double.isInfinite(x)) return copysign(1.0, x);
+  double ax = fabs(x);
+  if (ax >= 22.0) return copysign(1.0, x);
+  double t = expm1(2.0 * ax);
+  return copysign((t + 2.0) / t, x);
+}
+
+/** Returns the hyperbolic cotangent `1 / tanh(x)` (`coth(±0.0) == ±Inf`, `coth(±Inf) == ±1.0`). */
+@Inline
+float coth(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  if (float.isInfinite(x)) return copysign(1.0f, x);
+  return (float) coth((double) x);
+}
+
+/** Returns the hyperbolic cotangent `1 / tanh(x)` (`coth(±0.0) == ±Inf`, `coth(±Inf) == ±1.0`). */
+@Inline
+half coth(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  if (half.isInfinite(x)) return copysign(1.0h, x);
+  return (half) coth((double) x);
+}
+
+/** Returns the hyperbolic cotangent `1 / tanh(x)` (`coth(±0.0) == ±Inf`, `coth(±Inf) == ±1.0`). */
+@Inline
+decimal coth(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  if (decimal.isInfinite(x)) return copysign(1.0m, x);
+  decimal ax = fabs(x);
+  if (ax >= 42.0m) return copysign(1.0m, x);
+  decimal t = expm1(2.0m * ax);
+  return copysign((t + 2.0m) / t, x);
+}
+
+// ==================== Inverse Hyperbolic Functions (asinh, acosh, atanh) ====================
+
+/** Returns the inverse hyperbolic sine `asinh(x)`, preserving `-0.0` and `±Inf`. */
+double asinh(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  double res;
+  if (ax >= 268435456.0) { // >= 2^28: avoid ax^2 overflow
+    res = ln(ax) + LN2_64;
+  } else if (ax < 2.0) {
+    res = ln1p(ax + (ax * ax) / (1.0 + sqrt(1.0 + ax * ax)));
+  } else {
+    res = ln(ax + sqrt(ax * ax + 1.0));
+  }
+  return copysign(res, x);
+}
+
+/** Returns the inverse hyperbolic sine `asinh(x)`, preserving `-0.0` and `±Inf`. */
+@Inline
+float asinh(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) asinh((double) x);
+}
+
+/** Returns the inverse hyperbolic sine `asinh(x)`, preserving `-0.0` and `±Inf`. */
+@Inline
+half asinh(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) asinh((double) x);
+}
+
+/** Returns the inverse hyperbolic sine `asinh(x)`, preserving `-0.0` and `±Inf`. */
+decimal asinh(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  decimal res;
+  if (ax >= 1.0e20m) {
+    res = ln(ax) + LN2_128;
+  } else if (ax < 2.0m) {
+    res = ln1p(ax + (ax * ax) / (1.0m + sqrt(1.0m + ax * ax)));
+  } else {
+    res = ln(ax + sqrt(ax * ax + 1.0m));
+  }
+  return copysign(res, x);
+}
+
+/** Returns the inverse hyperbolic cosine `acosh(x)` (`x < 1 -> NAN`, `acosh(1) == +0.0`, `acosh(+Inf) == +Inf`). */
+double acosh(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x < 1.0) return double.NAN;
+  if (x == 1.0) return 0.0;
+  if (x == double.POS_INF) return double.POS_INF;
+  if (x >= 268435456.0) {
+    return ln(x) + LN2_64;
+  }
+  if (x < 2.0) {
+    double t = x - 1.0;
+    return ln1p(t + sqrt(t * (x + 1.0)));
+  }
+  return ln(x + sqrt(x * x - 1.0));
+}
+
+/** Returns the inverse hyperbolic cosine `acosh(x)` (`x < 1 -> NAN`, `acosh(1) == +0.0`, `acosh(+Inf) == +Inf`). */
+@Inline
+float acosh(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acosh((double) x);
+}
+
+/** Returns the inverse hyperbolic cosine `acosh(x)` (`x < 1 -> NAN`, `acosh(1) == +0.0`, `acosh(+Inf) == +Inf`). */
+@Inline
+half acosh(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acosh((double) x);
+}
+
+/** Returns the inverse hyperbolic cosine `acosh(x)` (`x < 1 -> NAN`, `acosh(1) == +0.0`, `acosh(+Inf) == +Inf`). */
+decimal acosh(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x < 1.0m) return decimal.NAN;
+  if (x == 1.0m) return 0.0m;
+  if (x == decimal.POS_INF) return decimal.POS_INF;
+  if (x >= 1.0e20m) {
+    return ln(x) + LN2_128;
+  }
+  if (x < 2.0m) {
+    decimal t = x - 1.0m;
+    return ln1p(t + sqrt(t * (x + 1.0m)));
+  }
+  return ln(x + sqrt(x * x - 1.0m));
+}
+
+/** Returns the inverse hyperbolic tangent `atanh(x)` (`|x| > 1 -> NAN`, `atanh(±1) == ±Inf`, preserves `-0.0`). */
+double atanh(double x) {
+  if (double.isNaN(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax > 1.0) return double.NAN;
+  if (ax == 1.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  return copysign(0.5 * ln1p((2.0 * ax) / (1.0 - ax)), x);
+}
+
+/** Returns the inverse hyperbolic tangent `atanh(x)` (`|x| > 1 -> NAN`, `atanh(±1) == ±Inf`, preserves `-0.0`). */
+@Inline
+float atanh(float x) {
+  if (float.isNaN(x) || x == 0.0f) return x;
+  return (float) atanh((double) x);
+}
+
+/** Returns the inverse hyperbolic tangent `atanh(x)` (`|x| > 1 -> NAN`, `atanh(±1) == ±Inf`, preserves `-0.0`). */
+@Inline
+half atanh(half x) {
+  if (half.isNaN(x) || x == 0.0h) return x;
+  return (half) atanh((double) x);
+}
+
+/** Returns the inverse hyperbolic tangent `atanh(x)` (`|x| > 1 -> NAN`, `atanh(±1) == ±Inf`, preserves `-0.0`). */
+decimal atanh(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  if (ax > 1.0m) return decimal.NAN;
+  if (ax == 1.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  return copysign(0.5m * ln1p((2.0m * ax) / (1.0m - ax)), x);
+}
+
+// ==================== Inverse Reciprocal Hyperbolic Functions (asech, acsch, acoth) ====================
+
+/**
+ * Returns the inverse hyperbolic secant `asech(x)` on `(0, 1]`:
+ * `asech(+0.0) == +Inf`, `asech(-0.0) == NAN`, `asech(1.0) == +0.0`, outside `(0, 1] -> NAN`.
+ */
+@Inline
+double asech(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x < 0.0 || x > 1.0) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NAN : double.POS_INF;
+  if (x == 1.0) return 0.0;
+  return acosh(1.0 / x);
+}
+
+/**
+ * Returns the inverse hyperbolic secant `asech(x)` on `(0, 1]`:
+ * `asech(+0.0) == +Inf`, `asech(-0.0) == NAN`, `asech(1.0) == +0.0`, outside `(0, 1] -> NAN`.
+ */
+@Inline
+float asech(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x < 0.0f || x > 1.0f) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NAN : float.POS_INF;
+  return (float) asech((double) x);
+}
+
+/**
+ * Returns the inverse hyperbolic secant `asech(x)` on `(0, 1]`:
+ * `asech(+0.0) == +Inf`, `asech(-0.0) == NAN`, `asech(1.0) == +0.0`, outside `(0, 1] -> NAN`.
+ */
+@Inline
+half asech(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x < 0.0h || x > 1.0h) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NAN : half.POS_INF;
+  return (half) asech((double) x);
+}
+
+/**
+ * Returns the inverse hyperbolic secant `asech(x)` on `(0, 1]`:
+ * `asech(+0.0) == +Inf`, `asech(-0.0) == NAN`, `asech(1.0) == +0.0`, outside `(0, 1] -> NAN`.
+ */
+@Inline
+decimal asech(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x < 0.0m || x > 1.0m) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NAN : decimal.POS_INF;
+  if (x == 1.0m) return 0.0m;
+  return acosh(1.0m / x);
+}
+
+/** Returns the inverse hyperbolic cosecant `acsch(x)` (`acsch(±0.0) == ±Inf`, `acsch(±Inf) == ±0.0`). */
+double acsch(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  if (double.isInfinite(x)) return copysign(0.0, x);
+  double ax = fabs(x);
+  // Avoid overflow of 1/ax for tiny subnormal inputs
+  if (ax < 1.0e-150) {
+    return copysign(LN2_64 - ln(ax), x);
+  }
+  return asinh(1.0 / x);
+}
+
+/** Returns the inverse hyperbolic cosecant `acsch(x)` (`acsch(±0.0) == ±Inf`, `acsch(±Inf) == ±0.0`). */
+@Inline
+float acsch(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  if (float.isInfinite(x)) return copysign(0.0f, x);
+  return (float) acsch((double) x);
+}
+
+/** Returns the inverse hyperbolic cosecant `acsch(x)` (`acsch(±0.0) == ±Inf`, `acsch(±Inf) == ±0.0`). */
+@Inline
+half acsch(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  if (half.isInfinite(x)) return copysign(0.0h, x);
+  return (half) acsch((double) x);
+}
+
+/** Returns the inverse hyperbolic cosecant `acsch(x)` (`acsch(±0.0) == ±Inf`, `acsch(±Inf) == ±0.0`). */
+decimal acsch(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  if (decimal.isInfinite(x)) return copysign(0.0m, x);
+  decimal ax = fabs(x);
+  if (ax < 1.0e-2000m) {
+    return copysign(LN2_128 - ln(ax), x);
+  }
+  return asinh(1.0m / x);
+}
+
+/** Returns the inverse hyperbolic cotangent `acoth(x)` (`|x| < 1 -> NAN`, `acoth(±1) == ±Inf`, `acoth(±Inf) == ±0.0`). */
+@Inline
+double acoth(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  double ax = fabs(x);
+  if (ax < 1.0) return double.NAN;
+  if (ax == 1.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  if (double.isInfinite(x)) return copysign(0.0, x);
+  return atanh(1.0 / x);
+}
+
+/** Returns the inverse hyperbolic cotangent `acoth(x)` (`|x| < 1 -> NAN`, `acoth(±1) == ±Inf`, `acoth(±Inf) == ±0.0`). */
+@Inline
+float acoth(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acoth((double) x);
+}
+
+/** Returns the inverse hyperbolic cotangent `acoth(x)` (`|x| < 1 -> NAN`, `acoth(±1) == ±Inf`, `acoth(±Inf) == ±0.0`). */
+@Inline
+half acoth(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acoth((double) x);
+}
+
+/** Returns the inverse hyperbolic cotangent `acoth(x)` (`|x| < 1 -> NAN`, `acoth(±1) == ±Inf`, `acoth(±Inf) == ±0.0`). */
+@Inline
+decimal acoth(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  decimal ax = fabs(x);
+  if (ax < 1.0m) return decimal.NAN;
+  if (ax == 1.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  if (decimal.isInfinite(x)) return copysign(0.0m, x);
+  return atanh(1.0m / x);
+}

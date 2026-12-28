@@ -499,7 +499,7 @@ class SemanticCheckerTest {
         @DisplayName("Extern function rules: body (E2002), inline (E2003), static (E2004), missing body (E2005)")
         void externFunctionModifierRules() throws Exception {
             assertHasError(analyze("extern void f() { }"), "E2002");
-            assertHasError(analyze("extern inline void f();"), "E2003");
+            assertHasError(analyze("@Inline extern void f();"), "E2003");
             assertHasError(analyze("extern static void f();"), "E2004");
             assertHasError(analyze("void f();"), "E2005");
         }
@@ -531,7 +531,7 @@ class SemanticCheckerTest {
         @Test
         @DisplayName("Global variable rules: inline (E2014), void (E2015), extern var/init (E2016), const (E2017), duplicate (E2021), weak (E3045)")
         void globalVariableRules() throws Exception {
-            assertHasError(analyze("inline int g = 1;"), "E2014");
+            assertHasError(analyze("@Inline int g = 1;"), "E2052");
             assertHasError(analyze("extern static int g;"), "E2004");
             assertHasError(analyze("void g = null;"), "E2015");
             assertHasError(analyze("extern var g;"), "E2016");
@@ -899,7 +899,7 @@ class SemanticCheckerTest {
             assertHasError(analyze("void noop() { } void f() { var x = noop(); }"), "E3042");
             assertHasError(analyze("extern void g(); void f() { extern int x; }"), "E3043");
             assertHasError(analyze("void f() { public int x = 1; }"), "E3044");
-            assertHasError(analyze("void f() { inline int x = 1; }"), "E2014");
+            assertHasError(analyze("void f() { @Inline int x = 1; }"), "E2052");
             assertHasError(analyze("void f() { weak int x = 1; }"), "E3045");
             assertHasError(analyze("void f() { void x = null; }"), "E3046");
             assertHasError(analyze("void f() { int x = 1; int x = 2; }"), "E3047");

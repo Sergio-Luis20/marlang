@@ -359,8 +359,7 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
-                || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -447,8 +446,7 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
-                || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -785,7 +783,7 @@ public final class DeclarationCollector {
             Set<TokenType> mods = fieldDecl.modifiers();
             validateMemberAccessModifiers(mods, fieldDecl.pos());
             if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_CONST)
-                    || mods.contains(TokenType.KW_EXTERN) || mods.contains(TokenType.KW_INLINE)
+                    || mods.contains(TokenType.KW_EXTERN)
                     || mods.contains(TokenType.KW_ABSTRACT) || mods.contains(TokenType.KW_PRIVATE)
                     || mods.contains(TokenType.KW_PROTECTED) || mods.contains(TokenType.KW_INTERNAL)
                     || mods.contains(TokenType.KW_FAMILY)) {
@@ -887,7 +885,7 @@ public final class DeclarationCollector {
             Set<TokenType> mods = fieldDecl.modifiers();
             validateMemberAccessModifiers(mods, fieldDecl.pos());
             if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_WEAK)
-                    || mods.contains(TokenType.KW_EXTERN) || mods.contains(TokenType.KW_INLINE)
+                    || mods.contains(TokenType.KW_EXTERN)
                     || mods.contains(TokenType.KW_ABSTRACT)) {
                 model.diagnostics().error(
                         "E2055",
@@ -1148,7 +1146,7 @@ public final class DeclarationCollector {
         Set<TokenType> mods = decl.modifiers();
         validateMemberAccessModifiers(mods, decl.pos());
         if (mods.contains(TokenType.KW_STATIC) || mods.contains(TokenType.KW_EXTERN)
-                || mods.contains(TokenType.KW_INLINE) || mods.contains(TokenType.KW_ABSTRACT)
+                || mods.contains(TokenType.KW_ABSTRACT)
                 || mods.contains(TokenType.KW_PUBLIC) || mods.contains(TokenType.KW_PROTECTED)
                 || mods.contains(TokenType.KW_FAMILY) || mods.contains(TokenType.KW_INTERNAL)) {
             model.diagnostics().error(
@@ -1547,12 +1545,11 @@ public final class DeclarationCollector {
         boolean isStatic = rawMods.contains(TokenType.KW_STATIC);
         boolean isWeak = rawMods.contains(TokenType.KW_WEAK);
 
-        if (rawMods.contains(TokenType.KW_EXTERN) || rawMods.contains(TokenType.KW_INLINE)
-                || rawMods.contains(TokenType.KW_CONST)) {
+        if (rawMods.contains(TokenType.KW_EXTERN) || rawMods.contains(TokenType.KW_CONST)) {
             model.diagnostics().error(
                     "E2067",
                     propDecl.pos(),
-                    "Properties cannot be declared 'extern', 'inline', or 'const'."
+                    "Properties cannot be declared 'extern' or 'const'."
             );
         }
 
@@ -1757,13 +1754,17 @@ public final class DeclarationCollector {
         FunctionSymbol getterSym = null;
         if (getterAst != null) {
             Set<TokenType> getMods = computeEffectiveAccessorModifiers(name, "get", effectivePropMods, getterAst, getterAbstract, owner);
+            FunctionSymbol.InlineMode getInline = extractInlineMode(getterAst.annotations(), getterAbstract, false, false, "property '" + name + "' getter");
             getterSym = new FunctionSymbol(
                     CompositeSemanticType.PropertyInfo.getterMethodName(name),
                     new FunctionSemanticType(propType, List.of()),
                     List.of(),
                     getMods,
                     getterAst.pos(),
-                    !getterAbstract
+                    !getterAbstract,
+                    List.of(),
+                    false,
+                    getInline
             );
             Optional<AnnotationUse> accOverride = findAnnotation(getterAst.annotations(), "Override").or(() -> propOverrideAnno);
             if (accOverride.isPresent() && !isStatic) {
@@ -1777,13 +1778,17 @@ public final class DeclarationCollector {
         FunctionSymbol setterSym = null;
         if (setterAst != null) {
             Set<TokenType> setMods = computeEffectiveAccessorModifiers(name, "set", effectivePropMods, setterAst, setterAbstract, owner);
+            FunctionSymbol.InlineMode setInline = extractInlineMode(setterAst.annotations(), setterAbstract, false, false, "property '" + name + "' setter");
             setterSym = new FunctionSymbol(
                     CompositeSemanticType.PropertyInfo.setterMethodName(name),
                     new FunctionSemanticType(PrimitiveType.VOID, List.of(propType)),
                     List.of("value"),
                     setMods,
                     setterAst.pos(),
-                    !setterAbstract
+                    !setterAbstract,
+                    List.of(),
+                    false,
+                    setInline
             );
             Optional<AnnotationUse> accOverride = findAnnotation(setterAst.annotations(), "Override").or(() -> propOverrideAnno);
             if (accOverride.isPresent() && !isStatic) {
@@ -2072,9 +2077,8 @@ public final class DeclarationCollector {
         boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
         boolean isConst = modifiers.contains(TokenType.KW_CONST);
 
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_INLINE)
-                || modifiers.contains(TokenType.KW_ABSTRACT)) {
-            model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern', 'inline', or 'abstract'.");
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_ABSTRACT)) {
+            model.diagnostics().error("E2031", decl.pos(), "Fields cannot be declared 'extern' or 'abstract'.");
         }
         if (modifiers.contains(TokenType.KW_VOLATILE)) {
             if (isConst) {
@@ -2262,6 +2266,7 @@ public final class DeclarationCollector {
         ResolvedParams resolved = resolveParameters(owner.name(), ctor.parameters(), false);
         FunctionSemanticType signature = new FunctionSemanticType(PrimitiveType.VOID, resolved.types(), resolved.variadic());
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(ctor.thrownTypes());
+        FunctionSymbol.InlineMode ctorInline = extractInlineMode(ctor.annotations(), false, false, false, "constructor '" + owner.name() + "'");
         FunctionSymbol symbol = new FunctionSymbol(
                 owner.name(),
                 signature,
@@ -2269,7 +2274,9 @@ public final class DeclarationCollector {
                 effectiveCtorMods,
                 ctor.name().pos(),
                 true,
-                thrownTypes
+                thrownTypes,
+                false,
+                ctorInline
         );
 
         if (!owner.addConstructor(symbol)) {
@@ -2455,6 +2462,7 @@ public final class DeclarationCollector {
             return;
         }
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(method.thrownTypes());
+        FunctionSymbol.InlineMode methInline = extractInlineMode(method.annotations(), !hasBody, false, false, "method '" + owner.name() + "." + name + "'");
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
@@ -2463,7 +2471,8 @@ public final class DeclarationCollector {
                 namePos,
                 hasBody || isBodylessDefault,
                 thrownTypes,
-                isUnsafeCall
+                isUnsafeCall,
+                methInline
         );
 
         Optional<AnnotationUse> overrideAnno = findAnnotation(method.annotations(), "Override");
@@ -2979,7 +2988,6 @@ public final class DeclarationCollector {
         String name = fn.name().lexeme();
         Position namePos = fn.name().pos();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
-        boolean isInline = modifiers.contains(TokenType.KW_INLINE);
 
         validateTopLevelModifiers(modifiers, namePos, isExtern);
         if (modifiers.contains(TokenType.KW_RECORD)) {
@@ -3039,9 +3047,6 @@ public final class DeclarationCollector {
             if (fn.body() != null) {
                 model.diagnostics().error("E2002", namePos, "Extern function '" + name + "' cannot have a body.");
             }
-            if (isInline) {
-                model.diagnostics().error("E2003", namePos, "Extern function '" + name + "' cannot be 'inline'.");
-            }
         } else if (isExpect) {
             if (fn.body() != null) {
                 model.diagnostics().error("E2070", namePos, "'@Expect' function '" + name + "' must not have a body.");
@@ -3073,6 +3078,7 @@ public final class DeclarationCollector {
         ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(fn.thrownTypes());
+        FunctionSymbol.InlineMode fnInline = extractInlineMode(fn.annotations(), fn.body() == null, isExtern, isExpect, "function '" + name + "'");
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
@@ -3081,7 +3087,8 @@ public final class DeclarationCollector {
                 namePos,
                 fn.body() != null,
                 thrownTypes,
-                isUnsafeCall
+                isUnsafeCall,
+                fnInline
         );
 
         List<FunctionSymbol> existing = model.moduleScope().resolveLocalFunctions(name);
@@ -3255,7 +3262,6 @@ public final class DeclarationCollector {
     private void collectGlobalVariable(VariableDeclarationStatement decl) {
         Set<TokenType> modifiers = decl.modifiers();
         boolean isExtern = modifiers.contains(TokenType.KW_EXTERN);
-        boolean isInline = modifiers.contains(TokenType.KW_INLINE);
         boolean isConst = modifiers.contains(TokenType.KW_CONST);
         boolean isWeak = modifiers.contains(TokenType.KW_WEAK);
 
@@ -3270,9 +3276,6 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'sealed'/'nonsealed' is only allowed on 'class' or 'interface' declarations.");
         }
 
-        if (isInline) {
-            model.diagnostics().error("E2014", decl.pos(), "Variables cannot be declared 'inline'.");
-        }
         if (modifiers.contains(TokenType.KW_VOLATILE) && isConst && !isExtern) {
             model.diagnostics().error("E2031", decl.pos(), "Variable cannot be declared both 'const' and 'volatile'.");
         }
@@ -3558,6 +3561,60 @@ public final class DeclarationCollector {
             return Optional.of(owner);
         }
         return Optional.empty();
+    }
+
+    private FunctionSymbol.InlineMode extractInlineMode(
+            List<AnnotationUse> annotations,
+            boolean bodyless,
+            boolean isExtern,
+            boolean isExpect,
+            String targetDesc
+    ) {
+        Optional<AnnotationUse> inlineAnno = findAnnotation(annotations, "Inline");
+        if (inlineAnno.isEmpty()) {
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        AnnotationUse use = inlineAnno.get();
+        if (isExtern) {
+            model.diagnostics().error("E2003", use.pos(), "Extern " + targetDesc + " cannot be annotated with '@Inline'.");
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        if (isExpect) {
+            model.diagnostics().error("E2070", use.pos(), "'@Expect' " + targetDesc + " cannot be annotated with '@Inline'.");
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        if (bodyless) {
+            model.diagnostics().error("E2067", use.pos(), "Bodyless/abstract " + targetDesc + " cannot be annotated with '@Inline'.");
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        return parseInlineModeFromAnnotation(use);
+    }
+
+    public static FunctionSymbol.InlineMode resolveInlineMode(List<AnnotationUse> annotations) {
+        Optional<AnnotationUse> inlineAnno = findAnnotation(annotations, "Inline");
+        if (inlineAnno.isEmpty()) {
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        return parseInlineModeFromAnnotation(inlineAnno.get());
+    }
+
+    public static FunctionSymbol.InlineMode parseInlineModeFromAnnotation(AnnotationUse use) {
+        if (use == null) {
+            return FunctionSymbol.InlineMode.NONE;
+        }
+        if (use.arguments().isEmpty()) {
+            return FunctionSymbol.InlineMode.HINT;
+        }
+        com.mar.compiler.ast.Expression val = use.arguments().getFirst().value();
+        if (val instanceof com.mar.compiler.ast.concrete.expression.MemberAccessExpression mem) {
+            return switch (mem.identifier().lexeme()) {
+                case "HINT" -> FunctionSymbol.InlineMode.HINT;
+                case "ALWAYS" -> FunctionSymbol.InlineMode.ALWAYS;
+                case "NEVER" -> FunctionSymbol.InlineMode.NEVER;
+                default -> FunctionSymbol.InlineMode.HINT;
+            };
+        }
+        return FunctionSymbol.InlineMode.HINT;
     }
 
     private static Optional<AnnotationUse> findAnnotation(List<AnnotationUse> annotations, String simpleName) {

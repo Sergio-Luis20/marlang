@@ -1,0 +1,835 @@
+import parent math;
+
+// ==================== Absolute Value & Sign ====================
+
+/** Returns the absolute value of `x`. (For signed `MIN_VALUE`, wraps; use `abs_exact` to throw.) */
+@Inline(InlineMode.ALWAYS)
+<T extends SignedNumber> T abs(T x) {
+  return x >= 0 ? x : -x;
+}
+
+/** Returns the absolute value of a floating-point number, normalizing `-0.0` to `+0.0`. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> T abs0(T x) {
+  T zero = 0.0;
+  return x <= zero ? zero - x : x;
+}
+
+/** Returns `-1`, `0`, or `+1` for any signed integer. */
+@Inline(InlineMode.ALWAYS)
+<T extends Signed> T signum(T x) {
+  if (x > 0) return 1;
+  if (x < 0) return -1;
+  return 0;
+}
+
+/** Returns `0` if `x == 0`, otherwise `1`, for any unsigned integer. */
+@Inline(InlineMode.ALWAYS)
+<T extends Unsigned> T signum(T x) {
+  return x == 0 ? 0 : 1;
+}
+
+/** Returns `-1.0`, `+1.0`, `±0.0` (preserving `-0.0`), or `NAN` for floating-point values. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> T signum(T x) {
+  T zero = 0.0;
+  T one = 1.0;
+  if (T.isNaN(x) || x == zero) {
+    return x;
+  }
+  return x > zero ? one : -one;
+}
+
+// ==================== Min, Max & Clamp ====================
+
+/** Returns the smaller of two integers. */
+@Inline(InlineMode.ALWAYS)
+<T extends Integer> T min(T a, T b) {
+  return a <= b ? a : b;
+}
+
+/** Returns the larger of two integers. */
+@Inline(InlineMode.ALWAYS)
+<T extends Integer> T max(T a, T b) {
+  return a >= b ? a : b;
+}
+
+/**
+ * Returns the smaller of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+half min(half a, half b) {
+  if (half.isNaN(a) || half.isNaN(b)) return half.NAN;
+  if (a == 0.0h && b == 0.0h) return signbit(a) ? a : b;
+  return a < b ? a : b;
+}
+
+/**
+ * Returns the smaller of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+float min(float a, float b) {
+  if (float.isNaN(a) || float.isNaN(b)) return float.NAN;
+  if (a == 0.0f && b == 0.0f) return signbit(a) ? a : b;
+  return a < b ? a : b;
+}
+
+/**
+ * Returns the smaller of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+double min(double a, double b) {
+  if (double.isNaN(a) || double.isNaN(b)) return double.NAN;
+  if (a == 0.0 && b == 0.0) return signbit(a) ? a : b;
+  return a < b ? a : b;
+}
+
+/**
+ * Returns the smaller of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+decimal min(decimal a, decimal b) {
+  if (decimal.isNaN(a) || decimal.isNaN(b)) return decimal.NAN;
+  if (a == 0.0m && b == 0.0m) return signbit(a) ? a : b;
+  return a < b ? a : b;
+}
+
+/**
+ * Returns the larger of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+half max(half a, half b) {
+  if (half.isNaN(a) || half.isNaN(b)) return half.NAN;
+  if (a == 0.0h && b == 0.0h) return signbit(a) ? b : a;
+  return a > b ? a : b;
+}
+
+/**
+ * Returns the larger of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+float max(float a, float b) {
+  if (float.isNaN(a) || float.isNaN(b)) return float.NAN;
+  if (a == 0.0f && b == 0.0f) return signbit(a) ? b : a;
+  return a > b ? a : b;
+}
+
+/**
+ * Returns the larger of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+double max(double a, double b) {
+  if (double.isNaN(a) || double.isNaN(b)) return double.NAN;
+  if (a == 0.0 && b == 0.0) return signbit(a) ? b : a;
+  return a > b ? a : b;
+}
+
+/**
+ * Returns the larger of two floating-point numbers, propagating `NAN` and
+ * ordering `-0.0 < +0.0`.
+ */
+@Inline(InlineMode.ALWAYS)
+decimal max(decimal a, decimal b) {
+  if (decimal.isNaN(a) || decimal.isNaN(b)) return decimal.NAN;
+  if (a == 0.0m && b == 0.0m) return signbit(a) ? b : a;
+  return a > b ? a : b;
+}
+
+/** IEEE 754 `minNum`: returns the smaller value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+half fmin(half a, half b) {
+  if (half.isNaN(a)) return b;
+  if (half.isNaN(b)) return a;
+  return min(a, b);
+}
+
+/** IEEE 754 `minNum`: returns the smaller value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+float fmin(float a, float b) {
+  if (float.isNaN(a)) return b;
+  if (float.isNaN(b)) return a;
+  return min(a, b);
+}
+
+/** IEEE 754 `minNum`: returns the smaller value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+double fmin(double a, double b) {
+  if (double.isNaN(a)) return b;
+  if (double.isNaN(b)) return a;
+  return min(a, b);
+}
+
+/** IEEE 754 `minNum`: returns the smaller value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+decimal fmin(decimal a, decimal b) {
+  if (decimal.isNaN(a)) return b;
+  if (decimal.isNaN(b)) return a;
+  return min(a, b);
+}
+
+/** IEEE 754 `maxNum`: returns the larger value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+half fmax(half a, half b) {
+  if (half.isNaN(a)) return b;
+  if (half.isNaN(b)) return a;
+  return max(a, b);
+}
+
+/** IEEE 754 `maxNum`: returns the larger value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+float fmax(float a, float b) {
+  if (float.isNaN(a)) return b;
+  if (float.isNaN(b)) return a;
+  return max(a, b);
+}
+
+/** IEEE 754 `maxNum`: returns the larger value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+double fmax(double a, double b) {
+  if (double.isNaN(a)) return b;
+  if (double.isNaN(b)) return a;
+  return max(a, b);
+}
+
+/** IEEE 754 `maxNum`: returns the larger value, ignoring a single `NAN` operand. */
+@Inline(InlineMode.ALWAYS)
+decimal fmax(decimal a, decimal b) {
+  if (decimal.isNaN(a)) return b;
+  if (decimal.isNaN(b)) return a;
+  return max(a, b);
+}
+
+/**
+ * Clamps integer `x` to `[lo, hi]`.
+ *
+ * @throws IllegalArgumentException If `lo > hi`.
+ */
+@Inline(InlineMode.ALWAYS)
+<T extends Integer> T clamp(T x, T lo, T hi) {
+  if (lo > hi) {
+    throw new IllegalArgumentException("clamp bounds invalid: lo (\{lo}) > hi (\{hi})");
+  }
+  if (x < lo) return lo;
+  if (x > hi) return hi;
+  return x;
+}
+
+/**
+ * Clamps floating-point `x` to `[lo, hi]`, propagating `NAN`.
+ *
+ * @throws IllegalArgumentException If `lo > hi` or either bound is `NAN`.
+ */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> T clamp(T x, T lo, T hi) {
+  if (T.isNaN(lo) || T.isNaN(hi) || lo > hi) {
+    throw new IllegalArgumentException("clamp bounds invalid: lo (\{lo}) > hi (\{hi})");
+  }
+  if (T.isNaN(x)) return T.NAN;
+  if (x < lo) return lo;
+  if (x > hi) return hi;
+  return x;
+}
+
+// ==================== Floating-Point Rounding (Preserving -0.0, ±Inf, NAN) ====================
+
+/** Rounds `x` toward zero to the nearest integer value, preserving `-0.0`, `±Inf`, and `NAN`. */
+double trunc(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  ulong bits = to_bits(x);
+  int exp = (int) ((bits >> 52u64) & 0x7FFu64) - 1023;
+  if (exp >= 52) return x;
+  if (exp < 0) return copysign(0.0, x);
+  ulong fracMask = (1u64 << (ulong) (52 - exp)) - 1u64;
+  return from_bits_double(bits & ~fracMask);
+}
+
+/** Rounds `x` toward zero to the nearest integer value, preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+float trunc(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) trunc((double) x);
+}
+
+/** Rounds `x` toward zero to the nearest integer value, preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+half trunc(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) trunc((double) x);
+}
+
+/** Rounds `x` toward zero to the nearest integer value, preserving `-0.0`, `±Inf`, and `NAN`. */
+decimal trunc(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  ucent bits = to_bits(x);
+  int exp = (int) ((bits >> 112u128) & 0x7FFFu128) - 16383;
+  if (exp >= 112) return x;
+  if (exp < 0) return copysign(0.0m, x);
+  ucent fracMask = (1u128 << (ucent) (112 - exp)) - 1u128;
+  return from_bits_decimal(bits & ~fracMask);
+}
+
+/** Rounds `x` toward `-Inf` (floor), preserving `-0.0`, `±Inf`, and `NAN`. */
+double floor(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double t = trunc(x);
+  if (t > x) return t - 1.0;
+  return t;
+}
+
+/** Rounds `x` toward `-Inf` (floor), preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+float floor(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) floor((double) x);
+}
+
+/** Rounds `x` toward `-Inf` (floor), preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+half floor(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) floor((double) x);
+}
+
+/** Rounds `x` toward `-Inf` (floor), preserving `-0.0`, `±Inf`, and `NAN`. */
+decimal floor(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal t = trunc(x);
+  if (t > x) return t - 1.0m;
+  return t;
+}
+
+/** Rounds `x` toward `+Inf` (ceiling), preserving `-0.0`, `±Inf`, and `NAN`. */
+double ceil(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double t = trunc(x);
+  if (t < x) return t + 1.0;
+  return t;
+}
+
+/** Rounds `x` toward `+Inf` (ceiling), preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+float ceil(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) ceil((double) x);
+}
+
+/** Rounds `x` toward `+Inf` (ceiling), preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+half ceil(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) ceil((double) x);
+}
+
+/** Rounds `x` toward `+Inf` (ceiling), preserving `-0.0`, `±Inf`, and `NAN`. */
+decimal ceil(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal t = trunc(x);
+  if (t < x) return t + 1.0m;
+  return t;
+}
+
+/** Rounds `x` to the nearest integer, ties away from zero, preserving `-0.0`, `±Inf`, and `NAN`. */
+double round(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax >= 4503599627370496.0) return x; // >= 2^52 already integral
+  double t = trunc(ax);
+  double frac = ax - t;
+  double res = frac >= 0.5 ? t + 1.0 : t;
+  return copysign(res, x);
+}
+
+/** Rounds `x` to the nearest integer, ties away from zero, preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+float round(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) round((double) x);
+}
+
+/** Rounds `x` to the nearest integer, ties away from zero, preserving `-0.0`, `±Inf`, and `NAN`. */
+@Inline
+half round(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) round((double) x);
+}
+
+/** Rounds `x` to the nearest integer, ties away from zero, preserving `-0.0`, `±Inf`, and `NAN`. */
+decimal round(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  decimal two112 = from_bits_decimal(((ucent) (16383 + 112)) << 112u128);
+  if (ax >= two112) return x;
+  decimal t = trunc(ax);
+  decimal frac = ax - t;
+  decimal res = frac >= 0.5m ? t + 1.0m : t;
+  return copysign(res, x);
+}
+
+/** Rounds `x` to the nearest integer, ties to even (IEEE 754 `roundToIntegralTiesToEven`). */
+double rint(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax >= 4503599627370496.0) return x;
+  double t = trunc(ax);
+  double frac = ax - t;
+  double res = t;
+  if (frac > 0.5) {
+    res = t + 1.0;
+  } else if (frac == 0.5) {
+    // Ties to even: check if t is odd
+    if (trunc(t * 0.5) * 2.0 != t) {
+      res = t + 1.0;
+    }
+  }
+  return copysign(res, x);
+}
+
+/** Rounds `x` to the nearest integer, ties to even (IEEE 754 `roundToIntegralTiesToEven`). */
+@Inline
+float rint(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) rint((double) x);
+}
+
+/** Rounds `x` to the nearest integer, ties to even (IEEE 754 `roundToIntegralTiesToEven`). */
+@Inline
+half rint(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) rint((double) x);
+}
+
+/** Rounds `x` to the nearest integer, ties to even (IEEE 754 `roundToIntegralTiesToEven`). */
+decimal rint(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  decimal two112 = from_bits_decimal(((ucent) (16383 + 112)) << 112u128);
+  if (ax >= two112) return x;
+  decimal t = trunc(ax);
+  decimal frac = ax - t;
+  decimal res = t;
+  if (frac > 0.5m) {
+    res = t + 1.0m;
+  } else if (frac == 0.5m) {
+    if (trunc(t * 0.5m) * 2.0m != t) {
+      res = t + 1.0m;
+    }
+  }
+  return copysign(res, x);
+}
+
+/** Returns the signed fractional part `x - trunc(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+double fract(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return x;
+  double r = x - trunc(x);
+  return r == 0.0 ? copysign(0.0, x) : r;
+}
+
+/** Returns the signed fractional part `x - trunc(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+float fract(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return x;
+  float r = x - trunc(x);
+  return r == 0.0f ? copysign(0.0f, x) : r;
+}
+
+/** Returns the signed fractional part `x - trunc(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+half fract(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return x;
+  half r = x - trunc(x);
+  return r == 0.0h ? copysign(0.0h, x) : r;
+}
+
+/** Returns the signed fractional part `x - trunc(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+decimal fract(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return x;
+  decimal r = x - trunc(x);
+  return r == 0.0m ? copysign(0.0m, x) : r;
+}
+
+// ==================== Remainder, FMA, Interpolation & Angle Conversions ====================
+
+/** Floating-point remainder of `x / y` truncated toward zero (IEEE 754 `fmod`). */
+double fmod(double x, double y) {
+  if (!double.isFinite(x) || double.isNaN(y) || y == 0.0) return double.NAN;
+  if (double.isInfinite(y) || x == 0.0) return x;
+  double r = x % y;
+  return r == 0.0 ? copysign(0.0, x) : r;
+}
+
+/** Floating-point remainder of `x / y` truncated toward zero (IEEE 754 `fmod`). */
+@Inline
+float fmod(float x, float y) {
+  if (!float.isFinite(x) || float.isNaN(y) || y == 0.0f) return float.NAN;
+  if (float.isInfinite(y) || x == 0.0f) return x;
+  float r = x % y;
+  return r == 0.0f ? copysign(0.0f, x) : r;
+}
+
+/** Floating-point remainder of `x / y` truncated toward zero (IEEE 754 `fmod`). */
+@Inline
+half fmod(half x, half y) {
+  if (!half.isFinite(x) || half.isNaN(y) || y == 0.0h) return half.NAN;
+  if (half.isInfinite(y) || x == 0.0h) return x;
+  half r = x % y;
+  return r == 0.0h ? copysign(0.0h, x) : r;
+}
+
+/** Floating-point remainder of `x / y` truncated toward zero (IEEE 754 `fmod`). */
+decimal fmod(decimal x, decimal y) {
+  if (!decimal.isFinite(x) || decimal.isNaN(y) || y == 0.0m) return decimal.NAN;
+  if (decimal.isInfinite(y) || x == 0.0m) return x;
+  decimal r = x % y;
+  return r == 0.0m ? copysign(0.0m, x) : r;
+}
+
+/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+double remainder(double x, double y) {
+  if (!double.isFinite(x) || double.isNaN(y) || y == 0.0) return double.NAN;
+  if (double.isInfinite(y) || x == 0.0) return x;
+  double ay = fabs(y);
+  double r = fmod(x, ay);
+  double ar = fabs(r);
+  double halfY = 0.5 * ay;
+  if (ar > halfY) {
+    r = r > 0.0 ? r - ay : r + ay;
+  } else if (ar == halfY) {
+    double q = trunc((x - r) / ay);
+    if (trunc(q * 0.5) * 2.0 != q) {
+      r = r > 0.0 ? r - ay : r + ay;
+    }
+  }
+  return r == 0.0 ? copysign(0.0, x) : r;
+}
+
+/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+@Inline
+float remainder(float x, float y) {
+  if (!float.isFinite(x) || float.isNaN(y) || y == 0.0f) return float.NAN;
+  if (float.isInfinite(y) || x == 0.0f) return x;
+  return (float) remainder((double) x, (double) y);
+}
+
+/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+@Inline
+half remainder(half x, half y) {
+  if (!half.isFinite(x) || half.isNaN(y) || y == 0.0h) return half.NAN;
+  if (half.isInfinite(y) || x == 0.0h) return x;
+  return (half) remainder((double) x, (double) y);
+}
+
+/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+decimal remainder(decimal x, decimal y) {
+  if (!decimal.isFinite(x) || decimal.isNaN(y) || y == 0.0m) return decimal.NAN;
+  if (decimal.isInfinite(y) || x == 0.0m) return x;
+  decimal ay = fabs(y);
+  decimal r = fmod(x, ay);
+  decimal ar = fabs(r);
+  decimal halfY = 0.5m * ay;
+  if (ar > halfY) {
+    r = r > 0.0m ? r - ay : r + ay;
+  } else if (ar == halfY) {
+    decimal q = trunc((x - r) / ay);
+    if (trunc(q * 0.5m) * 2.0m != q) {
+      r = r > 0.0m ? r - ay : r + ay;
+    }
+  }
+  return r == 0.0m ? copysign(0.0m, x) : r;
+}
+
+/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
+@Inline(InlineMode.ALWAYS)
+half fma(half a, half b, half c) {
+  return (half) ((double) a * (double) b + (double) c);
+}
+
+/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
+@Inline(InlineMode.ALWAYS)
+float fma(float a, float b, float c) {
+  return (float) ((double) a * (double) b + (double) c);
+}
+
+/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
+@Inline(InlineMode.ALWAYS)
+double fma(double a, double b, double c) {
+  if (!double.isFinite(a) || !double.isFinite(b) || !double.isFinite(c)) {
+    return a * b + c;
+  }
+  return (double) ((decimal) a * (decimal) b + (decimal) c);
+}
+
+/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
+@Inline(InlineMode.ALWAYS)
+decimal fma(decimal a, decimal b, decimal c) {
+  return a * b + c;
+}
+
+/** Linear interpolation between `a` and `b` at parameter `t`: `a + (b - a) * t` (exact at endpoints). */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> T lerp(T a, T b, T t) {
+  T zero = 0.0;
+  T one = 1.0;
+  if (t == zero) return a;
+  if (t == one) return b;
+  return a + (b - a) * t;
+}
+
+/** Hermite smoothstep interpolation returning `0` for `x <= edge0`, `1` for `x >= edge1`, and `3t^2 - 2t^3` between. */
+@Inline
+<T extends FloatingPoint> T smoothstep(T edge0, T edge1, T x) {
+  if (T.isNaN(edge0) || T.isNaN(edge1) || T.isNaN(x) || edge0 == edge1) {
+    return T.NAN;
+  }
+  T zero = 0.0;
+  T one = 1.0;
+  T two = 2.0;
+  T three = 3.0;
+  T t = clamp((x - edge0) / (edge1 - edge0), zero, one);
+  return t * t * (three - two * t);
+}
+
+/** Converts degrees to radians. */
+@Inline(InlineMode.ALWAYS)
+half to_radians(half degrees) { return (half) ((double) degrees * DEG_TO_RAD64); }
+/** Converts degrees to radians. */
+@Inline(InlineMode.ALWAYS)
+float to_radians(float degrees) { return (float) ((double) degrees * DEG_TO_RAD64); }
+/** Converts degrees to radians. */
+@Inline(InlineMode.ALWAYS)
+double to_radians(double degrees) { return degrees * DEG_TO_RAD64; }
+/** Converts degrees to radians. */
+@Inline(InlineMode.ALWAYS)
+decimal to_radians(decimal degrees) { return degrees * DEG_TO_RAD128; }
+
+/** Converts radians to degrees. */
+@Inline(InlineMode.ALWAYS)
+half to_degrees(half radians) { return (half) ((double) radians * RAD_TO_DEG64); }
+/** Converts radians to degrees. */
+@Inline(InlineMode.ALWAYS)
+float to_degrees(float radians) { return (float) ((double) radians * RAD_TO_DEG64); }
+/** Converts radians to degrees. */
+@Inline(InlineMode.ALWAYS)
+double to_degrees(double radians) { return radians * RAD_TO_DEG64; }
+/** Converts radians to degrees. */
+@Inline(InlineMode.ALWAYS)
+decimal to_degrees(decimal radians) { return radians * RAD_TO_DEG128; }
+
+/** Returns `true` if `|a - b| <= epsilon` (returns `false` if any argument is `NAN` or `epsilon < 0`). */
+@Inline
+<T extends FloatingPoint> boolean approx_eq(T a, T b, T epsilon) {
+  T zero = 0.0;
+  if (T.isNaN(a) || T.isNaN(b) || T.isNaN(epsilon) || epsilon < zero) {
+    return false;
+  }
+  if (a == b) return true;
+  T d = a - b;
+  if (d < zero) d = -d;
+  return d <= epsilon;
+}
+
+// ==================== Integer Math Utilities ====================
+
+/** Computes the greatest common divisor of two unsigned integers via Euclidean algorithm. */
+<T extends Unsigned> T gcd(T a, T b) {
+  T x = a;
+  T y = b;
+  while (y != 0) {
+    T r = x % y;
+    x = y;
+    y = r;
+  }
+  return x;
+}
+
+/**
+ * Computes the non-negative greatest common divisor of two signed integers.
+ * Uses `ucent` magnitude internally to avoid overflow on `T.MIN_VALUE`.
+ *
+ * @throws ArithmeticException If the mathematical GCD equals `|T.MIN_VALUE|` and cannot fit in `T`.
+ */
+<T extends Signed> T gcd(T a, T b) {
+  if (sizeof(T) <= 8ul) {
+    ulong ua = a < 0 ? 0ul - (ulong) (long) a : (ulong) (long) a;
+    ulong ub = b < 0 ? 0ul - (ulong) (long) b : (ulong) (long) b;
+    ulong g = gcd(ua, ub);
+    if (g > (ulong) (long) T.MAX_VALUE) {
+      throw new ArithmeticException("gcd overflow for minimum signed value");
+    }
+    return (T) (long) g;
+  }
+  ucent ua = a < 0 ? 0u128 - (ucent) (cent) a : (ucent) (cent) a;
+  ucent ub = b < 0 ? 0u128 - (ucent) (cent) b : (ucent) (cent) b;
+  ucent g = gcd(ua, ub);
+  if (g > (ucent) (cent) T.MAX_VALUE) {
+    throw new ArithmeticException("gcd overflow for minimum signed value");
+  }
+  return (T) (cent) g;
+}
+
+/** Computes the least common multiple of two unsigned integers (`0` if either is `0`). */
+<T extends Unsigned> T lcm(T a, T b) {
+  if (a == 0 || b == 0) return 0;
+  return mul_exact(a / gcd(a, b), b);
+}
+
+/** Computes the non-negative least common multiple of two signed integers (`0` if either is `0`). */
+<T extends Signed> T lcm(T a, T b) {
+  if (a == 0 || b == 0) return 0;
+  if (sizeof(T) <= 8ul) {
+    ulong ua = a < 0 ? 0ul - (ulong) (long) a : (ulong) (long) a;
+    ulong ub = b < 0 ? 0ul - (ulong) (long) b : (ulong) (long) b;
+    ulong g = gcd(ua, ub);
+    ulong q = ua / g;
+    if (q > ((ulong) (long) T.MAX_VALUE) / ub) {
+      throw new ArithmeticException("lcm overflow");
+    }
+    return (T) (long) (q * ub);
+  }
+  ucent ua = a < 0 ? 0u128 - (ucent) (cent) a : (ucent) (cent) a;
+  ucent ub = b < 0 ? 0u128 - (ucent) (cent) b : (ucent) (cent) b;
+  ucent g = gcd(ua, ub);
+  ucent q = ua / g;
+  if (q > ((ucent) (cent) T.MAX_VALUE) / ub) {
+    throw new ArithmeticException("lcm overflow");
+  }
+  return (T) (cent) (q * ub);
+}
+
+/** Integer exponentiation `base^exp` by binary squaring (wraps on overflow; use `pow_exact` to throw). */
+<T extends Integer> T ipow(T base, uint exp) {
+  T result = 1;
+  T b = base;
+  uint e = exp;
+  while (e > 0u32) {
+    if ((e & 1u32) != 0u32) {
+      result = result * b;
+    }
+    e = e >> 1u32;
+    if (e > 0u32) {
+      b = b * b;
+    }
+  }
+  return result;
+}
+
+/** Floor division (`floor(a / b)`) for signed integers, throwing `ArithmeticException` if `b == 0`. */
+@Inline
+<T extends Signed> T floor_div(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_div");
+  }
+  T q = a / b;
+  if ((a ^ b) < 0 && (q * b != a)) {
+    q = q - 1;
+  }
+  return q;
+}
+
+/** Floor division for unsigned integers (identical to truncating division), throwing on `b == 0`. */
+@Inline
+<T extends Unsigned> T floor_div(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_div");
+  }
+  return a / b;
+}
+
+/** Floor modulus (`a - floor_div(a, b) * b`) for signed integers, with the sign of `b`. */
+@Inline
+<T extends Signed> T floor_mod(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_mod");
+  }
+  T r = a % b;
+  if (r != 0 && (r ^ b) < 0) {
+    r = r + b;
+  }
+  return r;
+}
+
+/** Floor modulus for unsigned integers, throwing on `b == 0`. */
+@Inline
+<T extends Unsigned> T floor_mod(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_mod");
+  }
+  return a % b;
+}
+
+/** Returns `true` if `x` is a positive power of two (`1, 2, 4, 8, ...`). */
+@Inline(InlineMode.ALWAYS)
+<T extends Integer> boolean is_power_of_two(T x) {
+  return x > 0 && (x & (x - 1)) == 0;
+}
+
+/**
+ * Returns the smallest power of two `>= x` for any unsigned integer.
+ *
+ * @throws ArithmeticException If the next power of two exceeds `T.MAX_VALUE`.
+ */
+<T extends Unsigned> T next_power_of_two(T x) {
+  if (x <= 1) return 1;
+  T p = 1;
+  T halfMax = T.MAX_VALUE >> 1;
+  while (p < x) {
+    if (p > halfMax) {
+      throw new ArithmeticException("next_power_of_two overflow for \{x}");
+    }
+    p = p << 1;
+  }
+  return p;
+}
+
+/**
+ * Returns the smallest power of two `>= x` for any signed integer (`1` for `x <= 1`).
+ *
+ * @throws ArithmeticException If the next power of two exceeds `T.MAX_VALUE`.
+ */
+<T extends Signed> T next_power_of_two(T x) {
+  if (x <= 1) return 1;
+  T p = 1;
+  T halfMax = T.MAX_VALUE >> 1;
+  while (p < x) {
+    if (p > halfMax) {
+      throw new ArithmeticException("next_power_of_two overflow for \{x}");
+    }
+    p = p << 1;
+  }
+  return p;
+}
+
+/** Overflow-safe midpoint `(a + b) / 2` rounded toward `a` for integers. */
+@Inline
+<T extends Signed> T midpoint(T a, T b) {
+  if (sizeof(T) <= 8ul) {
+    if (a <= b) {
+      ulong diff = (ulong) (long) b - (ulong) (long) a;
+      return (T) ((long) a + (long) (diff >> 1ul));
+    }
+    ulong diff = (ulong) (long) a - (ulong) (long) b;
+    return (T) ((long) a - (long) (diff >> 1ul));
+  }
+  if (a <= b) {
+    ucent diff = (ucent) (cent) b - (ucent) (cent) a;
+    return (T) ((cent) a + (cent) (diff >> 1u128));
+  }
+  ucent diff = (ucent) (cent) a - (ucent) (cent) b;
+  return (T) ((cent) a - (cent) (diff >> 1u128));
+}
+
+/** Overflow-safe midpoint `(a + b) / 2` rounded toward `a` for unsigned integers. */
+@Inline
+<T extends Unsigned> T midpoint(T a, T b) {
+  return a <= b ? a + ((b - a) >> 1) : a - ((a - b) >> 1);
+}

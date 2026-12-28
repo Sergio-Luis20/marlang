@@ -1,0 +1,463 @@
+import parent math;
+
+// ==================== Checked Addition ====================
+
+/**
+ * Returns `a + b` for any signed integer type, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `a + b` overflows `[T.MIN_VALUE, T.MAX_VALUE]`.
+ */
+@Inline
+<T extends Signed> T add_exact(T a, T b) {
+  if (b > 0 && a > T.MAX_VALUE - b) {
+    throw new ArithmeticException("Signed integer overflow in add_exact(\{a}, \{b})");
+  }
+  if (b < 0 && a < T.MIN_VALUE - b) {
+    throw new ArithmeticException("Signed integer underflow in add_exact(\{a}, \{b})");
+  }
+  return a + b;
+}
+
+/**
+ * Returns `a + b` for any unsigned integer type, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `a + b > T.MAX_VALUE`.
+ */
+@Inline
+<T extends Unsigned> T add_exact(T a, T b) {
+  if (a > T.MAX_VALUE - b) {
+    throw new ArithmeticException("Unsigned integer overflow in add_exact(\{a}, \{b})");
+  }
+  return a + b;
+}
+
+// ==================== Checked Subtraction ====================
+
+/**
+ * Returns `a - b` for any signed integer type, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `a - b` overflows `[T.MIN_VALUE, T.MAX_VALUE]`.
+ */
+@Inline
+<T extends Signed> T sub_exact(T a, T b) {
+  if (b < 0 && a > T.MAX_VALUE + b) {
+    throw new ArithmeticException("Signed integer overflow in sub_exact(\{a}, \{b})");
+  }
+  if (b > 0 && a < T.MIN_VALUE + b) {
+    throw new ArithmeticException("Signed integer underflow in sub_exact(\{a}, \{b})");
+  }
+  return a - b;
+}
+
+/**
+ * Returns `a - b` for any unsigned integer type, throwing `ArithmeticException` on underflow (`a < b`).
+ *
+ * @throws ArithmeticException If `a < b`.
+ */
+@Inline
+<T extends Unsigned> T sub_exact(T a, T b) {
+  if (a < b) {
+    throw new ArithmeticException("Unsigned integer underflow in sub_exact(\{a}, \{b})");
+  }
+  return a - b;
+}
+
+// ==================== Checked Multiplication ====================
+
+/**
+ * Returns `a * b` for any signed integer type, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `a * b` overflows `[T.MIN_VALUE, T.MAX_VALUE]`.
+ */
+@Inline
+<T extends Signed> T mul_exact(T a, T b) {
+  if (a == 0 || b == 0) {
+    return 0;
+  }
+  if (a > 0) {
+    if (b > 0) {
+      if (a > T.MAX_VALUE / b) {
+        throw new ArithmeticException("Signed integer overflow in mul_exact(\{a}, \{b})");
+      }
+    } else {
+      if (b < T.MIN_VALUE / a) {
+        throw new ArithmeticException("Signed integer underflow in mul_exact(\{a}, \{b})");
+      }
+    }
+  } else {
+    if (b > 0) {
+      if (a < T.MIN_VALUE / b) {
+        throw new ArithmeticException("Signed integer underflow in mul_exact(\{a}, \{b})");
+      }
+    } else {
+      if (a < T.MAX_VALUE / b) {
+        throw new ArithmeticException("Signed integer overflow in mul_exact(\{a}, \{b})");
+      }
+    }
+  }
+  return a * b;
+}
+
+/**
+ * Returns `a * b` for any unsigned integer type, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `a * b > T.MAX_VALUE`.
+ */
+@Inline
+<T extends Unsigned> T mul_exact(T a, T b) {
+  if (a != 0 && b > T.MAX_VALUE / a) {
+    throw new ArithmeticException("Unsigned integer overflow in mul_exact(\{a}, \{b})");
+  }
+  return a * b;
+}
+
+// ==================== Checked Division & Floor Division ====================
+
+/**
+ * Returns `a / b` for any signed integer type, throwing `ArithmeticException` on
+ * division by zero or `T.MIN_VALUE / -1` overflow.
+ *
+ * @throws ArithmeticException If `b == 0` or (`a == T.MIN_VALUE && b == -1`).
+ */
+@Inline
+<T extends Signed> T div_exact(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in div_exact");
+  }
+  if (a == T.MIN_VALUE && b == -1) {
+    throw new ArithmeticException("Signed integer overflow in div_exact(\{a}, -1)");
+  }
+  return a / b;
+}
+
+/**
+ * Returns `a / b` for any unsigned integer type, throwing `ArithmeticException` on division by zero.
+ *
+ * @throws ArithmeticException If `b == 0`.
+ */
+@Inline
+<T extends Unsigned> T div_exact(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in div_exact");
+  }
+  return a / b;
+}
+
+/**
+ * Returns `floor(a / b)` for any signed integer type, throwing `ArithmeticException` on
+ * division by zero or `T.MIN_VALUE / -1` overflow.
+ *
+ * @throws ArithmeticException If `b == 0` or (`a == T.MIN_VALUE && b == -1`).
+ */
+@Inline
+<T extends Signed> T floor_div_exact(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_div_exact");
+  }
+  if (a == T.MIN_VALUE && b == -1) {
+    throw new ArithmeticException("Signed integer overflow in floor_div_exact(\{a}, -1)");
+  }
+  return floor_div(a, b);
+}
+
+/**
+ * Returns `a / b` for any unsigned integer type, throwing `ArithmeticException` on division by zero.
+ *
+ * @throws ArithmeticException If `b == 0`.
+ */
+@Inline
+<T extends Unsigned> T floor_div_exact(T a, T b) {
+  if (b == 0) {
+    throw new ArithmeticException("Division by zero in floor_div_exact");
+  }
+  return a / b;
+}
+
+// ==================== Checked Increment, Decrement, Negate, Abs & Pow ====================
+
+/** Returns `a + 1`, throwing `ArithmeticException` if `a == T.MAX_VALUE`. */
+@Inline
+<T extends Integer> T inc_exact(T a) {
+  if (a == T.MAX_VALUE) {
+    throw new ArithmeticException("Integer overflow in inc_exact(\{a})");
+  }
+  return a + 1;
+}
+
+/** Returns `a - 1`, throwing `ArithmeticException` if `a == T.MIN_VALUE`. */
+@Inline
+<T extends Integer> T dec_exact(T a) {
+  if (a == T.MIN_VALUE) {
+    throw new ArithmeticException("Integer underflow in dec_exact(\{a})");
+  }
+  return a - 1;
+}
+
+/** Returns `-a` for any signed integer, throwing `ArithmeticException` if `a == T.MIN_VALUE`. */
+@Inline
+<T extends Signed> T neg_exact(T a) {
+  if (a == T.MIN_VALUE) {
+    throw new ArithmeticException("Signed integer overflow in neg_exact(\{a})");
+  }
+  return -a;
+}
+
+/** Returns `-a` for an unsigned integer (`0` only), throwing `ArithmeticException` if `a != 0`. */
+@Inline
+<T extends Unsigned> T neg_exact(T a) {
+  if (a != 0) {
+    throw new ArithmeticException("Unsigned integer underflow in neg_exact(\{a})");
+  }
+  return 0;
+}
+
+/** Returns `|a|` for any signed integer, throwing `ArithmeticException` if `a == T.MIN_VALUE`. */
+@Inline
+<T extends Signed> T abs_exact(T a) {
+  if (a == T.MIN_VALUE) {
+    throw new ArithmeticException("Signed integer overflow in abs_exact(\{a})");
+  }
+  return a < 0 ? -a : a;
+}
+
+/** Returns `a` unchanged for any unsigned integer. */
+@Inline
+<T extends Unsigned> T abs_exact(T a) {
+  return a;
+}
+
+/**
+ * Computes `base^exp` for any signed integer, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `base^exp` overflows `[T.MIN_VALUE, T.MAX_VALUE]`.
+ */
+<T extends Signed> T pow_exact(T base, uint exp) {
+  T result = 1;
+  T b = base;
+  uint e = exp;
+  while (e > 0u32) {
+    if ((e & 1u32) != 0u32) {
+      result = mul_exact(result, b);
+    }
+    e = e >> 1u32;
+    if (e > 0u32) {
+      b = mul_exact(b, b);
+    }
+  }
+  return result;
+}
+
+/**
+ * Computes `base^exp` for any unsigned integer, throwing `ArithmeticException` on overflow.
+ *
+ * @throws ArithmeticException If `base^exp > T.MAX_VALUE`.
+ */
+<T extends Unsigned> T pow_exact(T base, uint exp) {
+  T result = 1;
+  T b = base;
+  uint e = exp;
+  while (e > 0u32) {
+    if ((e & 1u32) != 0u32) {
+      result = mul_exact(result, b);
+    }
+    e = e >> 1u32;
+    if (e > 0u32) {
+      b = mul_exact(b, b);
+    }
+  }
+  return result;
+}
+
+// ==================== Checked Exact Integer Conversions ====================
+
+/** Converts any signed integer to `byte`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> byte to_byte_exact(T x) {
+  cent v = (cent) x;
+  if (v < (cent) byte.MIN_VALUE || v > (cent) byte.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows byte");
+  }
+  return (byte) v;
+}
+
+/** Converts any unsigned integer to `byte`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> byte to_byte_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) byte.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows byte");
+  }
+  return (byte) uv;
+}
+
+/** Converts any signed integer to `ubyte`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> ubyte to_ubyte_exact(T x) {
+  cent v = (cent) x;
+  if (v < 0c || (ucent) v > (ucent) ubyte.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ubyte");
+  }
+  return (ubyte) v;
+}
+
+/** Converts any unsigned integer to `ubyte`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> ubyte to_ubyte_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) ubyte.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ubyte");
+  }
+  return (ubyte) uv;
+}
+
+/** Converts any signed integer to `short`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> short to_short_exact(T x) {
+  cent v = (cent) x;
+  if (v < (cent) short.MIN_VALUE || v > (cent) short.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows short");
+  }
+  return (short) v;
+}
+
+/** Converts any unsigned integer to `short`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> short to_short_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) short.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows short");
+  }
+  return (short) uv;
+}
+
+/** Converts any signed integer to `ushort`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> ushort to_ushort_exact(T x) {
+  cent v = (cent) x;
+  if (v < 0c || (ucent) v > (ucent) ushort.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ushort");
+  }
+  return (ushort) v;
+}
+
+/** Converts any unsigned integer to `ushort`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> ushort to_ushort_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) ushort.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ushort");
+  }
+  return (ushort) uv;
+}
+
+/** Converts any signed integer to `int`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> int to_int_exact(T x) {
+  cent v = (cent) x;
+  if (v < (cent) int.MIN_VALUE || v > (cent) int.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows int");
+  }
+  return (int) v;
+}
+
+/** Converts any unsigned integer to `int`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> int to_int_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) int.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows int");
+  }
+  return (int) uv;
+}
+
+/** Converts any signed integer to `uint`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> uint to_uint_exact(T x) {
+  cent v = (cent) x;
+  if (v < 0c || (ucent) v > (ucent) uint.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows uint");
+  }
+  return (uint) v;
+}
+
+/** Converts any unsigned integer to `uint`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> uint to_uint_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) uint.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows uint");
+  }
+  return (uint) uv;
+}
+
+/** Converts any signed integer to `long`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> long to_long_exact(T x) {
+  cent v = (cent) x;
+  if (v < (cent) long.MIN_VALUE || v > (cent) long.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows long");
+  }
+  return (long) v;
+}
+
+/** Converts any unsigned integer to `long`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> long to_long_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) long.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows long");
+  }
+  return (long) uv;
+}
+
+/** Converts any signed integer to `ulong`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Signed> ulong to_ulong_exact(T x) {
+  cent v = (cent) x;
+  if (v < 0c || (ucent) v > (ucent) ulong.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ulong");
+  }
+  return (ulong) v;
+}
+
+/** Converts any unsigned integer to `ulong`, throwing `ArithmeticException` if out of range. */
+@Inline
+<T extends Unsigned> ulong to_ulong_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) ulong.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows ulong");
+  }
+  return (ulong) uv;
+}
+
+/** Converts any signed integer to `cent` (always lossless). */
+@Inline
+<T extends Signed> cent to_cent_exact(T x) {
+  return (cent) x;
+}
+
+/** Converts any unsigned integer to `cent`, throwing `ArithmeticException` if `x > cent.MAX_VALUE`. */
+@Inline
+<T extends Unsigned> cent to_cent_exact(T x) {
+  ucent uv = (ucent) x;
+  if (uv > (ucent) cent.MAX_VALUE) {
+    throw new ArithmeticException("Value \{x} overflows cent");
+  }
+  return (cent) uv;
+}
+
+/** Converts any signed integer to `ucent`, throwing `ArithmeticException` if `x < 0`. */
+@Inline
+<T extends Signed> ucent to_ucent_exact(T x) {
+  cent v = (cent) x;
+  if (v < 0c) {
+    throw new ArithmeticException("Negative value \{x} overflows ucent");
+  }
+  return (ucent) v;
+}
+
+/** Converts any unsigned integer to `ucent` (always lossless). */
+@Inline
+<T extends Unsigned> ucent to_ucent_exact(T x) {
+  return (ucent) x;
+}

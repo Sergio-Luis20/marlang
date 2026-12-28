@@ -1749,4 +1749,269 @@ final class LlvmIeeeConvRuntimeEmitter {
         module.addFunction(fn);
     }
 
+
+    /**
+     * Pure-LLVM-IR IEEE 754 binary64 ({@code double}) -> binary16 ({@code half}) conversion
+     * with exact round-to-nearest-even (eliminates external {@code __truncdfhf2}/{@code __truncsfhf2} libcalls).
+     */
+    void emitF64ToF16Helper() {
+        FunctionBuilder fn = new FunctionBuilder("define internal half @" + F64_TO_F16_FN + "(double %x)");
+        fn.emit("%bits = bitcast double %x to i64");
+        fn.emit("%sign64 = lshr i64 %bits, 48");
+        fn.emit("%sign = and i64 %sign64, 32768");
+        fn.emit("%expSh = lshr i64 %bits, 52");
+        fn.emit("%exp = and i64 %expSh, 2047");
+        fn.emit("%frac = and i64 %bits, 4503599627370495");
+
+        fn.emit("%isSpec = icmp eq i64 %exp, 2047");
+        fn.emitTerminator("br i1 %isSpec, label %spec, label %not_spec");
+
+        fn.startBlock("spec");
+        fn.emit("%isInf = icmp eq i64 %frac, 0");
+        fn.emit("%nanPay = lshr i64 %frac, 42");
+        fn.emit("%nanPayM = and i64 %nanPay, 1023");
+        fn.emit("%nanBits = or i64 %nanPayM, 32256");
+        fn.emit("%specBody = select i1 %isInf, i64 31744, i64 %nanBits");
+        fn.emit("%specAll = or i64 %sign, %specBody");
+        fn.emit("%spec16 = trunc i64 %specAll to i16");
+        fn.emit("%specH = bitcast i16 %spec16 to half");
+        fn.emitTerminator("ret half %specH");
+
+        fn.startBlock("not_spec");
+        fn.emit("%uexp = sub nsw i64 %exp, 1023");
+        fn.emit("%isOvf = icmp sgt i64 %uexp, 15");
+        fn.emitTerminator("br i1 %isOvf, label %ret_inf, label %check_norm");
+
+        fn.startBlock("ret_inf");
+        fn.emit("%infAll = or i64 %sign, 31744");
+        fn.emit("%inf16 = trunc i64 %infAll to i16");
+        fn.emit("%infH = bitcast i16 %inf16 to half");
+        fn.emitTerminator("ret half %infH");
+
+        fn.startBlock("check_norm");
+        fn.emit("%isNorm = icmp sge i64 %uexp, -14");
+        fn.emitTerminator("br i1 %isNorm, label %norm, label %check_sub");
+
+        fn.startBlock("norm");
+        fn.emit("%hexp = add i64 %uexp, 15");
+        fn.emit("%hexpSh = shl i64 %hexp, 10");
+        fn.emit("%mant = lshr i64 %frac, 42");
+        fn.emit("%rem = and i64 %frac, 4398046511103");
+        fn.emit("%gtHalf = icmp ugt i64 %rem, 2199023255552");
+        fn.emit("%eqHalf = icmp eq i64 %rem, 2199023255552");
+        fn.emit("%lsb = and i64 %mant, 1");
+        fn.emit("%isOdd = icmp ne i64 %lsb, 0");
+        fn.emit("%tieUp = and i1 %eqHalf, %isOdd");
+        fn.emit("%rndUp = or i1 %gtHalf, %tieUp");
+        fn.emit("%rnd = zext i1 %rndUp to i64");
+        fn.emit("%raw0 = add i64 %hexpSh, %mant");
+        fn.emit("%raw1 = add i64 %raw0, %rnd");
+        fn.emit("%normAll = or i64 %sign, %raw1");
+        fn.emit("%norm16 = trunc i64 %normAll to i16");
+        fn.emit("%normH = bitcast i16 %norm16 to half");
+        fn.emitTerminator("ret half %normH");
+
+        fn.startBlock("check_sub");
+        fn.emit("%isSub = icmp sge i64 %uexp, -25");
+        fn.emitTerminator("br i1 %isSub, label %sub, label %ret_zero");
+
+        fn.startBlock("sub");
+        fn.emit("%sig = or i64 %frac, 4503599627370496");
+        fn.emit("%sh = sub i64 28, %uexp");
+        fn.emit("%smant = lshr i64 %sig, %sh");
+        fn.emit("%shm1 = sub i64 %sh, 1");
+        fn.emit("%halfBit = shl i64 1, %shm1");
+        fn.emit("%oneSh = shl i64 1, %sh");
+        fn.emit("%sMask = sub i64 %oneSh, 1");
+        fn.emit("%sRem = and i64 %sig, %sMask");
+        fn.emit("%sGt = icmp ugt i64 %sRem, %halfBit");
+        fn.emit("%sEq = icmp eq i64 %sRem, %halfBit");
+        fn.emit("%sLsb = and i64 %smant, 1");
+        fn.emit("%sOdd = icmp ne i64 %sLsb, 0");
+        fn.emit("%sTie = and i1 %sEq, %sOdd");
+        fn.emit("%sUp = or i1 %sGt, %sTie");
+        fn.emit("%sRnd = zext i1 %sUp to i64");
+        fn.emit("%sRaw = add i64 %smant, %sRnd");
+        fn.emit("%subAll = or i64 %sign, %sRaw");
+        fn.emit("%sub16 = trunc i64 %subAll to i16");
+        fn.emit("%subH = bitcast i16 %sub16 to half");
+        fn.emitTerminator("ret half %subH");
+
+        fn.startBlock("ret_zero");
+        fn.emit("%z16 = trunc i64 %sign to i16");
+        fn.emit("%zH = bitcast i16 %z16 to half");
+        fn.emitTerminator("ret half %zH");
+
+        module.addFunction(fn);
+    }
+
+    /**
+     * Pure-LLVM-IR IEEE 754 binary16 ({@code half}) -> binary32 ({@code float}) conversion
+     * (eliminates external {@code __extendhfsf2} libcalls on platforms without F16C).
+     */
+    void emitF16ToF32Helper() {
+        FunctionBuilder fn = new FunctionBuilder("define internal float @" + F16_TO_F32_FN + "(half %x)");
+        fn.emit("%b16 = bitcast half %x to i16");
+        fn.emit("%b = zext i16 %b16 to i32");
+        fn.emit("%sign0 = and i32 %b, 32768");
+        fn.emit("%sign = shl i32 %sign0, 16");
+        fn.emit("%exp0 = lshr i32 %b, 10");
+        fn.emit("%exp = and i32 %exp0, 31");
+        fn.emit("%frac = and i32 %b, 1023");
+
+        fn.emit("%isZeroExp = icmp eq i32 %exp, 0");
+        fn.emitTerminator("br i1 %isZeroExp, label %zero_or_sub, label %check_spec");
+
+        fn.startBlock("zero_or_sub");
+        fn.emit("%isZero = icmp eq i32 %frac, 0");
+        fn.emitTerminator("br i1 %isZero, label %ret_zero, label %sub_loop");
+
+        fn.startBlock("ret_zero");
+        fn.emit("%zf = bitcast i32 %sign to float");
+        fn.emitTerminator("ret float %zf");
+
+        fn.startBlock("sub_loop");
+        fn.emit("%fcur = phi i32 [ %frac, %zero_or_sub ], [ %fnext, %sub_step ]");
+        fn.emit("%ecur = phi i32 [ 113, %zero_or_sub ], [ %enext, %sub_step ]");
+        fn.emit("%hasLead = and i32 %fcur, 1024");
+        fn.emit("%done = icmp ne i32 %hasLead, 0");
+        fn.emitTerminator("br i1 %done, label %sub_done, label %sub_step");
+
+        fn.startBlock("sub_step");
+        fn.emit("%fnext = shl i32 %fcur, 1");
+        fn.emit("%enext = sub i32 %ecur, 1");
+        fn.emitTerminator("br label %sub_loop");
+
+        fn.startBlock("sub_done");
+        fn.emit("%ftrim = and i32 %fcur, 1023");
+        fn.emit("%esub = shl i32 %ecur, 23");
+        fn.emit("%fsub = shl i32 %ftrim, 13");
+        fn.emit("%sub0 = or i32 %sign, %esub");
+        fn.emit("%subAll = or i32 %sub0, %fsub");
+        fn.emit("%subF = bitcast i32 %subAll to float");
+        fn.emitTerminator("ret float %subF");
+
+        fn.startBlock("check_spec");
+        fn.emit("%isSpec = icmp eq i32 %exp, 31");
+        fn.emitTerminator("br i1 %isSpec, label %spec, label %norm");
+
+        fn.startBlock("spec");
+        fn.emit("%isInf = icmp eq i32 %frac, 0");
+        fn.emit("%fpay = shl i32 %frac, 13");
+        fn.emit("%nanVal = or i32 %fpay, 2143289344");
+        fn.emit("%specBody = select i1 %isInf, i32 2139095040, i32 %nanVal");
+        fn.emit("%specAll = or i32 %sign, %specBody");
+        fn.emit("%specF = bitcast i32 %specAll to float");
+        fn.emitTerminator("ret float %specF");
+
+        fn.startBlock("norm");
+        fn.emit("%enorm0 = add i32 %exp, 112");
+        fn.emit("%enorm = shl i32 %enorm0, 23");
+        fn.emit("%fnorm = shl i32 %frac, 13");
+        fn.emit("%norm0 = or i32 %sign, %enorm");
+        fn.emit("%normAll = or i32 %norm0, %fnorm");
+        fn.emit("%normF = bitcast i32 %normAll to float");
+        fn.emitTerminator("ret float %normF");
+
+        module.addFunction(fn);
+    }
+
+    /**
+     * Pure-LLVM-IR 128-bit unsigned division / remainder with 64-bit native fast path
+     * (eliminates external {@code __udivti3}/{@code __umodti3} compiler-rt libcalls on Windows/MSVC).
+     */
+    void emitI128UdivRemHelper(String fnName, boolean returnRemainder) {
+        FunctionBuilder fn = new FunctionBuilder("define internal i128 @" + fnName + "(i128 %n, i128 %d)");
+        fn.emit("%isZero = icmp eq i128 %d, 0");
+        fn.emitTerminator("br i1 %isZero, label %ret_zero, label %check_fast64");
+
+        fn.startBlock("ret_zero");
+        fn.emitTerminator("ret i128 0");
+
+        fn.startBlock("check_fast64");
+        fn.emit("%orAll = or i128 %n, %d");
+        fn.emit("%hi = lshr i128 %orAll, 64");
+        fn.emit("%fits64 = icmp eq i128 %hi, 0");
+        fn.emitTerminator("br i1 %fits64, label %fast64, label %check_lt");
+
+        fn.startBlock("fast64");
+        fn.emit("%n64 = trunc i128 %n to i64");
+        fn.emit("%d64 = trunc i128 %d to i64");
+        fn.emit("%r64 = " + (returnRemainder ? "urem" : "udiv") + " i64 %n64, %d64");
+        fn.emit("%r128 = zext i64 %r64 to i128");
+        fn.emitTerminator("ret i128 %r128");
+
+        fn.startBlock("check_lt");
+        fn.emit("%nLtD = icmp ult i128 %n, %d");
+        fn.emitTerminator("br i1 %nLtD, label %ret_lt, label %slow_init");
+
+        fn.startBlock("ret_lt");
+        fn.emitTerminator("ret i128 " + (returnRemainder ? "%n" : "0"));
+
+        fn.startBlock("slow_init");
+        fn.emit("%lzN = call i128 @llvm.ctlz.i128(i128 %n, i1 false)");
+        fn.emit("%lzD = call i128 @llvm.ctlz.i128(i128 %d, i1 false)");
+        fn.emit("%shift = sub i128 %lzD, %lzN");
+        fn.emit("%dSh = shl i128 %d, %shift");
+        fn.emit("%iters = add i128 %shift, 1");
+        fn.emitTerminator("br label %loop");
+
+        fn.startBlock("loop");
+        fn.emit("%rem = phi i128 [ %n, %slow_init ], [ %remNext, %loop_body ]");
+        fn.emit("%quo = phi i128 [ 0, %slow_init ], [ %quoNext, %loop_body ]");
+        fn.emit("%div = phi i128 [ %dSh, %slow_init ], [ %divNext, %loop_body ]");
+        fn.emit("%cnt = phi i128 [ %iters, %slow_init ], [ %cntNext, %loop_body ]");
+        fn.emit("%more = icmp ne i128 %cnt, 0");
+        fn.emitTerminator("br i1 %more, label %loop_body, label %done");
+
+        fn.startBlock("loop_body");
+        fn.emit("%ge = icmp uge i128 %rem, %div");
+        fn.emit("%remSub = sub i128 %rem, %div");
+        fn.emit("%remNext = select i1 %ge, i128 %remSub, i128 %rem");
+        fn.emit("%quoSh = shl i128 %quo, 1");
+        fn.emit("%quoBit = zext i1 %ge to i128");
+        fn.emit("%quoNext = or i128 %quoSh, %quoBit");
+        fn.emit("%divNext = lshr i128 %div, 1");
+        fn.emit("%cntNext = sub i128 %cnt, 1");
+        fn.emitTerminator("br label %loop");
+
+        fn.startBlock("done");
+        fn.emitTerminator("ret i128 " + (returnRemainder ? "%rem" : "%quo"));
+
+        module.declareExtern("llvm.ctlz.i128", "declare i128 @llvm.ctlz.i128(i128, i1 immarg)");
+        module.addFunction(fn);
+    }
+
+    /** Pure-LLVM-IR 128-bit signed division (eliminates external {@code __divti3}). */
+    void emitI128SdivHelper() {
+        FunctionBuilder fn = new FunctionBuilder("define internal i128 @" + I128_SDIV_FN + "(i128 %n, i128 %d)");
+        fn.emit("%nNeg = icmp slt i128 %n, 0");
+        fn.emit("%dNeg = icmp slt i128 %d, 0");
+        fn.emit("%nAbs0 = sub i128 0, %n");
+        fn.emit("%dAbs0 = sub i128 0, %d");
+        fn.emit("%nAbs = select i1 %nNeg, i128 %nAbs0, i128 %n");
+        fn.emit("%dAbs = select i1 %dNeg, i128 %dAbs0, i128 %d");
+        fn.emit("%qAbs = call i128 @" + I128_UDIV_FN + "(i128 %nAbs, i128 %dAbs)");
+        fn.emit("%negRes = xor i1 %nNeg, %dNeg");
+        fn.emit("%qNeg = sub i128 0, %qAbs");
+        fn.emit("%res = select i1 %negRes, i128 %qNeg, i128 %qAbs");
+        fn.emitTerminator("ret i128 %res");
+        module.addFunction(fn);
+    }
+
+    /** Pure-LLVM-IR 128-bit signed remainder (eliminates external {@code __modti3}). */
+    void emitI128SremHelper() {
+        FunctionBuilder fn = new FunctionBuilder("define internal i128 @" + I128_SREM_FN + "(i128 %n, i128 %d)");
+        fn.emit("%nNeg = icmp slt i128 %n, 0");
+        fn.emit("%dNeg = icmp slt i128 %d, 0");
+        fn.emit("%nAbs0 = sub i128 0, %n");
+        fn.emit("%dAbs0 = sub i128 0, %d");
+        fn.emit("%nAbs = select i1 %nNeg, i128 %nAbs0, i128 %n");
+        fn.emit("%dAbs = select i1 %dNeg, i128 %dAbs0, i128 %d");
+        fn.emit("%rAbs = call i128 @" + I128_UREM_FN + "(i128 %nAbs, i128 %dAbs)");
+        fn.emit("%rNeg = sub i128 0, %rAbs");
+        fn.emit("%res = select i1 %nNeg, i128 %rNeg, i128 %rAbs");
+        fn.emitTerminator("ret i128 %res");
+        module.addFunction(fn);
+    }
 }

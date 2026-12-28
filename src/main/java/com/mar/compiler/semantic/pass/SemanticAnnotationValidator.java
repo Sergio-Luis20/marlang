@@ -145,6 +145,39 @@ final class SemanticAnnotationValidator {
                 validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
                 return true;
             }
+            case "Inline" -> {
+                if (target != AnnotationTarget.FUNCTION
+                        && target != AnnotationTarget.METHOD
+                        && target != AnnotationTarget.CONSTRUCTOR
+                        && target != AnnotationTarget.PROPERTY_ACCESSOR) {
+                    model.diagnostics().error(
+                            "E2052",
+                            use.pos(),
+                            "'@Inline' can only be applied to functions, methods, constructors, or property accessors."
+                    );
+                }
+                List<AnnotationUse.AnnotationArgument> args = use.arguments();
+                if (args.size() > 1) {
+                    model.diagnostics().error("E2056", use.pos(), "'@Inline' accepts at most one argument of type 'InlineMode'.");
+                    return true;
+                }
+                if (args.size() == 1) {
+                    AnnotationUse.AnnotationArgument arg = args.getFirst();
+                    if (arg.isNamed() && !"value".equals(arg.name().lexeme())) {
+                        model.diagnostics().error("E2056", arg.name().pos(), "Unknown argument '" + arg.name().lexeme() + "' on '@Inline'.");
+                        return true;
+                    }
+                    SemanticType valType = sa.visitExpression(arg.value(), context.withoutCalleeAndExpectedType());
+                    boolean ok = !valType.isError()
+                            && valType instanceof CompositeSemanticType comp
+                            && comp.isEnum()
+                            && "InlineMode".equals(comp.name());
+                    if (!valType.isError() && !ok) {
+                        model.diagnostics().error("E2056", arg.value().pos(), "Argument to '@Inline' must be of type 'InlineMode'.");
+                    }
+                }
+                return true;
+            }
             default -> {
                 return false;
             }

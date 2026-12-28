@@ -152,8 +152,8 @@ class Ieee754PrecisionAndLimitsTest {
 
                     // 8. Special string parses: NaN, Infinity, -Infinity
                     int spChecks = (decimal.isNaN(decimal.parse("NaN")) ? 1 : 0)
-                            + (decimal.parse("Infinity") == decimal.POSITIVE_INFINITY ? 2 : 0)
-                            + (decimal.parse("-Infinity") == decimal.NEGATIVE_INFINITY ? 4 : 0);
+                            + (decimal.parse("Infinity") == decimal.POS_INF ? 2 : 0)
+                            + (decimal.parse("-Infinity") == decimal.NEG_INF ? 4 : 0);
 
                     string piStr = piParsed.toString();
                     printf(c"minPos=%%d|pi=%%d|%%s|rng=%%d|qlim=%%d|qties=%%d|ftrap=%%d|h=%%d|sp=%%d\\n",
@@ -210,5 +210,128 @@ class Ieee754PrecisionAndLimitsTest {
                 "ok=63|q=0.3333333333333333333333333333333333\n",
                 normalizeNewlines(run.output())
         );
+    }
+
+    @Test
+    @DisplayName("E2E: POS_INF, NEG_INF, NAN work on all 4 floating-point types and inside <T extends FloatingPoint> generics")
+    void shortFloatSpecialConstantsAndGenericAccessE2E(@TempDir Path tempDir) throws Exception {
+        String src = """
+                extern int printf(byte* fmt, object... args);
+
+                <T extends FloatingPoint> int checkFloatType(T finiteVal) {
+                    T pInf = T.POS_INF;
+                    T nInf = T.NEG_INF;
+                    T nanVal = T.NAN;
+                    return (T.isInfinite(pInf) && pInf > finiteVal ? 1 : 0)
+                            + (T.isInfinite(nInf) && nInf < finiteVal ? 2 : 0)
+                            + (T.isNaN(nanVal) && !(nanVal == nanVal) ? 4 : 0)
+                            + (T.isFinite(finiteVal) && !T.isFinite(pInf) && !T.isFinite(nInf) && !T.isFinite(nanVal) ? 8 : 0)
+                            + (T.MAX_VALUE > T.MIN_NORMAL && T.MIN_NORMAL > T.MIN_VALUE && T.MIN_VALUE > 0 ? 16 : 0);
+                }
+
+                int main() {
+                    int h = checkFloatType(1.5h);
+                    int f = checkFloatType(1.5f);
+                    int d = checkFloatType(1.5);
+                    int m = checkFloatType(1.5m);
+                    int direct = (half.isNaN(half.NAN) && half.isInfinite(half.POS_INF) && half.isInfinite(half.NEG_INF) ? 1 : 0)
+                            + (float.isNaN(float.NAN) && float.isInfinite(float.POS_INF) && float.isInfinite(float.NEG_INF) ? 2 : 0)
+                            + (double.isNaN(double.NAN) && double.isInfinite(double.POS_INF) && double.isInfinite(double.NEG_INF) ? 4 : 0)
+                            + (decimal.isNaN(decimal.NAN) && decimal.isInfinite(decimal.POS_INF) && decimal.isInfinite(decimal.NEG_INF) ? 8 : 0);
+                    printf(c"h=%d|f=%d|d=%d|m=%d|direct=%d\n", h, f, d, m, direct);
+                    return 0;
+                }
+                """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "short_float_consts");
+        assertEquals(0, run.exitCode(), () -> "Run failed: " + run.output());
+        assertEquals("h=31|f=31|d=31|m=31|direct=15\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("Semantic: legacy long float constant names (NaN, INFINITY, POSITIVE_INFINITY, NEGATIVE_INFINITY) are rejected with E3066")
+    void legacyFloatSpecialConstantNamesRejected() throws Exception {
+        for (String legacy : List.of("double.NaN", "double.INFINITY", "double.POSITIVE_INFINITY", "double.NEGATIVE_INFINITY")) {
+            String src = "double f() { return " + legacy + "; }";
+            List<Statement> stmts;
+            try (Lexer lexer = new Lexer(src)) {
+                stmts = new Parser(lexer.getTokens()).parseStatements(t -> !t.isAtEnd());
+            }
+            SemanticModel model = new SemanticChecker().analyze(stmts);
+            assertTrue(model.hasErrors(), "Expected E3066 for legacy constant: " + legacy);
+            assertTrue(
+                    model.diagnostics().errors().stream().anyMatch(d -> "E3066".equals(d.code())),
+                    () -> "Expected E3066 for " + legacy + ", got: " + model.diagnostics().errors()
+            );
+        }
+    }
+
+    @Test
+    @DisplayName("E2E: Pure-IR half<->double/float casts and 128-bit signed/unsigned div & rem link cleanly without compiler-rt")
+    void halfCastsAndI128DivRemE2E(@TempDir Path tempDir) throws Exception {
+        String src = """
+                extern int printf(byte* fmt, object... args);
+
+                int main() {
+                    double d = 3.25;
+                    half h = (half) d;
+                    float f = (float) h;
+                    double back = (double) h;
+                    half sub = (half) 6.0975551605224609375e-5;
+                    half ovf = (half) 65520.0;
+                    int hOk = (back == 3.25 ? 1 : 0)
+                            + (f == 3.25f ? 2 : 0)
+                            + (sub > 0.0h && sub < half.MIN_NORMAL ? 4 : 0)
+                            + (half.isInfinite(ovf) ? 8 : 0);
+
+                    ucent bigU = (1u128 << 100u128) + 12345u128;
+                    ucent divU = 97u128;
+                    ucent qU = bigU / divU;
+                    ucent rU = bigU % divU;
+                    int uOk = (qU * divU + rU == bigU && rU < divU ? 1 : 0);
+
+                    cent bigS = -((1c << 90c) + 777c);
+                    cent divS = 131c;
+                    cent qS = bigS / divS;
+                    cent rS = bigS % divS;
+                    int sOk = (qS * divS + rS == bigS && rS <= 0c ? 1 : 0);
+
+                    printf(c"h=%d|u=%d|s=%d\\n", hOk, uOk, sOk);
+                    return 0;
+                }
+                """;
+
+        ClangDriver.ProcessResult run = compileAndRun(src, tempDir, "half_i128_rt");
+        assertEquals(0, run.exitCode(), () -> "Run failed: " + run.output());
+        assertEquals("h=15|u=1|s=1\n", normalizeNewlines(run.output()));
+    }
+
+    @Test
+    @DisplayName("IR & Semantic: @Inline(InlineMode) emits inlinehint/alwaysinline/noinline and frees 'inline' as an identifier")
+    void inlineAnnotationModesAndFreeIdentifier() throws Exception {
+        String src = """
+                @Inline
+                int hintFn(int inline) { return inline + 1; }
+
+                @Inline(InlineMode.ALWAYS)
+                int alwaysFn(int x) { return x * 2; }
+
+                @Inline(InlineMode.NEVER)
+                int neverFn(int x) { return x - 1; }
+
+                int main() {
+                    return hintFn(1) + alwaysFn(2) + neverFn(3);
+                }
+                """;
+        List<Statement> stmts;
+        try (Lexer lexer = new Lexer(src)) {
+            stmts = new Parser(lexer.getTokens()).parseStatements(t -> !t.isAtEnd());
+        }
+        SemanticModel model = new SemanticChecker().analyze(stmts);
+        assertFalse(model.hasErrors(), () -> "Unexpected errors: " + model.diagnostics().errors());
+        String ir = new LlvmCodeGenerator(model).generate(stmts);
+        assertTrue(ir.contains("hintFn") && ir.contains(") inlinehint"), () -> "Expected inlinehint in IR:\n" + ir);
+        assertTrue(ir.contains("alwaysFn") && ir.contains(") alwaysinline"), () -> "Expected alwaysinline in IR:\n" + ir);
+        assertTrue(ir.contains("neverFn") && ir.contains(") noinline"), () -> "Expected noinline in IR:\n" + ir);
     }
 }

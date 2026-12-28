@@ -205,3 +205,36 @@ annotation Expect {
 @Target({ ElementType.FUNCTION, ElementType.GLOBAL_VARIABLE })
 annotation Actual {
 }
+
+/**
+ * Controls function inlining behavior emitted to the LLVM backend via `@Inline`.
+ *
+ * @see Inline
+ * @since 0.1.5
+ */
+enum InlineMode : ubyte {
+  /** Advisory inlining hint (`inlinehint`); the optimizer remains free to decide. */
+  HINT = 0,
+  /** Forces inlining at call sites (`alwaysinline`). */
+  ALWAYS = 1,
+  /** Prevents inlining (`noinline`), useful for cold error/slow paths. */
+  NEVER = 2
+}
+
+/**
+ * Configures backend inlining behavior for a function, method, constructor, or
+ * property accessor. Defaults to `InlineMode.HINT` when no argument is provided.
+ *
+ * @see InlineMode
+ * @since 0.1.5
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({
+  ElementType.FUNCTION,
+  ElementType.METHOD,
+  ElementType.CONSTRUCTOR,
+  ElementType.PROPERTY_ACCESSOR
+})
+annotation Inline {
+  InlineMode value = InlineMode.HINT;
+}

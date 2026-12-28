@@ -1,0 +1,895 @@
+import parent math;
+
+// ==================== Internal Helpers ====================
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_int_val64(double y) {
+  return double.isFinite(y) && trunc(y) == y;
+}
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_odd_int64(double y) {
+  if (!is_int_val64(y)) return false;
+  double ay = fabs(y);
+  if (ay >= 9007199254740992.0) return false; // >= 2^53 always even
+  return trunc(ay * 0.5) * 2.0 != ay;
+}
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_int_val128(decimal y) {
+  return decimal.isFinite(y) && trunc(y) == y;
+}
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_odd_int128(decimal y) {
+  if (!is_int_val128(y)) return false;
+  decimal ay = fabs(y);
+  decimal two113 = from_bits_decimal(((ucent) (16383 + 113)) << 112u128);
+  if (ay >= two113) return false;
+  return trunc(ay * 0.5m) * 2.0m != ay;
+}
+
+@Inline(InlineMode.ALWAYS)
+private double exp_poly64(double r) {
+  double p = 1.1470745597729725e-11;                                    // 1/14!
+  p = 1.6059043836821613e-10 + r * p;                                   // 1/13!
+  p = 2.08767569878681e-9    + r * p;                                   // 1/12!
+  p = 2.505210838544172e-8   + r * p;                                   // 1/11!
+  p = 2.7557319223985893e-7  + r * p;                                   // 1/10!
+  p = 2.755731922398589e-6   + r * p;                                   // 1/9!
+  p = 2.48015873015873e-5    + r * p;                                   // 1/8!
+  p = 1.984126984126984e-4   + r * p;                                   // 1/7!
+  p = 1.388888888888889e-3   + r * p;                                   // 1/6!
+  p = 8.333333333333333e-3   + r * p;                                   // 1/5!
+  p = 4.1666666666666664e-2  + r * p;                                   // 1/4!
+  p = 1.6666666666666666e-1  + r * p;                                   // 1/3!
+  p = 0.5                    + r * p;                                   // 1/2!
+  p = 1.0                    + r * p;                                   // 1/1!
+  return 1.0 + r * p;
+}
+
+private decimal exp_poly128(decimal r) {
+  decimal p = 1.0m;
+  for (int i = 28; i >= 1; i--) {
+    p = 1.0m + p * r / (decimal) i;
+  }
+  return p;
+}
+
+@Inline(InlineMode.ALWAYS)
+private double ln_mantissa64(double m) {
+  double t = (m - 1.0) / (m + 1.0);
+  double s = t * t;
+  double p = 0.043478260869565216;                                      // 1/23
+  p = 0.047619047619047616 + s * p;                                     // 1/21
+  p = 0.05263157894736842  + s * p;                                     // 1/19
+  p = 0.058823529411764705 + s * p;                                     // 1/17
+  p = 0.06666666666666667  + s * p;                                     // 1/15
+  p = 0.07692307692307693  + s * p;                                     // 1/13
+  p = 0.09090909090909091  + s * p;                                     // 1/11
+  p = 0.1111111111111111   + s * p;                                     // 1/9
+  p = 0.14285714285714285  + s * p;                                     // 1/7
+  p = 0.2                  + s * p;                                     // 1/5
+  p = 0.3333333333333333   + s * p;                                     // 1/3
+  p = 1.0                  + s * p;                                     // 1/1
+  return 2.0 * t * p;
+}
+
+private decimal ln_mantissa128(decimal m) {
+  decimal t = (m - 1.0m) / (m + 1.0m);
+  decimal s = t * t;
+  decimal p = 1.0m / 47.0m;
+  for (int k = 22; k >= 0; k--) {
+    p = (1.0m / (decimal) (2 * k + 1)) + s * p;
+  }
+  return 2.0m * t * p;
+}
+
+// ==================== Square Root, Reciprocal Sqrt, Cube Root & Hypot ====================
+
+/** Returns the square root of `x` (`sqrt(-0.0) == -0.0`, `sqrt(x < 0) == NAN`, `sqrt(+Inf) == +Inf`). */
+double sqrt(double x) {
+  if (double.isNaN(x) || x == 0.0 || x == double.POS_INF) return x;
+  if (x < 0.0) return double.NAN;
+  double v = x;
+  boolean subnormal = false;
+  if (v < double.MIN_NORMAL) {
+    v = v * 18014398509481984.0;
+    subnormal = true;
+  }
+  double y = from_bits_double((to_bits(v) >> 1u64) + 0x1FF8000000000000u64);
+  y = 0.5 * (y + v / y);
+  y = 0.5 * (y + v / y);
+  y = 0.5 * (y + v / y);
+  y = 0.5 * (y + v / y);
+  y = 0.5 * (y + v / y);
+  return subnormal ? y * 7.450580596923828e-9 : y;
+}
+
+/** Returns the square root of `x` (`sqrt(-0.0) == -0.0`, `sqrt(x < 0) == NAN`, `sqrt(+Inf) == +Inf`). */
+@Inline
+float sqrt(float x) {
+  if (float.isNaN(x) || x == 0.0f || x == float.POS_INF) return x;
+  if (x < 0.0f) return float.NAN;
+  return (float) sqrt((double) x);
+}
+
+/** Returns the square root of `x` (`sqrt(-0.0) == -0.0`, `sqrt(x < 0) == NAN`, `sqrt(+Inf) == +Inf`). */
+@Inline
+half sqrt(half x) {
+  if (half.isNaN(x) || x == 0.0h || x == half.POS_INF) return x;
+  if (x < 0.0h) return half.NAN;
+  return (half) sqrt((double) x);
+}
+
+/** Returns the square root of `x` (`sqrt(-0.0) == -0.0`, `sqrt(x < 0) == NAN`, `sqrt(+Inf) == +Inf`). */
+decimal sqrt(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m || x == decimal.POS_INF) return x;
+  if (x < 0.0m) return decimal.NAN;
+  FrexpResult<decimal> fr = frexp(x);
+  decimal m = fr.mantissa;
+  int e = fr.exponent;
+  if ((e & 1) != 0) {
+    m = m * 2.0m;
+    e = e - 1;
+  }
+  decimal y = 0.41731m + 0.59016m * m;
+  for (int i = 0; i < 7; i++) {
+    y = 0.5m * (y + m / y);
+  }
+  return ldexp(y, e / 2);
+}
+
+/** Returns the reciprocal square root `1 / sqrt(x)`. */
+@Inline
+half rsqrt(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  if (x < 0.0h) return half.NAN;
+  if (x == half.POS_INF) return 0.0h;
+  return (half) (1.0 / sqrt((double) x));
+}
+
+/** Returns the reciprocal square root `1 / sqrt(x)`. */
+@Inline
+float rsqrt(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  if (x < 0.0f) return float.NAN;
+  if (x == float.POS_INF) return 0.0f;
+  return (float) (1.0 / sqrt((double) x));
+}
+
+/** Returns the reciprocal square root `1 / sqrt(x)`. */
+@Inline
+double rsqrt(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  if (x < 0.0) return double.NAN;
+  if (x == double.POS_INF) return 0.0;
+  return 1.0 / sqrt(x);
+}
+
+/** Returns the reciprocal square root `1 / sqrt(x)`. */
+@Inline
+decimal rsqrt(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  if (x < 0.0m) return decimal.NAN;
+  if (x == decimal.POS_INF) return 0.0m;
+  return 1.0m / sqrt(x);
+}
+
+/** Returns the real cube root of `x`, preserving sign and `-0.0`. */
+double cbrt(double x) {
+  if (!double.isFinite(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  boolean subnormal = false;
+  if (ax < double.MIN_NORMAL) {
+    ax = ax * 18014398509481984.0;
+    subnormal = true;
+  }
+  uint hi = (uint) (to_bits(ax) >> 32u64);
+  ulong yBits = ((ulong) ((hi / 3u32) + 0x2A9F7893u32)) << 32u64;
+  double y = from_bits_double(yBits);
+  double q = ax / (y * y); y = y * (y + 2.0 * q) / (2.0 * y + q);
+  q = ax / (y * y);        y = y * (y + 2.0 * q) / (2.0 * y + q);
+  q = ax / (y * y);        y = y * (y + 2.0 * q) / (2.0 * y + q);
+  q = ax / (y * y);        y = y * (y + 2.0 * q) / (2.0 * y + q);
+  if (subnormal) y = y * 3.814697265625e-6;
+  return copysign(y, x);
+}
+
+/** Returns the real cube root of `x`, preserving sign and `-0.0`. */
+@Inline
+float cbrt(float x) {
+  if (!float.isFinite(x) || x == 0.0f) return x;
+  return (float) cbrt((double) x);
+}
+
+/** Returns the real cube root of `x`, preserving sign and `-0.0`. */
+@Inline
+half cbrt(half x) {
+  if (!half.isFinite(x) || x == 0.0h) return x;
+  return (half) cbrt((double) x);
+}
+
+/** Returns the real cube root of `x`, preserving sign and `-0.0`. */
+decimal cbrt(decimal x) {
+  if (!decimal.isFinite(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  FrexpResult<decimal> fr = frexp(ax);
+  decimal m = fr.mantissa;
+  int e = fr.exponent;
+  int rem = e % 3;
+  if (rem < 0) rem += 3;
+  if (rem == 1) {
+    m = m * 2.0m;
+    e = e - 1;
+  } else if (rem == 2) {
+    m = m * 4.0m;
+    e = e - 2;
+  }
+  decimal y = m < 1.5m ? 0.55m + 0.45m * m : 0.85m + 0.22m * m;
+  for (int i = 0; i < 7; i++) {
+    decimal y3 = y * y * y;
+    y = y * (y3 + 2.0m * m) / (2.0m * y3 + m);
+  }
+  return copysign(ldexp(y, e / 3), x);
+}
+
+/**
+ * Computes `sqrt(x^2 + y^2)` without intermediate overflow or underflow.
+ * Per IEEE 754, returns `POS_INF` if either argument is `±Inf` (even if the other is `NAN`).
+ */
+double hypot(double x, double y) {
+  if (double.isInfinite(x) || double.isInfinite(y)) return double.POS_INF;
+  if (double.isNaN(x) || double.isNaN(y)) return double.NAN;
+  double ax = fabs(x);
+  double ay = fabs(y);
+  if (ax < ay) {
+    double tmp = ax;
+    ax = ay;
+    ay = tmp;
+  }
+  if (ax == 0.0) return 0.0;
+  if (ay == 0.0) return ax;
+  double r = ay / ax;
+  return ax * sqrt(1.0 + r * r);
+}
+
+/**
+ * Computes `sqrt(x^2 + y^2)` without intermediate overflow or underflow.
+ * Per IEEE 754, returns `POS_INF` if either argument is `±Inf` (even if the other is `NAN`).
+ */
+@Inline
+float hypot(float x, float y) {
+  if (float.isInfinite(x) || float.isInfinite(y)) return float.POS_INF;
+  if (float.isNaN(x) || float.isNaN(y)) return float.NAN;
+  return (float) hypot((double) x, (double) y);
+}
+
+/**
+ * Computes `sqrt(x^2 + y^2)` without intermediate overflow or underflow.
+ * Per IEEE 754, returns `POS_INF` if either argument is `±Inf` (even if the other is `NAN`).
+ */
+@Inline
+half hypot(half x, half y) {
+  if (half.isInfinite(x) || half.isInfinite(y)) return half.POS_INF;
+  if (half.isNaN(x) || half.isNaN(y)) return half.NAN;
+  return (half) hypot((double) x, (double) y);
+}
+
+/**
+ * Computes `sqrt(x^2 + y^2)` without intermediate overflow or underflow.
+ * Per IEEE 754, returns `POS_INF` if either argument is `±Inf` (even if the other is `NAN`).
+ */
+decimal hypot(decimal x, decimal y) {
+  if (decimal.isInfinite(x) || decimal.isInfinite(y)) return decimal.POS_INF;
+  if (decimal.isNaN(x) || decimal.isNaN(y)) return decimal.NAN;
+  decimal ax = fabs(x);
+  decimal ay = fabs(y);
+  if (ax < ay) {
+    decimal tmp = ax;
+    ax = ay;
+    ay = tmp;
+  }
+  if (ax == 0.0m) return 0.0m;
+  if (ay == 0.0m) return ax;
+  decimal r = ay / ax;
+  return ax * sqrt(1.0m + r * r);
+}
+
+// ==================== Exponential Functions (exp, exp2, expm1) ====================
+
+/** Returns `e^x`. */
+double exp(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return 1.0;
+  if (x == double.POS_INF) return double.POS_INF;
+  if (x == double.NEG_INF) return 0.0;
+  if (x > 709.782712893384) return double.POS_INF;
+  if (x < -745.1332191019412) return 0.0;
+  int k = (int) rint(x * LOG2E_64);
+  double r = (x - (double) k * CW_LN2_64_HI) - (double) k * CW_LN2_64_LO;
+  return ldexp(exp_poly64(r), k);
+}
+
+/** Returns `e^x`. */
+@Inline
+float exp(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return 1.0f;
+  if (x == float.POS_INF) return float.POS_INF;
+  if (x == float.NEG_INF) return 0.0f;
+  return (float) exp((double) x);
+}
+
+/** Returns `e^x`. */
+@Inline
+half exp(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return 1.0h;
+  if (x == half.POS_INF) return half.POS_INF;
+  if (x == half.NEG_INF) return 0.0h;
+  return (half) exp((double) x);
+}
+
+/** Returns `e^x`. */
+decimal exp(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return 1.0m;
+  if (x == decimal.POS_INF) return decimal.POS_INF;
+  if (x == decimal.NEG_INF) return 0.0m;
+  if (x > 11356.523406294143949491931077970765m) return decimal.POS_INF;
+  if (x < -11434.0m) return 0.0m;
+  int k = (int) rint(x * LOG2E_128);
+  decimal r = (x - (decimal) k * CW_LN2_128_HI) - (decimal) k * CW_LN2_128_LO;
+  return ldexp(exp_poly128(r), k);
+}
+
+/** Returns `2^x` (exact for in-range integer exponents). */
+double exp2(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return 1.0;
+  if (x == double.POS_INF) return double.POS_INF;
+  if (x == double.NEG_INF) return 0.0;
+  if (x >= 1024.0) return double.POS_INF;
+  if (x < -1075.0) return 0.0;
+  double kf = rint(x);
+  int k = (int) kf;
+  double frac = x - kf;
+  if (frac == 0.0) {
+    return ldexp(1.0, k);
+  }
+  return ldexp(exp_poly64(frac * LN2_64), k);
+}
+
+/** Returns `2^x` (exact for in-range integer exponents). */
+@Inline
+float exp2(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (x == 0.0f) return 1.0f;
+  if (x == float.POS_INF) return float.POS_INF;
+  if (x == float.NEG_INF) return 0.0f;
+  return (float) exp2((double) x);
+}
+
+/** Returns `2^x` (exact for in-range integer exponents). */
+@Inline
+half exp2(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (x == 0.0h) return 1.0h;
+  if (x == half.POS_INF) return half.POS_INF;
+  if (x == half.NEG_INF) return 0.0h;
+  return (half) exp2((double) x);
+}
+
+/** Returns `2^x` (exact for in-range integer exponents). */
+decimal exp2(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return 1.0m;
+  if (x == decimal.POS_INF) return decimal.POS_INF;
+  if (x == decimal.NEG_INF) return 0.0m;
+  if (x >= 16384.0m) return decimal.POS_INF;
+  if (x < -16495.0m) return 0.0m;
+  decimal kf = rint(x);
+  int k = (int) kf;
+  decimal frac = x - kf;
+  if (frac == 0.0m) {
+    return ldexp(1.0m, k);
+  }
+  return ldexp(exp_poly128(frac * LN2_128), k);
+}
+
+/** Returns `e^x - 1` accurately for small `|x|`, preserving `-0.0`. */
+double expm1(double x) {
+  if (double.isNaN(x) || x == 0.0 || x == double.POS_INF) return x;
+  if (x == double.NEG_INF) return -1.0;
+  if (fabs(x) <= 0.35) {
+    double p = 7.647163731819816e-13;                                     // 1/15!
+    p = 1.1470745597729725e-11 + x * p;                                   // 1/14!
+    p = 1.6059043836821613e-10 + x * p;                                   // 1/13!
+    p = 2.08767569878681e-9    + x * p;                                   // 1/12!
+    p = 2.505210838544172e-8   + x * p;                                   // 1/11!
+    p = 2.7557319223985893e-7  + x * p;                                   // 1/10!
+    p = 2.755731922398589e-6   + x * p;                                   // 1/9!
+    p = 2.48015873015873e-5    + x * p;                                   // 1/8!
+    p = 1.984126984126984e-4   + x * p;                                   // 1/7!
+    p = 1.388888888888889e-3   + x * p;                                   // 1/6!
+    p = 8.333333333333333e-3   + x * p;                                   // 1/5!
+    p = 4.1666666666666664e-2  + x * p;                                   // 1/4!
+    p = 1.6666666666666666e-1  + x * p;                                   // 1/3!
+    p = 0.5                    + x * p;                                   // 1/2!
+    p = 1.0                    + x * p;                                   // 1/1!
+    return x * p;
+  }
+  if (x < -56.0) return -1.0;
+  return exp(x) - 1.0;
+}
+
+/** Returns `e^x - 1` accurately for small `|x|`, preserving `-0.0`. */
+@Inline
+float expm1(float x) {
+  if (float.isNaN(x) || x == 0.0f || x == float.POS_INF) return x;
+  if (x == float.NEG_INF) return -1.0f;
+  return (float) expm1((double) x);
+}
+
+/** Returns `e^x - 1` accurately for small `|x|`, preserving `-0.0`. */
+@Inline
+half expm1(half x) {
+  if (half.isNaN(x) || x == 0.0h || x == half.POS_INF) return x;
+  if (x == half.NEG_INF) return -1.0h;
+  return (half) expm1((double) x);
+}
+
+/** Returns `e^x - 1` accurately for small `|x|`, preserving `-0.0`. */
+decimal expm1(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m || x == decimal.POS_INF) return x;
+  if (x == decimal.NEG_INF) return -1.0m;
+  if (fabs(x) <= 0.35m) {
+    decimal p = 1.0m;
+    for (int i = 29; i >= 2; i--) {
+      p = 1.0m + p * x / (decimal) i;
+    }
+    return x * p;
+  }
+  if (x < -120.0m) return -1.0m;
+  return exp(x) - 1.0m;
+}
+
+// ==================== Logarithmic Functions (ln/log, log2, log10, ln1p/log1p, log_base) ====================
+
+/** Returns the natural logarithm `ln(x)`. */
+double ln(double x) {
+  if (double.isNaN(x) || x == double.POS_INF) return x;
+  if (x == 0.0) return double.NEG_INF;
+  if (x < 0.0) return double.NAN;
+  if (x == 1.0) return 0.0;
+  FrexpResult<double> fr = frexp(x);
+  double m = fr.mantissa;
+  int e = fr.exponent;
+  if (m < SQRT1_2_64) {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  double lnM = ln_mantissa64(m);
+  return ((double) e * CW_LN2_64_HI) + (((double) e * CW_LN2_64_LO) + lnM);
+}
+
+/** Returns the natural logarithm `ln(x)`. */
+@Inline
+float ln(float x) {
+  if (float.isNaN(x) || x == float.POS_INF) return x;
+  if (x == 0.0f) return float.NEG_INF;
+  if (x < 0.0f) return float.NAN;
+  return (float) ln((double) x);
+}
+
+/** Returns the natural logarithm `ln(x)`. */
+@Inline
+half ln(half x) {
+  if (half.isNaN(x) || x == half.POS_INF) return x;
+  if (x == 0.0h) return half.NEG_INF;
+  if (x < 0.0h) return half.NAN;
+  return (half) ln((double) x);
+}
+
+/** Returns the natural logarithm `ln(x)`. */
+decimal ln(decimal x) {
+  if (decimal.isNaN(x) || x == decimal.POS_INF) return x;
+  if (x == 0.0m) return decimal.NEG_INF;
+  if (x < 0.0m) return decimal.NAN;
+  if (x == 1.0m) return 0.0m;
+  FrexpResult<decimal> fr = frexp(x);
+  decimal m = fr.mantissa;
+  int e = fr.exponent;
+  if (m < SQRT1_2_128) {
+    m = m * 2.0m;
+    e = e - 1;
+  }
+  decimal lnM = ln_mantissa128(m);
+  return ((decimal) e * CW_LN2_128_HI) + (((decimal) e * CW_LN2_128_LO) + lnM);
+}
+
+/** Alias for natural logarithm `ln(x)`. */
+@Inline(InlineMode.ALWAYS)
+half log(half x) { return ln(x); }
+/** Alias for natural logarithm `ln(x)`. */
+@Inline(InlineMode.ALWAYS)
+float log(float x) { return ln(x); }
+/** Alias for natural logarithm `ln(x)`. */
+@Inline(InlineMode.ALWAYS)
+double log(double x) { return ln(x); }
+/** Alias for natural logarithm `ln(x)`. */
+@Inline(InlineMode.ALWAYS)
+decimal log(decimal x) { return ln(x); }
+
+/** Returns the base-2 logarithm `log2(x)` (exact for powers of two). */
+double log2(double x) {
+  if (double.isNaN(x) || x == double.POS_INF) return x;
+  if (x == 0.0) return double.NEG_INF;
+  if (x < 0.0) return double.NAN;
+  if (x == 1.0) return 0.0;
+  FrexpResult<double> fr = frexp(x);
+  double m = fr.mantissa;
+  int e = fr.exponent;
+  if (m == 0.5) {
+    return (double) (e - 1);
+  }
+  if (m < SQRT1_2_64) {
+    m = m * 2.0;
+    e = e - 1;
+  }
+  return (double) e + ln_mantissa64(m) * LOG2E_64;
+}
+
+/** Returns the base-2 logarithm `log2(x)` (exact for powers of two). */
+@Inline
+float log2(float x) {
+  if (float.isNaN(x) || x == float.POS_INF) return x;
+  if (x == 0.0f) return float.NEG_INF;
+  if (x < 0.0f) return float.NAN;
+  return (float) log2((double) x);
+}
+
+/** Returns the base-2 logarithm `log2(x)` (exact for powers of two). */
+@Inline
+half log2(half x) {
+  if (half.isNaN(x) || x == half.POS_INF) return x;
+  if (x == 0.0h) return half.NEG_INF;
+  if (x < 0.0h) return half.NAN;
+  return (half) log2((double) x);
+}
+
+/** Returns the base-2 logarithm `log2(x)` (exact for powers of two). */
+decimal log2(decimal x) {
+  if (decimal.isNaN(x) || x == decimal.POS_INF) return x;
+  if (x == 0.0m) return decimal.NEG_INF;
+  if (x < 0.0m) return decimal.NAN;
+  if (x == 1.0m) return 0.0m;
+  FrexpResult<decimal> fr = frexp(x);
+  decimal m = fr.mantissa;
+  int e = fr.exponent;
+  if (m == 0.5m) {
+    return (decimal) (e - 1);
+  }
+  if (m < SQRT1_2_128) {
+    m = m * 2.0m;
+    e = e - 1;
+  }
+  return (decimal) e + ln_mantissa128(m) * LOG2E_128;
+}
+
+/** Returns the base-10 logarithm `log10(x)`. */
+double log10(double x) {
+  if (double.isNaN(x) || x == double.POS_INF) return x;
+  if (x == 0.0) return double.NEG_INF;
+  if (x < 0.0) return double.NAN;
+  if (x == 1.0) return 0.0;
+  return ln(x) * LOG10E_64;
+}
+
+/** Returns the base-10 logarithm `log10(x)`. */
+@Inline
+float log10(float x) {
+  if (float.isNaN(x) || x == float.POS_INF) return x;
+  if (x == 0.0f) return float.NEG_INF;
+  if (x < 0.0f) return float.NAN;
+  return (float) log10((double) x);
+}
+
+/** Returns the base-10 logarithm `log10(x)`. */
+@Inline
+half log10(half x) {
+  if (half.isNaN(x) || x == half.POS_INF) return x;
+  if (x == 0.0h) return half.NEG_INF;
+  if (x < 0.0h) return half.NAN;
+  return (half) log10((double) x);
+}
+
+/** Returns the base-10 logarithm `log10(x)`. */
+decimal log10(decimal x) {
+  if (decimal.isNaN(x) || x == decimal.POS_INF) return x;
+  if (x == 0.0m) return decimal.NEG_INF;
+  if (x < 0.0m) return decimal.NAN;
+  if (x == 1.0m) return 0.0m;
+  return ln(x) * LOG10E_128;
+}
+
+/** Returns `ln(1 + x)` accurately for small `|x|`, preserving `-0.0`. */
+double ln1p(double x) {
+  if (double.isNaN(x) || x == 0.0 || x == double.POS_INF) return x;
+  if (x == -1.0) return double.NEG_INF;
+  if (x < -1.0) return double.NAN;
+  if (fabs(x) <= 0.25) {
+    double t = x / (2.0 + x);
+    double s = t * t;
+    double p = 0.047619047619047616;                                      // 1/21
+    p = 0.05263157894736842  + s * p;                                     // 1/19
+    p = 0.058823529411764705 + s * p;                                     // 1/17
+    p = 0.06666666666666667  + s * p;                                     // 1/15
+    p = 0.07692307692307693  + s * p;                                     // 1/13
+    p = 0.09090909090909091  + s * p;                                     // 1/11
+    p = 0.1111111111111111   + s * p;                                     // 1/9
+    p = 0.14285714285714285  + s * p;                                     // 1/7
+    p = 0.2                  + s * p;                                     // 1/5
+    p = 0.3333333333333333   + s * p;                                     // 1/3
+    p = 1.0                  + s * p;                                     // 1/1
+    return 2.0 * t * p;
+  }
+  return ln(1.0 + x);
+}
+
+/** Returns `ln(1 + x)` accurately for small `|x|`, preserving `-0.0`. */
+@Inline
+float ln1p(float x) {
+  if (float.isNaN(x) || x == 0.0f || x == float.POS_INF) return x;
+  if (x == -1.0f) return float.NEG_INF;
+  if (x < -1.0f) return float.NAN;
+  return (float) ln1p((double) x);
+}
+
+/** Returns `ln(1 + x)` accurately for small `|x|`, preserving `-0.0`. */
+@Inline
+half ln1p(half x) {
+  if (half.isNaN(x) || x == 0.0h || x == half.POS_INF) return x;
+  if (x == -1.0h) return half.NEG_INF;
+  if (x < -1.0h) return half.NAN;
+  return (half) ln1p((double) x);
+}
+
+/** Returns `ln(1 + x)` accurately for small `|x|`, preserving `-0.0`. */
+decimal ln1p(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m || x == decimal.POS_INF) return x;
+  if (x == -1.0m) return decimal.NEG_INF;
+  if (x < -1.0m) return decimal.NAN;
+  if (fabs(x) <= 0.25m) {
+    decimal t = x / (2.0m + x);
+    decimal s = t * t;
+    decimal p = 1.0m / 45.0m;
+    for (int k = 21; k >= 0; k--) {
+      p = (1.0m / (decimal) (2 * k + 1)) + s * p;
+    }
+    return 2.0m * t * p;
+  }
+  return ln(1.0m + x);
+}
+
+/** Alias for `ln1p(x)`. */
+@Inline(InlineMode.ALWAYS)
+half log1p(half x) { return ln1p(x); }
+/** Alias for `ln1p(x)`. */
+@Inline(InlineMode.ALWAYS)
+float log1p(float x) { return ln1p(x); }
+/** Alias for `ln1p(x)`. */
+@Inline(InlineMode.ALWAYS)
+double log1p(double x) { return ln1p(x); }
+/** Alias for `ln1p(x)`. */
+@Inline(InlineMode.ALWAYS)
+decimal log1p(decimal x) { return ln1p(x); }
+
+/** Returns `log_base(x)` (`ln(x) / ln(base)`). */
+@Inline
+half log_base(half x, half base) {
+  if (half.isNaN(x) || half.isNaN(base) || base <= 0.0h || base == 1.0h || half.isInfinite(base)) return half.NAN;
+  return (half) (ln((double) x) / ln((double) base));
+}
+
+/** Returns `log_base(x)` (`ln(x) / ln(base)`). */
+@Inline
+float log_base(float x, float base) {
+  if (float.isNaN(x) || float.isNaN(base) || base <= 0.0f || base == 1.0f || float.isInfinite(base)) return float.NAN;
+  return (float) (ln((double) x) / ln((double) base));
+}
+
+/** Returns `log_base(x)` (`ln(x) / ln(base)`). */
+@Inline
+double log_base(double x, double base) {
+  if (double.isNaN(x) || double.isNaN(base) || base <= 0.0 || base == 1.0 || double.isInfinite(base)) return double.NAN;
+  return ln(x) / ln(base);
+}
+
+/** Returns `log_base(x)` (`ln(x) / ln(base)`). */
+@Inline
+decimal log_base(decimal x, decimal base) {
+  if (decimal.isNaN(x) || decimal.isNaN(base) || base <= 0.0m || base == 1.0m || decimal.isInfinite(base)) return decimal.NAN;
+  return ln(x) / ln(base);
+}
+
+// ==================== Power Function (Full IEEE 754 Semantics) ====================
+
+private double pow_int64(double base, int n) {
+  boolean negExp = n < 0;
+  int e = negExp ? -n : n;
+  double res = 1.0;
+  double b = base;
+  while (e > 0) {
+    if ((e & 1) != 0) res = res * b;
+    e = e >> 1;
+    if (e > 0) b = b * b;
+  }
+  return negExp ? 1.0 / res : res;
+}
+
+private decimal pow_int128(decimal base, int n) {
+  boolean negExp = n < 0;
+  int e = negExp ? -n : n;
+  decimal res = 1.0m;
+  decimal b = base;
+  while (e > 0) {
+    if ((e & 1) != 0) res = res * b;
+    e = e >> 1;
+    if (e > 0) b = b * b;
+  }
+  return negExp ? 1.0m / res : res;
+}
+
+/**
+ * Computes `x^y` following IEEE 754 special-case rules (`pow(x, ±0.0) == 1.0`,
+ * `pow(1.0, y) == 1.0` even for `NAN`/`±Inf`, `pow(-1.0, ±Inf) == 1.0`, signed
+ * zeros and infinities handled exactly).
+ */
+double pow(double x, double y) {
+  if (y == 0.0 || x == 1.0) return 1.0;
+  if (double.isNaN(x) || double.isNaN(y)) return double.NAN;
+  if (y == 1.0) return x;
+
+  boolean yOdd = is_odd_int64(y);
+
+  if (x == 0.0) {
+    if (y < 0.0) {
+      return (yOdd && signbit(x)) ? double.NEG_INF : double.POS_INF;
+    }
+    return (yOdd && signbit(x)) ? -0.0 : 0.0;
+  }
+
+  if (x == -1.0 && double.isInfinite(y)) return 1.0;
+
+  if (double.isInfinite(y)) {
+    double ax = fabs(x);
+    if (ax < 1.0) {
+      return y > 0.0 ? 0.0 : double.POS_INF;
+    }
+    return y > 0.0 ? double.POS_INF : 0.0;
+  }
+
+  if (double.isInfinite(x)) {
+    if (x == double.POS_INF) {
+      return y > 0.0 ? double.POS_INF : 0.0;
+    }
+    if (y > 0.0) {
+      return yOdd ? double.NEG_INF : double.POS_INF;
+    }
+    return yOdd ? -0.0 : 0.0;
+  }
+
+  boolean negResult = false;
+  double base = x;
+  if (x < 0.0) {
+    if (!is_int_val64(y)) return double.NAN;
+    base = -x;
+    negResult = yOdd;
+  }
+
+  if (y == 2.0) return x * x;
+  if (y == -1.0) return 1.0 / x;
+  if (y == 0.5) return sqrt(x);
+  if (y == -0.5) return rsqrt(x);
+  if (y == 3.0) return x * x * x;
+
+  double mag;
+  if (base == 2.0) {
+    mag = exp2(y);
+  } else if (is_int_val64(y) && fabs(y) <= 64.0) {
+    mag = pow_int64(base, (int) y);
+  } else {
+    mag = exp(y * ln(base));
+  }
+  return negResult ? -mag : mag;
+}
+
+/**
+ * Computes `x^y` following IEEE 754 special-case rules (`pow(x, ±0.0) == 1.0`,
+ * `pow(1.0, y) == 1.0` even for `NAN`/`±Inf`, `pow(-1.0, ±Inf) == 1.0`, signed
+ * zeros and infinities handled exactly).
+ */
+@Inline
+float pow(float x, float y) {
+  if (y == 0.0f || x == 1.0f) return 1.0f;
+  if (float.isNaN(x) || float.isNaN(y)) return float.NAN;
+  if (y == 1.0f) return x;
+  return (float) pow((double) x, (double) y);
+}
+
+/**
+ * Computes `x^y` following IEEE 754 special-case rules (`pow(x, ±0.0) == 1.0`,
+ * `pow(1.0, y) == 1.0` even for `NAN`/`±Inf`, `pow(-1.0, ±Inf) == 1.0`, signed
+ * zeros and infinities handled exactly).
+ */
+@Inline
+half pow(half x, half y) {
+  if (y == 0.0h || x == 1.0h) return 1.0h;
+  if (half.isNaN(x) || half.isNaN(y)) return half.NAN;
+  if (y == 1.0h) return x;
+  return (half) pow((double) x, (double) y);
+}
+
+/**
+ * Computes `x^y` following IEEE 754 special-case rules (`pow(x, ±0.0) == 1.0`,
+ * `pow(1.0, y) == 1.0` even for `NAN`/`±Inf`, `pow(-1.0, ±Inf) == 1.0`, signed
+ * zeros and infinities handled exactly).
+ */
+decimal pow(decimal x, decimal y) {
+  if (y == 0.0m || x == 1.0m) return 1.0m;
+  if (decimal.isNaN(x) || decimal.isNaN(y)) return decimal.NAN;
+  if (y == 1.0m) return x;
+
+  boolean yOdd = is_odd_int128(y);
+
+  if (x == 0.0m) {
+    if (y < 0.0m) {
+      return (yOdd && signbit(x)) ? decimal.NEG_INF : decimal.POS_INF;
+    }
+    return (yOdd && signbit(x)) ? -0.0m : 0.0m;
+  }
+
+  if (x == -1.0m && decimal.isInfinite(y)) return 1.0m;
+
+  if (decimal.isInfinite(y)) {
+    decimal ax = fabs(x);
+    if (ax < 1.0m) {
+      return y > 0.0m ? 0.0m : decimal.POS_INF;
+    }
+    return y > 0.0m ? decimal.POS_INF : 0.0m;
+  }
+
+  if (decimal.isInfinite(x)) {
+    if (x == decimal.POS_INF) {
+      return y > 0.0m ? decimal.POS_INF : 0.0m;
+    }
+    if (y > 0.0m) {
+      return yOdd ? decimal.NEG_INF : decimal.POS_INF;
+    }
+    return yOdd ? -0.0m : 0.0m;
+  }
+
+  boolean negResult = false;
+  decimal base = x;
+  if (x < 0.0m) {
+    if (!is_int_val128(y)) return decimal.NAN;
+    base = -x;
+    negResult = yOdd;
+  }
+
+  decimal mag;
+  if (base == 2.0m) {
+    mag = exp2(y);
+  } else if (is_int_val128(y) && fabs(y) <= 64.0m) {
+    mag = pow_int128(base, (int) y);
+  } else {
+    mag = exp(y * ln(base));
+  }
+  return negResult ? -mag : mag;
+}

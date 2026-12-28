@@ -193,6 +193,31 @@ final class LlvmOperatorCodegen {
             fn.emit(res + " = call fp128 @" + helper + "(fp128 " + lConv.operand() + ", fp128 " + rConv.operand() + ")");
             return new LlvmValue("fp128", res, resultType);
         }
+        if ((resultType == PrimitiveType.CENT || resultType == PrimitiveType.UCENT)
+                && (op == TokenType.SLASH || op == TokenType.PERCENT)) {
+            boolean signed128 = (resultType == PrimitiveType.CENT);
+            String helper;
+            if (op == TokenType.SLASH) {
+                if (signed128) {
+                    runtime.requireI128Sdiv();
+                    helper = LlvmRuntimeEmitter.I128_SDIV_FN;
+                } else {
+                    runtime.requireI128Udiv();
+                    helper = LlvmRuntimeEmitter.I128_UDIV_FN;
+                }
+            } else {
+                if (signed128) {
+                    runtime.requireI128Srem();
+                    helper = LlvmRuntimeEmitter.I128_SREM_FN;
+                } else {
+                    runtime.requireI128Urem();
+                    helper = LlvmRuntimeEmitter.I128_UREM_FN;
+                }
+            }
+            String res = fn.nextTemp("i128div");
+            fn.emit(res + " = call i128 @" + helper + "(i128 " + lConv.operand() + ", i128 " + rConv.operand() + ")");
+            return new LlvmValue("i128", res, resultType);
+        }
         boolean isFloat = resultType.isFloating();
         boolean isSigned = resultType.isSignedInteger();
 
@@ -1272,15 +1297,26 @@ final class LlvmOperatorCodegen {
                     fn.emit(res + " = call fp128 @" + LlvmRuntimeEmitter.F64_TO_F128_FN + "(double " + d.operand() + ")");
                     return new LlvmValue("fp128", res, tp);
                 }
+                if (tp == PrimitiveType.HALF) {
+                    runtime.requireF64ToF16();
+                    LlvmValue asDouble = (sp == PrimitiveType.DOUBLE) ? val : convertValue(val, PrimitiveType.DOUBLE, fn);
+                    String res = fn.nextTemp("d2h");
+                    fn.emit(res + " = call half @" + LlvmRuntimeEmitter.F64_TO_F16_FN + "(double " + asDouble.operand() + ")");
+                    return new LlvmValue("half", res, PrimitiveType.HALF);
+                }
+                if (sp == PrimitiveType.HALF) {
+                    runtime.requireF16ToF32();
+                    String f32 = fn.nextTemp("h2f");
+                    fn.emit(f32 + " = call float @" + LlvmRuntimeEmitter.F16_TO_F32_FN + "(half " + val.operand() + ")");
+                    if (tp == PrimitiveType.FLOAT) {
+                        return new LlvmValue("float", f32, PrimitiveType.FLOAT);
+                    }
+                    String f64 = fn.nextTemp("f2d");
+                    fn.emit(f64 + " = fpext float " + f32 + " to double");
+                    return new LlvmValue("double", f64, PrimitiveType.DOUBLE);
+                }
                 int srcRank = LlvmTypeMapper.floatRank(sp);
                 int dstRank = LlvmTypeMapper.floatRank(tp);
-                if (srcRank == dstRank) {
-                    String mid = fn.nextTemp("fmid");
-                    String out = fn.nextTemp("fconv");
-                    fn.emit(mid + " = fpext " + val.typed() + " to float");
-                    fn.emit(out + " = fptrunc float " + mid + " to " + dstLlvm);
-                    return new LlvmValue(dstLlvm, out, tp);
-                }
                 String temp = fn.nextTemp("fconv");
                 String op = srcRank < dstRank ? "fpext" : "fptrunc";
                 fn.emit(temp + " = " + op + " " + val.typed() + " to " + dstLlvm);

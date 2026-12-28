@@ -47,7 +47,7 @@ final class LlvmBuiltInCodegen {
                 }
                 yield new LlvmValue(llvmType, floatSpecialHex(p, PrimitiveStaticMember.Kind.MAX_VALUE), p);
             }
-            case MIN_NORMAL, NAN, POSITIVE_INFINITY, NEGATIVE_INFINITY ->
+            case MIN_NORMAL, NAN, POS_INF, NEG_INF ->
                     new LlvmValue(llvmType, floatSpecialHex(p, psm.kind()), p);
             default -> throw new IllegalStateException("Unexpected primitive static constant: " + psm.kind());
         };
@@ -60,8 +60,8 @@ final class LlvmBuiltInCodegen {
                 case MIN_VALUE -> "0xH0001";
                 case MIN_NORMAL -> "0xH0400";
                 case NAN -> "0xH7E00";
-                case POSITIVE_INFINITY -> "0xH7C00";
-                case NEGATIVE_INFINITY -> "0xHFC00";
+                case POS_INF -> "0xH7C00";
+                case NEG_INF -> "0xHFC00";
                 default -> throw new IllegalStateException();
             };
             case FLOAT -> switch (kind) {
@@ -69,8 +69,8 @@ final class LlvmBuiltInCodegen {
                 case MIN_VALUE -> LlvmTypeMapper.formatFloatConstant(Float.MIN_VALUE, PrimitiveType.FLOAT);
                 case MIN_NORMAL -> LlvmTypeMapper.formatFloatConstant(Float.MIN_NORMAL, PrimitiveType.FLOAT);
                 case NAN -> "0x7FF8000000000000";
-                case POSITIVE_INFINITY -> "0x7FF0000000000000";
-                case NEGATIVE_INFINITY -> "0xFFF0000000000000";
+                case POS_INF -> "0x7FF0000000000000";
+                case NEG_INF -> "0xFFF0000000000000";
                 default -> throw new IllegalStateException();
             };
             case DOUBLE -> switch (kind) {
@@ -78,8 +78,8 @@ final class LlvmBuiltInCodegen {
                 case MIN_VALUE -> "0x0000000000000001";
                 case MIN_NORMAL -> "0x0010000000000000";
                 case NAN -> "0x7FF8000000000000";
-                case POSITIVE_INFINITY -> "0x7FF0000000000000";
-                case NEGATIVE_INFINITY -> "0xFFF0000000000000";
+                case POS_INF -> "0x7FF0000000000000";
+                case NEG_INF -> "0xFFF0000000000000";
                 default -> throw new IllegalStateException();
             };
             case DECIMAL -> switch (kind) {
@@ -87,8 +87,8 @@ final class LlvmBuiltInCodegen {
                 case MIN_VALUE -> "0xL00000000000000010000000000000000";
                 case MIN_NORMAL -> "0xL00000000000000000001000000000000";
                 case NAN -> "0xL00000000000000007FFF800000000000";
-                case POSITIVE_INFINITY -> "0xL00000000000000007FFF000000000000";
-                case NEGATIVE_INFINITY -> "0xL0000000000000000FFFF000000000000";
+                case POS_INF -> "0xL00000000000000007FFF000000000000";
+                case NEG_INF -> "0xL0000000000000000FFFF000000000000";
                 default -> throw new IllegalStateException();
             };
             default -> throw new IllegalArgumentException("Not a float type: " + p);
@@ -158,8 +158,8 @@ final class LlvmBuiltInCodegen {
                     fn.emit(res + " = icmp eq i128 " + abs + ", 170135991163610696904058773219554885632");
                     yield new LlvmValue("i1", res, PrimitiveType.BOOLEAN);
                 }
-                String posInf = floatSpecialHex(p, PrimitiveStaticMember.Kind.POSITIVE_INFINITY);
-                String negInf = floatSpecialHex(p, PrimitiveStaticMember.Kind.NEGATIVE_INFINITY);
+                String posInf = floatSpecialHex(p, PrimitiveStaticMember.Kind.POS_INF);
+                String negInf = floatSpecialHex(p, PrimitiveStaticMember.Kind.NEG_INF);
                 String eqP = fn.nextTemp("eqpinf");
                 String eqN = fn.nextTemp("eqninf");
                 String res = fn.nextTemp("isinf");

@@ -1,0 +1,210 @@
+import parent math;
+
+// ==================== Pi & Circle Constants ====================
+
+/** Ratio of a circle's circumference to its diameter (`pi`), in `half` precision. */
+const half    PI16          = 3.141593h;
+/** Ratio of a circle's circumference to its diameter (`pi`), in `float` precision. */
+const float   PI32          = 3.14159274f;
+/** Ratio of a circle's circumference to its diameter (`pi`), in `double` precision. */
+const double  PI64          = 3.141592653589793;
+/** Ratio of a circle's circumference to its diameter (`pi`), in 128-bit `decimal` precision. */
+const decimal PI128         = 3.1415926535897932384626433832795028842m;
+/** Default `double`-precision value of `pi` (alias for `PI64`). */
+const double  PI            = PI64;
+
+/** Full circle constant (`2 * pi`), in `half` precision. */
+const half    TAU16         = 6.283185h;
+/** Full circle constant (`2 * pi`), in `float` precision. */
+const float   TAU32         = 6.28318548f;
+/** Full circle constant (`2 * pi`), in `double` precision. */
+const double  TAU64         = 6.283185307179586;
+/** Full circle constant (`2 * pi`), in 128-bit `decimal` precision. */
+const decimal TAU128        = 6.2831853071795864769252867665590057684m;
+/** Default `double`-precision value of `2 * pi` (alias for `TAU64`). */
+const double  TAU           = TAU64;
+
+/** Quarter-turn angle (`pi / 2`), in `half` precision. */
+const half    HALF_PI16     = 1.570796h;
+/** Quarter-turn angle (`pi / 2`), in `float` precision. */
+const float   HALF_PI32     = 1.57079637f;
+/** Quarter-turn angle (`pi / 2`), in `double` precision. */
+const double  HALF_PI64     = 1.5707963267948966;
+/** Quarter-turn angle (`pi / 2`), in 128-bit `decimal` precision. */
+const decimal HALF_PI128    = 1.5707963267948966192313216916397514421m;
+/** Default `double`-precision value of `pi / 2` (alias for `HALF_PI64`). */
+const double  HALF_PI       = HALF_PI64;
+
+/** Eighth-turn angle (`pi / 4`), in `half` precision. */
+const half    QUARTER_PI16  = 0.7853982h;
+/** Eighth-turn angle (`pi / 4`), in `float` precision. */
+const float   QUARTER_PI32  = 0.785398185f;
+/** Eighth-turn angle (`pi / 4`), in `double` precision. */
+const double  QUARTER_PI64  = 0.7853981633974483;
+/** Eighth-turn angle (`pi / 4`), in 128-bit `decimal` precision. */
+const decimal QUARTER_PI128 = 0.78539816339744830961566084581987572105m;
+/** Default `double`-precision value of `pi / 4` (alias for `QUARTER_PI64`). */
+const double  QUARTER_PI    = QUARTER_PI64;
+
+/** Reciprocal of `pi` (`1 / pi`), in `half` precision. */
+const half    INV_PI16      = 0.3183099h;
+/** Reciprocal of `pi` (`1 / pi`), in `float` precision. */
+const float   INV_PI32      = 0.318309873f;
+/** Reciprocal of `pi` (`1 / pi`), in `double` precision. */
+const double  INV_PI64      = 0.3183098861837907;
+/** Reciprocal of `pi` (`1 / pi`), in 128-bit `decimal` precision. */
+const decimal INV_PI128     = 0.31830988618379067153776752674502872407m;
+/** Default `double`-precision value of `1 / pi` (alias for `INV_PI64`). */
+const double  INV_PI        = INV_PI64;
+
+/** Ratio `2 / pi`, in `half` precision. */
+const half    TWO_OVER_PI16  = 0.6366198h;
+/** Ratio `2 / pi`, in `float` precision. */
+const float   TWO_OVER_PI32  = 0.636619747f;
+/** Ratio `2 / pi`, in `double` precision. */
+const double  TWO_OVER_PI64  = 0.6366197723675814;
+/** Ratio `2 / pi`, in 128-bit `decimal` precision. */
+const decimal TWO_OVER_PI128 = 0.63661977236758134307553505349005744814m;
+/** Default `double`-precision value of `2 / pi` (alias for `TWO_OVER_PI64`). */
+const double  TWO_OVER_PI    = TWO_OVER_PI64;
+
+// ==================== Euler & Logarithmic Constants ====================
+
+/** Euler's number (`e`), base of natural logarithms, in `half` precision. */
+const half    E16           = 2.718282h;
+/** Euler's number (`e`), base of natural logarithms, in `float` precision. */
+const float   E32           = 2.71828175f;
+/** Euler's number (`e`), base of natural logarithms, in `double` precision. */
+const double  E64           = 2.718281828459045;
+/** Euler's number (`e`), base of natural logarithms, in 128-bit `decimal` precision. */
+const decimal E128          = 2.7182818284590452353602874713526624978m;
+/** Default `double`-precision value of Euler's number `e` (alias for `E64`). */
+const double  E             = E64;
+
+/** Natural logarithm of 2 (`ln(2)`), in `half` precision. */
+const half    LN2_16        = 0.6931472h;
+/** Natural logarithm of 2 (`ln(2)`), in `float` precision. */
+const float   LN2_32        = 0.693147182f;
+/** Natural logarithm of 2 (`ln(2)`), in `double` precision. */
+const double  LN2_64        = 0.6931471805599453;
+/** Natural logarithm of 2 (`ln(2)`), in 128-bit `decimal` precision. */
+const decimal LN2_128       = 0.69314718055994530941723212145817656808m;
+/** Default `double`-precision value of `ln(2)` (alias for `LN2_64`). */
+const double  LN2           = LN2_64;
+
+/** Natural logarithm of 10 (`ln(10)`), in `half` precision. */
+const half    LN10_16       = 2.302585h;
+/** Natural logarithm of 10 (`ln(10)`), in `float` precision. */
+const float   LN10_32       = 2.30258512f;
+/** Natural logarithm of 10 (`ln(10)`), in `double` precision. */
+const double  LN10_64       = 2.302585092994046;
+/** Natural logarithm of 10 (`ln(10)`), in 128-bit `decimal` precision. */
+const decimal LN10_128      = 2.3025850929940456840179914546843642076m;
+/** Default `double`-precision value of `ln(10)` (alias for `LN10_64`). */
+const double  LN10          = LN10_64;
+
+/** Base-2 logarithm of `e` (`log2(e)`), in `half` precision. */
+const half    LOG2E_16      = 1.442695h;
+/** Base-2 logarithm of `e` (`log2(e)`), in `float` precision. */
+const float   LOG2E_32      = 1.44269502f;
+/** Base-2 logarithm of `e` (`log2(e)`), in `double` precision. */
+const double  LOG2E_64      = 1.4426950408889634;
+/** Base-2 logarithm of `e` (`log2(e)`), in 128-bit `decimal` precision. */
+const decimal LOG2E_128     = 1.4426950408889634073599246810018921374m;
+/** Default `double`-precision value of `log2(e)` (alias for `LOG2E_64`). */
+const double  LOG2E         = LOG2E_64;
+
+/** Base-10 logarithm of `e` (`log10(e)`), in `half` precision. */
+const half    LOG10E_16     = 0.4342945h;
+/** Base-10 logarithm of `e` (`log10(e)`), in `float` precision. */
+const float   LOG10E_32     = 0.434294492f;
+/** Base-10 logarithm of `e` (`log10(e)`), in `double` precision. */
+const double  LOG10E_64     = 0.4342944819032518;
+/** Base-10 logarithm of `e` (`log10(e)`), in 128-bit `decimal` precision. */
+const decimal LOG10E_128    = 0.43429448190325182765112891891660508229m;
+/** Default `double`-precision value of `log10(e)` (alias for `LOG10E_64`). */
+const double  LOG10E        = LOG10E_64;
+
+// ==================== Algebraic & Angle Constants ====================
+
+/** Square root of 2 (`sqrt(2)`), in `half` precision. */
+const half    SQRT2_16      = 1.414214h;
+/** Square root of 2 (`sqrt(2)`), in `float` precision. */
+const float   SQRT2_32      = 1.41421354f;
+/** Square root of 2 (`sqrt(2)`), in `double` precision. */
+const double  SQRT2_64      = 1.4142135623730951;
+/** Square root of 2 (`sqrt(2)`), in 128-bit `decimal` precision. */
+const decimal SQRT2_128     = 1.4142135623730950488016887242096980786m;
+/** Default `double`-precision value of `sqrt(2)` (alias for `SQRT2_64`). */
+const double  SQRT2         = SQRT2_64;
+
+/** Reciprocal square root of 2 (`1 / sqrt(2)`), in `half` precision. */
+const half    SQRT1_2_16    = 0.7071068h;
+/** Reciprocal square root of 2 (`1 / sqrt(2)`), in `float` precision. */
+const float   SQRT1_2_32    = 0.707106769f;
+/** Reciprocal square root of 2 (`1 / sqrt(2)`), in `double` precision. */
+const double  SQRT1_2_64    = 0.7071067811865476;
+/** Reciprocal square root of 2 (`1 / sqrt(2)`), in 128-bit `decimal` precision. */
+const decimal SQRT1_2_128   = 0.70710678118654752440084436210484903928m;
+/** Default `double`-precision value of `1 / sqrt(2)` (alias for `SQRT1_2_64`). */
+const double  SQRT1_2       = SQRT1_2_64;
+
+/** Square root of 3 (`sqrt(3)`), in `half` precision. */
+const half    SQRT3_16      = 1.732051h;
+/** Square root of 3 (`sqrt(3)`), in `float` precision. */
+const float   SQRT3_32      = 1.73205078f;
+/** Square root of 3 (`sqrt(3)`), in `double` precision. */
+const double  SQRT3_64      = 1.7320508075688772;
+/** Square root of 3 (`sqrt(3)`), in 128-bit `decimal` precision. */
+const decimal SQRT3_128     = 1.7320508075688772935274463415058723669m;
+/** Default `double`-precision value of `sqrt(3)` (alias for `SQRT3_64`). */
+const double  SQRT3         = SQRT3_64;
+
+/** Golden ratio (`(1 + sqrt(5)) / 2`), in `half` precision. */
+const half    PHI16         = 1.618034h;
+/** Golden ratio (`(1 + sqrt(5)) / 2`), in `float` precision. */
+const float   PHI32         = 1.61803401f;
+/** Golden ratio (`(1 + sqrt(5)) / 2`), in `double` precision. */
+const double  PHI64         = 1.618033988749895;
+/** Golden ratio (`(1 + sqrt(5)) / 2`), in 128-bit `decimal` precision. */
+const decimal PHI128        = 1.6180339887498948482045868343656381177m;
+/** Default `double`-precision value of the golden ratio `phi` (alias for `PHI64`). */
+const double  PHI           = PHI64;
+
+/** Degrees-to-radians multiplier (`pi / 180`), in `half` precision. */
+const half    DEG_TO_RAD16  = 0.01745329h;
+/** Degrees-to-radians multiplier (`pi / 180`), in `float` precision. */
+const float   DEG_TO_RAD32  = 0.0174532924f;
+/** Degrees-to-radians multiplier (`pi / 180`), in `double` precision. */
+const double  DEG_TO_RAD64  = 0.017453292519943295;
+/** Degrees-to-radians multiplier (`pi / 180`), in 128-bit `decimal` precision. */
+const decimal DEG_TO_RAD128 = 0.017453292519943295769236907684886127134m;
+/** Default `double`-precision degrees-to-radians multiplier (alias for `DEG_TO_RAD64`). */
+const double  DEG_TO_RAD    = DEG_TO_RAD64;
+
+/** Radians-to-degrees multiplier (`180 / pi`), in `half` precision. */
+const half    RAD_TO_DEG16  = 57.29578h;
+/** Radians-to-degrees multiplier (`180 / pi`), in `float` precision. */
+const float   RAD_TO_DEG32  = 57.2957802f;
+/** Radians-to-degrees multiplier (`180 / pi`), in `double` precision. */
+const double  RAD_TO_DEG64  = 57.29577951308232;
+/** Radians-to-degrees multiplier (`180 / pi`), in 128-bit `decimal` precision. */
+const decimal RAD_TO_DEG128 = 57.295779513082320876798154814105170332m;
+/** Default `double`-precision radians-to-degrees multiplier (alias for `RAD_TO_DEG64`). */
+const double  RAD_TO_DEG    = RAD_TO_DEG64;
+
+// ==================== Internal Cody-Waite Split Constants ====================
+
+private const double  CW_HALF_PI64_P1  = 1.5707963109016418;
+private const double  CW_HALF_PI64_P2  = 1.5893254712295857e-08;
+private const double  CW_HALF_PI64_P3  = 6.123233995736766e-17;
+
+private const double  CW_LN2_64_HI     = 0.6931471675634384;
+private const double  CW_LN2_64_LO     = 1.2996506893889889e-08;
+
+private const decimal CW_HALF_PI128_P1 = 1.5707963267948966135101329655299196020m;
+private const decimal CW_HALF_PI128_P2 = 5.7211887261098317967626625585901321615e-18m;
+private const decimal CW_HALF_PI128_P3 = 4.3359050650618905123985207834062851641e-35m;
+
+private const decimal CW_LN2_128_HI    = 0.69314718055994530010455179080963716842m;
+private const decimal CW_LN2_128_LO    = 9.3126803306485393996531587876195325979e-18m;

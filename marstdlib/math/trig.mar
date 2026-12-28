@@ -1,0 +1,783 @@
+import parent math;
+
+/** Simultaneous sine and cosine result returned by `sincos(x)`. */
+struct SinCosResult<T extends FloatingPoint> {
+  /** Sine of the angle (`sin(x)`). */
+  public T sin;
+  /** Cosine of the angle (`cos(x)`). */
+  public T cos;
+
+  /** Creates a zero-initialized `SinCosResult<T>`. */
+  public SinCosResult() {
+  }
+
+  /** Creates a `SinCosResult<T>` with the given `sin` and `cos` values. */
+  public SinCosResult(T sin, T cos) {
+    this.sin = sin;
+    this.cos = cos;
+  }
+
+  @Override
+  public string toString() {
+    return "(sin=\{sin}, cos=\{cos})";
+  }
+}
+
+// ==================== Internal Trigonometric Kernels ====================
+
+@Inline(InlineMode.ALWAYS)
+private double sin_kernel64(double r) {
+  double r2 = r * r;
+  double p =  2.8114572543455206e-15;                                   // +1/17!
+  p = -7.647163731819816e-13  + r2 * p;                                 // -1/15!
+  p =  1.6059043836821613e-10 + r2 * p;                                 // +1/13!
+  p = -2.505210838544172e-8   + r2 * p;                                 // -1/11!
+  p =  2.755731922398589e-6   + r2 * p;                                 // +1/9!
+  p = -1.984126984126984e-4   + r2 * p;                                 // -1/7!
+  p =  8.333333333333333e-3   + r2 * p;                                 // +1/5!
+  p = -1.6666666666666666e-1  + r2 * p;                                 // -1/3!
+  return r * (1.0 + r2 * p);
+}
+
+@Inline(InlineMode.ALWAYS)
+private double cos_kernel64(double r) {
+  double r2 = r * r;
+  double p =  4.779477332387385e-14;                                    // +1/16!
+  p = -1.1470745597729725e-11 + r2 * p;                                 // -1/14!
+  p =  2.08767569878681e-9    + r2 * p;                                 // +1/12!
+  p = -2.7557319223985893e-7  + r2 * p;                                 // -1/10!
+  p =  2.48015873015873e-5    + r2 * p;                                 // +1/8!
+  p = -1.388888888888889e-3   + r2 * p;                                 // -1/6!
+  p =  4.1666666666666664e-2  + r2 * p;                                 // +1/4!
+  p = -0.5                    + r2 * p;                                 // -1/2!
+  return 1.0 + r2 * p;
+}
+
+private decimal sin_kernel128(decimal r) {
+  decimal r2 = r * r;
+  decimal p = 1.0m;
+  // Up to r^33 / 33! (< 2.1e-44 at r = pi/4)
+  for (int k = 16; k >= 1; k--) {
+    decimal denom = (decimal) (2 * k) * (decimal) (2 * k + 1);
+    p = 1.0m - p * r2 / denom;
+  }
+  return r * p;
+}
+
+private decimal cos_kernel128(decimal r) {
+  decimal r2 = r * r;
+  decimal p = 1.0m;
+  // Up to r^32 / 32! (< 9.2e-43 at r = pi/4)
+  for (int k = 16; k >= 1; k--) {
+    decimal denom = (decimal) (2 * k - 1) * (decimal) (2 * k);
+    p = 1.0m - p * r2 / denom;
+  }
+  return p;
+}
+
+@Inline(InlineMode.ALWAYS)
+private double atan_reduced64(double x) {
+  double u = x / (1.0 + sqrt(1.0 + x * x));
+  u = u / (1.0 + sqrt(1.0 + u * u));
+  double u2 = u * u;
+  double p = 0.04;                                                      // 1/25
+  p = 0.043478260869565216 - u2 * p;                                    // 1/23
+  p = 0.047619047619047616 - u2 * p;                                    // 1/21
+  p = 0.05263157894736842  - u2 * p;                                    // 1/19
+  p = 0.058823529411764705 - u2 * p;                                    // 1/17
+  p = 0.06666666666666667  - u2 * p;                                    // 1/15
+  p = 0.07692307692307693  - u2 * p;                                    // 1/13
+  p = 0.09090909090909091  - u2 * p;                                    // 1/11
+  p = 0.1111111111111111   - u2 * p;                                    // 1/9
+  p = 0.14285714285714285  - u2 * p;                                    // 1/7
+  p = 0.2                  - u2 * p;                                    // 1/5
+  p = 0.3333333333333333   - u2 * p;                                    // 1/3
+  p = 1.0                  - u2 * p;                                    // 1/1
+  return 4.0 * u * p;
+}
+
+private decimal atan_reduced128(decimal x) {
+  // x in [0, 1]; apply half-angle reduction three times -> u <= tan(pi/32) ~= 0.0985
+  decimal u = x / (1.0m + sqrt(1.0m + x * x));
+  u = u / (1.0m + sqrt(1.0m + u * u));
+  u = u / (1.0m + sqrt(1.0m + u * u));
+  decimal u2 = u * u;
+  decimal p = 1.0m / 37.0m;
+  for (int k = 17; k >= 0; k--) {
+    p = (1.0m / (decimal) (2 * k + 1)) - u2 * p;
+  }
+  return 8.0m * u * p;
+}
+
+// ==================== Simultaneous sincos ====================
+
+/** Computes both `sin(x)` and `cos(x)` in a single range reduction. */
+SinCosResult<decimal> sincos(decimal x) {
+  if (!decimal.isFinite(x)) {
+    return SinCosResult<decimal>(decimal.NAN, decimal.NAN);
+  }
+  if (x == 0.0m) {
+    return SinCosResult<decimal>(x, 1.0m);
+  }
+  decimal qf = rint(x * TWO_OVER_PI128);
+  decimal r = ((x - qf * CW_HALF_PI128_P1) - qf * CW_HALF_PI128_P2) - qf * CW_HALF_PI128_P3;
+  decimal s = sin_kernel128(r);
+  decimal c = cos_kernel128(r);
+  // Extract quadrant mod 4 safely even for very large qf
+  decimal q4 = qf - floor(qf * 0.25m) * 4.0m;
+  int quad = (int) rint(q4) & 3;
+  if (quad == 0) return SinCosResult<decimal>(s, c);
+  if (quad == 1) return SinCosResult<decimal>(c, -s);
+  if (quad == 2) return SinCosResult<decimal>(-s, -c);
+  return SinCosResult<decimal>(-c, s);
+}
+
+/** Computes both `sin(x)` and `cos(x)` in a single range reduction. */
+SinCosResult<double> sincos(double x) {
+  if (!double.isFinite(x)) {
+    return SinCosResult<double>(double.NAN, double.NAN);
+  }
+  if (x == 0.0) {
+    return SinCosResult<double>(x, 1.0);
+  }
+  // For very large arguments, elevate range reduction to binary128 for extra precision
+  if (fabs(x) > 1048576.0) {
+    SinCosResult<decimal> hi = sincos((decimal) x);
+    return SinCosResult<double>((double) hi.sin, (double) hi.cos);
+  }
+  long q = (long) rint(x * TWO_OVER_PI64);
+  double qd = (double) q;
+  double r = ((x - qd * CW_HALF_PI64_P1) - qd * CW_HALF_PI64_P2) - qd * CW_HALF_PI64_P3;
+  double s = sin_kernel64(r);
+  double c = cos_kernel64(r);
+  int quad = (int) (q & 3l);
+  if (quad == 0) return SinCosResult<double>(s, c);
+  if (quad == 1) return SinCosResult<double>(c, -s);
+  if (quad == 2) return SinCosResult<double>(-s, -c);
+  return SinCosResult<double>(-c, s);
+}
+
+/** Computes both `sin(x)` and `cos(x)` in a single range reduction. */
+@Inline
+SinCosResult<float> sincos(float x) {
+  if (!float.isFinite(x)) return SinCosResult<float>(float.NAN, float.NAN);
+  if (x == 0.0f) return SinCosResult<float>(x, 1.0f);
+  SinCosResult<double> r = sincos((double) x);
+  return SinCosResult<float>((float) r.sin, (float) r.cos);
+}
+
+/** Computes both `sin(x)` and `cos(x)` in a single range reduction. */
+@Inline
+SinCosResult<half> sincos(half x) {
+  if (!half.isFinite(x)) return SinCosResult<half>(half.NAN, half.NAN);
+  if (x == 0.0h) return SinCosResult<half>(x, 1.0h);
+  SinCosResult<double> r = sincos((double) x);
+  return SinCosResult<half>((half) r.sin, (half) r.cos);
+}
+
+// ==================== Primary Circular Trigonometric Functions (sin, cos, tan) ====================
+
+/** Returns the sine of `x` (radians), preserving `-0.0` and returning `NAN` for `±Inf`. */
+decimal sin(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return x;
+  decimal qf = rint(x * TWO_OVER_PI128);
+  decimal r = ((x - qf * CW_HALF_PI128_P1) - qf * CW_HALF_PI128_P2) - qf * CW_HALF_PI128_P3;
+  decimal q4 = qf - floor(qf * 0.25m) * 4.0m;
+  int quad = (int) rint(q4) & 3;
+  if (quad == 0) return sin_kernel128(r);
+  if (quad == 1) return cos_kernel128(r);
+  if (quad == 2) return -sin_kernel128(r);
+  return -cos_kernel128(r);
+}
+
+/** Returns the sine of `x` (radians), preserving `-0.0` and returning `NAN` for `±Inf`. */
+double sin(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax <= QUARTER_PI64) return sin_kernel64(x);
+  if (ax > 1048576.0) return (double) sin((decimal) x);
+  long q = (long) rint(x * TWO_OVER_PI64);
+  double qd = (double) q;
+  double r = ((x - qd * CW_HALF_PI64_P1) - qd * CW_HALF_PI64_P2) - qd * CW_HALF_PI64_P3;
+  int quad = (int) (q & 3l);
+  if (quad == 0) return sin_kernel64(r);
+  if (quad == 1) return cos_kernel64(r);
+  if (quad == 2) return -sin_kernel64(r);
+  return -cos_kernel64(r);
+}
+
+/** Returns the sine of `x` (radians), preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+float sin(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return x;
+  return (float) sin((double) x);
+}
+
+/** Returns the sine of `x` (radians), preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+half sin(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return x;
+  return (half) sin((double) x);
+}
+
+/** Returns the cosine of `x` (radians), returning `NAN` for `±Inf`. */
+decimal cos(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return 1.0m;
+  decimal qf = rint(x * TWO_OVER_PI128);
+  decimal r = ((x - qf * CW_HALF_PI128_P1) - qf * CW_HALF_PI128_P2) - qf * CW_HALF_PI128_P3;
+  decimal q4 = qf - floor(qf * 0.25m) * 4.0m;
+  int quad = (int) rint(q4) & 3;
+  if (quad == 0) return cos_kernel128(r);
+  if (quad == 1) return -sin_kernel128(r);
+  if (quad == 2) return -cos_kernel128(r);
+  return sin_kernel128(r);
+}
+
+/** Returns the cosine of `x` (radians), returning `NAN` for `±Inf`. */
+double cos(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return 1.0;
+  double ax = fabs(x);
+  if (ax <= QUARTER_PI64) return cos_kernel64(ax);
+  if (ax > 1048576.0) return (double) cos((decimal) x);
+  long q = (long) rint(x * TWO_OVER_PI64);
+  double qd = (double) q;
+  double r = ((x - qd * CW_HALF_PI64_P1) - qd * CW_HALF_PI64_P2) - qd * CW_HALF_PI64_P3;
+  int quad = (int) (q & 3l);
+  if (quad == 0) return cos_kernel64(r);
+  if (quad == 1) return -sin_kernel64(r);
+  if (quad == 2) return -cos_kernel64(r);
+  return sin_kernel64(r);
+}
+
+/** Returns the cosine of `x` (radians), returning `NAN` for `±Inf`. */
+@Inline
+float cos(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return 1.0f;
+  return (float) cos((double) x);
+}
+
+/** Returns the cosine of `x` (radians), returning `NAN` for `±Inf`. */
+@Inline
+half cos(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return 1.0h;
+  return (half) cos((double) x);
+}
+
+/** Returns the tangent `sin(x) / cos(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+half tan(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return x;
+  SinCosResult<double> sc = sincos((double) x);
+  return (half) (sc.sin / sc.cos);
+}
+
+/** Returns the tangent `sin(x) / cos(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+float tan(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return x;
+  SinCosResult<double> sc = sincos((double) x);
+  return (float) (sc.sin / sc.cos);
+}
+
+/** Returns the tangent `sin(x) / cos(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+double tan(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return x;
+  SinCosResult<double> sc = sincos(x);
+  return sc.sin / sc.cos;
+}
+
+/** Returns the tangent `sin(x) / cos(x)`, preserving `-0.0` and returning `NAN` for `±Inf`. */
+@Inline
+decimal tan(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return x;
+  SinCosResult<decimal> sc = sincos(x);
+  return sc.sin / sc.cos;
+}
+
+// ==================== Reciprocal Circular Trigonometric Functions (sec, csc, cot) ====================
+
+/** Returns the secant `1 / cos(x)`, returning `1.0` at `±0.0` and `NAN` for `±Inf`. */
+@Inline
+half sec(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return 1.0h;
+  return (half) (1.0 / cos((double) x));
+}
+
+/** Returns the secant `1 / cos(x)`, returning `1.0` at `±0.0` and `NAN` for `±Inf`. */
+@Inline
+float sec(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return 1.0f;
+  return (float) (1.0 / cos((double) x));
+}
+
+/** Returns the secant `1 / cos(x)`, returning `1.0` at `±0.0` and `NAN` for `±Inf`. */
+@Inline
+double sec(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return 1.0;
+  return 1.0 / cos(x);
+}
+
+/** Returns the secant `1 / cos(x)`, returning `1.0` at `±0.0` and `NAN` for `±Inf`. */
+@Inline
+decimal sec(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return 1.0m;
+  return 1.0m / cos(x);
+}
+
+/** Returns the cosecant `1 / sin(x)` (`csc(±0.0) == ±Inf`, `csc(±Inf) == NAN`). */
+@Inline
+half csc(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  return (half) (1.0 / sin((double) x));
+}
+
+/** Returns the cosecant `1 / sin(x)` (`csc(±0.0) == ±Inf`, `csc(±Inf) == NAN`). */
+@Inline
+float csc(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  return (float) (1.0 / sin((double) x));
+}
+
+/** Returns the cosecant `1 / sin(x)` (`csc(±0.0) == ±Inf`, `csc(±Inf) == NAN`). */
+@Inline
+double csc(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  return 1.0 / sin(x);
+}
+
+/** Returns the cosecant `1 / sin(x)` (`csc(±0.0) == ±Inf`, `csc(±Inf) == NAN`). */
+@Inline
+decimal csc(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  return 1.0m / sin(x);
+}
+
+/** Returns the cotangent `cos(x) / sin(x)` (`cot(±0.0) == ±Inf`, `cot(±Inf) == NAN`). */
+@Inline
+half cot(half x) {
+  if (!half.isFinite(x)) return half.NAN;
+  if (x == 0.0h) return signbit(x) ? half.NEG_INF : half.POS_INF;
+  SinCosResult<double> sc = sincos((double) x);
+  return (half) (sc.cos / sc.sin);
+}
+
+/** Returns the cotangent `cos(x) / sin(x)` (`cot(±0.0) == ±Inf`, `cot(±Inf) == NAN`). */
+@Inline
+float cot(float x) {
+  if (!float.isFinite(x)) return float.NAN;
+  if (x == 0.0f) return signbit(x) ? float.NEG_INF : float.POS_INF;
+  SinCosResult<double> sc = sincos((double) x);
+  return (float) (sc.cos / sc.sin);
+}
+
+/** Returns the cotangent `cos(x) / sin(x)` (`cot(±0.0) == ±Inf`, `cot(±Inf) == NAN`). */
+@Inline
+double cot(double x) {
+  if (!double.isFinite(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? double.NEG_INF : double.POS_INF;
+  SinCosResult<double> sc = sincos(x);
+  return sc.cos / sc.sin;
+}
+
+/** Returns the cotangent `cos(x) / sin(x)` (`cot(±0.0) == ±Inf`, `cot(±Inf) == NAN`). */
+@Inline
+decimal cot(decimal x) {
+  if (!decimal.isFinite(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? decimal.NEG_INF : decimal.POS_INF;
+  SinCosResult<decimal> sc = sincos(x);
+  return sc.cos / sc.sin;
+}
+
+// ==================== Inverse Circular Functions (atan, atan2, asin, acos) ====================
+
+/** Returns the principal arctangent of `x` in `[-pi/2, pi/2]`, preserving `-0.0` and `atan(±Inf) == ±pi/2`. */
+double atan(double x) {
+  if (double.isNaN(x) || x == 0.0) return x;
+  if (x == double.POS_INF) return HALF_PI64;
+  if (x == double.NEG_INF) return -HALF_PI64;
+  double ax = fabs(x);
+  double res = ax <= 1.0 ? atan_reduced64(ax) : HALF_PI64 - atan_reduced64(1.0 / ax);
+  return copysign(res, x);
+}
+
+/** Returns the principal arctangent of `x` in `[-pi/2, pi/2]`, preserving `-0.0` and `atan(±Inf) == ±pi/2`. */
+@Inline
+float atan(float x) {
+  if (float.isNaN(x) || x == 0.0f) return x;
+  return (float) atan((double) x);
+}
+
+/** Returns the principal arctangent of `x` in `[-pi/2, pi/2]`, preserving `-0.0` and `atan(±Inf) == ±pi/2`. */
+@Inline
+half atan(half x) {
+  if (half.isNaN(x) || x == 0.0h) return x;
+  return (half) atan((double) x);
+}
+
+/** Returns the principal arctangent of `x` in `[-pi/2, pi/2]`, preserving `-0.0` and `atan(±Inf) == ±pi/2`. */
+decimal atan(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m) return x;
+  if (x == decimal.POS_INF) return HALF_PI128;
+  if (x == decimal.NEG_INF) return -HALF_PI128;
+  decimal ax = fabs(x);
+  decimal res = ax <= 1.0m ? atan_reduced128(ax) : HALF_PI128 - atan_reduced128(1.0m / ax);
+  return copysign(res, x);
+}
+
+/**
+ * Returns the two-argument arctangent `atan2(y, x)` in `[-pi, pi]` with full
+ * IEEE 754 handling of `±0.0`, `±Inf`, and `NAN`.
+ */
+double atan2(double y, double x) {
+  if (double.isNaN(y) || double.isNaN(x)) return double.NAN;
+  if (y == 0.0) {
+    if (signbit(x)) return signbit(y) ? -PI64 : PI64;
+    return y; // preserves ±0.0
+  }
+  if (x == 0.0) {
+    return y > 0.0 ? HALF_PI64 : -HALF_PI64;
+  }
+  if (double.isInfinite(x)) {
+    if (double.isInfinite(y)) {
+      if (x > 0.0) return y > 0.0 ? QUARTER_PI64 : -QUARTER_PI64;
+      return y > 0.0 ? 3.0 * QUARTER_PI64 : -3.0 * QUARTER_PI64;
+    }
+    if (x > 0.0) return copysign(0.0, y);
+    return y > 0.0 ? PI64 : -PI64;
+  }
+  if (double.isInfinite(y)) {
+    return y > 0.0 ? HALF_PI64 : -HALF_PI64;
+  }
+  double a = atan(y / x);
+  if (x > 0.0) return a;
+  return y > 0.0 ? a + PI64 : a - PI64;
+}
+
+/**
+ * Returns the two-argument arctangent `atan2(y, x)` in `[-pi, pi]` with full
+ * IEEE 754 handling of `±0.0`, `±Inf`, and `NAN`.
+ */
+@Inline
+float atan2(float y, float x) {
+  if (float.isNaN(y) || float.isNaN(x)) return float.NAN;
+  return (float) atan2((double) y, (double) x);
+}
+
+/**
+ * Returns the two-argument arctangent `atan2(y, x)` in `[-pi, pi]` with full
+ * IEEE 754 handling of `±0.0`, `±Inf`, and `NAN`.
+ */
+@Inline
+half atan2(half y, half x) {
+  if (half.isNaN(y) || half.isNaN(x)) return half.NAN;
+  return (half) atan2((double) y, (double) x);
+}
+
+/**
+ * Returns the two-argument arctangent `atan2(y, x)` in `[-pi, pi]` with full
+ * IEEE 754 handling of `±0.0`, `±Inf`, and `NAN`.
+ */
+decimal atan2(decimal y, decimal x) {
+  if (decimal.isNaN(y) || decimal.isNaN(x)) return decimal.NAN;
+  if (y == 0.0m) {
+    if (signbit(x)) return signbit(y) ? -PI128 : PI128;
+    return y;
+  }
+  if (x == 0.0m) {
+    return y > 0.0m ? HALF_PI128 : -HALF_PI128;
+  }
+  if (decimal.isInfinite(x)) {
+    if (decimal.isInfinite(y)) {
+      if (x > 0.0m) return y > 0.0m ? QUARTER_PI128 : -QUARTER_PI128;
+      return y > 0.0m ? 3.0m * QUARTER_PI128 : -3.0m * QUARTER_PI128;
+    }
+    if (x > 0.0m) return copysign(0.0m, y);
+    return y > 0.0m ? PI128 : -PI128;
+  }
+  if (decimal.isInfinite(y)) {
+    return y > 0.0m ? HALF_PI128 : -HALF_PI128;
+  }
+  decimal a = atan(y / x);
+  if (x > 0.0m) return a;
+  return y > 0.0m ? a + PI128 : a - PI128;
+}
+
+/** Returns the principal arcsine in `[-pi/2, pi/2]`, preserving `-0.0` (`|x| > 1 -> NAN`). */
+double asin(double x) {
+  if (double.isNaN(x) || x == 0.0) return x;
+  double ax = fabs(x);
+  if (ax > 1.0) return double.NAN;
+  if (ax == 1.0) return copysign(HALF_PI64, x);
+  double res;
+  if (ax <= 0.5) {
+    res = atan(ax / sqrt(1.0 - ax * ax));
+  } else {
+    // 1 - ax^2 = (1 - ax) * (1 + ax) avoids cancellation near |x| == 1
+    res = HALF_PI64 - atan(sqrt((1.0 - ax) * (1.0 + ax)) / ax);
+  }
+  return copysign(res, x);
+}
+
+/** Returns the principal arcsine in `[-pi/2, pi/2]`, preserving `-0.0` (`|x| > 1 -> NAN`). */
+@Inline
+float asin(float x) {
+  if (float.isNaN(x) || x == 0.0f) return x;
+  return (float) asin((double) x);
+}
+
+/** Returns the principal arcsine in `[-pi/2, pi/2]`, preserving `-0.0` (`|x| > 1 -> NAN`). */
+@Inline
+half asin(half x) {
+  if (half.isNaN(x) || x == 0.0h) return x;
+  return (half) asin((double) x);
+}
+
+/** Returns the principal arcsine in `[-pi/2, pi/2]`, preserving `-0.0` (`|x| > 1 -> NAN`). */
+decimal asin(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m) return x;
+  decimal ax = fabs(x);
+  if (ax > 1.0m) return decimal.NAN;
+  if (ax == 1.0m) return copysign(HALF_PI128, x);
+  decimal res;
+  if (ax <= 0.5m) {
+    res = atan(ax / sqrt(1.0m - ax * ax));
+  } else {
+    res = HALF_PI128 - atan(sqrt((1.0m - ax) * (1.0m + ax)) / ax);
+  }
+  return copysign(res, x);
+}
+
+/** Returns the principal arccosine in `[0, pi]` (`acos(1) == +0.0`, `|x| > 1 -> NAN`). */
+double acos(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x < -1.0 || x > 1.0) return double.NAN;
+  if (x == 1.0) return 0.0;
+  if (x == -1.0) return PI64;
+  if (x == 0.0) return HALF_PI64;
+  if (x > 0.5) {
+    return 2.0 * asin(sqrt(0.5 * (1.0 - x)));
+  }
+  if (x < -0.5) {
+    return PI64 - 2.0 * asin(sqrt(0.5 * (1.0 + x)));
+  }
+  return HALF_PI64 - asin(x);
+}
+
+/** Returns the principal arccosine in `[0, pi]` (`acos(1) == +0.0`, `|x| > 1 -> NAN`). */
+@Inline
+float acos(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acos((double) x);
+}
+
+/** Returns the principal arccosine in `[0, pi]` (`acos(1) == +0.0`, `|x| > 1 -> NAN`). */
+@Inline
+half acos(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acos((double) x);
+}
+
+/** Returns the principal arccosine in `[0, pi]` (`acos(1) == +0.0`, `|x| > 1 -> NAN`). */
+decimal acos(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x < -1.0m || x > 1.0m) return decimal.NAN;
+  if (x == 1.0m) return 0.0m;
+  if (x == -1.0m) return PI128;
+  if (x == 0.0m) return HALF_PI128;
+  if (x > 0.5m) {
+    return 2.0m * asin(sqrt(0.5m * (1.0m - x)));
+  }
+  if (x < -0.5m) {
+    return PI128 - 2.0m * asin(sqrt(0.5m * (1.0m + x)));
+  }
+  return HALF_PI128 - asin(x);
+}
+
+// ==================== Inverse Reciprocal Circular Functions (asec, acsc, acot, acot_signed) ====================
+
+/** Returns the principal arcsecant in `[0, pi] \ {pi/2}` (`|x| < 1 -> NAN`, `asec(±Inf) == pi/2`). */
+@Inline
+double asec(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (fabs(x) < 1.0) return double.NAN;
+  if (double.isInfinite(x)) return HALF_PI64;
+  return acos(1.0 / x);
+}
+
+/** Returns the principal arcsecant in `[0, pi] \ {pi/2}` (`|x| < 1 -> NAN`, `asec(±Inf) == pi/2`). */
+@Inline
+float asec(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) asec((double) x);
+}
+
+/** Returns the principal arcsecant in `[0, pi] \ {pi/2}` (`|x| < 1 -> NAN`, `asec(±Inf) == pi/2`). */
+@Inline
+half asec(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) asec((double) x);
+}
+
+/** Returns the principal arcsecant in `[0, pi] \ {pi/2}` (`|x| < 1 -> NAN`, `asec(±Inf) == pi/2`). */
+@Inline
+decimal asec(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (fabs(x) < 1.0m) return decimal.NAN;
+  if (decimal.isInfinite(x)) return HALF_PI128;
+  return acos(1.0m / x);
+}
+
+/** Returns the principal arccosecant in `[-pi/2, pi/2] \ {0}` (`|x| < 1 -> NAN`, `acsc(±Inf) == ±0.0`). */
+@Inline
+double acsc(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (fabs(x) < 1.0) return double.NAN;
+  if (double.isInfinite(x)) return copysign(0.0, x);
+  return asin(1.0 / x);
+}
+
+/** Returns the principal arccosecant in `[-pi/2, pi/2] \ {0}` (`|x| < 1 -> NAN`, `acsc(±Inf) == ±0.0`). */
+@Inline
+float acsc(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acsc((double) x);
+}
+
+/** Returns the principal arccosecant in `[-pi/2, pi/2] \ {0}` (`|x| < 1 -> NAN`, `acsc(±Inf) == ±0.0`). */
+@Inline
+half acsc(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acsc((double) x);
+}
+
+/** Returns the principal arccosecant in `[-pi/2, pi/2] \ {0}` (`|x| < 1 -> NAN`, `acsc(±Inf) == ±0.0`). */
+@Inline
+decimal acsc(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (fabs(x) < 1.0m) return decimal.NAN;
+  if (decimal.isInfinite(x)) return copysign(0.0m, x);
+  return asin(1.0m / x);
+}
+
+/**
+ * Returns the continuous principal arccotangent in `(0, pi)` (continuous at `x = 0`):
+ * `acot(±0.0) == pi/2`, `acot(+Inf) == +0.0`, `acot(-Inf) == pi`.
+ *
+ * For the odd branch `(-pi/2, pi/2]`, see `acot_signed(x)`.
+ */
+double acot(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return HALF_PI64;
+  if (x == double.POS_INF) return 0.0;
+  if (x == double.NEG_INF) return PI64;
+  if (x > 1.0) return atan(1.0 / x);
+  if (x < -1.0) return PI64 + atan(1.0 / x);
+  return HALF_PI64 - atan(x);
+}
+
+/**
+ * Returns the continuous principal arccotangent in `(0, pi)` (continuous at `x = 0`):
+ * `acot(±0.0) == pi/2`, `acot(+Inf) == +0.0`, `acot(-Inf) == pi`.
+ *
+ * For the odd branch `(-pi/2, pi/2]`, see `acot_signed(x)`.
+ */
+@Inline
+float acot(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acot((double) x);
+}
+
+/**
+ * Returns the continuous principal arccotangent in `(0, pi)` (continuous at `x = 0`):
+ * `acot(±0.0) == pi/2`, `acot(+Inf) == +0.0`, `acot(-Inf) == pi`.
+ *
+ * For the odd branch `(-pi/2, pi/2]`, see `acot_signed(x)`.
+ */
+@Inline
+half acot(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acot((double) x);
+}
+
+/**
+ * Returns the continuous principal arccotangent in `(0, pi)` (continuous at `x = 0`):
+ * `acot(±0.0) == pi/2`, `acot(+Inf) == +0.0`, `acot(-Inf) == pi`.
+ *
+ * For the odd branch `(-pi/2, pi/2]`, see `acot_signed(x)`.
+ */
+decimal acot(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return HALF_PI128;
+  if (x == decimal.POS_INF) return 0.0m;
+  if (x == decimal.NEG_INF) return PI128;
+  if (x > 1.0m) return atan(1.0m / x);
+  if (x < -1.0m) return PI128 + atan(1.0m / x);
+  return HALF_PI128 - atan(x);
+}
+
+/**
+ * Returns the odd arccotangent branch in `(-pi/2, pi/2]` (`atan(1/x)` convention):
+ * `acot_signed(+0.0) == +pi/2`, `acot_signed(-0.0) == -pi/2`, `acot_signed(±Inf) == ±0.0`.
+ */
+double acot_signed(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (x == 0.0) return signbit(x) ? -HALF_PI64 : HALF_PI64;
+  if (double.isInfinite(x)) return copysign(0.0, x);
+  double ax = fabs(x);
+  double res = ax > 1.0 ? atan(1.0 / ax) : HALF_PI64 - atan(ax);
+  return copysign(res, x);
+}
+
+/**
+ * Returns the odd arccotangent branch in `(-pi/2, pi/2]` (`atan(1/x)` convention):
+ * `acot_signed(+0.0) == +pi/2`, `acot_signed(-0.0) == -pi/2`, `acot_signed(±Inf) == ±0.0`.
+ */
+@Inline
+float acot_signed(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  return (float) acot_signed((double) x);
+}
+
+/**
+ * Returns the odd arccotangent branch in `(-pi/2, pi/2]` (`atan(1/x)` convention):
+ * `acot_signed(+0.0) == +pi/2`, `acot_signed(-0.0) == -pi/2`, `acot_signed(±Inf) == ±0.0`.
+ */
+@Inline
+half acot_signed(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  return (half) acot_signed((double) x);
+}
+
+/**
+ * Returns the odd arccotangent branch in `(-pi/2, pi/2]` (`atan(1/x)` convention):
+ * `acot_signed(+0.0) == +pi/2`, `acot_signed(-0.0) == -pi/2`, `acot_signed(±Inf) == ±0.0`.
+ */
+decimal acot_signed(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (x == 0.0m) return signbit(x) ? -HALF_PI128 : HALF_PI128;
+  if (decimal.isInfinite(x)) return copysign(0.0m, x);
+  decimal ax = fabs(x);
+  decimal res = ax > 1.0m ? atan(1.0m / ax) : HALF_PI128 - atan(ax);
+  return copysign(res, x);
+}

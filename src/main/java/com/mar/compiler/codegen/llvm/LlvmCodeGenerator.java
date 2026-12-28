@@ -264,8 +264,38 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean inlineHint,
             boolean optNone
     ) {
+        return buildFunctionHeader(
+                retType,
+                mangled,
+                paramHeader,
+                internalLinkage,
+                linkonceOdr,
+                inlineHint ? FunctionSymbol.InlineMode.HINT : FunctionSymbol.InlineMode.NONE,
+                optNone
+        );
+    }
+
+    String buildFunctionHeader(
+            String retType,
+            String mangled,
+            String paramHeader,
+            boolean internalLinkage,
+            boolean linkonceOdr,
+            FunctionSymbol.InlineMode inlineMode,
+            boolean optNone
+    ) {
         String linkage = linkonceOdr ? "linkonce_odr " : (internalLinkage ? "internal " : "");
-        String attrs = optNone ? " noinline optnone" : (inlineHint ? " inlinehint" : "");
+        String attrs;
+        if (optNone) {
+            attrs = " noinline optnone";
+        } else {
+            attrs = switch (inlineMode != null ? inlineMode : FunctionSymbol.InlineMode.NONE) {
+                case HINT -> " inlinehint";
+                case ALWAYS -> " alwaysinline";
+                case NEVER -> " noinline";
+                case NONE -> "";
+            };
+        }
         String comdat = linkonceOdr ? registerComdat(mangled) : "";
         return "define " + linkage + retType + " @" + mangled + "(" + paramHeader + ")" + attrs + comdat;
     }
@@ -565,7 +595,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         boolean hasTry = LlvmExceptionCodegen.containsTryStatement(body);
         FunctionBuilder fn = new FunctionBuilder(
-                buildFunctionHeader(retType, mangled, paramHeader.toString(), internalLinkage, linkonceOdr, sym.isInline(), hasTry)
+                buildFunctionHeader(retType, mangled, paramHeader.toString(), internalLinkage, linkonceOdr, sym.inlineMode(), hasTry)
         );
 
         Map<VariableSymbol, String> locals = new IdentityHashMap<>();
@@ -4527,7 +4557,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
                 if (!acc.hasBody()) {
                     FieldSymbol bf = info.backingField().orElseThrow();
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, false));
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, sym.inlineMode(), false));
                     String addr = info.isStatic()
                             ? resolveStaticFieldAddress(bf)
                             : emitFieldPtr("%this", owner, bf, fn);
@@ -4542,7 +4572,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     module.addFunction(fn);
                 } else if (acc.expressionBody() != null) {
                     boolean hasTry = LlvmExceptionCodegen.containsTryExpression(acc.expressionBody());
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, false, hasTry));
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader(retLlvm, mangled, thisParam, priv, linkonce, sym.inlineMode(), hasTry));
                     CodegenContext ctx = new CodegenContext(fn, new IdentityHashMap<>(), info.type(), info.isStatic() ? null : "%this", owner);
                     String fnArcMark = arcGen.initFunctionEntryArcMark(fn);
                     ctx.hasFunctionArcMark = true;
@@ -4582,7 +4612,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
                 if (!acc.hasBody()) {
                     FieldSymbol bf = info.backingField().orElseThrow();
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, false));
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, sym.inlineMode(), false));
                     String addr = info.isStatic()
                             ? resolveStaticFieldAddress(bf)
                             : emitFieldPtr("%this", owner, bf, fn);
@@ -4595,7 +4625,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 } else {
                     boolean hasTry = LlvmExceptionCodegen.containsTryStatement(acc.blockBody())
                             || LlvmExceptionCodegen.containsTryExpression(acc.expressionBody());
-                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, false, hasTry));
+                    FunctionBuilder fn = new FunctionBuilder(buildFunctionHeader("void", mangled, params, priv, linkonce, sym.inlineMode(), hasTry));
                     Map<VariableSymbol, String> locals = new IdentityHashMap<>();
                     VariableSymbol valueSym = model.getSetterValueParameter(acc).orElseThrow();
                     String fnArcMark = arcGen.initFunctionEntryArcMark(fn);

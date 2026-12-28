@@ -221,7 +221,7 @@ public final class LlvmTypeMapper {
         long align = composite.alignBytes();
         long size = composite.sizeBytes();
         String unitType = switch ((int) align) {
-            case 16 -> "i128";
+            case 16 -> "<2 x i64>";
             case 8 -> "i64";
             case 4 -> "i32";
             case 2 -> "i16";

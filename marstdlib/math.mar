@@ -1,19 +1,13 @@
-const half    PI16  = 3.1406;
-const half    E16   = 2.7188;
-const float   PI32  = 3.14159274;
-const float   E32   = 2.71828175;
-const double  PI64  = 3.1415926535897931;
-const double  E64   = 2.7182818284590451;
-const decimal PI128 = 3.14159265358979323846264338327950280;
-const decimal E128  = 2.71828182845904523536028747135266231;
-
-const double  PI    = PI64;
-const double  E     = E64;
-
-<T extends SignedNumber> T abs(T x) {
-  return x >= 0 ? x : -x;
-}
-
-<T extends FloatingPoint> T abs0(T x) {
-  return x <= 0 ? 0 - x : x;
-}
+/**module
+ * Pure-Mar IEEE 754 mathematical library covering all floating-point types
+ * (`half`, `float`, `double`, `decimal`) and integer types (`byte`..`ucent`).
+ *
+ * Provides mathematical constants, bit-level IEEE 754 utilities, rounding and
+ * integer helpers, overflow-checked (`*_exact`) arithmetic, exponential,
+ * logarithmic, power, root, circular trigonometric, and hyperbolic functions,
+ * with full handling of `NAN`, `POS_INF`, `NEG_INF`, and `-0.0` and zero
+ * external `libm` dependencies.
+ *
+ * @since 0.1.2
+ */
+import child math.*;

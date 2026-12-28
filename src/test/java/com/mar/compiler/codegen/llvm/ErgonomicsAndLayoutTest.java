@@ -172,9 +172,9 @@ class ErgonomicsAndLayoutTest {
                     double parsedD = double.parse("3.5");
                     boolean parsedB = boolean.parse("true");
 
-                    double nan = double.NaN;
-                    double inf = double.INFINITY;
-                    double ninf = double.NEGATIVE_INFINITY;
+                    double nan = double.NAN;
+                    double inf = double.POS_INF;
+                    double ninf = double.NEG_INF;
                     int flChecks = (double.isNaN(nan) ? 1 : 0)
                             + (double.isInfinite(inf) ? 2 : 0)
                             + (double.isInfinite(ninf) ? 4 : 0)

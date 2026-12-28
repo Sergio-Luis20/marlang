@@ -569,6 +569,7 @@ public final class GenericInstantiator {
 
             FunctionSemanticType sig = new FunctionSemanticType(retType, paramTypes, variadic);
             String specializedFnName = formatSpecializedName(template.name(), typeArgs);
+            FunctionSymbol.InlineMode genInline = DeclarationCollector.resolveInlineMode(clonedAst.annotations());
             FunctionSymbol concreteSym = new FunctionSymbol(
                     specializedFnName,
                     sig,
@@ -576,7 +577,9 @@ public final class GenericInstantiator {
                     template.modifiers(),
                     template.declarationPos(),
                     clonedAst.body() != null,
-                    thrownTypes
+                    thrownTypes,
+                    false,
+                    genInline
             );
 
             List<SemanticModel.GenericHasBinding> hasBindings = new ArrayList<>();

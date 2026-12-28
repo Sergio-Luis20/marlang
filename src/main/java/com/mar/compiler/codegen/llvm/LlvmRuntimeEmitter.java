@@ -39,6 +39,12 @@ final class LlvmRuntimeEmitter {
     static final String F128_TO_I128_FN = "__mar_f128_to_i128";
     static final String I128_TO_IEEE_BITS_FN = "__mar_i128_to_ieee_bits";
     static final String I128_TO_F128_FN = "__mar_i128_to_f128";
+    static final String F64_TO_F16_FN = "__mar_f64_to_f16";
+    static final String F16_TO_F32_FN = "__mar_f16_to_f32";
+    static final String I128_UDIV_FN = "__mar_i128_udiv";
+    static final String I128_UREM_FN = "__mar_i128_urem";
+    static final String I128_SDIV_FN = "__mar_i128_sdiv";
+    static final String I128_SREM_FN = "__mar_i128_srem";
     static final String PTR_TO_STR_FN = "__mar_ptr_to_string";
     static final String SLICE_TO_STR_FN = "__mar_slice_to_string";
     static final String BYTES_HASH_FN = "__mar_bytes_hash";
@@ -235,6 +241,12 @@ final class LlvmRuntimeEmitter {
     private boolean needF128ToI128 = false;
     private boolean needI128ToIeeeBits = false;
     private boolean needI128ToF128 = false;
+    private boolean needF64ToF16 = false;
+    private boolean needF16ToF32 = false;
+    private boolean needI128Udiv = false;
+    private boolean needI128Urem = false;
+    private boolean needI128Sdiv = false;
+    private boolean needI128Srem = false;
     private boolean needPtrToStr = false;
     private boolean needSliceToStr = false;
     private boolean needBytesHash = false;
@@ -388,6 +400,12 @@ final class LlvmRuntimeEmitter {
     void requireF128ToI128() { needF128ToI128 = true; }
     void requireI128ToIeeeBits() { needI128ToIeeeBits = true; }
     void requireI128ToF128() { needI128ToF128 = true; }
+    void requireF64ToF16() { needF64ToF16 = true; }
+    void requireF16ToF32() { needF16ToF32 = true; }
+    void requireI128Udiv() { needI128Udiv = true; }
+    void requireI128Urem() { needI128Urem = true; }
+    void requireI128Sdiv() { needI128Udiv = true; needI128Sdiv = true; }
+    void requireI128Srem() { needI128Urem = true; needI128Srem = true; }
     void requirePtrToStr() { needPtrToStr = true; }
     void requireSliceToStr() { needSliceToStr = true; }
     void requireBytesHash() { needBytesHash = true; }
@@ -689,6 +707,12 @@ final class LlvmRuntimeEmitter {
         if (needF128ToI128 && markOnce("f128ToI128")) { ieeeConvEmitter.emitF128ToI128Helper(); any = true; }
         if (needI128ToIeeeBits && markOnce("i128ToIeeeBits")) { ieeeConvEmitter.emitI128ToIeeeBitsHelper(); any = true; }
         if (needI128ToF128 && markOnce("i128ToF128")) { ieeeConvEmitter.emitI128ToF128Helper(); any = true; }
+        if (needF64ToF16 && markOnce("f64ToF16")) { ieeeConvEmitter.emitF64ToF16Helper(); any = true; }
+        if (needF16ToF32 && markOnce("f16ToF32")) { ieeeConvEmitter.emitF16ToF32Helper(); any = true; }
+        if (needI128Udiv && markOnce("i128Udiv")) { ieeeConvEmitter.emitI128UdivRemHelper(I128_UDIV_FN, false); any = true; }
+        if (needI128Urem && markOnce("i128Urem")) { ieeeConvEmitter.emitI128UdivRemHelper(I128_UREM_FN, true); any = true; }
+        if (needI128Sdiv && markOnce("i128Sdiv")) { ieeeConvEmitter.emitI128SdivHelper(); any = true; }
+        if (needI128Srem && markOnce("i128Srem")) { ieeeConvEmitter.emitI128SremHelper(); any = true; }
         if (needPtrToStr && markOnce("ptrToStr")) { stringEmitter.emitPtrToStringHelper(); any = true; }
         if (needBytesHash && markOnce("bytesHash")) { stringEmitter.emitBytesHashHelper(); any = true; }
         if (needParseI128 && markOnce("parseI128")) { stringEmitter.emitParseIntHelper(PARSE_I128_FN, true); any = true; }

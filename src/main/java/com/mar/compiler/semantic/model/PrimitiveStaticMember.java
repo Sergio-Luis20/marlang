@@ -5,7 +5,7 @@ import com.mar.compiler.semantic.type.SemanticType;
 
 /**
  * Resolved static constant or static method on a primitive type
- * (e.g. {@code int.MAX_VALUE}, {@code double.NaN}, {@code double.isNaN(x)}, {@code int.parse("123")}).
+ * (e.g. {@code int.MAX_VALUE}, {@code double.NAN}, {@code double.POS_INF}, {@code double.NEG_INF}, {@code double.isNaN(x)}, {@code int.parse("123")}).
  */
 public record PrimitiveStaticMember(
         SemanticType owner,
@@ -19,8 +19,8 @@ public record PrimitiveStaticMember(
         BITS,
         BYTES,
         NAN,
-        POSITIVE_INFINITY,
-        NEGATIVE_INFINITY,
+        POS_INF,
+        NEG_INF,
         MIN_NORMAL,
         IS_NAN,
         IS_INFINITE,

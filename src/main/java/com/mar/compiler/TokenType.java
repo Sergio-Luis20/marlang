@@ -36,7 +36,7 @@ public enum TokenType {
     KW_STRUCT("struct"), KW_UNION("union"),
     KW_CLASS("class"), KW_INTERFACE("interface"), KW_ENUM("enum"), KW_RECORD("record"), KW_ANNOTATION("annotation"),
     KW_EXTENDS("extends"), KW_IMPLEMENTS("implements"),
-    KW_ABSTRACT("abstract"), KW_PACK("pack"), KW_VOLATILE("volatile"), KW_INLINE("inline"),
+    KW_ABSTRACT("abstract"), KW_PACK("pack"), KW_VOLATILE("volatile"),
     KW_THIS("this"), KW_SUPER("super"),
     KW_SEALED("sealed"), KW_NONSEALED("nonsealed"), KW_PERMITS("permits"),
     KW_PRIVATE("private"), KW_PROTECTED("protected"), KW_PUBLIC("public"), KW_INTERNAL("internal"), KW_FAMILY("family"),
@@ -200,7 +200,7 @@ public enum TokenType {
         modifierKeywords = Collections.unmodifiableSet(EnumSet.of(
                 KW_PUBLIC, KW_PROTECTED, KW_INTERNAL, KW_FAMILY, KW_PRIVATE, KW_PACK,
                 KW_STATIC, KW_WEAK, KW_CONST, KW_ABSTRACT, KW_DEFAULT, KW_SEALED, KW_NONSEALED, KW_EXTERN,
-                KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE, KW_INLINE, KW_RECORD
+                KW_SYNCHRONIZED, KW_UNSAFE, KW_VOLATILE, KW_RECORD
         ));
         literals = Collections.unmodifiableSet(EnumSet.of(
                 INT_LIT, INT_BIN_LIT, INT_HEX_LIT, INT_OCTAL_LIT, FLOAT_LIT, FLOAT_HEX_LIT, CHAR_LIT,

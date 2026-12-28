@@ -16,13 +16,24 @@ public record FunctionSymbol(
         Position declarationPos,
         boolean hasBody,
         List<CompositeSemanticType> thrownTypes,
-        boolean unsafeCall
+        boolean unsafeCall,
+        InlineMode inlineMode
 ) implements Symbol {
+
+    public enum InlineMode {
+        NONE,
+        HINT,
+        ALWAYS,
+        NEVER
+    }
 
     public FunctionSymbol {
         parameterNames = List.copyOf(parameterNames);
         modifiers = Set.copyOf(modifiers);
         thrownTypes = List.copyOf(thrownTypes);
+        if (inlineMode == null) {
+            inlineMode = InlineMode.NONE;
+        }
     }
 
     public FunctionSymbol(
@@ -33,7 +44,7 @@ public record FunctionSymbol(
             Position declarationPos,
             boolean hasBody
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of(), false);
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of(), false, InlineMode.NONE);
     }
 
     public FunctionSymbol(
@@ -45,7 +56,20 @@ public record FunctionSymbol(
             boolean hasBody,
             List<CompositeSemanticType> thrownTypes
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, false);
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, false, InlineMode.NONE);
+    }
+
+    public FunctionSymbol(
+            String name,
+            FunctionSemanticType signature,
+            List<String> parameterNames,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            boolean hasBody,
+            List<CompositeSemanticType> thrownTypes,
+            boolean unsafeCall
+    ) {
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, unsafeCall, InlineMode.NONE);
     }
 
     public boolean isUnsafeCall() {
@@ -58,7 +82,7 @@ public record FunctionSymbol(
     }
 
     public boolean isInline() {
-        return modifiers.contains(TokenType.KW_INLINE);
+        return inlineMode == InlineMode.HINT || inlineMode == InlineMode.ALWAYS;
     }
 
     public boolean isVariadic() {

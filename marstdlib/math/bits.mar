@@ -1,0 +1,551 @@
+import parent math;
+
+// ==================== Internal Bit-Reinterpretation Unions ====================
+
+private union HalfBits {
+  public half f;
+  public ushort u;
+}
+
+private union FloatBits {
+  public float f;
+  public uint u;
+}
+
+private union DoubleBits {
+  public double f;
+  public ulong u;
+}
+
+private union DecimalBits {
+  public decimal f;
+  public ucent u;
+}
+
+/** Result of decomposing a floating-point number into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
+struct FrexpResult<T extends FloatingPoint> {
+  /** Normalized significand in `[0.5, 1.0)` (or `0`, `±Inf`, `NAN` for special inputs). */
+  public T mantissa;
+  /** Base-2 exponent such that `value == mantissa * 2^exponent`. */
+  public int exponent;
+
+  /** Creates a zero-initialized `FrexpResult<T>`. */
+  public FrexpResult() {
+  }
+
+  /** Creates a `FrexpResult<T>` with the given `mantissa` and `exponent`. */
+  public FrexpResult(T mantissa, int exponent) {
+    this.mantissa = mantissa;
+    this.exponent = exponent;
+  }
+
+  @Override
+  public string toString() {
+    return "(\{mantissa}, 2^\{exponent})";
+  }
+}
+
+// ==================== Bit Conversions ====================
+
+/** Reinterprets the IEEE 754 binary16 bit pattern of `x` as `ushort`. */
+@Inline(InlineMode.ALWAYS)
+ushort to_bits(half x) {
+  HalfBits b = { .f = x };
+  return b.u;
+}
+
+/** Reinterprets the IEEE 754 binary32 bit pattern of `x` as `uint`. */
+@Inline(InlineMode.ALWAYS)
+uint to_bits(float x) {
+  FloatBits b = { .f = x };
+  return b.u;
+}
+
+/** Reinterprets the IEEE 754 binary64 bit pattern of `x` as `ulong`. */
+@Inline(InlineMode.ALWAYS)
+ulong to_bits(double x) {
+  DoubleBits b = { .f = x };
+  return b.u;
+}
+
+/** Reinterprets the IEEE 754 binary128 bit pattern of `x` as `ucent`. */
+@Inline(InlineMode.ALWAYS)
+ucent to_bits(decimal x) {
+  DecimalBits b = { .f = x };
+  return b.u;
+}
+
+/** Constructs a `half` from its raw IEEE 754 binary16 bit pattern. */
+@Inline(InlineMode.ALWAYS)
+half from_bits_half(ushort bits) {
+  HalfBits b = { .u = bits };
+  return b.f;
+}
+
+/** Constructs a `float` from its raw IEEE 754 binary32 bit pattern. */
+@Inline(InlineMode.ALWAYS)
+float from_bits_float(uint bits) {
+  FloatBits b = { .u = bits };
+  return b.f;
+}
+
+/** Constructs a `double` from its raw IEEE 754 binary64 bit pattern. */
+@Inline(InlineMode.ALWAYS)
+double from_bits_double(ulong bits) {
+  DoubleBits b = { .u = bits };
+  return b.f;
+}
+
+/** Constructs a `decimal` from its raw IEEE 754 binary128 bit pattern. */
+@Inline(InlineMode.ALWAYS)
+decimal from_bits_decimal(ucent bits) {
+  DecimalBits b = { .u = bits };
+  return b.f;
+}
+
+// ==================== IEEE 754 Classification ====================
+
+/** Returns `true` if `x` is NaN. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> boolean is_nan(T x) {
+  return T.isNaN(x);
+}
+
+/** Returns `true` if `x` is `POS_INF` or `NEG_INF`. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> boolean is_infinite(T x) {
+  return T.isInfinite(x);
+}
+
+/** Returns `true` if `x` is neither NaN nor infinite. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> boolean is_finite(T x) {
+  return T.isFinite(x);
+}
+
+/** Returns `true` if `x` is a non-zero normal floating-point number. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> boolean is_normal(T x) {
+  T zero = 0.0;
+  if (!T.isFinite(x) || x == zero) {
+    return false;
+  }
+  T ax = x < zero ? -x : x;
+  return ax >= T.MIN_NORMAL;
+}
+
+/** Returns `true` if `x` is a non-zero subnormal (denormalized) number. */
+@Inline(InlineMode.ALWAYS)
+<T extends FloatingPoint> boolean is_subnormal(T x) {
+  T zero = 0.0;
+  if (!T.isFinite(x) || x == zero) {
+    return false;
+  }
+  T ax = x < zero ? -x : x;
+  return ax < T.MIN_NORMAL;
+}
+
+/** Returns `true` if the IEEE 754 sign bit of `x` is set (including `-0.0`, `NEG_INF`, and negative NaN). */
+@Inline(InlineMode.ALWAYS)
+boolean signbit(half x) {
+  return (to_bits(x) & 0x8000u16) != 0u16;
+}
+
+/** Returns `true` if the IEEE 754 sign bit of `x` is set (including `-0.0f`, `NEG_INF`, and negative NaN). */
+@Inline(InlineMode.ALWAYS)
+boolean signbit(float x) {
+  return (to_bits(x) & 0x80000000u32) != 0u32;
+}
+
+/** Returns `true` if the IEEE 754 sign bit of `x` is set (including `-0.0`, `NEG_INF`, and negative NaN). */
+@Inline(InlineMode.ALWAYS)
+boolean signbit(double x) {
+  return (to_bits(x) & 0x8000000000000000u64) != 0u64;
+}
+
+/** Returns `true` if the IEEE 754 sign bit of `x` is set (including `-0.0m`, `NEG_INF`, and negative NaN). */
+@Inline(InlineMode.ALWAYS)
+boolean signbit(decimal x) {
+  return (to_bits(x) >> 127u128) != 0u128;
+}
+
+/** Returns `true` if `x` is specifically IEEE 754 negative zero (`-0.0`). */
+@Inline(InlineMode.ALWAYS)
+boolean is_neg_zero(half x) {
+  return to_bits(x) == 0x8000u16;
+}
+
+/** Returns `true` if `x` is specifically IEEE 754 negative zero (`-0.0f`). */
+@Inline(InlineMode.ALWAYS)
+boolean is_neg_zero(float x) {
+  return to_bits(x) == 0x80000000u32;
+}
+
+/** Returns `true` if `x` is specifically IEEE 754 negative zero (`-0.0`). */
+@Inline(InlineMode.ALWAYS)
+boolean is_neg_zero(double x) {
+  return to_bits(x) == 0x8000000000000000u64;
+}
+
+/** Returns `true` if `x` is specifically IEEE 754 negative zero (`-0.0m`). */
+@Inline(InlineMode.ALWAYS)
+boolean is_neg_zero(decimal x) {
+  return to_bits(x) == (1u128 << 127u128);
+}
+
+// ==================== Sign & Magnitude Bit Operations ====================
+
+/** Returns the exact IEEE 754 magnitude of `x` by clearing its sign bit (`fabs(-0.0) == +0.0`). */
+@Inline(InlineMode.ALWAYS)
+half fabs(half x) {
+  return from_bits_half(to_bits(x) & 0x7FFFu16);
+}
+
+/** Returns the exact IEEE 754 magnitude of `x` by clearing its sign bit (`fabs(-0.0f) == +0.0f`). */
+@Inline(InlineMode.ALWAYS)
+float fabs(float x) {
+  return from_bits_float(to_bits(x) & 0x7FFFFFFFu32);
+}
+
+/** Returns the exact IEEE 754 magnitude of `x` by clearing its sign bit (`fabs(-0.0) == +0.0`). */
+@Inline(InlineMode.ALWAYS)
+double fabs(double x) {
+  return from_bits_double(to_bits(x) & 0x7FFFFFFFFFFFFFFFu64);
+}
+
+/** Returns the exact IEEE 754 magnitude of `x` by clearing its sign bit (`fabs(-0.0m) == +0.0m`). */
+@Inline(InlineMode.ALWAYS)
+decimal fabs(decimal x) {
+  ucent mask = (1u128 << 127u128) - 1u128;
+  return from_bits_decimal(to_bits(x) & mask);
+}
+
+/** Returns a value with the magnitude of `mag` and the sign bit of `sgn`. */
+@Inline(InlineMode.ALWAYS)
+half copysign(half mag, half sgn) {
+  ushort bits = (to_bits(mag) & 0x7FFFu16) | (to_bits(sgn) & 0x8000u16);
+  return from_bits_half(bits);
+}
+
+/** Returns a value with the magnitude of `mag` and the sign bit of `sgn`. */
+@Inline(InlineMode.ALWAYS)
+float copysign(float mag, float sgn) {
+  uint bits = (to_bits(mag) & 0x7FFFFFFFu32) | (to_bits(sgn) & 0x80000000u32);
+  return from_bits_float(bits);
+}
+
+/** Returns a value with the magnitude of `mag` and the sign bit of `sgn`. */
+@Inline(InlineMode.ALWAYS)
+double copysign(double mag, double sgn) {
+  ulong bits = (to_bits(mag) & 0x7FFFFFFFFFFFFFFFu64) | (to_bits(sgn) & 0x8000000000000000u64);
+  return from_bits_double(bits);
+}
+
+/** Returns a value with the magnitude of `mag` and the sign bit of `sgn`. */
+@Inline(InlineMode.ALWAYS)
+decimal copysign(decimal mag, decimal sgn) {
+  ucent signMask = 1u128 << 127u128;
+  ucent magMask = signMask - 1u128;
+  return from_bits_decimal((to_bits(mag) & magMask) | (to_bits(sgn) & signMask));
+}
+
+// ==================== Exponent / Mantissa Decomposition (frexp / ldexp / ilogb) ====================
+
+/** Decomposes `x` into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
+FrexpResult<double> frexp(double x) {
+  if (x == 0.0 || !double.isFinite(x)) {
+    return FrexpResult<double>(x, 0);
+  }
+  ulong bits = to_bits(x);
+  int exp = (int) ((bits >> 52u64) & 0x7FFu64);
+  if (exp == 0) {
+    // Subnormal: scale up by 2^54 so it becomes normal
+    double scaled = x * 18014398509481984.0;
+    bits = to_bits(scaled);
+    exp = (int) ((bits >> 52u64) & 0x7FFu64) - 54;
+  }
+  int outExp = exp - 1022;
+  ulong mantBits = (bits & 0x800FFFFFFFFFFFFFu64) | 0x3FE0000000000000u64;
+  return FrexpResult<double>(from_bits_double(mantBits), outExp);
+}
+
+/** Decomposes `x` into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
+@Inline
+FrexpResult<float> frexp(float x) {
+  if (x == 0.0f || !float.isFinite(x)) {
+    return FrexpResult<float>(x, 0);
+  }
+  FrexpResult<double> r = frexp((double) x);
+  return FrexpResult<float>((float) r.mantissa, r.exponent);
+}
+
+/** Decomposes `x` into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
+@Inline
+FrexpResult<half> frexp(half x) {
+  if (x == 0.0h || !half.isFinite(x)) {
+    return FrexpResult<half>(x, 0);
+  }
+  FrexpResult<double> r = frexp((double) x);
+  return FrexpResult<half>((half) r.mantissa, r.exponent);
+}
+
+/** Decomposes `x` into `mantissa * 2^exponent` with `|mantissa| in [0.5, 1.0)`. */
+FrexpResult<decimal> frexp(decimal x) {
+  if (x == 0.0m || !decimal.isFinite(x)) {
+    return FrexpResult<decimal>(x, 0);
+  }
+  ucent bits = to_bits(x);
+  int exp = (int) ((bits >> 112u128) & 0x7FFFu128);
+  if (exp == 0) {
+    // Subnormal: scale up by 2^114
+    decimal scale114 = from_bits_decimal(((ucent) (16383 + 114)) << 112u128);
+    bits = to_bits(x * scale114);
+    exp = (int) ((bits >> 112u128) & 0x7FFFu128) - 114;
+  }
+  int outExp = exp - 16382;
+  ucent signAndFracMask = (1u128 << 127u128) | ((1u128 << 112u128) - 1u128);
+  ucent biasHalf = ((ucent) 16382) << 112u128;
+  ucent mantBits = (bits & signAndFracMask) | biasHalf;
+  return FrexpResult<decimal>(from_bits_decimal(mantBits), outExp);
+}
+
+/** Computes `x * 2^exp` without intermediate overflow or premature underflow. */
+double ldexp(double x, int exp) {
+  if (x == 0.0 || !double.isFinite(x) || exp == 0) {
+    return x;
+  }
+  double cur = x;
+  int rem = exp;
+  while (rem > 1023) {
+    cur = cur * from_bits_double(0x7FE0000000000000u64); // 2^1023
+    rem -= 1023;
+    if (!double.isFinite(cur)) {
+      return cur;
+    }
+  }
+  while (rem < -1022) {
+    cur = cur * from_bits_double(0x0010000000000000u64); // 2^-1022
+    rem += 1022;
+    if (cur == 0.0) {
+      return cur;
+    }
+  }
+  ulong powBits = ((ulong) (rem + 1023)) << 52u64;
+  return cur * from_bits_double(powBits);
+}
+
+/** Computes `x * 2^exp` without intermediate overflow or premature underflow. */
+@Inline
+float ldexp(float x, int exp) {
+  if (x == 0.0f || !float.isFinite(x) || exp == 0) {
+    return x;
+  }
+  return (float) ldexp((double) x, exp);
+}
+
+/** Computes `x * 2^exp` without intermediate overflow or premature underflow. */
+@Inline
+half ldexp(half x, int exp) {
+  if (x == 0.0h || !half.isFinite(x) || exp == 0) {
+    return x;
+  }
+  return (half) ldexp((double) x, exp);
+}
+
+/** Computes `x * 2^exp` without intermediate overflow or premature underflow. */
+decimal ldexp(decimal x, int exp) {
+  if (x == 0.0m || !decimal.isFinite(x) || exp == 0) {
+    return x;
+  }
+  decimal cur = x;
+  int rem = exp;
+  decimal stepUp = from_bits_decimal(((ucent) (16383 + 16383)) << 112u128);   // 2^16383? wait: max biased exp is 32766 -> 2^16383
+  // 16383 + 16383 = 32766 (max normal biased exponent for binary128)
+  decimal stepDown = from_bits_decimal(((ucent) 1) << 112u128);               // 2^-16382
+  while (rem > 16383) {
+    cur = cur * stepUp;
+    rem -= 16383;
+    if (!decimal.isFinite(cur)) {
+      return cur;
+    }
+  }
+  while (rem < -16382) {
+    cur = cur * stepDown;
+    rem += 16382;
+    if (cur == 0.0m) {
+      return cur;
+    }
+  }
+  ucent powBits = ((ucent) (rem + 16383)) << 112u128;
+  return cur * from_bits_decimal(powBits);
+}
+
+/** Alias for `ldexp(x, exp)` (IEEE 754 `scalbn`). */
+@Inline(InlineMode.ALWAYS)
+half scalbn(half x, int exp) { return ldexp(x, exp); }
+
+/** Alias for `ldexp(x, exp)` (IEEE 754 `scalbn`). */
+@Inline(InlineMode.ALWAYS)
+float scalbn(float x, int exp) { return ldexp(x, exp); }
+
+/** Alias for `ldexp(x, exp)` (IEEE 754 `scalbn`). */
+@Inline(InlineMode.ALWAYS)
+double scalbn(double x, int exp) { return ldexp(x, exp); }
+
+/** Alias for `ldexp(x, exp)` (IEEE 754 `scalbn`). */
+@Inline(InlineMode.ALWAYS)
+decimal scalbn(decimal x, int exp) { return ldexp(x, exp); }
+
+/**
+ * Extracts the unbiased binary exponent of `x` (`floor(log2(|x|))`).
+ * Returns `int.MIN_VALUE` for `0` or `NAN`, and `int.MAX_VALUE` for `±Inf`.
+ */
+@Inline
+int ilogb(half x) {
+  if (half.isNaN(x) || x == 0.0h) return int.MIN_VALUE;
+  if (half.isInfinite(x)) return int.MAX_VALUE;
+  return frexp((double) x).exponent - 1;
+}
+
+/**
+ * Extracts the unbiased binary exponent of `x` (`floor(log2(|x|))`).
+ * Returns `int.MIN_VALUE` for `0` or `NAN`, and `int.MAX_VALUE` for `±Inf`.
+ */
+@Inline
+int ilogb(float x) {
+  if (float.isNaN(x) || x == 0.0f) return int.MIN_VALUE;
+  if (float.isInfinite(x)) return int.MAX_VALUE;
+  return frexp((double) x).exponent - 1;
+}
+
+/**
+ * Extracts the unbiased binary exponent of `x` (`floor(log2(|x|))`).
+ * Returns `int.MIN_VALUE` for `0` or `NAN`, and `int.MAX_VALUE` for `±Inf`.
+ */
+@Inline
+int ilogb(double x) {
+  if (double.isNaN(x) || x == 0.0) return int.MIN_VALUE;
+  if (double.isInfinite(x)) return int.MAX_VALUE;
+  return frexp(x).exponent - 1;
+}
+
+/**
+ * Extracts the unbiased binary exponent of `x` (`floor(log2(|x|))`).
+ * Returns `int.MIN_VALUE` for `0` or `NAN`, and `int.MAX_VALUE` for `±Inf`.
+ */
+@Inline
+int ilogb(decimal x) {
+  if (decimal.isNaN(x) || x == 0.0m) return int.MIN_VALUE;
+  if (decimal.isInfinite(x)) return int.MAX_VALUE;
+  return frexp(x).exponent - 1;
+}
+
+// ==================== Adjacent Representable Values (nextafter / ulp) ====================
+
+/** Returns the next representable `half` value from `from` in the direction of `to`. */
+half nextafter(half from, half to) {
+  if (half.isNaN(from) || half.isNaN(to)) return half.NAN;
+  if (from == to) return to;
+  if (from == 0.0h) {
+    return to > 0.0h ? half.MIN_VALUE : -half.MIN_VALUE;
+  }
+  ushort bits = to_bits(from);
+  boolean neg = (bits & 0x8000u16) != 0u16;
+  if ((from < to) != neg) {
+    bits = bits + 1u16;
+  } else {
+    bits = bits - 1u16;
+  }
+  return from_bits_half(bits);
+}
+
+/** Returns the next representable `float` value from `from` in the direction of `to`. */
+float nextafter(float from, float to) {
+  if (float.isNaN(from) || float.isNaN(to)) return float.NAN;
+  if (from == to) return to;
+  if (from == 0.0f) {
+    return to > 0.0f ? float.MIN_VALUE : -float.MIN_VALUE;
+  }
+  uint bits = to_bits(from);
+  boolean neg = (bits & 0x80000000u32) != 0u32;
+  if ((from < to) != neg) {
+    bits = bits + 1u32;
+  } else {
+    bits = bits - 1u32;
+  }
+  return from_bits_float(bits);
+}
+
+/** Returns the next representable `double` value from `from` in the direction of `to`. */
+double nextafter(double from, double to) {
+  if (double.isNaN(from) || double.isNaN(to)) return double.NAN;
+  if (from == to) return to;
+  if (from == 0.0) {
+    return to > 0.0 ? double.MIN_VALUE : -double.MIN_VALUE;
+  }
+  ulong bits = to_bits(from);
+  boolean neg = (bits & 0x8000000000000000u64) != 0u64;
+  if ((from < to) != neg) {
+    bits = bits + 1u64;
+  } else {
+    bits = bits - 1u64;
+  }
+  return from_bits_double(bits);
+}
+
+/** Returns the next representable `decimal` value from `from` in the direction of `to`. */
+decimal nextafter(decimal from, decimal to) {
+  if (decimal.isNaN(from) || decimal.isNaN(to)) return decimal.NAN;
+  if (from == to) return to;
+  if (from == 0.0m) {
+    return to > 0.0m ? decimal.MIN_VALUE : -decimal.MIN_VALUE;
+  }
+  ucent bits = to_bits(from);
+  boolean neg = (bits >> 127u128) != 0u128;
+  if ((from < to) != neg) {
+    bits = bits + 1u128;
+  } else {
+    bits = bits - 1u128;
+  }
+  return from_bits_decimal(bits);
+}
+
+/** Returns the size of one ULP (unit in the last place) of `x`. */
+half ulp(half x) {
+  if (half.isNaN(x)) return half.NAN;
+  if (half.isInfinite(x)) return half.POS_INF;
+  half ax = fabs(x);
+  if (ax == 0.0h || ax < half.MIN_NORMAL) return half.MIN_VALUE;
+  if (ax == half.MAX_VALUE) return ldexp(1.0h, 15 - 10);
+  return nextafter(ax, half.POS_INF) - ax;
+}
+
+/** Returns the size of one ULP (unit in the last place) of `x`. */
+float ulp(float x) {
+  if (float.isNaN(x)) return float.NAN;
+  if (float.isInfinite(x)) return float.POS_INF;
+  float ax = fabs(x);
+  if (ax == 0.0f || ax < float.MIN_NORMAL) return float.MIN_VALUE;
+  if (ax == float.MAX_VALUE) return ldexp(1.0f, 127 - 23);
+  return nextafter(ax, float.POS_INF) - ax;
+}
+
+/** Returns the size of one ULP (unit in the last place) of `x`. */
+double ulp(double x) {
+  if (double.isNaN(x)) return double.NAN;
+  if (double.isInfinite(x)) return double.POS_INF;
+  double ax = fabs(x);
+  if (ax == 0.0 || ax < double.MIN_NORMAL) return double.MIN_VALUE;
+  if (ax == double.MAX_VALUE) return ldexp(1.0, 1023 - 52);
+  return nextafter(ax, double.POS_INF) - ax;
+}
+
+/** Returns the size of one ULP (unit in the last place) of `x`. */
+decimal ulp(decimal x) {
+  if (decimal.isNaN(x)) return decimal.NAN;
+  if (decimal.isInfinite(x)) return decimal.POS_INF;
+  decimal ax = fabs(x);
+  if (ax == 0.0m || ax < decimal.MIN_NORMAL) return decimal.MIN_VALUE;
+  if (ax == decimal.MAX_VALUE) return ldexp(1.0m, 16383 - 112);
+  return nextafter(ax, decimal.POS_INF) - ax;
+}

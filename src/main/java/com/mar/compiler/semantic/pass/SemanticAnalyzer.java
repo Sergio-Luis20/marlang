@@ -1172,9 +1172,6 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (modifiers.contains(TokenType.KW_EXTERN)) {
                     model.diagnostics().error("E3043", stmt.pos(), "Local variables cannot be declared 'extern'.");
                 }
-                if (modifiers.contains(TokenType.KW_INLINE)) {
-                    model.diagnostics().error("E2014", stmt.pos(), "Variables cannot be declared 'inline'.");
-                }
                 if (modifiers.contains(TokenType.KW_STATIC)) {
                     model.diagnostics().error("E2004", stmt.pos(), "'static' is only allowed on type members.");
                 }
