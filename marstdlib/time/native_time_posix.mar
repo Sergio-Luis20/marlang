@@ -1,0 +1,67 @@
+@file:Platform(osFamily = "unix")
+import parent time;
+
+// ==================== POSIX Native Clock Bindings (Linux / macOS) ====================
+
+private struct PosixTimespec {
+  public long tv_sec;
+  public long tv_nsec;
+}
+
+private struct PosixTm {
+  public int tm_sec;
+  public int tm_min;
+  public int tm_hour;
+  public int tm_mday;
+  public int tm_mon;
+  public int tm_year;
+  public int tm_wday;
+  public int tm_yday;
+  public int tm_isdst;
+  public long tm_gmtoff;
+  public const byte* tm_zone;
+}
+
+private extern int clock_gettime(int clk_id, PosixTimespec* tp);
+private extern PosixTm* localtime_r(const long* timep, PosixTm* result);
+
+private const int POSIX_CLOCK_REALTIME = 0;
+
+@Platform(os = "linux")
+private const int POSIX_CLOCK_MONOTONIC = 1;
+
+@Platform(os = "macos")
+private const int POSIX_CLOCK_MONOTONIC = 6;
+
+@Actual internal ulong native_monotonic_nanos() {
+  PosixTimespec ts;
+  if (clock_gettime(POSIX_CLOCK_MONOTONIC, &ts) != 0) {
+    return 0ul;
+  }
+  if (ts.tv_sec < 0l) {
+    return 0ul;
+  }
+  return (ulong) ts.tv_sec * 1000000000ul + (ulong) ts.tv_nsec;
+}
+
+@Actual internal NativeTimestamp native_system_time() {
+  PosixTimespec ts;
+  if (clock_gettime(POSIX_CLOCK_REALTIME, &ts) != 0) {
+    return NativeTimestamp(0l, 0);
+  }
+  return NativeTimestamp(ts.tv_sec, (int) ts.tv_nsec);
+}
+
+@Actual internal int native_local_utc_offset_seconds() {
+  PosixTimespec ts;
+  if (clock_gettime(POSIX_CLOCK_REALTIME, &ts) != 0) {
+    return 0;
+  }
+  long sec = ts.tv_sec;
+  PosixTm tm;
+  PosixTm* ok = localtime_r(&sec, &tm);
+  if (ok == null) {
+    return 0;
+  }
+  return (int) tm.tm_gmtoff;
+}

@@ -1,0 +1,644 @@
+import parent time;
+
+// ==================== Internal Cursor / Digit Helpers ====================
+
+private struct ParseCursor {
+  public const ubyte* buf;
+  public ulong len;
+  public ulong pos;
+
+  public ParseCursor(string s) {
+    this.buf = (const ubyte*) s.buffer;
+    this.len = s.length;
+    this.pos = 0ul;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public boolean eof() {
+    return pos >= len;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public ubyte peek() {
+    return pos < len ? buf[pos] : 0u8;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public boolean isDigit(ubyte b) {
+    return b >= 48u8 && b <= 57u8;
+  }
+
+  public int readFixedDigits(int count, string label) {
+    if (pos + (ulong) count > len) {
+      throw new IllegalArgumentException("Unexpected end of input while parsing \{label}");
+    }
+    int acc = 0;
+    for (int i = 0; i < count; i++) {
+      ubyte b = buf[pos];
+      if (!isDigit(b)) {
+        throw new IllegalArgumentException("Expected digit while parsing \{label} at offset \{pos}");
+      }
+      acc = acc * 10 + (int) (b - 48u8);
+      pos++;
+    }
+    return acc;
+  }
+
+  public long readDigitsRange(int minDigits, int maxDigits, string label) {
+    int count = 0;
+    long acc = 0l;
+    while (count < maxDigits && pos < len && isDigit(buf[pos])) {
+      acc = add_exact(mul_exact(acc, 10l), (long) (buf[pos] - 48u8));
+      pos++;
+      count++;
+    }
+    if (count < minDigits) {
+      throw new IllegalArgumentException("Expected at least \{minDigits} digit(s) for \{label} at offset \{pos}");
+    }
+    return acc;
+  }
+
+  public int readFractionNanos() {
+    int digits = 0;
+    int nanos = 0;
+    while (pos < len && isDigit(buf[pos])) {
+      if (digits < 9) {
+        nanos = nanos * 10 + (int) (buf[pos] - 48u8);
+        digits++;
+      }
+      pos++;
+    }
+    if (digits == 0) {
+      throw new IllegalArgumentException("Expected fractional digits after '.' at offset \{pos}");
+    }
+    while (digits < 9) {
+      nanos *= 10;
+      digits++;
+    }
+    return nanos;
+  }
+
+  public void expectByte(ubyte expected, string desc) {
+    if (pos >= len || buf[pos] != expected) {
+      throw new IllegalArgumentException("Expected \{desc} at offset \{pos}");
+    }
+    pos++;
+  }
+}
+
+private Date parse_iso_date_from(ParseCursor* c) {
+  boolean negYear = false;
+  if (!c.eof() && (c.peek() == 45u8 || c.peek() == 43u8)) {
+    negYear = c.peek() == 45u8;
+    c.pos++;
+  }
+  int year;
+  if (negYear) {
+    year = -to_int_exact(c.readDigitsRange(4, 9, "year"));
+  } else {
+    year = to_int_exact(c.readDigitsRange(4, 9, "year"));
+  }
+  c.expectByte(45u8, "'-'");
+  int month = c.readFixedDigits(2, "month");
+  c.expectByte(45u8, "'-'");
+  int day = c.readFixedDigits(2, "day");
+  return Date.of(year, month, day);
+}
+
+private LocalTime parse_iso_time_from(ParseCursor* c) {
+  int hh = c.readFixedDigits(2, "hour");
+  c.expectByte(58u8, "':'");
+  int mm = c.readFixedDigits(2, "minute");
+  int ss = 0;
+  int ns = 0;
+  if (!c.eof() && c.peek() == 58u8) {
+    c.pos++;
+    ss = c.readFixedDigits(2, "second");
+    if (!c.eof() && (c.peek() == 46u8 || c.peek() == 44u8)) {
+      c.pos++;
+      ns = c.readFractionNanos();
+    }
+  }
+  return LocalTime.of(hh, mm, ss, ns);
+}
+
+private UtcOffset parse_iso_offset_from(ParseCursor* c) {
+  if (c.eof()) {
+    throw new IllegalArgumentException("Expected UTC offset ('Z', '+HH:MM', or '-HH:MM')");
+  }
+  ubyte first = c.peek();
+  if (first == 90u8 || first == 122u8) { // 'Z' or 'z'
+    c.pos++;
+    return UtcOffset.UTC;
+  }
+  int sign = 0;
+  if (first == 43u8) {
+    sign = 1;
+  } else if (first == 45u8) {
+    sign = -1;
+  } else {
+    throw new IllegalArgumentException("Invalid UTC offset prefix at offset \{c.pos}");
+  }
+  c.pos++;
+  int hh = c.readFixedDigits(2, "offset hour");
+  int mm = 0;
+  int ss = 0;
+  if (!c.eof() && c.peek() == 58u8) {
+    c.pos++;
+    mm = c.readFixedDigits(2, "offset minute");
+    if (!c.eof() && c.peek() == 58u8) {
+      c.pos++;
+      ss = c.readFixedDigits(2, "offset second");
+    }
+  } else if (!c.eof() && c.isDigit(c.peek())) {
+    mm = c.readFixedDigits(2, "offset minute");
+    if (!c.eof() && c.isDigit(c.peek())) {
+      ss = c.readFixedDigits(2, "offset second");
+    }
+  }
+  return UtcOffset.ofHoursMinutesSeconds(sign * hh, sign * mm, sign * ss);
+}
+
+// ==================== ISO-8601 / RFC-3339 Parsers ====================
+
+/**
+ * Parses an ISO-8601 date string (`"YYYY-MM-DD"`, optionally signed for negative or >4-digit years).
+ *
+ * @throws IllegalArgumentException If `text` is malformed or represents an invalid calendar date.
+ */
+Date parse_date(string text) {
+  ParseCursor c = ParseCursor(text);
+  Date d = parse_iso_date_from(&c);
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in ISO date: '\{text}'");
+  }
+  return d;
+}
+
+/**
+ * Parses an ISO-8601 time-of-day string (`"HH:MM"`, `"HH:MM:SS"`, or `"HH:MM:SS.fffffffff"`).
+ *
+ * @throws IllegalArgumentException If `text` is malformed or out of range.
+ */
+LocalTime parse_time(string text) {
+  ParseCursor c = ParseCursor(text);
+  LocalTime t = parse_iso_time_from(&c);
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in ISO time: '\{text}'");
+  }
+  return t;
+}
+
+/**
+ * Parses an ISO-8601 civil date-time string (`"YYYY-MM-DDTHH:MM:SS[.fff]"`, accepting `'T'`, `'t'`, or `' '` separator).
+ *
+ * @throws IllegalArgumentException If `text` is malformed.
+ */
+DateTime parse_datetime(string text) {
+  ParseCursor c = ParseCursor(text);
+  Date d = parse_iso_date_from(&c);
+  if (c.eof() || (c.peek() != 84u8 && c.peek() != 116u8 && c.peek() != 32u8)) {
+    throw new IllegalArgumentException("Expected 'T' or space separator in ISO datetime: '\{text}'");
+  }
+  c.pos++;
+  LocalTime t = parse_iso_time_from(&c);
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in ISO datetime: '\{text}'");
+  }
+  return DateTime.of(d, t);
+}
+
+/**
+ * Parses an ISO-8601 UTC offset string (`"Z"`, `"+HH"`, `"+HHMM"`, `"+HH:MM"`, `"-HH:MM:SS"`).
+ *
+ * @throws IllegalArgumentException If `text` is malformed or outside `[-18:00, +18:00]`.
+ */
+UtcOffset parse_offset(string text) {
+  ParseCursor c = ParseCursor(text);
+  UtcOffset o = parse_iso_offset_from(&c);
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in UTC offset: '\{text}'");
+  }
+  return o;
+}
+
+/**
+ * Parses an ISO-8601 / RFC-3339 offset date-time string (e.g. `"2026-12-28T19:30:00-03:00"` or `"2026-12-28T22:30:00Z"`).
+ *
+ * @throws IllegalArgumentException If `text` is malformed.
+ */
+OffsetDateTime parse_offset_datetime(string text) {
+  ParseCursor c = ParseCursor(text);
+  Date d = parse_iso_date_from(&c);
+  if (c.eof() || (c.peek() != 84u8 && c.peek() != 116u8 && c.peek() != 32u8)) {
+    throw new IllegalArgumentException("Expected 'T' or space separator in offset datetime: '\{text}'");
+  }
+  c.pos++;
+  LocalTime t = parse_iso_time_from(&c);
+  UtcOffset o = parse_iso_offset_from(&c);
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in offset datetime: '\{text}'");
+  }
+  return OffsetDateTime.of(d, t, o);
+}
+
+/**
+ * Parses an ISO-8601 / RFC-3339 timestamp with offset directly into a UTC `SystemTime`.
+ *
+ * @throws IllegalArgumentException If `text` is malformed.
+ */
+SystemTime parse_system_time(string text) {
+  return parse_offset_datetime(text).toSystemTime();
+}
+
+/**
+ * Parses an ISO-8601 duration string (e.g. `"PT1H30M5.25S"`, `"-PT2.5S"`, `"P2DT3H"`).
+ *
+ * @throws IllegalArgumentException If `text` is not a valid ISO-8601 duration.
+ * @throws ArithmeticException If the parsed duration overflows `Duration`.
+ */
+Duration parse_duration_iso(string text) {
+  ParseCursor c = ParseCursor(text);
+  if (c.eof()) {
+    throw new IllegalArgumentException("Empty ISO-8601 duration string.");
+  }
+  boolean neg = false;
+  if (c.peek() == 45u8) {
+    neg = true;
+    c.pos++;
+  } else if (c.peek() == 43u8) {
+    c.pos++;
+  }
+  if (c.eof() || (c.peek() != 80u8 && c.peek() != 112u8)) {
+    throw new IllegalArgumentException("ISO-8601 duration must start with 'P': '\{text}'");
+  }
+  c.pos++;
+
+  boolean inTime = false;
+  boolean sawComponent = false;
+  long totalSecs = 0l;
+  long totalNanos = 0l;
+
+  while (!c.eof()) {
+    ubyte b = c.peek();
+    if (b == 84u8 || b == 116u8) { // 'T'
+      if (inTime) {
+        throw new IllegalArgumentException("Duplicate 'T' in ISO-8601 duration: '\{text}'");
+      }
+      inTime = true;
+      c.pos++;
+      if (c.eof()) {
+        throw new IllegalArgumentException("Trailing 'T' with no time components in duration: '\{text}'");
+      }
+      continue;
+    }
+
+    boolean compNeg = false;
+    if (b == 45u8) {
+      compNeg = true;
+      c.pos++;
+    } else if (b == 43u8) {
+      c.pos++;
+    }
+
+    long val = c.readDigitsRange(1, 18, "duration value");
+    int frac = 0;
+    boolean hasFrac = false;
+    if (!c.eof() && (c.peek() == 46u8 || c.peek() == 44u8)) {
+      c.pos++;
+      frac = c.readFractionNanos();
+      hasFrac = true;
+    }
+    if (c.eof()) {
+      throw new IllegalArgumentException("Missing unit designator in ISO-8601 duration: '\{text}'");
+    }
+    ubyte unit = c.peek();
+    c.pos++;
+    sawComponent = true;
+
+    long signedVal = compNeg ? neg_exact(val) : val;
+    long signedFrac = compNeg ? (long) (-frac) : (long) frac;
+
+    if (!inTime) {
+      if (unit == 68u8 || unit == 100u8) { // 'D'
+        if (hasFrac) {
+          throw new IllegalArgumentException("Fractional days are not supported in ISO-8601 duration: '\{text}'");
+        }
+        totalSecs = add_exact(totalSecs, mul_exact(signedVal, SECONDS_PER_DAY));
+      } else {
+        throw new IllegalArgumentException("Unsupported date unit before 'T' in ISO-8601 duration: '\{text}'");
+      }
+    } else {
+      if (unit == 72u8 || unit == 104u8) { // 'H'
+        if (hasFrac) {
+          throw new IllegalArgumentException("Fractional hours are not supported in ISO-8601 duration: '\{text}'");
+        }
+        totalSecs = add_exact(totalSecs, mul_exact(signedVal, SECONDS_PER_HOUR));
+      } else if (unit == 77u8 || unit == 109u8) { // 'M'
+        if (hasFrac) {
+          throw new IllegalArgumentException("Fractional minutes are not supported in ISO-8601 duration: '\{text}'");
+        }
+        totalSecs = add_exact(totalSecs, mul_exact(signedVal, SECONDS_PER_MINUTE));
+      } else if (unit == 83u8 || unit == 115u8) { // 'S'
+        totalSecs = add_exact(totalSecs, signedVal);
+        totalNanos = add_exact(totalNanos, signedFrac);
+      } else {
+        throw new IllegalArgumentException("Invalid time unit in ISO-8601 duration: '\{text}'");
+      }
+    }
+  }
+
+  if (!sawComponent) {
+    throw new IllegalArgumentException("ISO-8601 duration has no components: '\{text}'");
+  }
+  Duration res = Duration.ofSeconds(totalSecs, totalNanos);
+  return neg ? res.negated() : res;
+}
+
+// ==================== Pattern Formatter & Parser ====================
+
+private string format_core(Date d, LocalTime t, UtcOffset off, boolean hasDate, boolean hasTime, boolean hasOffset, string pattern) {
+  StringBuilder sb = new StringBuilder(pattern.length + 16ul);
+  const ubyte* p = (const ubyte*) pattern.buffer;
+  ulong plen = pattern.length;
+  ulong i = 0ul;
+
+  while (i < plen) {
+    ubyte ch = p[i];
+    if (ch == 39u8) { // single quote literal
+      i++;
+      if (i < plen && p[i] == 39u8) {
+        sb.append('\'');
+        i++;
+      } else {
+        while (i < plen) {
+          if (p[i] == 39u8) {
+            if (i + 1ul < plen && p[i + 1ul] == 39u8) {
+              sb.append('\'');
+              i += 2ul;
+            } else {
+              i++;
+              break;
+            }
+          } else {
+            sb.append((char) p[i]);
+            i++;
+          }
+        }
+      }
+      continue;
+    }
+
+    if ((ch >= 65u8 && ch <= 90u8) || (ch >= 97u8 && ch <= 122u8)) {
+      ulong start = i;
+      while (i < plen && p[i] == ch) {
+        i++;
+      }
+      int run = (int) (i - start);
+
+      if (ch == 121u8) { // 'y'
+        if (!hasDate) throw new IllegalArgumentException("Pattern token 'y' requires a Date.");
+        if (run == 2) {
+          int yy = (int) floor_mod((long) d.year, 100l);
+          append_padded_int(sb, yy, 2);
+        } else {
+          append_iso_year(sb, d.year);
+        }
+      } else if (ch == 77u8) { // 'M'
+        if (!hasDate) throw new IllegalArgumentException("Pattern token 'M' requires a Date.");
+        if (run == 1) {
+          sb.append(d.monthValue);
+        } else if (run == 2) {
+          append_padded_int(sb, d.monthValue, 2);
+        } else if (run == 3) {
+          sb.append(d.month.shortName());
+        } else {
+          sb.append(d.month.name());
+        }
+      } else if (ch == 100u8) { // 'd'
+        if (!hasDate) throw new IllegalArgumentException("Pattern token 'd' requires a Date.");
+        if (run == 1) {
+          sb.append(d.day);
+        } else {
+          append_padded_int(sb, d.day, 2);
+        }
+      } else if (ch == 69u8) { // 'E'
+        if (!hasDate) throw new IllegalArgumentException("Pattern token 'E' requires a Date.");
+        if (run <= 3) {
+          sb.append(d.dayOfWeek.shortName());
+        } else {
+          sb.append(d.dayOfWeek.name());
+        }
+      } else if (ch == 72u8) { // 'H'
+        if (!hasTime) throw new IllegalArgumentException("Pattern token 'H' requires a LocalTime.");
+        if (run == 1) {
+          sb.append(t.hour);
+        } else {
+          append_padded_int(sb, t.hour, 2);
+        }
+      } else if (ch == 109u8) { // 'm'
+        if (!hasTime) throw new IllegalArgumentException("Pattern token 'm' requires a LocalTime.");
+        if (run == 1) {
+          sb.append(t.minute);
+        } else {
+          append_padded_int(sb, t.minute, 2);
+        }
+      } else if (ch == 115u8) { // 's'
+        if (!hasTime) throw new IllegalArgumentException("Pattern token 's' requires a LocalTime.");
+        if (run == 1) {
+          sb.append(t.second);
+        } else {
+          append_padded_int(sb, t.second, 2);
+        }
+      } else if (ch == 83u8) { // 'S' (fractional digits, e.g. SSS = millis)
+        if (!hasTime) throw new IllegalArgumentException("Pattern token 'S' requires a LocalTime.");
+        int w = run > 9 ? 9 : run;
+        int div = 1;
+        for (int k = w; k < 9; k++) {
+          div *= 10;
+        }
+        append_padded_int(sb, t.nano / div, w);
+      } else if (ch == 110u8) { // 'n' (nanoseconds)
+        if (!hasTime) throw new IllegalArgumentException("Pattern token 'n' requires a LocalTime.");
+        append_padded_int(sb, t.nano, run >= 9 ? 9 : run);
+      } else if (ch == 88u8 || ch == 90u8) { // 'X' / 'Z' (UTC offset)
+        if (!hasOffset) throw new IllegalArgumentException("Pattern token 'X'/'Z' requires an OffsetDateTime.");
+        if (ch == 88u8 && off.isUtc) {
+          sb.append('Z');
+        } else {
+          int tot = off.totalSeconds;
+          int mag = tot < 0 ? -tot : tot;
+          sb.append(tot < 0 ? '-' : '+');
+          int hh = mag / 3600;
+          int mm = (mag % 3600) / 60;
+          int ss = mag % 60;
+          append_padded_int(sb, hh, 2);
+          if (ch == 90u8 || run == 2) {
+            append_padded_int(sb, mm, 2);
+          } else if (run >= 3) {
+            sb.append(':');
+            append_padded_int(sb, mm, 2);
+            if (ss != 0) {
+              sb.append(':');
+              append_padded_int(sb, ss, 2);
+            }
+          }
+        }
+      } else {
+        throw new IllegalArgumentException("Unknown pattern letter '\{(char) ch}' in format pattern '\{pattern}'");
+      }
+    } else {
+      sb.append((char) ch);
+      i++;
+    }
+  }
+  return sb.toString();
+}
+
+/**
+ * Formats a `Date` using a lightweight pattern (`yyyy`, `yy`, `MM`, `M`, `MMM`,
+ * `dd`, `d`, `EEE`, and `'...'` literals).
+ */
+string format(Date date, string pattern) {
+  return format_core(date, LocalTime.MIDNIGHT, UtcOffset.UTC, true, false, false, pattern);
+}
+
+/**
+ * Formats a `LocalTime` using a lightweight pattern (`HH`, `H`, `mm`, `m`, `ss`,
+ * `s`, `SSS`, `nnnnnnnnn`, and `'...'` literals).
+ */
+string format(LocalTime time, string pattern) {
+  return format_core(Date(), time, UtcOffset.UTC, false, true, false, pattern);
+}
+
+/**
+ * Formats a `DateTime` using a lightweight pattern (date + time tokens and `'...'` literals).
+ */
+string format(DateTime dateTime, string pattern) {
+  return format_core(dateTime.date, dateTime.time, UtcOffset.UTC, true, true, false, pattern);
+}
+
+/**
+ * Formats an `OffsetDateTime` using a lightweight pattern (date + time + `X`/`XX`/`XXX`/`Z` offset tokens).
+ */
+string format(OffsetDateTime odt, string pattern) {
+  return format_core(odt.date, odt.time, odt.offset, true, true, true, pattern);
+}
+
+private OffsetDateTime parse_pattern_core(string text, string pattern, boolean needDate, boolean needTime, boolean needOffset) {
+  ParseCursor c = ParseCursor(text);
+  const ubyte* p = (const ubyte*) pattern.buffer;
+  ulong plen = pattern.length;
+  ulong i = 0ul;
+
+  int year = 1970;
+  int month = 1;
+  int day = 1;
+  int hour = 0;
+  int minute = 0;
+  int second = 0;
+  int nano = 0;
+  UtcOffset off = UtcOffset.UTC;
+
+  while (i < plen) {
+    ubyte ch = p[i];
+    if (ch == 39u8) {
+      i++;
+      if (i < plen && p[i] == 39u8) {
+        c.expectByte(39u8, "single quote");
+        i++;
+      } else {
+        while (i < plen) {
+          if (p[i] == 39u8) {
+            if (i + 1ul < plen && p[i + 1ul] == 39u8) {
+              c.expectByte(39u8, "single quote");
+              i += 2ul;
+            } else {
+              i++;
+              break;
+            }
+          } else {
+            c.expectByte(p[i], "literal");
+            i++;
+          }
+        }
+      }
+      continue;
+    }
+
+    if ((ch >= 65u8 && ch <= 90u8) || (ch >= 97u8 && ch <= 122u8)) {
+      ulong start = i;
+      while (i < plen && p[i] == ch) {
+        i++;
+      }
+      int run = (int) (i - start);
+
+      if (ch == 121u8) { // 'y'
+        if (run == 2) {
+          year = 2000 + c.readFixedDigits(2, "2-digit year");
+        } else {
+          boolean negY = false;
+          if (!c.eof() && (c.peek() == 45u8 || c.peek() == 43u8)) {
+            negY = c.peek() == 45u8;
+            c.pos++;
+          }
+          int yv = to_int_exact(c.readDigitsRange(run, 9, "year"));
+          year = negY ? -yv : yv;
+        }
+      } else if (ch == 77u8) { // 'M'
+        month = run == 1 ? (int) c.readDigitsRange(1, 2, "month") : c.readFixedDigits(2, "month");
+      } else if (ch == 100u8) { // 'd'
+        day = run == 1 ? (int) c.readDigitsRange(1, 2, "day") : c.readFixedDigits(2, "day");
+      } else if (ch == 72u8) { // 'H'
+        hour = run == 1 ? (int) c.readDigitsRange(1, 2, "hour") : c.readFixedDigits(2, "hour");
+      } else if (ch == 109u8) { // 'm'
+        minute = run == 1 ? (int) c.readDigitsRange(1, 2, "minute") : c.readFixedDigits(2, "minute");
+      } else if (ch == 115u8) { // 's'
+        second = run == 1 ? (int) c.readDigitsRange(1, 2, "second") : c.readFixedDigits(2, "second");
+      } else if (ch == 83u8 || ch == 110u8) { // 'S' / 'n'
+        int w = run > 9 ? 9 : run;
+        int v = c.readFixedDigits(w, "subsecond");
+        int mul = 1;
+        for (int k = w; k < 9; k++) {
+          mul *= 10;
+        }
+        nano = v * mul;
+      } else if (ch == 88u8 || ch == 90u8) { // 'X' / 'Z'
+        off = parse_iso_offset_from(&c);
+      } else {
+        throw new IllegalArgumentException("Unsupported parse pattern letter '\{(char) ch}' in '\{pattern}'");
+      }
+    } else {
+      c.expectByte(ch, "delimiter");
+      i++;
+    }
+  }
+
+  if (!c.eof()) {
+    throw new IllegalArgumentException("Unexpected trailing characters in '\{text}' for pattern '\{pattern}'");
+  }
+  Date d = needDate ? Date.of(year, month, day) : Date();
+  LocalTime t = needTime ? LocalTime.of(hour, minute, second, nano) : LocalTime.MIDNIGHT;
+  UtcOffset o = needOffset ? off : UtcOffset.UTC;
+  return OffsetDateTime.of(d, t, o);
+}
+
+/** Parses a `Date` from `text` according to `pattern` (e.g. `"dd/MM/yyyy"`). */
+Date parse_date(string text, string pattern) {
+  return parse_pattern_core(text, pattern, true, false, false).date;
+}
+
+/** Parses a `LocalTime` from `text` according to `pattern` (e.g. `"HH:mm:ss.SSS"`). */
+LocalTime parse_time(string text, string pattern) {
+  return parse_pattern_core(text, pattern, false, true, false).time;
+}
+
+/** Parses a `DateTime` from `text` according to `pattern` (e.g. `"dd/MM/yyyy HH:mm:ss"`). */
+DateTime parse_datetime(string text, string pattern) {
+  return parse_pattern_core(text, pattern, true, true, false).dateTime;
+}
+
+/** Parses an `OffsetDateTime` from `text` according to `pattern` (e.g. `"dd/MM/yyyy HH:mm:ss XXX"`). */
+OffsetDateTime parse_offset_datetime(string text, string pattern) {
+  return parse_pattern_core(text, pattern, true, true, true);
+}

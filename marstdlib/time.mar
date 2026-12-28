@@ -1,0 +1,53 @@
+/**module
+ * Pure-Mar date, time, clock, calendar, UTC offset, and formatting library.
+ *
+ * Provides signed nanosecond-precision durations (`Duration`), monotonic clocks
+ * and benchmarking timers (`Instant`, `Stopwatch`), UTC wall-clock timestamps
+ * (`SystemTime`), proleptic Gregorian calendar types (`DayOfWeek`, `Month`,
+ * `Date`, `LocalTime`, `DateTime`), fixed timezone offsets (`UtcOffset`,
+ * `OffsetDateTime`), and ISO-8601 / pattern-based formatting and parsing, with
+ * cross-platform OS clock backends via `@file:Platform` / `@Expect` / `@Actual`.
+ *
+ * @since 0.1.5
+ */
+import child time.*;
+import math;
+import strings;
+
+// ==================== Time Unit Conversion Constants ====================
+
+/** Number of nanoseconds in one microsecond (`1_000`). */
+const long NANOS_PER_MICRO   = 1_000l;
+/** Number of nanoseconds in one millisecond (`1_000_000`). */
+const long NANOS_PER_MILLI   = 1_000_000l;
+/** Number of nanoseconds in one second (`1_000_000_000`). */
+const long NANOS_PER_SECOND  = 1_000_000_000l;
+/** Number of nanoseconds in one minute. */
+const long NANOS_PER_MINUTE  = 60_000_000_000l;
+/** Number of nanoseconds in one hour. */
+const long NANOS_PER_HOUR    = 3_600_000_000_000l;
+/** Number of nanoseconds in one 24-hour day. */
+const long NANOS_PER_DAY     = 86_400_000_000_000l;
+
+/** Number of microseconds in one millisecond (`1_000`). */
+const long MICROS_PER_MILLI  = 1_000l;
+/** Number of microseconds in one second (`1_000_000`). */
+const long MICROS_PER_SECOND = 1_000_000l;
+/** Number of milliseconds in one second (`1_000`). */
+const long MILLIS_PER_SECOND = 1_000l;
+
+/** Number of seconds in one minute (`60`). */
+const long SECONDS_PER_MINUTE = 60l;
+/** Number of seconds in one hour (`3_600`). */
+const long SECONDS_PER_HOUR   = 3_600l;
+/** Number of seconds in one 24-hour day (`86_400`). */
+const long SECONDS_PER_DAY    = 86_400l;
+
+/** Number of minutes in one hour (`60`). */
+const long MINUTES_PER_HOUR  = 60l;
+/** Number of hours in one day (`24`). */
+const long HOURS_PER_DAY     = 24l;
+/** Number of days in one week (`7`). */
+const long DAYS_PER_WEEK     = 7l;
+/** Number of months in one year (`12`). */
+const long MONTHS_PER_YEAR   = 12l;

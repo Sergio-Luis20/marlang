@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.4-alpha</span>
+        <span class="version-pill">v0.1.5-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -297,7 +297,7 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                             <code>Closeable</code>, <code>Cloneable</code>, <code>Comparable&lt;T&gt;</code>, <code>Comparator&lt;T&gt;</code>,
                             ISP indexing/slicing protocols, numeric bounds
                             (<code>Number</code>..<code>FloatingPoint</code>), functional SAM interfaces, <code>Maybe&lt;T&gt;</code>,
-                            and compiler annotations.
+                            <code>TextSink</code>, and compiler annotations (including <code>@Inline(InlineMode)</code>).
                         </td>
                     </tr>
                     <tr>
@@ -343,8 +343,27 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                     </tr>
                     <tr>
                         <td><code>math</code></td>
-                        <td>Foundational IEEE 754 constants (<code>PI16</code>..<code>PI128</code>,
-                            <code>E16</code>..<code>E128</code>) and generic numeric helpers (expanding next).
+                        <td>Pure-Mar IEEE 754 math library (zero <code>libm</code> dependency) across all 4 floating-point
+                            precisions (<code>half</code>, <code>float</code>, <code>double</code>, <code>decimal</code>)
+                            and all 10 integer types: 17 constants, bit classification/manipulation
+                            (<code>to_bits</code>, <code>signbit</code>, <code>copysign</code>, <code>frexp</code>,
+                            <code>ldexp</code>, <code>nextafter</code>, <code>ulp</code>), rounding &amp; integer helpers,
+                            overflow-checked <code>*_exact</code> arithmetic &amp; conversions, roots/exponentials/logs/<code>pow</code>,
+                            and all 24 circular trigonometric &amp; hyperbolic functions (plus <code>acot_signed</code>,
+                            <code>atan2</code>, and <code>sincos</code>) with strict <code>NAN</code>/<code>POS_INF</code>/<code>NEG_INF</code>/<code>-0.0</code>
+                            semantics.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>time</code></td>
+                        <td>Cross-platform clocks, calendar, UTC offsets, and formatting via
+                            <code>@file:Platform</code>/<code>@Expect</code>/<code>@Actual</code> (Windows Win32 &amp;
+                            POSIX): signed nanosecond <code>Duration</code> (human <code>toString()</code> +
+                            <code>toISO8601String()</code>), monotonic <code>Instant</code> &amp; <code>Stopwatch</code>,
+                            UTC <code>SystemTime</code>, proleptic Gregorian <code>DayOfWeek</code>, <code>Month</code>,
+                            <code>Date</code>, <code>LocalTime</code>, <code>DateTime</code>, fixed <code>UtcOffset</code>
+                            (with OS <code>local()</code>), <code>OffsetDateTime</code>, ISO-8601/RFC-3339 parsers, and
+                            pattern-based <code>format</code>/<code>parse_*</code>.
                         </td>
                     </tr>
                     </tbody>
@@ -352,10 +371,11 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
             </div>
             <h2 id="roadmap">Roadmap</h2>
             <ol>
-                <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash; full
-                    <code>math</code> module, <code>bytes</code> &amp; SIMD/vectorization primitives (building on
-                    <code>mem</code>), collection algorithms &amp; immutable/synchronized views,
-                    <code>collections.concurrent</code>, and OS/virtual threads.
+                <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash;
+                    <code>random</code>, <code>os</code>/<code>env</code>/<code>path</code>, <code>process</code>,
+                    <code>bytes</code> &amp; SIMD/vectorization primitives (building on <code>mem</code>), collection
+                    algorithms &amp; immutable/synchronized views, <code>collections.concurrent</code>, and OS/virtual
+                    threads.
                 </li>
                 <li><strong>Stage 16 (Phase 2):</strong> Compile-time <code>const if (platform.*)</code> blocks and
                     built-in <code>platform</code> metadata (complementing Phase 1 <code>@Platform</code>, <code>@file:Platform</code>,

@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.4-alpha</span>
+        <span class="version-pill">v0.1.5-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -103,7 +103,10 @@
                     <tr>
                         <td>Scalar &amp; logical</td>
                         <td><code>char</code> (4-byte Unicode scalar), <code>boolean</code>, <code>void</code></td>
-                        <td>Primitives expose static members such as <code>int.MAX_VALUE</code> and <code>int.parse("42")</code>
+                        <td>Primitives expose static members such as <code>int.MAX_VALUE</code>, <code>int.parse("42")</code>,
+                            <code>double.POS_INF</code>, <code>double.NEG_INF</code>, <code>double.NAN</code>, and
+                            <code>double.isFinite(x)</code> (also accessible via bounded generic parameters such as
+                            <code>T.POS_INF</code> inside <code>&lt;T extends FloatingPoint&gt;</code>)
                         </td>
                     </tr>
                     <tr>

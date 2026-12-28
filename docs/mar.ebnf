@@ -124,6 +124,7 @@ TopLevelDecl
 (*   internal  : declaring type/file + same directory and subdirectories      *)
 (*   protected : declaring type + subclasses                                  *)
 (*   private   : declaring type or file only                                  *)
+(*   Inlining is controlled via '@Inline' / '@Inline(InlineMode.HINT|ALWAYS|NEVER)'. *)
 
 Annotation
     = '@' QualifiedName [ '(' [ AnnotationArgs ] ')' ]
@@ -143,7 +144,6 @@ Modifier
     | 'static'
     | 'const'
     | 'extern'
-    | 'inline'
     | 'weak'
     | 'abstract'
     | 'sealed'

@@ -1,0 +1,183 @@
+import parent time;
+
+/**
+ * Wall-clock timestamp measured relative to the Unix epoch
+ * (`1970-01-01T00:00:00Z`) with nanosecond precision.
+ *
+ * Stored in normalized form `{ secs, nanos }` where `0 <= nanos < 1_000_000_000`.
+ * Supports timestamps both before and after 1970.
+ *
+ * @since 0.1.5
+ */
+struct SystemTime implements Comparable<SystemTime> {
+  private long secs;
+  private int nanos;
+
+  /** The Unix epoch (`1970-01-01T00:00:00Z`). */
+  public static const SystemTime UNIX_EPOCH = SystemTime(0l, 0);
+
+  /** Creates a `SystemTime` at `UNIX_EPOCH`. */
+  @Inline(InlineMode.ALWAYS)
+  public SystemTime() {
+    this.secs = 0l;
+    this.nanos = 0;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  private SystemTime(long secs, int nanos) {
+    this.secs = secs;
+    this.nanos = nanos;
+  }
+
+  /** Returns the current UTC wall-clock timestamp from the OS. */
+  public static SystemTime now() {
+    NativeTimestamp ts = native_system_time();
+    return fromEpochSeconds(ts.seconds, (long) ts.nanos);
+  }
+
+  /** Creates a `SystemTime` from whole Unix epoch seconds. */
+  @Inline(InlineMode.ALWAYS)
+  public static SystemTime fromEpochSeconds(long epochSeconds) {
+    return SystemTime(epochSeconds, 0);
+  }
+
+  /**
+   * Creates a `SystemTime` from Unix epoch seconds and a nanosecond adjustment.
+   *
+   * @throws ArithmeticException If the adjusted second count overflows `long`.
+   */
+  public static SystemTime fromEpochSeconds(long epochSeconds, long nanoAdjustment) {
+    long extraSecs = floor_div(nanoAdjustment, NANOS_PER_SECOND);
+    long totalSecs = add_exact(epochSeconds, extraSecs);
+    int remNanos = (int) floor_mod(nanoAdjustment, NANOS_PER_SECOND);
+    return SystemTime(totalSecs, remNanos);
+  }
+
+  /** Creates a `SystemTime` from milliseconds since the Unix epoch. */
+  public static SystemTime fromEpochMillis(long epochMillis) {
+    long s = floor_div(epochMillis, MILLIS_PER_SECOND);
+    int n = (int) (floor_mod(epochMillis, MILLIS_PER_SECOND) * NANOS_PER_MILLI);
+    return SystemTime(s, n);
+  }
+
+  /** Creates a `SystemTime` from microseconds since the Unix epoch. */
+  public static SystemTime fromEpochMicros(long epochMicros) {
+    long s = floor_div(epochMicros, MICROS_PER_SECOND);
+    int n = (int) (floor_mod(epochMicros, MICROS_PER_SECOND) * NANOS_PER_MICRO);
+    return SystemTime(s, n);
+  }
+
+  /** Creates a `SystemTime` from nanoseconds since the Unix epoch. */
+  public static SystemTime fromEpochNanos(long epochNanos) {
+    long s = floor_div(epochNanos, NANOS_PER_SECOND);
+    int n = (int) floor_mod(epochNanos, NANOS_PER_SECOND);
+    return SystemTime(s, n);
+  }
+
+  /** Whole seconds since `1970-01-01T00:00:00Z` (negative for timestamps before 1970). */
+  public long epochSeconds => secs;
+
+  /** Nanosecond offset within the second (`0..999_999_999`). */
+  public int subsecNanos => nanos;
+
+  /** Converts this timestamp to whole milliseconds since the Unix epoch (floored). */
+  public long toEpochMillis() {
+    return add_exact(mul_exact(secs, MILLIS_PER_SECOND), (long) (nanos / 1000000));
+  }
+
+  /** Converts this timestamp to whole microseconds since the Unix epoch (floored). */
+  public long toEpochMicros() {
+    return add_exact(mul_exact(secs, MICROS_PER_SECOND), (long) (nanos / 1000));
+  }
+
+  /** Converts this timestamp to nanoseconds since the Unix epoch, throwing on `long` overflow. */
+  public long toEpochNanos() {
+    return add_exact(mul_exact(secs, NANOS_PER_SECOND), (long) nanos);
+  }
+
+  /** Returns the signed duration from `earlier` to `this` (`this - earlier`). */
+  public Duration durationSince(SystemTime earlier) {
+    long s = sub_exact(secs, earlier.secs);
+    long n = (long) nanos - (long) earlier.nanos;
+    return Duration.ofSeconds(s, n);
+  }
+
+  /** Returns the signed duration since `UNIX_EPOCH`. */
+  @Inline
+  public Duration durationSinceEpoch() {
+    return Duration.ofSeconds(secs, (long) nanos);
+  }
+
+  /** Returns a new `SystemTime` shifted forward by `delta`. */
+  public SystemTime plus(Duration delta) {
+    long s = add_exact(secs, delta.seconds);
+    long n = (long) nanos + (long) delta.subsecNanos;
+    if (n >= NANOS_PER_SECOND) {
+      s = add_exact(s, 1l);
+      n -= NANOS_PER_SECOND;
+    }
+    return SystemTime(s, (int) n);
+  }
+
+  /** Returns a new `SystemTime` shifted backward by `delta`. */
+  public SystemTime minus(Duration delta) {
+    long s = sub_exact(secs, delta.seconds);
+    long n = (long) nanos - (long) delta.subsecNanos;
+    if (n < 0l) {
+      s = sub_exact(s, 1l);
+      n += NANOS_PER_SECOND;
+    }
+    return SystemTime(s, (int) n);
+  }
+
+  /** Returns `true` if `this` precedes `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public boolean isBefore(SystemTime other) {
+    return compareTo(other) < 0;
+  }
+
+  /** Returns `true` if `this` follows `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public boolean isAfter(SystemTime other) {
+    return compareTo(other) > 0;
+  }
+
+  /** Converts this timestamp to a UTC `DateTime`. */
+  @Inline
+  public DateTime toUtcDateTime() {
+    return DateTime.ofEpochSeconds(secs, nanos, UtcOffset.UTC);
+  }
+
+  /** Converts this timestamp to an `OffsetDateTime` at the given `offset`. */
+  @Inline
+  public OffsetDateTime toOffsetDateTime(UtcOffset offset) {
+    return OffsetDateTime.fromSystemTime(*this, offset);
+  }
+
+  /** Converts this timestamp to an `OffsetDateTime` using the system's current local UTC offset. */
+  @Inline
+  public OffsetDateTime toLocalDateTime() {
+    return OffsetDateTime.fromSystemTime(*this, UtcOffset.local());
+  }
+
+  @Override
+  @Inline(InlineMode.ALWAYS)
+  public int compareTo(SystemTime other) {
+    if (secs < other.secs) return -1;
+    if (secs > other.secs) return 1;
+    if (nanos < other.nanos) return -1;
+    if (nanos > other.nanos) return 1;
+    return 0;
+  }
+
+  /** Formats this timestamp as an ISO-8601 / RFC-3339 UTC string (e.g. `"2026-12-28T21:53:00Z"`). */
+  public string toISO8601String() {
+    return toOffsetDateTime(UtcOffset.UTC).toISO8601String();
+  }
+
+  /** Formats this timestamp as an ISO-8601 UTC string. */
+  @Override
+  public string toString() {
+    return toISO8601String();
+  }
+}

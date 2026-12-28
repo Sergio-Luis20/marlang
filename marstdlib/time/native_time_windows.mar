@@ -1,0 +1,75 @@
+@file:Platform(os = "windows")
+import parent time;
+
+// ==================== Win32 Native Clock Bindings (kernel32) ====================
+
+private struct WinFileTime {
+  public uint low;
+  public uint high;
+}
+
+private struct WinTimeZoneInfo {
+  public int bias;
+  public ushort[32] standardName;
+  public ushort[8] standardDate;
+  public int standardBias;
+  public ushort[32] daylightName;
+  public ushort[8] daylightDate;
+  public int daylightBias;
+}
+
+private extern int QueryPerformanceCounter(long* lpPerformanceCount);
+private extern int QueryPerformanceFrequency(long* lpFrequency);
+private extern void GetSystemTimePreciseAsFileTime(WinFileTime* lpSystemTimeAsFileTime);
+private extern uint GetTimeZoneInformation(WinTimeZoneInfo* lpTimeZoneInformation);
+
+private const long WIN_EPOCH_DIFF_TICKS = 116444736000000000l;
+private const long WIN_TICKS_PER_SECOND = 10000000l;
+private const uint WIN_TIME_ZONE_ID_STANDARD = 1u32;
+private const uint WIN_TIME_ZONE_ID_DAYLIGHT = 2u32;
+
+private long win_qpc_freq = 0l;
+
+@Actual internal ulong native_monotonic_nanos() {
+  long freq = win_qpc_freq;
+  if (freq <= 0l) {
+    QueryPerformanceFrequency(&freq);
+    if (freq <= 0l) {
+      freq = 10000000l;
+    }
+    win_qpc_freq = freq;
+  }
+  long counter = 0l;
+  QueryPerformanceCounter(&counter);
+  if (counter <= 0l) {
+    return 0ul;
+  }
+  // Exact 128-bit scaling avoids overflow even after decades of uptime
+  ucent q = (ucent) (ulong) counter;
+  ucent f = (ucent) (ulong) freq;
+  ucent ns = (q * 1000000000u128) / f;
+  return (ulong) ns;
+}
+
+@Actual internal NativeTimestamp native_system_time() {
+  WinFileTime ft;
+  GetSystemTimePreciseAsFileTime(&ft);
+  ulong ticks = (((ulong) ft.high) << 32ul) | (ulong) ft.low;
+  long unixTicks = (long) ticks - WIN_EPOCH_DIFF_TICKS;
+  long secs = floor_div(unixTicks, WIN_TICKS_PER_SECOND);
+  long remTicks = floor_mod(unixTicks, WIN_TICKS_PER_SECOND);
+  return NativeTimestamp(secs, (int) (remTicks * 100l));
+}
+
+@Actual internal int native_local_utc_offset_seconds() {
+  WinTimeZoneInfo tzi;
+  uint tzId = GetTimeZoneInformation(&tzi);
+  int activeBias = 0;
+  if (tzId == WIN_TIME_ZONE_ID_DAYLIGHT) {
+    activeBias = tzi.daylightBias;
+  } else if (tzId == WIN_TIME_ZONE_ID_STANDARD) {
+    activeBias = tzi.standardBias;
+  }
+  // Win32 defines UTC = local + bias (in minutes), so east-of-UTC offset is -(bias + activeBias) * 60
+  return -(tzi.bias + activeBias) * 60;
+}

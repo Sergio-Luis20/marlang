@@ -1,0 +1,567 @@
+import parent time;
+
+/**
+ * Signed time-based amount of time with nanosecond precision.
+ *
+ * Stored internally in normalized form `{ secs, nanos }` where
+ * `0 <= nanos < 1_000_000_000`. For example, `-1.5` seconds is represented as
+ * `secs = -2` and `nanos = 500_000_000`.
+ *
+ * All arithmetic methods check for `long` overflow and throw
+ * `ArithmeticException` rather than wrapping silently.
+ *
+ * @since 0.1.5
+ */
+struct Duration implements Comparable<Duration> {
+  private long secs;
+  private int nanos;
+
+  /** Zero-length duration (`0s`). */
+  public static const Duration ZERO = Duration(0l, 0);
+
+  /** Creates a zero-length `Duration`. */
+  @Inline(InlineMode.ALWAYS)
+  public Duration() {
+    this.secs = 0l;
+    this.nanos = 0;
+  }
+
+  /** Creates a normalized `Duration` from `seconds` and `nanos` (`0 <= nanos < 1_000_000_000`). */
+  @Inline(InlineMode.ALWAYS)
+  private Duration(long seconds, int nanos) {
+    this.secs = seconds;
+    this.nanos = nanos;
+  }
+
+  // ==================== Factories ====================
+
+  /** Returns a `Duration` representing `nanos` nanoseconds. */
+  @Inline
+  public static Duration ofNanos(long nanos) {
+    long s = floor_div(nanos, NANOS_PER_SECOND);
+    int n = (int) floor_mod(nanos, NANOS_PER_SECOND);
+    return Duration(s, n);
+  }
+
+  /** Returns a `Duration` representing `micros` microseconds. */
+  @Inline
+  public static Duration ofMicros(long micros) {
+    long s = floor_div(micros, MICROS_PER_SECOND);
+    int n = (int) (floor_mod(micros, MICROS_PER_SECOND) * NANOS_PER_MICRO);
+    return Duration(s, n);
+  }
+
+  /** Returns a `Duration` representing `millis` milliseconds. */
+  @Inline
+  public static Duration ofMillis(long millis) {
+    long s = floor_div(millis, MILLIS_PER_SECOND);
+    int n = (int) (floor_mod(millis, MILLIS_PER_SECOND) * NANOS_PER_MILLI);
+    return Duration(s, n);
+  }
+
+  /** Returns a `Duration` representing `seconds` whole seconds. */
+  @Inline(InlineMode.ALWAYS)
+  public static Duration ofSeconds(long seconds) {
+    return Duration(seconds, 0);
+  }
+
+  /**
+   * Returns a `Duration` representing `seconds` adjusted by `nanoAdjustment` nanoseconds.
+   *
+   * @throws ArithmeticException If the adjusted second count overflows `long`.
+   */
+  public static Duration ofSeconds(long seconds, long nanoAdjustment) {
+    long extraSecs = floor_div(nanoAdjustment, NANOS_PER_SECOND);
+    long totalSecs = add_exact(seconds, extraSecs);
+    int remNanos = (int) floor_mod(nanoAdjustment, NANOS_PER_SECOND);
+    return Duration(totalSecs, remNanos);
+  }
+
+  /** Returns a `Duration` representing `minutes` standard 60-second minutes. */
+  @Inline
+  public static Duration ofMinutes(long minutes) {
+    return Duration(mul_exact(minutes, SECONDS_PER_MINUTE), 0);
+  }
+
+  /** Returns a `Duration` representing `hours` standard 3600-second hours. */
+  @Inline
+  public static Duration ofHours(long hours) {
+    return Duration(mul_exact(hours, SECONDS_PER_HOUR), 0);
+  }
+
+  /** Returns a `Duration` representing `days` standard 86400-second days. */
+  @Inline
+  public static Duration ofDays(long days) {
+    return Duration(mul_exact(days, SECONDS_PER_DAY), 0);
+  }
+
+  /**
+   * Returns a `Duration` from a finite floating-point number of seconds.
+   *
+   * @throws IllegalArgumentException If `seconds` is `NAN` or infinite.
+   * @throws ArithmeticException If `seconds` overflows `long` seconds.
+   */
+  public static Duration ofSecondsDouble(double seconds) {
+    if (!double.isFinite(seconds)) {
+      throw new IllegalArgumentException("Duration seconds must be finite.");
+    }
+    if (seconds < -9.223372036854775e18 || seconds > 9.223372036854775e18) {
+      throw new ArithmeticException("Duration seconds overflow: \{seconds}");
+    }
+    double fl = floor(seconds);
+    long s = (long) fl;
+    int n = (int) round((seconds - fl) * 1.0e9);
+    if (n >= 1000000000) {
+      s = add_exact(s, 1l);
+      n -= 1000000000;
+    } else if (n < 0) {
+      s = sub_exact(s, 1l);
+      n += 1000000000;
+    }
+    return Duration(s, n);
+  }
+
+  // ==================== Properties ====================
+
+  /** Normalized whole-second component (may be negative). */
+  public long seconds => secs;
+
+  /** Normalized sub-second nanosecond component, always in `[0, 999_999_999]`. */
+  public int subsecNanos => nanos;
+
+  /** Whether this duration is exactly zero (`0s`). */
+  public boolean isZero => secs == 0l && nanos == 0;
+
+  /** Whether this duration is strictly negative (`< 0`). */
+  public boolean isNegative => secs < 0l;
+
+  /** Whether this duration is strictly positive (`> 0`). */
+  public boolean isPositive => secs > 0l || (secs == 0l && nanos > 0);
+
+  // ==================== Projections & Conversions ====================
+
+  /**
+   * Converts this duration to total nanoseconds, throwing on `long` overflow.
+   *
+   * @throws ArithmeticException If total nanoseconds exceed `long` range.
+   */
+  public long toNanos() {
+    return add_exact(mul_exact(secs, NANOS_PER_SECOND), (long) nanos);
+  }
+
+  /**
+   * Converts this duration to total microseconds (truncated toward zero), throwing on overflow.
+   *
+   * @throws ArithmeticException If total microseconds exceed `long` range.
+   */
+  public long toMicros() {
+    if (secs < 0l && nanos > 0) {
+      long s = secs + 1l;
+      long negUs = (long) ((NANOS_PER_SECOND - (long) nanos) / NANOS_PER_MICRO);
+      return sub_exact(mul_exact(s, MICROS_PER_SECOND), negUs);
+    }
+    return add_exact(mul_exact(secs, MICROS_PER_SECOND), (long) (nanos / 1000));
+  }
+
+  /**
+   * Converts this duration to total milliseconds (truncated toward zero), throwing on overflow.
+   *
+   * @throws ArithmeticException If total milliseconds exceed `long` range.
+   */
+  public long toMillis() {
+    if (secs < 0l && nanos > 0) {
+      long s = secs + 1l;
+      long negMs = (NANOS_PER_SECOND - (long) nanos) / NANOS_PER_MILLI;
+      return sub_exact(mul_exact(s, MILLIS_PER_SECOND), negMs);
+    }
+    return add_exact(mul_exact(secs, MILLIS_PER_SECOND), (long) (nanos / 1000000));
+  }
+
+  /** Returns the total whole seconds truncated toward zero. */
+  @Inline(InlineMode.ALWAYS)
+  public long toSeconds() {
+    return (secs < 0l && nanos > 0) ? (secs + 1l) : secs;
+  }
+
+  /** Returns the total whole minutes truncated toward zero. */
+  @Inline(InlineMode.ALWAYS)
+  public long toMinutes() {
+    return toSeconds() / SECONDS_PER_MINUTE;
+  }
+
+  /** Returns the total whole hours truncated toward zero. */
+  @Inline(InlineMode.ALWAYS)
+  public long toHours() {
+    return toSeconds() / SECONDS_PER_HOUR;
+  }
+
+  /** Returns the total whole 24-hour days truncated toward zero. */
+  @Inline(InlineMode.ALWAYS)
+  public long toDays() {
+    return toSeconds() / SECONDS_PER_DAY;
+  }
+
+  /** Returns this duration as floating-point seconds (`double`). */
+  @Inline(InlineMode.ALWAYS)
+  public double toSecondsDouble() {
+    return (double) secs + (double) nanos * 1.0e-9;
+  }
+
+  /** Returns this duration as floating-point milliseconds (`double`). */
+  @Inline(InlineMode.ALWAYS)
+  public double toMillisDouble() {
+    return (double) secs * 1000.0 + (double) nanos * 1.0e-6;
+  }
+
+  /** Returns the whole days part of this duration (`toDays()`). */
+  @Inline(InlineMode.ALWAYS)
+  public long toDaysPart() {
+    return toSeconds() / SECONDS_PER_DAY;
+  }
+
+  /** Returns the hours-within-day part (`-23..23`). */
+  @Inline(InlineMode.ALWAYS)
+  public int toHoursPart() {
+    return (int) ((toSeconds() % SECONDS_PER_DAY) / SECONDS_PER_HOUR);
+  }
+
+  /** Returns the minutes-within-hour part (`-59..59`). */
+  @Inline(InlineMode.ALWAYS)
+  public int toMinutesPart() {
+    return (int) ((toSeconds() % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE);
+  }
+
+  /** Returns the seconds-within-minute part (`-59..59`). */
+  @Inline(InlineMode.ALWAYS)
+  public int toSecondsPart() {
+    return (int) (toSeconds() % SECONDS_PER_MINUTE);
+  }
+
+  /** Returns the milliseconds-within-second part (`0..999` for non-negative, `-999..0` for negative). */
+  @Inline(InlineMode.ALWAYS)
+  public int toMillisPart() {
+    if (secs < 0l && nanos > 0) {
+      return -((1000000000 - nanos) / 1000000);
+    }
+    return nanos / 1000000;
+  }
+
+  /** Returns the sub-second nanosecond part signed to match the duration (`-999_999_999..999_999_999`). */
+  @Inline(InlineMode.ALWAYS)
+  public int toNanosPart() {
+    if (secs < 0l && nanos > 0) {
+      return -(1000000000 - nanos);
+    }
+    return nanos;
+  }
+
+  // ==================== Checked Arithmetic ====================
+
+  /** Returns `this + other`, throwing `ArithmeticException` on overflow. */
+  public Duration plus(Duration other) {
+    long s = add_exact(secs, other.secs);
+    long n = (long) nanos + (long) other.nanos;
+    if (n >= NANOS_PER_SECOND) {
+      s = add_exact(s, 1l);
+      n -= NANOS_PER_SECOND;
+    }
+    return Duration(s, (int) n);
+  }
+
+  /** Returns `this - other`, throwing `ArithmeticException` on overflow. */
+  public Duration minus(Duration other) {
+    long s = sub_exact(secs, other.secs);
+    long n = (long) nanos - (long) other.nanos;
+    if (n < 0l) {
+      s = sub_exact(s, 1l);
+      n += NANOS_PER_SECOND;
+    }
+    return Duration(s, (int) n);
+  }
+
+  /** Returns `this` plus `addNanos` nanoseconds. */
+  @Inline
+  public Duration plusNanos(long addNanos) {
+    return plus(Duration.ofNanos(addNanos));
+  }
+
+  /** Returns `this` plus `addMillis` milliseconds. */
+  @Inline
+  public Duration plusMillis(long addMillis) {
+    return plus(Duration.ofMillis(addMillis));
+  }
+
+  /** Returns `this` plus `addSeconds` seconds. */
+  @Inline
+  public Duration plusSeconds(long addSeconds) {
+    return Duration(add_exact(secs, addSeconds), nanos);
+  }
+
+  /** Returns `-this`, throwing `ArithmeticException` on `long.MIN_VALUE` overflow. */
+  public Duration negated() {
+    if (nanos == 0) {
+      return Duration(neg_exact(secs), 0);
+    }
+    long s = neg_exact(add_exact(secs, 1l));
+    return Duration(s, 1000000000 - nanos);
+  }
+
+  /** Returns `|this|`, throwing `ArithmeticException` on `long.MIN_VALUE` overflow. */
+  @Inline
+  public Duration abs() {
+    return isNegative ? negated() : *this;
+  }
+
+  /**
+   * Returns `this * factor` with 128-bit intermediate precision.
+   *
+   * @throws ArithmeticException If the result overflows `Duration`.
+   */
+  public Duration multipliedBy(long factor) {
+    if (factor == 0l || isZero) {
+      return Duration.ZERO;
+    }
+    if (factor == 1l) {
+      return *this;
+    }
+    if (factor == -1l) {
+      return negated();
+    }
+    cent totalNanos = ((cent) secs) * 1000000000c + (cent) nanos;
+    cent scaled = mul_exact(totalNanos, (cent) factor);
+    cent outSecs = floor_div(scaled, 1000000000c);
+    cent outNanos = floor_mod(scaled, 1000000000c);
+    return Duration(to_long_exact(outSecs), (int) outNanos);
+  }
+
+  /**
+   * Returns `this / divisor` (truncated toward zero).
+   *
+   * @throws ArithmeticException If `divisor == 0` or the result overflows.
+   */
+  public Duration dividedBy(long divisor) {
+    if (divisor == 0l) {
+      throw new ArithmeticException("Cannot divide Duration by zero.");
+    }
+    if (divisor == 1l) {
+      return *this;
+    }
+    if (divisor == -1l) {
+      return negated();
+    }
+    cent totalNanos = ((cent) secs) * 1000000000c + (cent) nanos;
+    cent q = totalNanos / (cent) divisor;
+    cent outSecs = floor_div(q, 1000000000c);
+    cent outNanos = floor_mod(q, 1000000000c);
+    return Duration(to_long_exact(outSecs), (int) outNanos);
+  }
+
+  /**
+   * Returns how many whole times `divisor` fits into `this` (`this / divisor`, truncated toward zero).
+   *
+   * @throws ArithmeticException If `divisor` is zero or the quotient overflows `long`.
+   */
+  public long dividedBy(Duration divisor) {
+    if (divisor.isZero) {
+      throw new ArithmeticException("Cannot divide Duration by zero.");
+    }
+    cent num = ((cent) secs) * 1000000000c + (cent) nanos;
+    cent den = ((cent) divisor.secs) * 1000000000c + (cent) divisor.nanos;
+    return to_long_exact(num / den);
+  }
+
+  // ==================== Ordering ====================
+
+  @Override
+  @Inline(InlineMode.ALWAYS)
+  public int compareTo(Duration other) {
+    if (secs < other.secs) return -1;
+    if (secs > other.secs) return 1;
+    if (nanos < other.nanos) return -1;
+    if (nanos > other.nanos) return 1;
+    return 0;
+  }
+
+  /** Returns the smaller of `this` and `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public Duration min(Duration other) {
+    return compareTo(other) <= 0 ? *this : other;
+  }
+
+  /** Returns the larger of `this` and `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public Duration max(Duration other) {
+    return compareTo(other) >= 0 ? *this : other;
+  }
+
+  /**
+   * Clamps this duration to `[lo, hi]`.
+   *
+   * @throws IllegalArgumentException If `lo > hi`.
+   */
+  public Duration clamp(Duration lo, Duration hi) {
+    if (lo.compareTo(hi) > 0) {
+      throw new IllegalArgumentException("clamp bounds invalid: lo > hi");
+    }
+    if (compareTo(lo) < 0) return lo;
+    if (compareTo(hi) > 0) return hi;
+    return *this;
+  }
+
+  // ==================== Formatting ====================
+
+  /**
+   * Formats this duration in compact human-readable form (e.g. `"0s"`, `"42ns"`,
+   * `"12.5us"`, `"250ms"`, `"1h30m5.25s"`, `"-2.5s"`).
+   */
+  @Override
+  public string toString() {
+    if (isZero) {
+      return "0s";
+    }
+    StringBuilder sb = new StringBuilder();
+    boolean neg = isNegative;
+    ulong magSecs;
+    int magNanos;
+    if (neg) {
+      sb.append('-');
+      if (nanos == 0) {
+        magSecs = 0ul - (ulong) secs;
+        magNanos = 0;
+      } else {
+        magSecs = 0ul - (ulong) (secs + 1l);
+        magNanos = 1000000000 - nanos;
+      }
+    } else {
+      magSecs = (ulong) secs;
+      magNanos = nanos;
+    }
+
+    // Sub-second durations format cleanly in ns, us, or ms
+    if (magSecs == 0ul) {
+      if (magNanos < 1000) {
+        sb.append(magNanos);
+        sb.append("ns");
+        return sb.toString();
+      }
+      if (magNanos < 1000000) {
+        int whole = magNanos / 1000;
+        int frac = magNanos % 1000;
+        sb.append(whole);
+        if (frac != 0) {
+          append_trimmed_fraction(sb, frac, 3);
+        }
+        sb.append("us");
+        return sb.toString();
+      }
+      int whole = magNanos / 1000000;
+      int frac = magNanos % 1000000;
+      sb.append(whole);
+      if (frac != 0) {
+        append_trimmed_fraction(sb, frac, 6);
+      }
+      sb.append("ms");
+      return sb.toString();
+    }
+
+    ulong d = magSecs / 86400ul;
+    ulong rem = magSecs % 86400ul;
+    ulong h = rem / 3600ul;
+    rem = rem % 3600ul;
+    ulong m = rem / 60ul;
+    ulong s = rem % 60ul;
+
+    if (d > 0ul) {
+      sb.append(d);
+      sb.append('d');
+    }
+    if (h > 0ul) {
+      sb.append(h);
+      sb.append('h');
+    }
+    if (m > 0ul) {
+      sb.append(m);
+      sb.append('m');
+    }
+    if (s > 0ul || magNanos > 0) {
+      sb.append(s);
+      if (magNanos > 0) {
+        append_trimmed_fraction(sb, magNanos, 9);
+      }
+      sb.append('s');
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Formats this duration in ISO-8601 format (e.g. `"PT0S"`, `"PT1H30M5.25S"`, `"-PT2.5S"`).
+   */
+  public string toISO8601String() {
+    if (isZero) {
+      return "PT0S";
+    }
+    StringBuilder sb = new StringBuilder();
+    boolean neg = isNegative;
+    ulong magSecs;
+    int magNanos;
+    if (neg) {
+      sb.append("-PT");
+      if (nanos == 0) {
+        magSecs = 0ul - (ulong) secs;
+        magNanos = 0;
+      } else {
+        magSecs = 0ul - (ulong) (secs + 1l);
+        magNanos = 1000000000 - nanos;
+      }
+    } else {
+      sb.append("PT");
+      magSecs = (ulong) secs;
+      magNanos = nanos;
+    }
+
+    ulong h = magSecs / 3600ul;
+    ulong rem = magSecs % 3600ul;
+    ulong m = rem / 60ul;
+    ulong s = rem % 60ul;
+
+    if (h > 0ul) {
+      sb.append(h);
+      sb.append('H');
+    }
+    if (m > 0ul) {
+      sb.append(m);
+      sb.append('M');
+    }
+    if (s > 0ul || magNanos > 0) {
+      sb.append(s);
+      if (magNanos > 0) {
+        append_trimmed_fraction(sb, magNanos, 9);
+      }
+      sb.append('S');
+    }
+    return sb.toString();
+  }
+}
+
+internal void append_trimmed_fraction(StringBuilder sb, int frac, int width) {
+  sb.append('.');
+  int v = frac;
+  int w = width;
+  while (w > 1 && (v % 10) == 0) {
+    v /= 10;
+    w--;
+  }
+  append_padded_int(sb, v, w);
+}
+
+internal void append_padded_int(StringBuilder sb, int value, int width) {
+  int[12] digits;
+  int v = value;
+  for (int i = width - 1; i >= 0; i--) {
+    digits[i] = v % 10;
+    v /= 10;
+  }
+  for (int i = 0; i < width; i++) {
+    sb.append((char) (48 + digits[i]));
+  }
+}

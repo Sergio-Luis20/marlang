@@ -1,0 +1,211 @@
+import parent time;
+
+/**
+ * Opaque measurement from a monotonically non-decreasing OS clock.
+ *
+ * Unlike `SystemTime`, `Instant` is unaffected by wall-clock adjustments (such
+ * as NTP sync or manual clock changes) and is ideal for benchmarking, timeouts,
+ * and deadlines.
+ *
+ * @since 0.1.5
+ */
+struct Instant implements Comparable<Instant> {
+  private ulong monoNanos;
+
+  /** Creates a zero-origin `Instant`. */
+  @Inline(InlineMode.ALWAYS)
+  public Instant() {
+    this.monoNanos = 0ul;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  private Instant(ulong monoNanos) {
+    this.monoNanos = monoNanos;
+  }
+
+  /** Captures the current monotonic clock instant. */
+  @Inline
+  public static Instant now() {
+    return Instant(native_monotonic_nanos());
+  }
+
+  /** Returns the signed duration elapsed from `earlier` to `this` (`this - earlier`). */
+  public Duration durationSince(Instant earlier) {
+    if (monoNanos >= earlier.monoNanos) {
+      ulong diff = monoNanos - earlier.monoNanos;
+      long s = (long) (diff / 1000000000ul);
+      int n = (int) (diff % 1000000000ul);
+      return Duration.ofSeconds(s, (long) n);
+    }
+    ulong diff = earlier.monoNanos - monoNanos;
+    long s = (long) (diff / 1000000000ul);
+    int n = (int) (diff % 1000000000ul);
+    return Duration.ofSeconds(s, (long) n).negated();
+  }
+
+  /** Returns the signed duration from `this` until `later` (`later - this`). */
+  @Inline
+  public Duration durationUntil(Instant later) {
+    return later.durationSince(*this);
+  }
+
+  /** Returns the duration elapsed since this `Instant` was captured (`Instant.now() - this`). */
+  @Inline
+  public Duration elapsed() {
+    return Instant.now().durationSince(*this);
+  }
+
+  /**
+   * Returns a new `Instant` shifted forward by `delta`.
+   *
+   * @throws ArithmeticException If the resulting monotonic timestamp underflows below `0` or overflows `ulong`.
+   */
+  public Instant plus(Duration delta) {
+    cent ns = ((cent) delta.seconds) * 1000000000c + (cent) delta.subsecNanos;
+    cent result = (cent) monoNanos + ns;
+    if (result < 0c || result > (cent) ulong.MAX_VALUE) {
+      throw new ArithmeticException("Instant arithmetic overflow");
+    }
+    return Instant((ulong) result);
+  }
+
+  /**
+   * Returns a new `Instant` shifted backward by `delta`.
+   *
+   * @throws ArithmeticException If the resulting monotonic timestamp underflows below `0` or overflows `ulong`.
+   */
+  @Inline
+  public Instant minus(Duration delta) {
+    return plus(delta.negated());
+  }
+
+  /** Returns `true` if `this` precedes `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public boolean isBefore(Instant other) {
+    return monoNanos < other.monoNanos;
+  }
+
+  /** Returns `true` if `this` follows `other`. */
+  @Inline(InlineMode.ALWAYS)
+  public boolean isAfter(Instant other) {
+    return monoNanos > other.monoNanos;
+  }
+
+  /** Returns `true` if the monotonic clock has reached or passed this deadline. */
+  @Inline
+  public boolean hasElapsed() {
+    return Instant.now().monoNanos >= monoNanos;
+  }
+
+  /**
+   * Returns the remaining duration until this deadline, or `Duration.ZERO` if
+   * it has already elapsed.
+   */
+  public Duration remaining() {
+    Instant cur = Instant.now();
+    if (cur.monoNanos >= monoNanos) {
+      return Duration.ZERO;
+    }
+    return durationSince(cur);
+  }
+
+  @Override
+  @Inline(InlineMode.ALWAYS)
+  public int compareTo(Instant other) {
+    if (monoNanos < other.monoNanos) return -1;
+    if (monoNanos > other.monoNanos) return 1;
+    return 0;
+  }
+
+  @Override
+  public string toString() {
+    return "Instant(\{monoNanos}ns)";
+  }
+}
+
+/**
+ * Reusable monotonic stopwatch supporting start, stop (pause/resume), reset,
+ * restart, and lap measurement.
+ *
+ * @since 0.1.5
+ */
+struct Stopwatch {
+  private boolean running;
+  private Instant startedAt;
+  private Duration accumulated;
+
+  /** Creates a stopped `Stopwatch` with zero elapsed time. */
+  public Stopwatch() {
+    this.running = false;
+    this.startedAt = Instant();
+    this.accumulated = Duration.ZERO;
+  }
+
+  /** Creates and immediately starts a new `Stopwatch`. */
+  @Inline
+  public static Stopwatch started() {
+    Stopwatch sw = Stopwatch();
+    sw.start();
+    return sw;
+  }
+
+  /** Whether this stopwatch is currently running. */
+  public boolean isRunning => running;
+
+  /** Starts or resumes the stopwatch (no-op if already running). */
+  public void start() {
+    if (!running) {
+      startedAt = Instant.now();
+      running = true;
+    }
+  }
+
+  /** Stops (pauses) the stopwatch and returns the total elapsed duration. */
+  public Duration stop() {
+    if (running) {
+      Instant now = Instant.now();
+      accumulated = accumulated.plus(now.durationSince(startedAt));
+      running = false;
+    }
+    return accumulated;
+  }
+
+  /** Stops the stopwatch and resets its accumulated time to `Duration.ZERO`. */
+  public void reset() {
+    running = false;
+    accumulated = Duration.ZERO;
+  }
+
+  /** Resets the elapsed time to zero and immediately starts running. */
+  public void restart() {
+    accumulated = Duration.ZERO;
+    startedAt = Instant.now();
+    running = true;
+  }
+
+  /** Returns the total elapsed duration without changing running state. */
+  public Duration elapsed() {
+    if (!running) {
+      return accumulated;
+    }
+    return accumulated.plus(Instant.now().durationSince(startedAt));
+  }
+
+  /**
+   * Returns the total elapsed duration since start/last lap and resets the
+   * counter to zero while continuing to run.
+   */
+  public Duration lap() {
+    Duration total = elapsed();
+    accumulated = Duration.ZERO;
+    if (running) {
+      startedAt = Instant.now();
+    }
+    return total;
+  }
+
+  @Override
+  public string toString() {
+    return elapsed().toString();
+  }
+}

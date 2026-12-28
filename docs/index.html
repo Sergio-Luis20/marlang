@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.4-alpha</span>
+        <span class="version-pill">v0.1.5-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -68,17 +68,18 @@
                 dummies, and inline assembly.</p>
 
             <div class="callout">
-                <strong>Project Status: Stage 0 Compiler (v0.1.4-alpha)</strong>
-                The core language, ARC runtime, pure-IR IEEE 754 <code>decimal</code> (<code>fp128</code>) runtime,
-                conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
-                <code>@Expect</code>/<code>@Actual</code>), flexible constructor prologues, native doc comments, LLVM
-                native backend, editor-agnostic LSP server, and foundational <code>marstdlib</code> modules
-                (<code>core</code>, <code>mario</code>, <code>strings</code>, <code>validation</code>,
-                <code>testing</code>, <code>collections</code>, and <code>mem</code>) are implemented and passing
-                end-to-end tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler, backed by an incremental on-disk
-                build cache and warm LSP compilation. Next milestones: expanding <code>math</code>,
-                <code>bytes</code>/SIMD primitives, <code>collections.concurrent</code> &amp; OS/virtual threads, and
-                Stage 1 self-hosting in Mar.
+                <strong>Project Status: Stage 0 Compiler (v0.1.5-alpha)</strong>
+                The core language, ARC runtime, pure-IR IEEE 754 <code>half</code>/<code>decimal</code> &amp;
+                128-bit integer runtime, conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
+                <code>@Expect</code>/<code>@Actual</code>), <code>@Inline(InlineMode)</code>, flexible constructor
+                prologues, native doc comments, LLVM native backend, editor-agnostic LSP server, and foundational
+                <code>marstdlib</code> modules (<code>core</code>, <code>mario</code>, <code>strings</code>,
+                <code>validation</code>, <code>testing</code>, <code>collections</code>, <code>mem</code>,
+                <code>math</code>, and <code>time</code>) are implemented and passing end-to-end tests in the Stage 0
+                Java 25 + LLVM 21 bootstrap compiler, backed by an incremental on-disk build cache and warm LSP
+                compilation. Next milestones: <code>random</code>, <code>os</code>/<code>env</code>/<code>path</code>,
+                <code>process</code>, <code>bytes</code>/SIMD primitives, <code>collections.concurrent</code> &amp;
+                OS/virtual threads, and Stage 1 self-hosting in Mar.
             </div>
 
             <h2 id="quick-tour">Quick Tour</h2>

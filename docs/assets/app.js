@@ -367,7 +367,7 @@
             "title": "Standard Library (marstdlib)",
             "page": "Modules & Tooling",
             "url": "modules.html#marstdlib",
-            "desc": "Implicit core prelude, mario I/O, strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet) with fail-fast CME & @UnsafeCall, validation, testing, and math."
+            "desc": "Implicit core prelude (@Inline/InlineMode, TextSink), mario I/O, strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math (exact, 24 trig/hyperbolic), and time (Duration, Instant, Stopwatch, SystemTime, Date, LocalTime, DateTime, UtcOffset, OffsetDateTime, format/parse)."
         },
     ];
 
@@ -514,7 +514,7 @@
     // 6. Lightweight Mar syntax highlighter
     const MAR_KEYWORDS = new Set([
         "public", "private", "protected", "internal", "family", "static", "const", "weak", "volatile",
-        "abstract", "sealed", "nonsealed", "default", "inline", "extern", "synchronized", "record", "pack",
+        "abstract", "sealed", "nonsealed", "default", "extern", "synchronized", "record", "pack",
         "class", "struct", "union", "interface", "enum", "annotation", "dummy", "extends", "implements",
         "permits", "import", "child", "parent", "as", "is", "has", "new", "this", "super", "null", "true", "false",
         "if", "else", "while", "do", "for", "switch", "case", "break", "continue", "return", "yield",
@@ -536,7 +536,10 @@
     "Number","Integer","SignedNumber","Signed","Unsigned","FloatingPoint",
     "Indexable","WritableIndexable","Sliceable","WritableSliceable",
     "StringBuilder","Iterator","Iterable","Collection","List","Queue","Deque","Set","Map","MapEntry",
-    "ArrayList","ArrayDeque","HashMap","HashSet","TreeMap","TreeSet"
+    "ArrayList","ArrayDeque","HashMap","HashSet","TreeMap","TreeSet",
+    "InlineMode","TextSink","FrexpResult","SinCosResult",
+    "Duration","Instant","Stopwatch","SystemTime","DayOfWeek","Month",
+    "Date","LocalTime","DateTime","UtcOffset","OffsetDateTime"
   ]);
 
     const MAR_TOKEN_RE = new RegExp(
