@@ -705,7 +705,7 @@ final class LlvmOoMetadataEmitter {
         fn.emit(subPtr + " = getelementptr " + elemLlvm + ", ptr " + basePtr + ", i64 %start");
         fn.emit(subLen + " = sub i64 %end, %start");
         fn.emit("call void @" + LlvmRuntimeEmitter.ARC_RETAIN_FN + "(ptr " + ownerPtr + ")");
-        fn.emit(viewBox + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+        fn.emit(viewBox + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                 + "(i64 24, ptr @" + LlvmRuntimeEmitter.ARC_SLOT_RELEASE_SLICE_VIEW_FN + ")");
         String packedView = LlvmRuntimeEmitter.packSliceView(fn, subPtr, subLen, ownerPtr, "sv");
         fn.emit("store " + LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE + " " + packedView + ", ptr " + viewBox);

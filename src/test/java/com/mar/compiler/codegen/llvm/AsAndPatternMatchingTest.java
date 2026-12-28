@@ -243,6 +243,43 @@ class AsAndPatternMatchingTest {
                     }
                     """), "E3073");
         }
+
+        @Test
+        @DisplayName("Validates 'is' with primitives, numeric protocols, stack optionals T?, and rejects bindings on numeric protocols")
+        void primitiveNumericProtocolAndOptionalTypeChecks() throws Exception {
+            // Valid primitive, numeric protocol, optional T?, and monomorphized generic 'is'
+            SemanticModel ok = analyze("""
+                    <T extends FloatingPoint> int classifyFloat(T x) {
+                        if (x is half h) return 16;
+                        if (x is float f) return 32;
+                        if (x is double d) return 64;
+                        if (x is decimal m) return 128;
+                        return 0;
+                    }
+
+                    <T> boolean isObjectRef(T x) {
+                        return x is object;
+                    }
+
+                    int testAll(int a, double b, const int? opt) {
+                        boolean p1 = a is Number && a is Integer && a is SignedNumber && a is Signed;
+                        boolean p2 = !(a is Unsigned) && !(a is FloatingPoint) && !(a is double);
+                        boolean p3 = b is Number && b is SignedNumber && b is FloatingPoint && !(b is Integer);
+                        int v = (opt is int n) ? n : 0;
+                        boolean p4 = opt is Integer;
+                        return classifyFloat(1.5f) + classifyFloat(2.5) + (isObjectRef(a) ? 1 : 0) + v + (p1 && p2 && p3 && p4 ? 1 : 0);
+                    }
+                    """);
+            assertFalse(ok.hasErrors(), "Unexpected errors: " + ok.diagnostics().errors());
+
+            // Numeric protocols cannot bind a pattern variable -> E3063
+            assertHasError(analyze("boolean f(double x) { return x is FloatingPoint v; }"), "E3063");
+            assertHasError(analyze("boolean f(int x) { return x is Number n; }"), "E3063");
+            assertHasError(analyze("boolean f(int? x) { return x is Integer n; }"), "E3063");
+
+            // Non-numeric primitive against numeric protocol outside generics -> E3063
+            assertHasError(analyze("boolean f(boolean b) { return b is Number; }"), "E3063");
+        }
     }
 
     // ==================== 2. Native LLVM 21 + Clang E2E ====================
@@ -537,6 +574,119 @@ class AsAndPatternMatchingTest {
             ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
             assertEquals(0, run.exitCode());
             assertEquals("4|50\n", normalizeNewlines(run.output()));
+        }
+
+        @Test
+        @DisplayName("Primitives, numeric protocols, generic 'is' dispatch, stack optionals T?, and sized 'object[]' + ARC cleanup")
+        void primitivesNumericProtocolsOptionalsAndObjectArraysE2E(@TempDir Path tempDir) throws Exception {
+            String source = """
+                    extern long __mar_arc_live_count();
+
+                    class Tag {
+                        public int id;
+                        public Tag(int id) { this.id = id; }
+                    }
+
+                    struct Pair<K, V> {
+                        public K key;
+                        public V value;
+                        public Pair() {}
+                        public Pair(K key, V value) {
+                            this.key = key;
+                            this.value = value;
+                        }
+                    }
+
+                    <T extends FloatingPoint> int floatWidth(T x) {
+                        if (x is half h) {
+                            return h > 0.0h ? 16 : -16;
+                        } else if (x is float f) {
+                            return f > 0.0f ? 32 : -32;
+                        } else if (x is double d) {
+                            return d > 0.0 ? 64 : -64;
+                        } else if (x is decimal m) {
+                            return m > 0.0m ? 128 : -128;
+                        }
+                        return 0;
+                    }
+
+                    <T extends Number> int numberKind(T x) {
+                        if (x is FloatingPoint) return 3;
+                        if (x is Signed) return 1;
+                        if (x is Unsigned) return 2;
+                        return 0;
+                    }
+
+                    <T> boolean sameAsObj(T candidate, object target) {
+                        if (candidate is object o) {
+                            return o === target;
+                        }
+                        return false;
+                    }
+                    
+                    int runChecks() {
+                        // 1. Numeric protocol & primitive-to-primitive 'is'
+                        int si = -10;
+                        uint ui = 10u;
+                        double d = 3.5;
+                        if (!(si is Number && si is Integer && si is SignedNumber && si is Signed)) return 1;
+                        if (si is Unsigned || si is FloatingPoint || si is double) return 2;
+                        if (!(ui is Number && ui is Integer && ui is Unsigned)) return 3;
+                        if (ui is Signed || ui is SignedNumber || ui is FloatingPoint) return 4;
+                        if (!(d is Number && d is SignedNumber && d is FloatingPoint)) return 5;
+                        if (d is Integer || d is int) return 6;
+
+                        // 2. Monomorphized generic dispatch via 'is' (math-style)
+                        if (floatWidth(1.0h) != 16) return 7;
+                        if (floatWidth(1.0f) != 32) return 8;
+                        if (floatWidth(1.0) != 64) return 9;
+                        if (floatWidth(1.0m) != 128) return 10;
+                        if (numberKind(si) != 1 || numberKind(ui) != 2 || numberKind(d) != 3) return 11;
+
+                        // 3. Monomorphized generic 'T is object o' (int -> false, class -> identity check)
+                        Tag t = new Tag(42);
+                        if (sameAsObj(123, t)) return 12;
+                        if (!sameAsObj(t, t)) return 13;
+                        if (sameAsObj(new Tag(42), t)) return 14;
+
+                        // 4. Stack optionals T? (present, null, const int?, and ARC string?)
+                        int? presentOpt = 77;
+                        int? emptyOpt = null;
+                        const int? constOpt = 5;
+                        if (!(presentOpt is int pv && pv == 77)) return 15;
+                        if (!(presentOpt is Integer) || (presentOpt is FloatingPoint)) return 16;
+                        if (emptyOpt is int ev) return 17;
+                        if (emptyOpt is Integer) return 18;
+                        if (!(constOpt is int cv && cv == 5)) return 19;
+
+                        string? strOpt = "hello";
+                        string? strEmpty = null;
+                        if (!(strOpt is string sv && sv == "hello")) return 20;
+                        if (strEmpty is string _) return 21;
+
+                        // 5. Sized 'object': sizeof(object), object[], and Pair<string, object>[] with ARC cleanup
+                        if (sizeof(object) != 8ul) return 22;
+                        object[] objs = new object[2];
+                        objs[0] = t;
+                        objs[1] = new Tag(99);
+                        if (!(objs[0] is Tag t0 && t0.id == 42)) return 23;
+                        if (!(objs[1] is Tag t1 && t1.id == 99)) return 24;
+
+                        Pair<string, object>[] pairs = new Pair<string, object>[1];
+                        pairs[0] = Pair<string, object>("me", t);
+                        if (pairs[0].key != "me" || pairs[0].value !== t) return 25;
+                        return 0;
+                    }
+
+                    int main() {
+                        int rc = runChecks();
+                        if (rc != 0) return rc;
+                        if (__mar_arc_live_count() != 0) return 26;
+                        return 0;
+                    }
+                    """;
+            ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "stage_prim_is_and_object_array");
+            assertEquals(0, res.exitCode(), res.output());
         }
     }
 }

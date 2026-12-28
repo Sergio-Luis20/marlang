@@ -58,8 +58,6 @@ final class LlvmSyncRuntimeEmitter {
     void emitMonitorHelpers() {
         declareMonitorTypes();
         declareOsYield();
-        runtime.declareCalloc();
-        runtime.declareFree();
         runtime.requireExceptionRuntime();
 
         // Thread-unique address anchor (zero syscalls, unique non-zero ID per OS thread)
@@ -134,7 +132,7 @@ final class LlvmSyncRuntimeEmitter {
         fn.emit(isZero + " = icmp eq i64 " + oldCap + ", 0");
         fn.emit(doubled + " = shl i64 " + oldCap + ", 1");
         fn.emit(newCap + " = select i1 " + isZero + ", i64 64, i64 " + doubled);
-        fn.emit(newArr + " = call ptr @calloc(i64 " + newCap + ", i64 24)");
+        fn.emit(newArr + " = call ptr @" + LlvmRuntimeEmitter.RAW_CALLOC_FN + "(i64 " + newCap + ", i64 24)");
         fn.emit(oldArr + " = load ptr, ptr @__mar_mon_entries");
         String newUsedSlot = fn.emitEntryAlloca("i64", "nused");
         fn.emit("store i64 0, ptr " + newUsedSlot);
@@ -221,7 +219,7 @@ final class LlvmSyncRuntimeEmitter {
         fn.emitTerminator("br i1 " + hasOld + ", label %" + freeOldLbl + ", label %" + storeNewLbl);
 
         fn.startBlock(freeOldLbl);
-        fn.emit("call void @free(ptr " + oldArr + ")");
+        fn.emit("call void @" + LlvmRuntimeEmitter.RAW_FREE_FN + "(ptr " + oldArr + ")");
         fn.emitTerminator("br label %" + storeNewLbl);
 
         fn.startBlock(storeNewLbl);
@@ -655,7 +653,7 @@ final class LlvmSyncRuntimeEmitter {
         );
 
         fn.startBlock(doFreeLbl);
-        fn.emit("call void @free(ptr %p)");
+        fn.emit("call void @" + LlvmRuntimeEmitter.RAW_FREE_FN + "(ptr %p)");
         fn.emitTerminator("br label %" + doneLbl);
 
         fn.startBlock(doneLbl);

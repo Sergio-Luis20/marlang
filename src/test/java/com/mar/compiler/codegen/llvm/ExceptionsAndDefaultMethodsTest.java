@@ -383,8 +383,10 @@ class ExceptionsAndDefaultMethodsTest {
                 """;
         ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "uncaught_ex");
         assertEquals(1, res.exitCode());
-        assertTrue(res.output().contains("Uncaught exception: IllegalArgumentException: fatal-boom"),
+        assertTrue(res.output().contains("core.IllegalArgumentException: fatal-boom"),
                 () -> "Unexpected uncaught output: " + res.output());
+        assertFalse(res.output().contains("Uncaught exception:"),
+                () -> "Should not include hardcoded 'Uncaught exception:' prefix: " + res.output());
     }
 
     @Test

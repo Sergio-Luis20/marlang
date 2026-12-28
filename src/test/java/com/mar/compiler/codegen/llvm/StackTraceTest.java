@@ -136,10 +136,10 @@ class StackTraceTest {
                 """;
         ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "stage14e1_trace");
         assertEquals(0, res.exitCode(), res.output());
-        assertTrue(res.output().contains("Exception: outer failure"), "Expected outer exception header:\n" + res.output());
-        assertTrue(res.output().contains("Suppressed: IllegalArgumentException: bad input"), "Expected Suppressed section:\n" + res.output());
+        assertTrue(res.output().contains("core.Exception: outer failure"), "Expected outer exception header:\n" + res.output());
+        assertTrue(res.output().contains("Suppressed: core.IllegalArgumentException: bad input"), "Expected Suppressed section:\n" + res.output());
         assertTrue(res.output().contains("at Worker.leaf:"), "Expected Worker.leaf frame:\n" + res.output());
-        assertTrue(res.output().contains("Caused by: Exception: root cause"), "Expected Caused by section:\n" + res.output());
+        assertTrue(res.output().contains("Caused by: core.Exception: root cause"), "Expected Caused by section:\n" + res.output());
     }
 
     @Test
@@ -159,8 +159,10 @@ class StackTraceTest {
                 """;
         ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "stage14e1_uncaught");
         assertNotEquals(0, res.exitCode(), "Expected non-zero exit code for uncaught exception");
-        assertTrue(res.output().contains("Uncaught exception: IllegalArgumentException: fatal crash"),
+        assertTrue(res.output().contains("core.IllegalArgumentException: fatal crash"),
                 "Missing uncaught header:\n" + res.output());
+        assertFalse(res.output().contains("Uncaught exception:"),
+                "Should not include 'Uncaught exception:' prefix:\n" + res.output());
         assertTrue(res.output().contains("at deepBoom:2"), "Missing deepBoom:2 frame:\n" + res.output());
         assertTrue(res.output().contains("at caller:5"), "Missing caller:5 frame:\n" + res.output());
         assertTrue(res.output().contains("at main:8"), "Missing main:8 frame:\n" + res.output());

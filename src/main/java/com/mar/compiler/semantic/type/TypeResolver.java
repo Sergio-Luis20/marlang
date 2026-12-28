@@ -395,7 +395,7 @@ public final class TypeResolver {
                     return validateAnnotationUsage(ts.type(), token.pos(), allowAnnotation);
                 }
             }
-            Optional<TypeSymbol> localType = model.moduleScope().resolveType(token.lexeme());
+            Optional<TypeSymbol> localType = model.moduleScope().resolveLocalType(token.lexeme());
             if (localType.isPresent()) {
                 return validateAnnotationUsage(localType.get().type(), token.pos(), allowAnnotation);
             }
@@ -420,21 +420,25 @@ public final class TypeResolver {
                 );
                 return ErrorType.INSTANCE;
             }
-            Optional<GenericTypeTemplate> builtinGen = model.resolveBuiltinGenericType(token.lexeme());
-            if (builtinGen.isPresent()) {
-                model.diagnostics().error(
-                        "E1010",
-                        token.pos(),
-                        "Generic type '" + token.lexeme() + "' requires " + builtinGen.get().arity() + " type argument(s)."
-                );
-                return ErrorType.INSTANCE;
-            }
             List<GenericTypeTemplate> importedGen = model.resolveImportedGenericTypes(token.lexeme());
             if (!importedGen.isEmpty()) {
                 model.diagnostics().error(
                         "E1010",
                         token.pos(),
                         "Generic type '" + token.lexeme() + "' requires " + importedGen.getFirst().arity() + " type argument(s)."
+                );
+                return ErrorType.INSTANCE;
+            }
+            Optional<TypeSymbol> builtinType = model.moduleScope().resolveType(token.lexeme());
+            if (builtinType.isPresent()) {
+                return validateAnnotationUsage(builtinType.get().type(), token.pos(), allowAnnotation);
+            }
+            Optional<GenericTypeTemplate> builtinGen = model.resolveBuiltinGenericType(token.lexeme());
+            if (builtinGen.isPresent()) {
+                model.diagnostics().error(
+                        "E1010",
+                        token.pos(),
+                        "Generic type '" + token.lexeme() + "' requires " + builtinGen.get().arity() + " type argument(s)."
                 );
                 return ErrorType.INSTANCE;
             }
@@ -491,10 +495,12 @@ public final class TypeResolver {
             Optional<TypeSymbol> nested = model.resolveNestedTypeInHierarchy(cur, name);
             if (nested.isPresent()) return Optional.of(nested.get().type());
         }
-        Optional<TypeSymbol> local = model.moduleScope().resolveType(name);
+        Optional<TypeSymbol> local = model.moduleScope().resolveLocalType(name);
         if (local.isPresent()) return Optional.of(local.get().type());
         List<TypeSymbol> imported = model.resolveImportedTypes(name);
         if (imported.size() == 1) return Optional.of(imported.getFirst().type());
+        Optional<TypeSymbol> builtin = model.moduleScope().resolveType(name);
+        if (builtin.isPresent()) return Optional.of(builtin.get().type());
         return Optional.empty();
     }
 

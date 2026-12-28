@@ -742,17 +742,21 @@ public final class SemanticModel {
     }
 
     public Optional<FunctionSymbol> findUnsafeFunctionVariant(FunctionSymbol safeFn) {
+        if (safeFn == null || safeFn.isExtern()) {
+            return Optional.empty();
+        }
         FunctionSymbol direct = unsafeFunctionVariants.get(safeFn);
         if (direct != null) {
             return Optional.of(direct);
         }
-        Optional<FunctionSymbol> local = moduleScope.findLocalUnsafeVariant(safeFn);
-        if (local.isPresent()) {
-            return local;
+        ModuleId ownerMod = getOwnerModule(safeFn);
+        if (ownerMod.equals(moduleId)) {
+            return moduleScope.findLocalUnsafeVariant(safeFn);
         }
         for (SemanticModel imported : importedModuleAliases.values()) {
-            Optional<FunctionSymbol> found = imported.findLocalOrReExportedUnsafeVariant(safeFn);
+            Optional<FunctionSymbol> found = imported.findLocalOrReExportedUnsafeVariant(safeFn, ownerMod);
             if (found.isPresent()) {
+                registerExternalSymbol(found.get(), ownerMod);
                 return found;
             }
         }
@@ -1790,14 +1794,33 @@ public final class SemanticModel {
     }
 
     public Optional<FunctionSymbol> findLocalOrReExportedUnsafeVariant(FunctionSymbol safeFn) {
-        Optional<FunctionSymbol> local = moduleScope.findLocalUnsafeVariant(safeFn);
-        if (local.isPresent()) {
-            return local;
+        if (safeFn == null || safeFn.isExtern()) {
+            return Optional.empty();
+        }
+        return findLocalOrReExportedUnsafeVariant(safeFn, getOwnerModule(safeFn));
+    }
+
+    public Optional<FunctionSymbol> findLocalOrReExportedUnsafeVariant(FunctionSymbol safeFn, ModuleId safeOwnerModule) {
+        if (safeFn == null || safeFn.isExtern()) {
+            return Optional.empty();
+        }
+        FunctionSymbol direct = unsafeFunctionVariants.get(safeFn);
+        if (direct != null) {
+            return Optional.of(direct);
+        }
+        if (moduleId.equals(safeOwnerModule)) {
+            Optional<FunctionSymbol> local = moduleScope.findLocalUnsafeVariant(safeFn);
+            if (local.isPresent()) {
+                return local;
+            }
         }
         for (List<ExportedFunction> list : reExportedFunctions.values()) {
             for (ExportedFunction ef : list) {
                 FunctionSymbol f = ef.symbol();
-                if (f.isUnsafeCall() && f.name().equals(safeFn.name()) && f.hasSameParameterSignature(safeFn)) {
+                if (f.isUnsafeCall()
+                        && ef.ownerModule().equals(safeOwnerModule)
+                        && f.name().equals(safeFn.name())
+                        && f.hasSameParameterSignature(safeFn)) {
                     return Optional.of(f);
                 }
             }

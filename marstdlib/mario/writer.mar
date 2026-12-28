@@ -10,7 +10,7 @@ import validation;
  * @see StringWriter
  * @since 0.1.2
  */
-public abstract class Writer implements Closeable {
+public abstract class Writer implements Closeable, TextSink {
   protected boolean closed;
 
   /** Whether this writer has already been closed. */
@@ -101,38 +101,28 @@ public abstract class Writer implements Closeable {
     write('\n');
   }
 
-  /**
-   * Prints a string without a trailing newline.
-   */
+  @Override
   public synchronized void print(string text) {
     write(text);
   }
 
-  /**
-   * Formats and prints any value without a trailing newline.
-   */
+  @Override
   public synchronized <T> void print(T value) {
     write("\{value}");
   }
 
-  /**
-   * Prints a newline character.
-   */
+  @Override
   public synchronized void println() {
     newLine();
   }
 
-  /**
-   * Prints a string followed by a newline character.
-   */
+  @Override
   public synchronized void println(string text) {
     write(text);
     newLine();
   }
-
-  /**
-   * Formats and prints any value followed by a newline character.
-   */
+  
+  @Override
   public synchronized <T> void println(T value) {
     println("\{value}");
   }

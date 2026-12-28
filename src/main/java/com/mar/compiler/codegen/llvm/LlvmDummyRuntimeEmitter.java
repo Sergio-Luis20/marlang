@@ -50,8 +50,6 @@ final class LlvmDummyRuntimeEmitter {
 
     void emitDynamicDummyHelpers() {
         runtime.requireArcDynVal();
-        runtime.declareCalloc();
-        runtime.declareFree();
         runtime.declareMemcpy();
         runtime.declareMemcmp();
         runtime.declareStrlen();
@@ -102,7 +100,7 @@ final class LlvmDummyRuntimeEmitter {
             fn.emitTerminator("br i1 " + hasBuf + ", label %" + freeBufLbl + ", label %" + doneLbl);
 
             fn.startBlock(freeBufLbl);
-            fn.emit("call void @free(ptr " + entOrObj + ")");
+            fn.emit("call void @" + RAW_FREE_FN + "(ptr " + entOrObj + ")");
             fn.emitTerminator("br label %" + doneLbl);
 
             fn.startBlock(doneLbl);
@@ -1418,7 +1416,9 @@ final class LlvmDummyRuntimeEmitter {
         fn.emit(isZeroCap + " = icmp eq i64 " + cap + ", 0");
         fn.emit(dblCap + " = mul i64 " + cap + ", 2");
         fn.emit(newCap + " = select i1 " + isZeroCap + ", i64 8, i64 " + dblCap);
-        fn.emit(newBuf + " = call ptr @calloc(i64 " + newCap + ", i64 " + DYN_ENTRY_SIZE_BYTES + ")");
+        String newBytes = fn.nextTemp("nbytes");
+        fn.emit(newBytes + " = mul i64 " + newCap + ", " + DYN_ENTRY_SIZE_BYTES);
+        fn.emit(newBuf + " = call ptr @" + RAW_ALLOC_FN + "(i64 " + newBytes + ")");
         fn.emit(hasOld + " = icmp ne i64 " + len + ", 0");
         fn.emitTerminator("br i1 " + hasOld + ", label %" + doCopyLbl + ", label %" + doneGrowLbl);
 
@@ -1435,7 +1435,7 @@ final class LlvmDummyRuntimeEmitter {
         fn.emitTerminator("br i1 " + hadEntP + ", label %" + freeOldLbl + ", label %" + afterFreeLbl);
 
         fn.startBlock(freeOldLbl);
-        fn.emit("call void @free(ptr " + entP + ")");
+        fn.emit("call void @" + RAW_FREE_FN + "(ptr " + entP + ")");
         fn.emitTerminator("br label %" + afterFreeLbl);
 
         fn.startBlock(afterFreeLbl);
@@ -1459,7 +1459,6 @@ final class LlvmDummyRuntimeEmitter {
     }
 
     void emitStaticDummyHelpers() {
-        runtime.declareMalloc();
         runtime.declareMemcpy();
         runtime.declareMemcmp();
         runtime.declareStrlen();
@@ -1696,7 +1695,7 @@ final class LlvmDummyRuntimeEmitter {
 
             fn.startBlock(l10);
             String cbuf = fn.nextTemp("cbuf"), cbi = fn.nextTemp("cbi");
-            fn.emit(cbuf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + fsz + ", ptr null)");
+            fn.emit(cbuf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 " + fsz + ", ptr null)");
             fn.emit("call ptr @memcpy(ptr " + cbuf + ", ptr " + fptr + ", i64 " + fsz + ")");
             fn.emit(cbi + " = ptrtoint ptr " + cbuf + " to i64");
             fn.emitTerminator("ret " + LlvmTypeMapper.DYN_VAL_LLVM_TYPE + " " + packDynVal(fn, 10, tn, cbi, fsz, "null"));

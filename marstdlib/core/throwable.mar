@@ -9,6 +9,122 @@ internal extern const byte* __mar_trace_file(ulong index);
 internal extern int __mar_trace_line(ulong index);
 internal extern void __mar_write_stderr(const byte* ptr, ulong length);
 
+internal extern void* __mar_raw_alloc(ulong size);
+internal extern void* __mar_raw_realloc(void* ptr, ulong size);
+internal extern void __mar_raw_free(void* ptr);
+
+/**
+ * Minimal manual-memory UTF-8 byte buffer used internally by `Throwable` to
+ * format stack traces in linear O(n) time without ARC churn or external
+ * module dependencies.
+ */
+internal struct TraceBuffer {
+  internal ubyte* data;
+  internal ulong length;
+  internal ulong capacity;
+
+  internal void reserve(ulong additional) {
+    if (additional == 0ul) {
+      return;
+    }
+    if (additional > ulong.MAX_VALUE - length) {
+      throw new AllocationException("Stack trace buffer overflow");
+    }
+    ulong needed = length + additional;
+    if (needed <= capacity) {
+      return;
+    }
+    ulong newCap = capacity == 0ul ? 256ul : capacity;
+    ulong maxHalf = ulong.MAX_VALUE >> 1;
+    while (newCap < needed) {
+      if (newCap > maxHalf) {
+        newCap = needed;
+        break;
+      }
+      newCap = newCap << 1;
+    }
+    void* grown = data == null ? __mar_raw_alloc(newCap) : __mar_raw_realloc((void*) data, newCap);
+    if (grown == null) {
+      throw new OutOfMemoryError("Failed to allocate stack trace buffer");
+    }
+    data = (ubyte*) grown;
+    capacity = newCap;
+  }
+
+  internal void append(string text) {
+    ulong n = text.length;
+    if (n == 0ul) {
+      return;
+    }
+    reserve(n);
+    const ubyte* src = text.buffer;
+    for (ulong i = 0ul; i < n; i++) {
+      data[length + i] = src[i];
+    }
+    length += n;
+  }
+
+  internal void appendByte(ubyte b) {
+    reserve(1ul);
+    data[length] = b;
+    length++;
+  }
+
+  internal void appendSpaces(ulong count) {
+    if (count == 0ul) {
+      return;
+    }
+    reserve(count);
+    for (ulong i = 0ul; i < count; i++) {
+      data[length + i] = (ubyte) ' ';
+    }
+    length += count;
+  }
+
+  internal void appendInt(int value) {
+    if (value == 0) {
+      appendByte((ubyte) '0');
+      return;
+    }
+    ulong mag;
+    if (value < 0) {
+      appendByte((ubyte) '-');
+      mag = (ulong) (-(long) value);
+    } else {
+      mag = (ulong) value;
+    }
+    ubyte[20] digits;
+    ulong n = 0ul;
+    while (mag > 0ul) {
+      digits[n] = (ubyte) (48ul + (mag % 10ul));
+      mag = mag / 10ul;
+      n++;
+    }
+    reserve(n);
+    while (n > 0ul) {
+      n--;
+      data[length] = digits[n];
+      length++;
+    }
+  }
+
+  internal string toString() {
+    if (length == 0ul || data == null) {
+      return "";
+    }
+    return string.fromBytes((const ubyte*) data, length);
+  }
+
+  internal void dispose() {
+    if (data != null) {
+      __mar_raw_free((void*) data);
+      data = null;
+      length = 0ul;
+      capacity = 0ul;
+    }
+  }
+}
+
 /**
  * Represents a single call-stack frame captured from Mar's thread-local shadow stack.
  *
@@ -41,13 +157,32 @@ class StackTraceElement {
     this.line = line;
   }
 
+  internal void appendTo(TraceBuffer* buf) {
+    if (moduleName.length > 0ul) {
+      buf.append(moduleName);
+      buf.appendByte((ubyte) '.');
+    }
+    buf.append(functionName);
+    if (fileName.length > 0ul) {
+      buf.append(" (");
+      buf.append(fileName);
+      if (line > 0) {
+        buf.appendByte((ubyte) ':');
+        buf.appendInt(line);
+      }
+      buf.appendByte((ubyte) ')');
+    } else if (line > 0) {
+      buf.appendByte((ubyte) ':');
+      buf.appendInt(line);
+    }
+  }
+
   @Override
   string toString() {
-    string qual = moduleName.length > 0 ? "\{moduleName}.\{functionName}" : functionName;
-    if (fileName.length > 0) {
-      return line > 0 ? "\{qual} (\{fileName}:\{line})" : "\{qual} (\{fileName})";
-    }
-    return line > 0 ? "\{qual}:\{line}" : qual;
+    TraceBuffer buf = {};
+    defer buf.dispose();
+    appendTo(&buf);
+    return buf.toString();
   }
 }
 
@@ -169,26 +304,33 @@ class Throwable {
     return this;
   }
 
-  private string formatRecursive(string indent, string prefix, int depth) {
+  private void formatRecursive(TraceBuffer* buf, ulong indentLevel, string prefix, int depth) {
+    buf.appendSpaces(indentLevel * 4ul);
+    buf.append(prefix);
     if (depth >= MAX_FORMAT_DEPTH) {
-      return "\{indent}\{prefix}<maximum stack trace depth reached>\n";
+      buf.append("<maximum stack trace depth reached>\n");
+      return;
     }
-    string header = toString();
-    string out = "\{indent}\{prefix}\{header}\n";
-    for (ulong i = 0; i < _stackTrace.length; i++) {
-      out += "\{indent}    at \{_stackTrace[i]}\n";
+    buf.append(toString());
+    buf.appendByte((ubyte) '\n');
+    for (ulong i = 0ul; i < _stackTrace.length; i++) {
+      StackTraceElement frame = _stackTrace[i];
+      if (frame != null) {
+        buf.appendSpaces(indentLevel * 4ul);
+        buf.append("    at ");
+        frame.appendTo(buf);
+        buf.appendByte((ubyte) '\n');
+      }
     }
-    string nextIndent = indent + "    ";
-    for (ulong i = 0; i < _suppressedCount; i++) {
+    for (ulong i = 0ul; i < _suppressedCount; i++) {
       Throwable sup = _suppressed[i];
       if (sup != null) {
-        out += sup.formatRecursive(nextIndent, "Suppressed: ", depth + 1);
+        sup.formatRecursive(buf, indentLevel + 1ul, "Suppressed: ", depth + 1);
       }
     }
     if (_cause != null && _cause !== this) {
-      out += _cause.formatRecursive(indent, "Caused by: ", depth + 1);
+      _cause.formatRecursive(buf, indentLevel, "Caused by: ", depth + 1);
     }
-    return out;
   }
 
   /**
@@ -196,21 +338,40 @@ class Throwable {
    * cause chain into a multi-line human-readable string.
    */
   string formatStackTrace() {
-    return formatRecursive("", "", 0);
+    TraceBuffer buf = {};
+    defer buf.dispose();
+    formatRecursive(&buf, 0ul, "", 0);
+    return buf.toString();
   }
 
   /** Writes `formatStackTrace()` directly to standard error (`stderr`). */
   void printStackTrace() {
     string formatted = formatStackTrace();
-    if (formatted.length > 0) {
+    if (formatted.length > 0ul) {
       __mar_write_stderr((const byte*) formatted.buffer, formatted.length);
+    }
+  }
+
+  /**
+   * Writes `formatStackTrace()` to the specified `TextSink` target.
+   *
+   * @param sink Target sink (e.g. `stderr`, `Writer`, or `StringBuilder`).
+   * @throws NullPointerException If `sink` is `null`.
+   */
+  void printStackTrace(TextSink sink) {
+    if (sink == null) {
+      throw new NullPointerException("sink must not be null.");
+    }
+    string formatted = formatStackTrace();
+    if (formatted.length > 0ul) {
+      sink.print(formatted);
     }
   }
 
   @Override
   string toString() {
     string typeName = typeof(this).name();
-    if (_message.length > 0) {
+    if (_message.length > 0ul) {
       return "\{typeName}: \{_message}";
     }
     return typeName;

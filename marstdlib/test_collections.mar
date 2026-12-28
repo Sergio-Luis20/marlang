@@ -22,6 +22,38 @@ class Item implements Comparable<Item> {
   }
 }
 
+class CollidingKey {
+  public int id;
+
+  public CollidingKey(int id) {
+    this.id = id;
+  }
+
+  @Override
+  public long hashCode() {
+    return 777l;
+  }
+
+  @Override
+  public boolean equals(CollidingKey other) {
+    return other != null && this.id == other.id;
+  }
+
+  @Override
+  public string toString() {
+    return "K\{id}";
+  }
+}
+
+int sumReadOnlyIterable(ReadOnlyIterable<int> seq) {
+  int total = 0;
+  ReadOnlyIterator<int> it = seq.iterator();
+  while (it.hasNext()) {
+    total += it.next();
+  }
+  return total;
+}
+
 void main() {
   // 1. Maybe<T> works for BOTH primitives/strings AND nullable class references!
   Maybe<int> oi = some(42);
@@ -81,18 +113,25 @@ void main() {
   words.forEach(w -> { concat += w + ";"; });
   assert_true(concat == "delta;alpha;", "ArrayList forEach");
 
-  // 3. ArrayList<Item> with ARC references + Comparable/Comparator
+  // 3. ArrayList<Item> with ARC release check + Comparable/Comparator
   ArrayList<Item> bag = new ArrayList<Item>();
-  bag.add(new Item("Escudo", 12));
+  weak Item weakEscudo = null;
+  {
+    Item escudo = new Item("Escudo", 12);
+    weakEscudo = escudo;
+    bag.add(escudo);
+  }
   bag.add(new Item("Adaga", 2));
+  assert_not_null(weakEscudo, "ARC keeps Item alive inside ArrayList");
   assert_true(bag[0].compareTo(bag[1]) > 0, "Comparable<Item>");
   Comparator<Item> byWeightDesc = (a, b) -> b.weight - a.weight;
   assert_true(byWeightDesc.compare(bag[0], bag[1]) < 0, "Comparator<Item> lambda");
   assert_true(bag.removeLast().name == "Adaga" && bag.size() == 1ul, "ArrayList<class> removeLast");
   bag.clear();
   assert_true(bag.isEmpty(), "ArrayList<class> clear");
+  assert_null(weakEscudo, "ArrayList.clear releases ARC slot immediately");
 
-  // 4. ArrayDeque<int>: ring buffer wrap-around, growth, queue (FIFO) & stack (LIFO) + []
+  // 4. ArrayDeque<int>: ring buffer wrap-around with head != 0 + grow, FIFO & LIFO + []
   ArrayDeque<int> dq = new ArrayDeque<int>(4ul);
   for (int i = 1; i <= 25; i++) {
     if (i % 2 == 0) {
@@ -105,6 +144,23 @@ void main() {
   assert_true(dq.first() == 25 && dq.last() == 24, "ArrayDeque first/last");
   assert_true(dq[0] == 25 && dq[24] == 24, "ArrayDeque [] indexing");
   assert_true(dq.removeFirst() == 25 && dq.removeLast() == 24, "ArrayDeque removeFirst/Last");
+
+  // Explicit wraparound with head != 0 followed by grow()
+  ArrayDeque<int> wrapDq = new ArrayDeque<int>(16ul);
+  for (int i = 0; i < 10; i++) {
+    wrapDq.addLast(i);
+  }
+  for (int i = 0; i < 6; i++) {
+    assert_equals(i, wrapDq.removeFirst(), "wrapDq advance head");
+  }
+  // head is now 6, count is 4 (elements 6..9). Add 20 more to force wraparound AND grow.
+  for (int i = 10; i < 30; i++) {
+    wrapDq.addLast(i);
+  }
+  assert_equals(24ul, wrapDq.size(), "wrapDq size after wrap+grow");
+  for (ulong i = 0; i < 24ul; i++) {
+    assert_equals((int) (i + 6ul), wrapDq[i], "wrapDq order preserved after wrap+grow");
+  }
 
   dq.clear();
   dq.enqueue(10);
@@ -121,9 +177,437 @@ void main() {
   }
   assert_true(iterSum == 50, "ArrayDeque Iterator");
 
-  // Empty poll returns Maybe.none()
   dq.clear();
   assert_true(dq.pollFirst().isEmpty && dq.pollLast().isEmpty, "ArrayDeque empty poll");
 
-  stdout.println("ALL collections stage 1 tests passed!");
+  // 5. Cloneable on ArrayList and ArrayDeque
+  ArrayList<int> listOrig = new ArrayList<int>();
+  listOrig.add(1);
+  listOrig.add(2);
+  ArrayList<int> listCopy = listOrig.clone();
+  listCopy[0] = 99;
+  assert_equals(1, listOrig[0], "ArrayList.clone independence");
+  assert_equals(99, listCopy[0], "ArrayList.clone mutated");
+
+  ArrayDeque<int> dqOrig = new ArrayDeque<int>();
+  dqOrig.addLast(10);
+  dqOrig.addLast(20);
+  ArrayDeque<int> dqCopy = dqOrig.clone();
+  dqCopy.removeFirst();
+  assert_equals(2ul, dqOrig.size(), "ArrayDeque.clone independence");
+  assert_equals(1ul, dqCopy.size(), "ArrayDeque.clone mutated");
+
+  // 6. HashMap<string, int> & HashMap<int, int>: Robin Hood, [] / []=, backward-shift deletion
+  HashMap<string, int> scores = new HashMap<string, int>();
+  assert_true(scores.isEmpty(), "HashMap initially empty");
+  assert_true(scores.put("alice", 10).isEmpty, "HashMap.put new returns none");
+  assert_equals(10, scores.put("alice", 25).unwrap(), "HashMap.put overwrite returns old");
+  assert_false(scores.putIfAbsent("alice", 99), "HashMap.putIfAbsent existing");
+  assert_true(scores.putIfAbsent("bob", 40), "HashMap.putIfAbsent new");
+
+  scores["carol"] = 5;
+  scores["carol"] += 15;
+  assert_equals(20, scores["carol"], "HashMap [] / []= / +=");
+  assert_equals(40, scores.getOrDefault("bob", -1), "HashMap.getOrDefault hit");
+  assert_equals(-1, scores.getOrDefault("dave", -1), "HashMap.getOrDefault miss");
+  assert_true(scores.containsKey("alice") && scores.containsValue(25), "HashMap containsKey/Value");
+  assert_throws<NoSuchElementException>(() -> { int _ = scores["missing"]; }, "HashMap missing [] throws");
+
+  assert_equals(40, scores.remove("bob").unwrap(), "HashMap.remove existing");
+  assert_true(scores.remove("bob").isEmpty, "HashMap.remove missing");
+  assert_equals(2ul, scores.size(), "HashMap size after remove");
+
+  int totalScore = 0;
+  scores.forEachEntry((k, v) -> { totalScore += v; });
+  assert_equals(45, totalScore, "HashMap.forEachEntry sum");
+
+  HashMap<string, int> scoresCopy = scores.clone();
+  scoresCopy["alice"] = 100;
+  assert_equals(25, scores["alice"], "HashMap.clone independence");
+
+  // HashMap collisions, middle-of-chain deletion & reinsertion
+  HashMap<CollidingKey, int> colMap = new HashMap<CollidingKey, int>();
+  for (int i = 0; i < 10; i++) {
+    colMap.put(new CollidingKey(i), i * 100);
+  }
+  assert_equals(10ul, colMap.size(), "HashMap colliding inserts");
+  assert_equals(400, colMap.remove(new CollidingKey(4)).unwrap(), "HashMap remove middle of collision chain");
+  assert_equals(500, colMap.remove(new CollidingKey(5)).unwrap(), "HashMap remove second middle of collision chain");
+  assert_false(colMap.containsKey(new CollidingKey(4)), "HashMap removed colliding key absent");
+  for (int i = 0; i < 10; i++) {
+    if (i != 4 && i != 5) {
+      assert_equals(i * 100, colMap[new CollidingKey(i)], "HashMap colliding neighbors intact");
+    }
+  }
+  colMap.put(new CollidingKey(4), 444);
+  assert_equals(444, colMap[new CollidingKey(4)], "HashMap reinsert colliding key");
+
+  // HashMap overwrite at exact load limit (12/16 = 0.75) must NOT grow or invalidate iterator
+  HashMap<int, int> thresholdMap = new HashMap<>();
+  for (int i = 0; i < 12; i++) {
+    thresholdMap[i] = i;
+  }
+  assert_equals(16ul, thresholdMap.capacity, "HashMap at exact 0.75 load threshold");
+  Iterator<MapEntry<int, int>> threshIt = thresholdMap.iterator();
+  ulong threshVisited = 0ul;
+  while (threshIt.hasNext()) {
+    MapEntry<int, int> e = threshIt.next();
+    thresholdMap[e.key] = e.value + 100; // Overwrite existing key at threshold -> no grow, no CME!
+    threshVisited++;
+  }
+  assert_equals(12ul, threshVisited, "HashMap overwrite at threshold did not invalidate iterator");
+  assert_equals(16ul, thresholdMap.capacity, "HashMap overwrite at threshold did not rehash");
+  assert_equals(105, thresholdMap[5], "HashMap overwrite at threshold persisted");
+
+  // Stress Robin Hood growth + backward-shift deletion across 200 keys
+  HashMap<int, int> bigMap = new HashMap<int, int>();
+  for (int i = 0; i < 200; i++) {
+    bigMap[i] = i * 3;
+  }
+  assert_equals(200ul, bigMap.size(), "HashMap 200 inserts");
+  for (int i = 0; i < 200; i += 2) {
+    assert_equals(i * 3, bigMap.remove(i).unwrap(), "HashMap remove even");
+  }
+  assert_equals(100ul, bigMap.size(), "HashMap 100 remaining");
+  for (int i = 0; i < 200; i++) {
+    if (i % 2 == 0) {
+      assert_false(bigMap.containsKey(i), "HashMap even removed");
+    } else {
+      assert_equals(i * 3, bigMap[i], "HashMap odd intact after backward shift");
+    }
+  }
+  bigMap.clear();
+  assert_true(bigMap.isEmpty(), "HashMap clear");
+
+  // 7. HashSet<int>: add, remove, unite, intersect, difference, subset, disjoint
+  HashSet<int> setA = new HashSet<int>();
+  assert_true(setA.add(1) && setA.add(2) && setA.add(3), "HashSet add new");
+  assert_false(setA.add(2), "HashSet duplicate add returns false");
+
+  HashSet<int> setB = new HashSet<int>();
+  setB.add(2);
+  setB.add(3);
+  setB.add(4);
+
+  HashSet<int> u = setA.unite(setB);
+  assert_equals(4ul, u.size(), "HashSet union size");
+  HashSet<int> inter = setA.intersect(setB);
+  assert_true(inter.size() == 2ul && inter.contains(2) && inter.contains(3), "HashSet intersect");
+  HashSet<int> diffSet = setA.difference(setB);
+  assert_true(diffSet.size() == 1ul && diffSet.contains(1), "HashSet difference");
+  assert_true(inter.isSubsetOf(setA), "HashSet isSubsetOf");
+  assert_true(diffSet.isDisjoint(setB), "HashSet isDisjoint");
+
+  // 8. TreeMap<Item, string>: LLRB ordering, navigation, deletion, custom Comparator
+  TreeMap<Item, string> tmap = new TreeMap<>();
+  int[15] weights = { 50, 20, 70, 10, 30, 60, 80, 25, 35, 65, 5, 90, 40, 15, 55 };
+  for (ulong i = 0; i < weights.length; i++) {
+    int w = weights[i];
+    tmap.put(new Item("item_\{w}", w), "v\{w}");
+  }
+
+  assert_equals(15ul, tmap.size(), "TreeMap size");
+  assert_equals(5, tmap.firstKey().weight, "TreeMap firstKey");
+  assert_equals(90, tmap.lastKey().weight, "TreeMap lastKey");
+  assert_equals(30, tmap.floorKey(new Item("q", 32)).unwrap().weight, "TreeMap floorKey");
+  assert_equals(35, tmap.ceilingKey(new Item("q", 32)).unwrap().weight, "TreeMap ceilingKey");
+  assert_equals(25, tmap.lowerKey(new Item("q", 30)).unwrap().weight, "TreeMap lowerKey");
+  assert_equals(35, tmap.higherKey(new Item("q", 30)).unwrap().weight, "TreeMap higherKey");
+  assert_true(tmap.floorKey(new Item("q", 1)).isEmpty, "TreeMap floorKey none");
+  assert_true(tmap.ceilingKey(new Item("q", 100)).isEmpty, "TreeMap ceilingKey none");
+
+  int prevW = -1;
+  ulong visited = 0ul;
+  Iterator<MapEntry<Item, string>> tit = tmap.iterator();
+  while (tit.hasNext()) {
+    MapEntry<Item, string> e = tit.next();
+    assert_true(e.key.weight > prevW, "TreeMap strictly ascending order");
+    prevW = e.key.weight;
+    visited++;
+  }
+  assert_equals(15ul, visited, "TreeMap iterator count");
+
+  assert_equals("v50", tmap.remove(new Item("q", 50)).unwrap(), "TreeMap remove root");
+  assert_equals("v20", tmap.remove(new Item("q", 20)).unwrap(), "TreeMap remove internal");
+  assert_equals("v5", tmap.pollFirstEntry().unwrap().value, "TreeMap pollFirstEntry");
+  assert_equals("v90", tmap.pollLastEntry().unwrap().value, "TreeMap pollLastEntry");
+  assert_equals(11ul, tmap.size(), "TreeMap size after removals");
+  assert_equals(10, tmap.firstKey().weight, "TreeMap new firstKey");
+  assert_equals(80, tmap.lastKey().weight, "TreeMap new lastKey");
+
+  // Successive alternating pollFirst/pollLast until empty
+  TreeMap<Item, int> drainTree = new TreeMap<Item, int>();
+  for (int i = 1; i <= 20; i++) {
+    drainTree.put(new Item("k\{i}", i), i);
+  }
+  int loExpect = 1;
+  int hiExpect = 20;
+  while (!drainTree.isEmpty()) {
+    assert_equals(loExpect, drainTree.pollFirstEntry().unwrap().key.weight, "TreeMap successive pollFirst");
+    loExpect++;
+    if (!drainTree.isEmpty()) {
+      assert_equals(hiExpect, drainTree.pollLastEntry().unwrap().key.weight, "TreeMap successive pollLast");
+      hiExpect--;
+    }
+  }
+  assert_true(drainTree.isEmpty(), "TreeMap drained cleanly");
+
+  TreeMap<Item, int> descMap = new TreeMap<Item, int>((a, b) -> b.weight - a.weight);
+  descMap.put(new Item("a", 10), 1);
+  descMap.put(new Item("b", 30), 3);
+  descMap.put(new Item("c", 20), 2);
+  assert_equals(30, descMap.firstKey().weight, "TreeMap custom comparator firstKey");
+  assert_equals(10, descMap.lastKey().weight, "TreeMap custom comparator lastKey");
+
+  // 9. TreeSet<Item>: sorted set operations & navigation
+  TreeSet<Item> tset = new TreeSet<Item>();
+  tset.add(new Item("c", 30));
+  tset.add(new Item("a", 10));
+  tset.add(new Item("b", 20));
+  assert_false(tset.add(new Item("dup", 20)), "TreeSet duplicate rejected by compareTo");
+  assert_equals(3ul, tset.size(), "TreeSet size");
+  assert_equals(10, tset.first().weight, "TreeSet first");
+  assert_equals(30, tset.last().weight, "TreeSet last");
+  assert_equals(20, tset.floor(new Item("q", 25)).unwrap().weight, "TreeSet floor");
+  assert_equals(30, tset.higher(new Item("q", 20)).unwrap().weight, "TreeSet higher");
+  assert_equals(10, tset.pollFirst().unwrap().weight, "TreeSet pollFirst");
+  assert_equals(2ul, tset.size(), "TreeSet size after pollFirst");
+
+  // 10. ReadOnly* superinterfaces polymorphism (ReadOnlyIterable, ReadOnlyCollection, ReadOnlyList, ReadOnlySet, ReadOnlyMap)
+  ArrayList<int> roBackingList = new ArrayList<int>();
+  roBackingList.add(10);
+  roBackingList.add(20);
+  roBackingList.add(30);
+  ReadOnlyList<int> roList = roBackingList;
+  assert_equals(3ul, roList.size(), "ReadOnlyList.size");
+  assert_equals(20, roList[1], "ReadOnlyList [] indexing");
+  ReadOnlyList<int> roSlice = roList[0..2];
+  assert_equals(2ul, roSlice.size(), "ReadOnlyList [a..b] slice");
+  assert_equals(30, sumReadOnlyIterable(roSlice), "ReadOnlyIterable polymorphic iteration");
+  assert_equals("[10, 20, 30]", roList.toString(), "ReadOnlyCollection default toString");
+
+  ReadOnlySet<int> roSet = setA;
+  assert_true(roSet.contains(2) && roSet.containsAll(roSet), "ReadOnlySet contains/containsAll");
+  assert_equals(6, sumReadOnlyIterable(roSet), "ReadOnlySet as ReadOnlyIterable");
+
+  ReadOnlyMap<string, int> roMap = scores;
+  assert_equals(25, roMap["alice"], "ReadOnlyMap [] indexing");
+  assert_equals(20, roMap.tryGet("carol").unwrap(), "ReadOnlyMap tryGet");
+  int roMapSum = 0;
+  roMap.forEachEntry((k, v) -> { roMapSum += v; });
+  assert_equals(45, roMapSum, "ReadOnlyMap forEachEntry");
+
+  // 11. Iterator.remove() across ALL 6 collections + IllegalStateException guards
+  // 11a. ArrayList Iterator.remove()
+  ArrayList<int> rmList = new ArrayList<int>();
+  for (int i = 1; i <= 6; i++) { rmList.add(i); }
+  Iterator<int> rmListIt = rmList.iterator();
+  assert_throws<IllegalStateException>(() -> { rmListIt.remove(); }, "ArrayList iterator remove before next");
+  while (rmListIt.hasNext()) {
+    int v = rmListIt.next();
+    if (v % 2 == 0) {
+      rmListIt.remove();
+      assert_throws<IllegalStateException>(() -> { rmListIt.remove(); }, "ArrayList iterator double remove");
+    }
+  }
+  assert_equals("[1, 3, 5]", rmList.toString(), "ArrayList Iterator.remove evens");
+
+  // 11b. ArrayDeque Iterator.remove() (including wraparound with head != 0)
+  ArrayDeque<int> rmDq = new ArrayDeque<int>(16ul);
+  for (int i = 0; i < 8; i++) { rmDq.addLast(i); }
+  for (int i = 0; i < 4; i++) { rmDq.removeFirst(); }
+  for (int i = 8; i < 16; i++) { rmDq.addLast(i); } // wraps around buffer
+  Iterator<int> rmDqIt = rmDq.iterator();
+  while (rmDqIt.hasNext()) {
+    int v = rmDqIt.next();
+    if (v == 4 || v == 10 || v == 15) { // front, middle, back
+      rmDqIt.remove();
+    }
+  }
+  assert_equals(9ul, rmDq.size(), "ArrayDeque Iterator.remove size");
+  assert_equals(5, rmDq.first(), "ArrayDeque Iterator.remove front");
+  assert_equals(14, rmDq.last(), "ArrayDeque Iterator.remove back");
+  assert_false(rmDq.contains(10), "ArrayDeque Iterator.remove middle");
+
+  // 11c. HashMap Iterator.remove() (normal + colliding keys + wraparound)
+  HashMap<int, int> rmHm = new HashMap<int, int>();
+  for (int i = 0; i < 30; i++) { rmHm[i] = i * 2; }
+  Iterator<MapEntry<int, int>> rmHmIt = rmHm.iterator();
+  assert_throws<IllegalStateException>(() -> { rmHmIt.remove(); }, "HashMap iterator remove before next");
+  ulong hmSeen = 0ul;
+  while (rmHmIt.hasNext()) {
+    MapEntry<int, int> e = rmHmIt.next();
+    hmSeen++;
+    if (e.key % 3 == 0) {
+      rmHmIt.remove();
+    }
+  }
+  assert_equals(30ul, hmSeen, "HashMap Iterator.remove visited every entry exactly once");
+  assert_equals(20ul, rmHm.size(), "HashMap Iterator.remove remaining count");
+  for (int i = 0; i < 30; i++) {
+    if (i % 3 == 0) {
+      assert_false(rmHm.containsKey(i), "HashMap Iterator.remove key removed");
+    } else {
+      assert_equals(i * 2, rmHm[i], "HashMap Iterator.remove key kept");
+    }
+  }
+
+  // Colliding keys Iterator.remove()
+  HashMap<CollidingKey, int> rmColMap = new HashMap<CollidingKey, int>(16ul);
+  for (int i = 0; i < 11; i++) { rmColMap[new CollidingKey(i)] = i; }
+  Iterator<MapEntry<CollidingKey, int>> rmColIt = rmColMap.iterator();
+  ulong colSeen = 0ul;
+  while (rmColIt.hasNext()) {
+    MapEntry<CollidingKey, int> e = rmColIt.next();
+    colSeen++;
+    if (e.key.id % 2 == 0) {
+      rmColIt.remove();
+    }
+  }
+  assert_equals(11ul, colSeen, "HashMap colliding Iterator.remove visited all 11 exactly once");
+  assert_equals(5ul, rmColMap.size(), "HashMap colliding Iterator.remove remaining 5");
+
+  // 11d. HashSet Iterator.remove()
+  HashSet<int> rmHs = new HashSet<int>();
+  for (int i = 1; i <= 10; i++) { rmHs.add(i); }
+  Iterator<int> rmHsIt = rmHs.iterator();
+  while (rmHsIt.hasNext()) {
+    if (rmHsIt.next() <= 5) {
+      rmHsIt.remove();
+    }
+  }
+  assert_equals(5ul, rmHs.size(), "HashSet Iterator.remove size");
+  assert_false(rmHs.contains(3), "HashSet Iterator.remove removed");
+  assert_true(rmHs.contains(8), "HashSet Iterator.remove kept");
+
+  // 11e. TreeMap Iterator.remove()
+  TreeMap<Item, int> rmTm = new TreeMap<Item, int>();
+  for (int i = 1; i <= 15; i++) { rmTm.put(new Item("t\{i}", i), i * 10); }
+  Iterator<MapEntry<Item, int>> rmTmIt = rmTm.iterator();
+  assert_throws<IllegalStateException>(() -> { rmTmIt.remove(); }, "TreeMap iterator remove before next");
+  int prevTm = 0;
+  ulong tmSeen = 0ul;
+  while (rmTmIt.hasNext()) {
+    MapEntry<Item, int> e = rmTmIt.next();
+    assert_true(e.key.weight > prevTm, "TreeMap Iterator.remove preserves ascending order");
+    prevTm = e.key.weight;
+    tmSeen++;
+    if (e.key.weight % 2 == 1) {
+      rmTmIt.remove();
+    }
+  }
+  assert_equals(15ul, tmSeen, "TreeMap Iterator.remove visited all 15");
+  assert_equals(7ul, rmTm.size(), "TreeMap Iterator.remove remaining 7");
+  assert_equals(2, rmTm.firstKey().weight, "TreeMap Iterator.remove new min");
+  assert_equals(14, rmTm.lastKey().weight, "TreeMap Iterator.remove new max");
+
+  // 11f. TreeSet Iterator.remove()
+  TreeSet<Item> rmTs = new TreeSet<Item>();
+  for (int i = 1; i <= 6; i++) { rmTs.add(new Item("s\{i}", i)); }
+  Iterator<Item> rmTsIt = rmTs.iterator();
+  while (rmTsIt.hasNext()) {
+    if (rmTsIt.next().weight % 2 == 0) {
+      rmTsIt.remove();
+    }
+  }
+  assert_equals(3ul, rmTs.size(), "TreeSet Iterator.remove size");
+  assert_equals(1, rmTs.first().weight, "TreeSet Iterator.remove first");
+  assert_equals(5, rmTs.last().weight, "TreeSet Iterator.remove last");
+
+  // 12. Fail-fast ConcurrentModificationException in safe context vs bypass in unsafe
+  ArrayList<int> cmeList = new ArrayList<int>();
+  cmeList.add(10);
+  cmeList.add(20);
+  // Structural modification between hasNext() and next()
+  assert_throws<ConcurrentModificationException>(() -> {
+    Iterator<int> lit = cmeList.iterator();
+    assert_true(lit.hasNext(), "hasNext before external mutation");
+    cmeList.add(30);
+    int _ = lit.next();
+  }, "ArrayList CME between hasNext() and next()");
+
+  cmeList.clear();
+  cmeList.add(10);
+  cmeList.add(20);
+  assert_throws<ConcurrentModificationException>(() -> {
+    Iterator<int> lit = cmeList.iterator();
+    while (lit.hasNext()) {
+      int v = lit.next();
+      if (v == 20) {
+        cmeList.add(30);
+      }
+    }
+  }, "ArrayList iterator CME on last element");
+
+  Iterator<int> setOkIt = cmeList.iterator();
+  ulong setOkCount = 0ul;
+  while (setOkIt.hasNext()) {
+    int _ = setOkIt.next();
+    cmeList[0] = 999;
+    setOkCount++;
+  }
+  assert_equals(3ul, setOkCount, "ArrayList set() does not trigger CME");
+
+  assert_throws<ConcurrentModificationException>(() -> {
+    cmeList.forEach(v -> { cmeList.add(v); });
+  }, "ArrayList forEach CME");
+
+  assert_throws<ConcurrentModificationException>(() -> {
+    cmeList.removeIf(v -> {
+      cmeList.add(1);
+      return false;
+    });
+  }, "ArrayList removeIf CME");
+
+  ArrayList<int> unsafeList = new ArrayList<int>();
+  unsafeList.add(1);
+  unsafeList.add(2);
+  ulong unsafeListVisited = 0ul;
+  unsafe {
+    Iterator<int> ulit = unsafeList.iterator();
+    while (ulit.hasNext()) {
+      int v = ulit.next();
+      if (v == 1) {
+        unsafeList.add(3);
+      }
+      unsafeListVisited++;
+    }
+  }
+  assert_equals(3ul, unsafeListVisited, "ArrayList unsafe iterator bypasses CME");
+
+  // 13. Self-referential toString() safety (clear afterward to break ARC cycle)
+  ArrayList<object> selfList = new ArrayList<object>();
+  selfList.add(selfList);
+  assert_true(selfList.toString().length > 2ul, "ArrayList<object> self toString terminates");
+  selfList.clear();
+
+  ArrayList<Cloneable> selfIfaceList = new ArrayList<>();
+  selfIfaceList.add(selfIfaceList);
+  assert_true(selfIfaceList.toString().length > 2ul, "ArrayList<Cloneable> self toString terminates");
+  selfIfaceList.clear();
+
+  HashMap<string, object> selfMap = new HashMap<string, object>();
+  selfMap["me"] = selfMap;
+  assert_true(selfMap.toString().length > 4ul, "HashMap<string, object> self toString terminates");
+  selfMap.clear();
+
+  // 14. Extreme capacity overflow guards (AllocationException before allocation)
+  assert_throws<AllocationException>(() -> {
+    HashMap<int, int> _ = new HashMap<int, int>(1ul << 62);
+  }, "HashMap constructor overflow (1 << 62)");
+
+  assert_throws<AllocationException>(() -> {
+    HashMap<int, int> _ = new HashMap<int, int>(ulong.MAX_VALUE);
+  }, "HashMap constructor overflow (MAX_VALUE)");
+
+  assert_throws<AllocationException>(() -> {
+    HashMap<int, int> m = new HashMap<int, int>();
+    m.ensureCapacity(1ul << 62);
+  }, "HashMap ensureCapacity overflow (1 << 62)");
+
+  assert_throws<AllocationException>(() -> {
+    ArrayDeque<int> _ = new ArrayDeque<int>((1ul << 62) + 1ul);
+  }, "ArrayDeque constructor overflow");
+
+  stdout.println("ALL collections ReadOnly*, Iterator.remove, CME, overflow & edge-case tests passed!");
 }

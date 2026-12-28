@@ -216,7 +216,9 @@ class SemanticCheckerTest {
             assertEquals(8, layout.alignOf(new SliceSemanticType(PrimitiveType.BYTE)).orElseThrow());
             assertEquals(4, layout.alignOf(PrimitiveType.INT).orElseThrow());
             assertFalse(layout.isSized(PrimitiveType.VOID));
-            assertFalse(layout.isSized(ObjectSemanticType.INSTANCE));
+            assertTrue(layout.isSized(ObjectSemanticType.INSTANCE));
+            assertEquals(8, layout.sizeOf(ObjectSemanticType.INSTANCE).orElseThrow());
+            assertEquals(8, layout.alignOf(ObjectSemanticType.INSTANCE).orElseThrow());
             assertFalse(layout.isSized(NullType.INSTANCE));
             assertFalse(layout.isSized(ErrorType.INSTANCE));
             assertTrue(layout.alignOf(PrimitiveType.VOID).isEmpty());
@@ -1310,7 +1312,7 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { var o = new int(5); }"), "E3058");
             assertHasError(analyze("void f() { var o = new void(); }"), "E3057");
             assertHasError(analyze("void f() { var s = sizeof(void); }"), "E3060");
-            assertHasError(analyze("void f() { var s = sizeof(object); }"), "E3060");
+            assertNoErrors(analyze("void f() { var s = sizeof(object); var arr = new object[4]; }"));
         }
 
         @Test
@@ -1384,7 +1386,7 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { var x = (int) null; }"), "E3061");
             assertHasError(analyze("void f() { var x = (int) \"hi\"; }"), "E3061");
             assertHasError(analyze("void f() { var x = (void) 1; }"), "E3061");
-            assertHasError(analyze("void f() { object[] os = null; var bs = (byte[]) os; }"), "E3062");
+            assertHasError(analyze("struct Bad { Bad self; } void f() { Bad[] bs = null; var raw = (byte[]) bs; }"), "E3062");
         }
 
         @Test

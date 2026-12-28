@@ -1,10 +1,13 @@
 /**module
  * Generic data structures and collection contracts for Mar.
  *
- * Provides iteration and collection interfaces (`Iterator<T>`, `Iterable<T>`,
- * `Collection<T>`, `List<T>`, `Queue<T>`, `Deque<T>`, `Set<T>`, `Map<K, V>`,
- * `MapEntry<K, V>`), collection-specific exceptions (`ConcurrentModificationException`),
- * and zero-boxing monomorphized implementations (`ArrayList<T>`, `ArrayDeque<T>`,
+ * Provides read-only and mutable iteration/collection contracts
+ * (`ReadOnlyIterator<T>`, `Iterator<T>`, `ReadOnlyIterable<T>`, `Iterable<T>`,
+ * `ReadOnlyCollection<T>`, `Collection<T>`, `ReadOnlyList<T>`, `List<T>`,
+ * `Queue<T>`, `Deque<T>`, `ReadOnlySet<T>`, `Set<T>`, `ReadOnlyMap<K, V>`,
+ * `Map<K, V>`, `MapEntry<K, V>`), collection-specific exceptions
+ * (`ConcurrentModificationException`), formatting helpers (`to_string`), and
+ * zero-boxing monomorphized implementations (`ArrayList<T>`, `ArrayDeque<T>`,
  * `HashMap<K, V>`, `HashSet<T>`, `TreeMap<K, V>`, `TreeSet<T>`).
  *
  * Iterators and `forEach` / `forEachEntry` loops are fail-fast in safe contexts
@@ -16,15 +19,29 @@
 import child collections.*;
 import strings;
 
-<T> string to_string(Iterable<T> iterable, string prefix, string suffix, string separator) {
+/**
+ * Formats all elements of `iterable` into a single string surrounded by `prefix`
+ * and `suffix`, separated by `separator`, with self-reference cycle protection.
+ */
+<T> string to_string(ReadOnlyIterable<T> iterable, string prefix, string suffix, string separator) {
   return to_string<T>(iterable, prefix, suffix, separator, null);
 }
 
-<T> string to_string(Iterable<T> iterable, string prefix, string suffix, string separator, Function<T, string> stringExtractor) {
+/**
+ * Formats all elements of `iterable` into a single string using an optional
+ * `stringExtractor`, with `StringBuilder` backing and self-reference protection.
+ */
+<T> string to_string(
+    ReadOnlyIterable<T> iterable,
+    string prefix,
+    string suffix,
+    string separator,
+    Function<T, string> stringExtractor
+) {
   if (iterable == null) {
     return "null";
   }
-  Iterator<T> it = iterable.iterator();
+  ReadOnlyIterator<T> it = iterable.iterator();
   if (!it.hasNext()) {
     return prefix + suffix;
   }
@@ -57,10 +74,9 @@ internal <V> string format_element(V value, object container) {
   return "\{value}";
 }
 
-internal boolean isSelfReference(object candidate, object self) {
-  return candidate === self;
-}
-
-internal <U> boolean isSelfReference(U candidate, object self) {
+internal <T> boolean isSelfReference(T candidate, object self) {
+  if (candidate is object obj) {
+    return obj === self;
+  }
   return false;
 }

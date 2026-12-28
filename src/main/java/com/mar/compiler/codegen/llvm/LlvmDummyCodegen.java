@@ -64,7 +64,10 @@ final class LlvmDummyCodegen {
             String elemLlvm = LlvmTypeMapper.map(elemType);
             String dropOp = cg.arcGen.getArrayBufferDropFnOperand(elemType);
             String allocData = fn.nextTemp("sinit.data");
-            fn.emit(allocData + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+            String sliceAllocFn = cg.arcGen.needsArc(elemType)
+                    ? LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+                    : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_AUX_FN;
+            fn.emit(allocData + " = call ptr @" + sliceAllocFn
                     + "(i64 " + totalBytes + ", ptr " + dropOp + ", i64 " + count + ")");
             String packed = LlvmRuntimeEmitter.packSlice(fn, allocData, String.valueOf(count), "slice.init");
             LlvmValue sliceVal = cg.arcGen.trackOwnedTemp(new LlvmValue(LlvmTypeMapper.SLICE_LLVM_TYPE, packed, target), fn);
@@ -123,7 +126,7 @@ final class LlvmDummyCodegen {
         LlvmValue initVal = cg.eval(expr.initializer(), ctx);
         String dropOp = cg.arcGen.getDropFnOperand(target);
         String heapPtr = fn.nextTemp("new.pod");
-        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                 + "(i64 " + target.sizeBytes() + ", ptr " + dropOp + ")");
         cg.arcGen.emitRetainValue(initVal, fn);
         fn.emit("store " + initVal.typed() + ", ptr " + heapPtr);
@@ -170,7 +173,7 @@ final class LlvmDummyCodegen {
         fn.startBlock(copyLbl);
         String dropOp = cg.arcGen.getDropFnOperand(owner);
         String dst = fn.nextTemp("dst");
-        fn.emit(dst + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+        fn.emit(dst + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                 + "(i64 " + owner.sizeBytes() + ", ptr " + dropOp + ")");
         fn.emit("call ptr @memcpy(ptr " + dst + ", ptr %src, i64 " + owner.sizeBytes() + ")");
         for (FieldSymbol field : owner.allInstanceFields()) {
@@ -761,7 +764,7 @@ final class LlvmDummyCodegen {
         String dropOp = cg.arcGen.needsArc(type) ? cg.arcGen.getSlotReleaseFnOperand(type, false) : "null";
         String heapPtr = fn.nextTemp("bcomp");
         String pi = fn.nextTemp("bcpi");
-        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 " + sz + ", ptr " + dropOp + ")");
+        fn.emit(heapPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN + "(i64 " + sz + ", ptr " + dropOp + ")");
         cg.arcGen.emitRetainValue(val, fn);
         fn.emit("store " + val.typed() + ", ptr " + heapPtr);
         cg.arcGen.trackOwnedTemp(new LlvmValue("ptr", heapPtr, ObjectSemanticType.INSTANCE), fn);

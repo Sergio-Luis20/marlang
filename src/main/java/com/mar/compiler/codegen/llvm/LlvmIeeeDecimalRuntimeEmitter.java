@@ -20,7 +20,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
     }
 
     void emitF128ToStringHelper() {
-        runtime.declareMalloc();
+        runtime.requireArcRuntime();
         StringGlobal nanStr = module.internString("NaN");
         StringGlobal infStr = module.internString("Infinity");
         StringGlobal negInfStr = module.internString("-Infinity");
@@ -779,7 +779,7 @@ final class LlvmIeeeDecimalRuntimeEmitter {
         String buf = fn.nextTemp("buf");
         String sigLen = fn.nextTemp("siglen");
         String e10Fin = fn.nextTemp("e10f");
-        fn.emit(buf + " = call ptr @malloc(i64 96)");
+        fn.emit(buf + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN + "(i64 96, ptr null)");
         fn.emit("store i64 0, ptr " + outPosAddr);
         fn.emit(sigLen + " = load i64, ptr " + sigLenAddr);
         fn.emit(e10Fin + " = load i32, ptr " + exp10Addr);

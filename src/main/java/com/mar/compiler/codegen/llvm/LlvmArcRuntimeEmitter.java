@@ -50,8 +50,7 @@ final class LlvmArcRuntimeEmitter {
 
     void emitArcRuntimeHelpers() {
         declareArcTypes();
-        runtime.declareCalloc();
-        runtime.declareFree();
+        runtime.requireAllocatorRuntime();
         cg.requireBuiltinType(BuiltinTypes.ALLOCATION_EXCEPTION);
         cg.requireBuiltinType(BuiltinTypes.ERROR);
 
@@ -73,10 +72,14 @@ final class LlvmArcRuntimeEmitter {
         emitTakeDropFnHelper();
         emitGetAuxHelper();
 
-        emitTryAllocAuxHelper();
-        emitTryAllocHelper();
-        emitAllocAuxHelper();
-        emitAllocHelper();
+        emitTryAllocAuxVariant(ARC_TRY_ALLOC_AUX_FN, true);
+        emitTryAllocVariant(ARC_TRY_ALLOC_FN, ARC_TRY_ALLOC_AUX_FN);
+        emitAllocAuxVariant(ARC_ALLOC_AUX_FN, ARC_TRY_ALLOC_AUX_FN);
+        emitAllocVariant(ARC_ALLOC_FN, ARC_ALLOC_AUX_FN);
+        emitTryAllocAuxVariant(ARC_TRY_ALLOC_UNINIT_AUX_FN, false);
+        emitTryAllocVariant(ARC_TRY_ALLOC_UNINIT_FN, ARC_TRY_ALLOC_UNINIT_AUX_FN);
+        emitAllocAuxVariant(ARC_ALLOC_UNINIT_AUX_FN, ARC_TRY_ALLOC_UNINIT_AUX_FN);
+        emitAllocVariant(ARC_ALLOC_UNINIT_FN, ARC_ALLOC_UNINIT_AUX_FN);
         emitRetainHelper();
         emitWeakRetainHelper();
         emitWeakReleaseHelper();
@@ -344,7 +347,7 @@ final class LlvmArcRuntimeEmitter {
         fn.emit(dblCap + " = mul i64 " + oldCap + ", 2");
         fn.emit(grownOrSame + " = select i1 " + needGrow + ", i64 " + dblCap + ", i64 " + oldCap);
         fn.emit(newCap + " = select i1 " + isZero + ", i64 64, i64 " + grownOrSame);
-        fn.emit(newEntries + " = call ptr @calloc(i64 " + newCap + ", i64 " + ARC_ENTRY_SIZE_BYTES + ")");
+        fn.emit(newEntries + " = call ptr @" + RAW_CALLOC_FN + "(i64 " + newCap + ", i64 " + ARC_ENTRY_SIZE_BYTES + ")");
         fn.emit(allocFail + " = icmp eq ptr " + newEntries + ", null");
         fn.emitTerminator("br i1 " + allocFail + ", label %" + failLbl + ", label %" + copyInitLbl);
 
@@ -445,7 +448,7 @@ final class LlvmArcRuntimeEmitter {
         fn.emitTerminator("br i1 " + hasOld + ", label %" + freeOldLbl + ", label %" + retOkLbl);
 
         fn.startBlock(freeOldLbl);
-        fn.emit("call void @free(ptr " + oldEntries + ")");
+        fn.emit("call void @" + RAW_FREE_FN + "(ptr " + oldEntries + ")");
         fn.emitTerminator("br label %" + retOkLbl);
 
         fn.startBlock(retOkLbl);
@@ -663,9 +666,9 @@ final class LlvmArcRuntimeEmitter {
 
     // ==================== Core ARC Allocation & Refcounting ====================
 
-    private void emitTryAllocAuxHelper() {
+    private void emitTryAllocAuxVariant(String fnName, boolean zeroInit) {
         FunctionBuilder fn = new FunctionBuilder(
-                cg.buildFunctionHeader("ptr", ARC_TRY_ALLOC_AUX_FN, "i64 %payloadSize, ptr %dropFn, i64 %aux", false, true, false)
+                cg.buildFunctionHeader("ptr", fnName, "i64 %payloadSize, ptr %dropFn, i64 %aux", false, true, false)
         );
         String ovf = fn.nextTemp("ovf");
         String failLbl = fn.nextLabel("ata.fail");
@@ -682,7 +685,11 @@ final class LlvmArcRuntimeEmitter {
         String raw = fn.nextTemp("raw");
         String isNull = fn.nextTemp("isn");
         fn.emit(total + " = add i64 %payloadSize, " + ARC_HEADER_SIZE_BYTES);
-        fn.emit(raw + " = call ptr @calloc(i64 1, i64 " + total + ")");
+        if (zeroInit) {
+            fn.emit(raw + " = call ptr @" + RAW_CALLOC_FN + "(i64 1, i64 " + total + ")");
+        } else {
+            fn.emit(raw + " = call ptr @" + RAW_ALLOC_FN + "(i64 " + total + ")");
+        }
         fn.emit(isNull + " = icmp eq ptr " + raw + ", null");
         fn.emitTerminator("br i1 " + isNull + ", label %" + failLbl + ", label %" + regLbl);
 
@@ -700,7 +707,7 @@ final class LlvmArcRuntimeEmitter {
         fn.emitTerminator("br i1 " + insOk + ", label %" + okLbl + ", label %" + regFailLbl);
 
         fn.startBlock(regFailLbl);
-        fn.emit("call void @free(ptr " + raw + ")");
+        fn.emit("call void @" + RAW_FREE_FN + "(ptr " + raw + ")");
         fn.emitTerminator("br label %" + failLbl);
 
         fn.startBlock(okLbl);
@@ -715,26 +722,26 @@ final class LlvmArcRuntimeEmitter {
         module.addFunction(fn);
     }
 
-    private void emitTryAllocHelper() {
+    private void emitTryAllocVariant(String fnName, String tryAllocAuxFn) {
         FunctionBuilder fn = new FunctionBuilder(
-                cg.buildFunctionHeader("ptr", ARC_TRY_ALLOC_FN, "i64 %payloadSize, ptr %dropFn", false, true, false)
+                cg.buildFunctionHeader("ptr", fnName, "i64 %payloadSize, ptr %dropFn", false, true, false)
         );
         String p = fn.nextTemp("p");
-        fn.emit(p + " = call ptr @" + ARC_TRY_ALLOC_AUX_FN + "(i64 %payloadSize, ptr %dropFn, i64 0)");
+        fn.emit(p + " = call ptr @" + tryAllocAuxFn + "(i64 %payloadSize, ptr %dropFn, i64 0)");
         fn.emitTerminator("ret ptr " + p);
         module.addFunction(fn);
     }
 
-    private void emitAllocAuxHelper() {
+    private void emitAllocAuxVariant(String fnName, String tryAllocAuxFn) {
         FunctionBuilder fn = new FunctionBuilder(
-                cg.buildFunctionHeader("ptr", ARC_ALLOC_AUX_FN, "i64 %payloadSize, ptr %dropFn, i64 %aux", false, true, false)
+                cg.buildFunctionHeader("ptr", fnName, "i64 %payloadSize, ptr %dropFn, i64 %aux", false, true, false)
         );
         String p = fn.nextTemp("p");
         String isNull = fn.nextTemp("isn");
         String errLbl = fn.nextLabel("aa.err");
         String okLbl = fn.nextLabel("aa.ok");
 
-        fn.emit(p + " = call ptr @" + ARC_TRY_ALLOC_AUX_FN + "(i64 %payloadSize, ptr %dropFn, i64 %aux)");
+        fn.emit(p + " = call ptr @" + tryAllocAuxFn + "(i64 %payloadSize, ptr %dropFn, i64 %aux)");
         fn.emit(isNull + " = icmp eq ptr " + p + ", null");
         fn.emitTerminator("br i1 " + isNull + ", label %" + errLbl + ", label %" + okLbl);
 
@@ -746,12 +753,12 @@ final class LlvmArcRuntimeEmitter {
         module.addFunction(fn);
     }
 
-    private void emitAllocHelper() {
+    private void emitAllocVariant(String fnName, String allocAuxFn) {
         FunctionBuilder fn = new FunctionBuilder(
-                cg.buildFunctionHeader("ptr", ARC_ALLOC_FN, "i64 %payloadSize, ptr %dropFn", false, true, false)
+                cg.buildFunctionHeader("ptr", fnName, "i64 %payloadSize, ptr %dropFn", false, true, false)
         );
         String p = fn.nextTemp("p");
-        fn.emit(p + " = call ptr @" + ARC_ALLOC_AUX_FN + "(i64 %payloadSize, ptr %dropFn, i64 0)");
+        fn.emit(p + " = call ptr @" + allocAuxFn + "(i64 %payloadSize, ptr %dropFn, i64 0)");
         fn.emitTerminator("ret ptr " + p);
         module.addFunction(fn);
     }
@@ -932,7 +939,7 @@ final class LlvmArcRuntimeEmitter {
         String oldHdrs = fn.nextTemp("ohdrs");
         fn.emit(oldHdrs + " = atomicrmw sub ptr @" + ARC_HEADERS_GLOBAL + ", i64 1 acq_rel, align 8");
         fn.emit("call void @" + ARC_TABLE_REMOVE_FN + "(ptr %p)");
-        fn.emit("call void @free(ptr " + hdr + ")");
+        fn.emit("call void @" + RAW_FREE_FN + "(ptr " + hdr + ")");
         fn.emitTerminator("br label %" + doneLbl);
 
         fn.startBlock(doneLbl);
@@ -1233,5 +1240,110 @@ final class LlvmArcRuntimeEmitter {
         fn.emit("call void @" + releaseFn + "(ptr " + owner + ")");
         fn.emitTerminator("ret void");
         module.addFunction(fn);
+    }
+
+    void emitAllocatorRuntimeHelpers() {
+        runtime.declareMalloc();
+        runtime.declareCalloc();
+        runtime.declareRealloc();
+        runtime.declareFree();
+
+        cg.addGlobalDef(ALLOC_HOOK_GLOBAL, true, false, "global ptr null");
+        cg.addGlobalDef(CALLOC_HOOK_GLOBAL, true, false, "global ptr null");
+        cg.addGlobalDef(REALLOC_HOOK_GLOBAL, true, false, "global ptr null");
+        cg.addGlobalDef(FREE_HOOK_GLOBAL, true, false, "global ptr null");
+
+        // __mar_raw_alloc(i64 %size) -> ptr
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("ptr", RAW_ALLOC_FN, "i64 %size", false, true, false)
+            );
+            String hook = fn.nextTemp("hk");
+            String isNull = fn.nextTemp("isn");
+            String target = fn.nextTemp("tgt");
+            String res = fn.nextTemp("res");
+            fn.emit(hook + " = load atomic ptr, ptr @" + ALLOC_HOOK_GLOBAL + " acquire, align 8");
+            fn.emit(isNull + " = icmp eq ptr " + hook + ", null");
+            fn.emit(target + " = select i1 " + isNull + ", ptr @malloc, ptr " + hook);
+            fn.emit(res + " = call ptr " + target + "(i64 %size)");
+            fn.emitTerminator("ret ptr " + res);
+            module.addFunction(fn);
+        }
+
+        // __mar_raw_calloc(i64 %count, i64 %elemSize) -> ptr
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("ptr", RAW_CALLOC_FN, "i64 %count, i64 %elemSize", false, true, false)
+            );
+            String hook = fn.nextTemp("hk");
+            String isNull = fn.nextTemp("isn");
+            String target = fn.nextTemp("tgt");
+            String res = fn.nextTemp("res");
+            fn.emit(hook + " = load atomic ptr, ptr @" + CALLOC_HOOK_GLOBAL + " acquire, align 8");
+            fn.emit(isNull + " = icmp eq ptr " + hook + ", null");
+            fn.emit(target + " = select i1 " + isNull + ", ptr @calloc, ptr " + hook);
+            fn.emit(res + " = call ptr " + target + "(i64 %count, i64 %elemSize)");
+            fn.emitTerminator("ret ptr " + res);
+            module.addFunction(fn);
+        }
+
+        // __mar_raw_realloc(ptr %p, i64 %newSize) -> ptr
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("ptr", RAW_REALLOC_FN, "ptr %p, i64 %newSize", false, true, false)
+            );
+            String hook = fn.nextTemp("hk");
+            String isNull = fn.nextTemp("isn");
+            String target = fn.nextTemp("tgt");
+            String res = fn.nextTemp("res");
+            fn.emit(hook + " = load atomic ptr, ptr @" + REALLOC_HOOK_GLOBAL + " acquire, align 8");
+            fn.emit(isNull + " = icmp eq ptr " + hook + ", null");
+            fn.emit(target + " = select i1 " + isNull + ", ptr @realloc, ptr " + hook);
+            fn.emit(res + " = call ptr " + target + "(ptr %p, i64 %newSize)");
+            fn.emitTerminator("ret ptr " + res);
+            module.addFunction(fn);
+        }
+
+        // __mar_raw_free(ptr %p) -> void
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", RAW_FREE_FN, "ptr %p", false, true, false)
+            );
+            String hook = fn.nextTemp("hk");
+            String isNull = fn.nextTemp("isn");
+            String target = fn.nextTemp("tgt");
+            fn.emit(hook + " = load atomic ptr, ptr @" + FREE_HOOK_GLOBAL + " acquire, align 8");
+            fn.emit(isNull + " = icmp eq ptr " + hook + ", null");
+            fn.emit(target + " = select i1 " + isNull + ", ptr @free, ptr " + hook);
+            fn.emit("call void " + target + "(ptr %p)");
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+
+        // __mar_set_allocator(ptr %allocFn, ptr %callocFn, ptr %reallocFn, ptr %freeFn) -> void
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", SET_ALLOCATOR_FN, "ptr %a, ptr %c, ptr %r, ptr %f", false, true, false)
+            );
+            fn.emit("store atomic ptr %a, ptr @" + ALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr %c, ptr @" + CALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr %r, ptr @" + REALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr %f, ptr @" + FREE_HOOK_GLOBAL + " release, align 8");
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
+
+        // __mar_reset_allocator() -> void
+        {
+            FunctionBuilder fn = new FunctionBuilder(
+                    cg.buildFunctionHeader("void", RESET_ALLOCATOR_FN, "", false, true, false)
+            );
+            fn.emit("store atomic ptr null, ptr @" + ALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr null, ptr @" + CALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr null, ptr @" + REALLOC_HOOK_GLOBAL + " release, align 8");
+            fn.emit("store atomic ptr null, ptr @" + FREE_HOOK_GLOBAL + " release, align 8");
+            fn.emitTerminator("ret void");
+            module.addFunction(fn);
+        }
     }
 }

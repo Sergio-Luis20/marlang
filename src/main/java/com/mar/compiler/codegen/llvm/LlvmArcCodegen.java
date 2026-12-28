@@ -438,7 +438,7 @@ final class LlvmArcCodegen {
             fn.startBlock(afterLoopLbl);
         }
         if (freeBackingBuffer) {
-            fn.emit("call void @free(ptr " + dataPtr + ")");
+            fn.emit("call void @" + LlvmRuntimeEmitter.RAW_FREE_FN + "(ptr " + dataPtr + ")");
         }
         fn.emitTerminator("br label %" + doneLbl);
 
@@ -576,7 +576,10 @@ final class LlvmArcCodegen {
 
         fn.startBlock(copyLbl);
         String dstBuf = fn.nextTemp("dst");
-        fn.emit(dstBuf + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+        String cloneAllocFn = needsArc(elemType)
+                ? LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+                : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_AUX_FN;
+        fn.emit(dstBuf + " = call ptr @" + cloneAllocFn
                 + "(i64 " + totalBytes + ", ptr " + dropOp + ", i64 %len)");
         if (!needsArc(elemType)) {
             fn.emit("call ptr @memcpy(ptr " + dstBuf + ", ptr %srcBuf, i64 " + totalBytes + ")");

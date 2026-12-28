@@ -477,7 +477,7 @@ final class LlvmHasCodegen {
                 runtime.requireArcRuntime();
                 String dropOp = cg.arcGen.getDropFnOperand(comp);
                 dataPtr = fn.nextTemp("hg.box");
-                fn.emit(dataPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                fn.emit(dataPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                         + "(i64 " + comp.sizeBytes() + ", ptr " + dropOp + ")");
                 fn.emit("store " + val.typed() + ", ptr " + dataPtr);
             }
@@ -994,7 +994,7 @@ final class LlvmHasCodegen {
                         String dropOp = cg.arcGen.getDropFnOperand(owner);
                         LlvmValue copy = cg.loadSlot(effectiveRecvPtr, owner, "del.copy", fn);
                         boundPtr = fn.nextTemp("del.box");
-                        fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                        fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                                 + "(i64 " + owner.sizeBytes() + ", ptr " + dropOp + ")");
                         cg.arcGen.emitRetainValue(copy, fn);
                         fn.emit("store " + copy.typed() + ", ptr " + boundPtr);
@@ -1552,7 +1552,7 @@ final class LlvmHasCodegen {
                     String dropOp = cg.arcGen.getDropFnOperand(owner);
                     LlvmValue copy = cg.loadSlot(recvPtr, owner, "del.copy", fn);
                     boundPtr = fn.nextTemp("del.box");
-                    fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                    fn.emit(boundPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                             + "(i64 " + owner.sizeBytes() + ", ptr " + dropOp + ")");
                     cg.arcGen.emitRetainValue(copy, fn);
                     fn.emit("store " + copy.typed() + ", ptr " + boundPtr);

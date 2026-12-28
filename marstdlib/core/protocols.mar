@@ -114,3 +114,46 @@ interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T>
   @Override
   WritableSliceable<T> slice(ulong start, ulong end);
 }
+
+/**
+ * Contract for text sinks capable of printing formatted text and lines
+ * (implemented by `OutputStream`, `Writer`, `StringBuilder`, etc.).
+ *
+ * @see Throwable.printStackTrace
+ * @since 0.1.4
+ */
+interface TextSink {
+  /**
+   * Prints a string without a trailing newline.
+   */
+  void print(string text);
+
+  /**
+   * Formats and prints any value without a trailing newline.
+   */
+  default <T> void print(T value) {
+    print("\{value}");
+  }
+
+  /**
+   * Prints a newline character.
+   */
+  default void println() {
+    print("\n");
+  }
+
+  /**
+   * Prints a string followed by a newline character.
+   */
+  default void println(string text) {
+    print(text);
+    println();
+  }
+
+  /**
+   * Formats and prints any value followed by a newline character.
+   */
+  default <T> void println(T value) {
+    println("\{value}");
+  }
+}

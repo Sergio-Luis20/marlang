@@ -6,6 +6,9 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   private K[] keySlots;
   private V[] valSlots;
   private ulong cursor;
+  private ulong limit;
+  private ulong lastSlot;
+  private boolean canRemove;
   private ulong expectedModCount;
 
   internal HashMapIterator(HashMap<K, V> map, ulong[] hashes, K[] keySlots, V[] valSlots) {
@@ -14,6 +17,9 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
     this.keySlots = keySlots;
     this.valSlots = valSlots;
     this.cursor = 0ul;
+    this.limit = hashes.length;
+    this.lastSlot = 0ul;
+    this.canRemove = false;
     this.expectedModCount = map.modCount;
     advance();
   }
@@ -25,14 +31,14 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   }
 
   private void advance() {
-    while (cursor < hashes.length && hashes[cursor] == 0ul) {
+    while (cursor < limit && hashes[cursor] == 0ul) {
       cursor++;
     }
   }
 
   @UnsafeCall
   private void advance() {
-    while (cursor < hashes.length && hashes[cursor] == 0ul) {
+    while (cursor < limit && hashes[cursor] == 0ul) {
       cursor++;
     }
   }
@@ -40,21 +46,23 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   @Override
   public boolean hasNext() {
     checkForComodification();
-    return cursor < hashes.length;
+    return cursor < limit;
   }
 
   @UnsafeCall
   @Override
   public boolean hasNext() {
-    return cursor < hashes.length;
+    return cursor < limit;
   }
 
   @Override
   public MapEntry<K, V> next() {
     checkForComodification();
-    if (cursor >= hashes.length) {
+    if (cursor >= limit) {
       throw new NoSuchElementException("HashMap iterator exhausted");
     }
+    lastSlot = cursor;
+    canRemove = true;
     MapEntry<K, V> entry = MapEntry<K, V>(keySlots[cursor], valSlots[cursor]);
     cursor++;
     advance();
@@ -64,13 +72,47 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
   @UnsafeCall
   @Override
   public MapEntry<K, V> next() {
-    if (cursor >= hashes.length) {
+    if (cursor >= limit) {
       throw new NoSuchElementException("HashMap iterator exhausted");
     }
+    lastSlot = cursor;
+    canRemove = true;
     MapEntry<K, V> entry = MapEntry<K, V>(keySlots[cursor], valSlots[cursor]);
     cursor++;
     advance();
     return entry;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    ulong vacated = map.removeSlotAt(lastSlot);
+    if (vacated < lastSlot || vacated >= limit) {
+      limit--;
+    }
+    cursor = lastSlot;
+    canRemove = false;
+    expectedModCount = map.modCount;
+    advance();
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    ulong vacated = map.removeSlotAt(lastSlot);
+    if (vacated < lastSlot || vacated >= limit) {
+      limit--;
+    }
+    cursor = lastSlot;
+    canRemove = false;
+    expectedModCount = map.modCount;
+    advance();
   }
 }
 
@@ -82,11 +124,12 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
  * enabling fast hash pre-filtering, $O(1)$ probe-sequence-length (PSL) calculation,
  * early termination on misses, and rehash without recomputing `key.hashCode()`.
  *
- * Implements `Map<K, V>` (and therefore `WritableIndexable<K, V>` for `map[k]` and
- * `map[k] = v` syntax) and `Cloneable`. Iteration and `forEach`/`forEachEntry` are
- * fail-fast in safe contexts and unchecked inside lexical `unsafe { ... }` blocks.
+ * Implements `Map<K, V>` (and therefore `ReadOnlyMap<K, V>` and `WritableIndexable<K, V>`)
+ * and `Cloneable`. Iteration and `forEach`/`forEachEntry` are fail-fast in safe contexts
+ * and unchecked inside lexical `unsafe { ... }` blocks.
  *
  * @see Map
+ * @see ReadOnlyMap
  * @see HashSet
  * @see TreeMap
  * @since 0.1.2
@@ -94,6 +137,12 @@ internal class HashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
 class HashMap<K, V> implements Map<K, V>, Cloneable {
   /** Default initial table capacity (power of 2). */
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+
+  /** Maximum power-of-2 slot capacity supported without overflow. */
+  public static const ulong MAX_CAPACITY = 1ul << 62;
+
+  /** Maximum entry count supported at the 0.75 load factor threshold without overflow. */
+  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
 
   private ulong[] hashes;
   private K[] keySlots;
@@ -109,16 +158,15 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   /** Allocated slot capacity of the internal hash table (always a power of 2). */
   public ulong capacity => hashes.length;
 
-  private static ulong nextPowerOfTwo(ulong minCap) {
-    if (minCap <= DEFAULT_INITIAL_CAPACITY) {
+  private static ulong capacityForEntries(ulong expectedEntries) {
+    if (expectedEntries > MAX_ENTRIES) {
+      throw new AllocationException("HashMap capacity overflow");
+    }
+    if (expectedEntries <= 12ul) {
       return DEFAULT_INITIAL_CAPACITY;
     }
     ulong cap = DEFAULT_INITIAL_CAPACITY;
-    ulong maxPow2 = 1ul << 62;
-    while (cap < minCap) {
-      if (cap >= maxPow2) {
-        throw new AllocationException("HashMap capacity overflow");
-      }
+    while (((cap >> 2) * 3ul) < expectedEntries) {
       cap = cap << 1;
     }
     return cap;
@@ -139,18 +187,17 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   /** Creates an empty `HashMap<K, V>` with the default capacity (16 slots). */
   public HashMap() {
-    this(DEFAULT_INITIAL_CAPACITY);
+    this(0ul);
   }
 
   /**
    * Creates an empty `HashMap<K, V>` sized to hold at least `expectedEntries`
    * entries before resizing (rounded up to a power of 2).
+   *
+   * @throws AllocationException If `expectedEntries` exceeds `MAX_ENTRIES`.
    */
   public HashMap(ulong expectedEntries) {
-    ulong minSlots = expectedEntries <= 12ul
-      ? DEFAULT_INITIAL_CAPACITY
-      : ((expectedEntries * 4ul) / 3ul) + 1ul;
-    ulong cap = nextPowerOfTwo(minSlots);
+    ulong cap = capacityForEntries(expectedEntries);
     this.hashes = new ulong[cap];
     this.keySlots = new K[cap];
     this.valSlots = new V[cap];
@@ -160,19 +207,23 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   /**
    * Ensures the table can hold at least `expectedEntries` without rehashing.
+   *
+   * @throws AllocationException If `expectedEntries` exceeds `MAX_ENTRIES`.
    */
   public void ensureCapacity(ulong expectedEntries) {
-    if (expectedEntries * 4ul <= hashes.length * 3ul) {
+    if (expectedEntries > MAX_ENTRIES) {
+      throw new AllocationException("HashMap capacity overflow");
+    }
+    ulong threshold = (hashes.length >> 2) * 3ul;
+    if (expectedEntries <= threshold) {
       return;
     }
-    ulong minSlots = ((expectedEntries * 4ul) / 3ul) + 1ul;
-    rehash(nextPowerOfTwo(minSlots));
+    rehash(capacityForEntries(expectedEntries));
   }
 
   private void grow() {
     ulong oldCap = hashes.length;
-    ulong maxPow2 = 1ul << 62;
-    if (oldCap >= maxPow2) {
+    if (oldCap >= MAX_CAPACITY) {
       throw new AllocationException("HashMap capacity overflow");
     }
     rehash(oldCap << 1);
@@ -255,6 +306,38 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     }
   }
 
+  /**
+   * Removes the occupied entry at `slot` via backward-shift deletion and returns
+   * the final vacated slot index (which was cleared to empty).
+   */
+  internal ulong removeSlotAt(ulong slot) {
+    ulong curr = slot;
+    ulong mask = hashes.length - 1ul;
+
+    while (true) {
+      ulong next = (curr + 1ul) & mask;
+      ulong nextHash = hashes[next];
+      if (nextHash == 0ul) {
+        break;
+      }
+      ulong nextPsl = (next - (nextHash & mask)) & mask;
+      if (nextPsl == 0ul) {
+        break;
+      }
+      hashes[curr] = nextHash;
+      keySlots[curr] = keySlots[next];
+      valSlots[curr] = valSlots[next];
+      curr = next;
+    }
+
+    hashes[curr] = 0ul;
+    keySlots[curr] = zeroKey;
+    valSlots[curr] = zeroVal;
+    count--;
+    modCount++;
+    return curr;
+  }
+
   @Override
   public ulong size() {
     return count;
@@ -302,7 +385,15 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
 
   @Override
   public Maybe<V> put(K key, V value) {
-    if ((count + 1ul) * 4ul > hashes.length * 3ul) {
+    ulong threshold = (hashes.length >> 2) * 3ul;
+    if (count >= threshold) {
+      ulong? existingSlot = findSlot(key);
+      if (existingSlot != null) {
+        ulong s = existingSlot!!;
+        V oldVal = valSlots[s];
+        valSlots[s] = value;
+        return Maybe<V>(oldVal);
+      }
       grow();
     }
     ulong insHash = hashOf(key);
@@ -383,31 +474,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     if (slotOpt == null) {
       return Maybe<V>();
     }
-    ulong curr = slotOpt!!;
-    V removedVal = valSlots[curr];
-    ulong mask = hashes.length - 1ul;
-
-    while (true) {
-      ulong next = (curr + 1ul) & mask;
-      ulong nextHash = hashes[next];
-      if (nextHash == 0ul) {
-        break;
-      }
-      ulong nextPsl = (next - (nextHash & mask)) & mask;
-      if (nextPsl == 0ul) {
-        break;
-      }
-      hashes[curr] = nextHash;
-      keySlots[curr] = keySlots[next];
-      valSlots[curr] = valSlots[next];
-      curr = next;
-    }
-
-    hashes[curr] = 0ul;
-    keySlots[curr] = zeroKey;
-    valSlots[curr] = zeroVal;
-    count--;
-    modCount++;
+    ulong slot = slotOpt!!;
+    V removedVal = valSlots[slot];
+    removeSlotAt(slot);
     return Maybe<V>(removedVal);
   }
 

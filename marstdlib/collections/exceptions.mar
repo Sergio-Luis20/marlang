@@ -7,8 +7,9 @@ import parent collections;
  * Inside lexical `unsafe { ... }` blocks, collection iterators and traversal
  * helpers dispatch to `@UnsafeCall` siblings that omit modification checks.
  *
+ * @see ReadOnlyIterator
  * @see Iterator
- * @since 0.1.2
+ * @since 0.1.4
  */
 class ConcurrentModificationException extends Exception {
   ConcurrentModificationException() {

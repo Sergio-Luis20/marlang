@@ -1036,6 +1036,9 @@ public final class MarProjectCompiler {
         if (fileExists(primary, overlays) || stdlibRoot == null) {
             return primary;
         }
+        if (segments.size() == 1 && "core".equals(segments.getFirst())) {
+            return primary;
+        }
         Path fallback = resolveModuleFile(stdlibRoot, segments);
         return fileExists(fallback, overlays) ? fallback : primary;
     }

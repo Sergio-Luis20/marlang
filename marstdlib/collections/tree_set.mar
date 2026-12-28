@@ -28,6 +28,17 @@ internal class TreeSetIterator<T> implements Iterator<T> {
   public T next() {
     return inner.next().key;
   }
+
+  @Override
+  public void remove() {
+    inner.remove();
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    inner.remove();
+  }
 }
 
 /**
@@ -40,6 +51,7 @@ internal class TreeSetIterator<T> implements Iterator<T> {
  * Iteration is fail-fast in safe contexts and unchecked inside `unsafe { ... }`.
  *
  * @see Set
+ * @see ReadOnlySet
  * @see TreeMap
  * @see HashSet
  * @since 0.1.2
@@ -76,7 +88,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   }
 
   /** Creates a `TreeSet<T>` initialized with all elements yielded by `other`. */
-  public TreeSet(Iterable<T> other) {
+  public TreeSet(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -209,7 +221,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   // ==================== Set Algebra ====================
 
   /** Returns a new `TreeSet<T>` containing all elements from `this` and `other`. */
-  public TreeSet<T> unite(Iterable<T> other) {
+  public TreeSet<T> unite(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -219,7 +231,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `TreeSet<T>` containing only elements present in both `this` and `other`. */
-  public TreeSet<T> intersect(Set<T> other) {
+  public TreeSet<T> intersect(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -235,7 +247,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `TreeSet<T>` containing elements present in `this` but not in `other`. */
-  public TreeSet<T> difference(Set<T> other) {
+  public TreeSet<T> difference(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -251,7 +263,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if every element of `this` is also contained in `other`. */
-  public boolean isSubsetOf(Set<T> other) {
+  public boolean isSubsetOf(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -268,7 +280,7 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if `this` and `other` share no common elements. */
-  public boolean isDisjoint(Set<T> other) {
+  public boolean isDisjoint(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }

@@ -8,7 +8,7 @@ import parent mario;
  *
  * @since 0.1.0
  */
-public class OutputStream implements Closeable {
+public class OutputStream implements Closeable, TextSink {
   /** Maximum number of bytes written in a single native write call. */
   public static const ulong MAX_WRITE_CHUNK = 0x7FFF_FFFFul;
 
@@ -152,6 +152,7 @@ public class OutputStream implements Closeable {
    * @param text Text to print.
    * @throws IOException If writing fails.
    */
+  @Override
   public synchronized void print(string text) {
     write(text);
   }
@@ -162,6 +163,7 @@ public class OutputStream implements Closeable {
    * @param value Value to format and print.
    * @throws IOException If writing fails.
    */
+  @Override
   public synchronized <T> void print(T value) {
     write("\{value}");
   }
@@ -171,6 +173,7 @@ public class OutputStream implements Closeable {
    *
    * @throws IOException If writing fails.
    */
+  @Override
   public synchronized void println() {
     writeByte((ubyte) '\n');
   }
@@ -181,6 +184,7 @@ public class OutputStream implements Closeable {
    * @param text Text to print.
    * @throws IOException If writing fails.
    */
+  @Override
   public synchronized void println(string text) {
     print(text);
     println();
@@ -192,6 +196,7 @@ public class OutputStream implements Closeable {
    * @param value Value to format and print.
    * @throws IOException If writing fails.
    */
+  @Override
   public synchronized <T> void println(T value) {
     println("\{value}");
   }

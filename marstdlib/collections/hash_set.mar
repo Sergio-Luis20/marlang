@@ -28,6 +28,17 @@ internal class HashSetIterator<T> implements Iterator<T> {
   public T next() {
     return inner.next().key;
   }
+
+  @Override
+  public void remove() {
+    inner.remove();
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    inner.remove();
+  }
 }
 
 /**
@@ -39,6 +50,7 @@ internal class HashSetIterator<T> implements Iterator<T> {
  * Iteration is fail-fast in safe contexts and unchecked inside `unsafe { ... }`.
  *
  * @see Set
+ * @see ReadOnlySet
  * @see HashMap
  * @see TreeSet
  * @since 0.1.2
@@ -79,7 +91,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Creates a `HashSet<T>` initialized with all elements yielded by `other`. */
-  public HashSet(Iterable<T> other) {
+  public HashSet(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -156,7 +168,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing all elements from `this` and `other`. */
-  public HashSet<T> unite(Iterable<T> other) {
+  public HashSet<T> unite(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -166,7 +178,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing only elements present in both `this` and `other`. */
-  public HashSet<T> intersect(Set<T> other) {
+  public HashSet<T> intersect(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -180,7 +192,7 @@ class HashSet<T> implements Set<T>, Cloneable {
         }
       }
     } else {
-      Iterator<T> it = other.iterator();
+      ReadOnlyIterator<T> it = other.iterator();
       while (it.hasNext()) {
         T elem = it.next();
         if (contains(elem)) {
@@ -192,7 +204,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns a new `HashSet<T>` containing elements present in `this` but not in `other`. */
-  public HashSet<T> difference(Set<T> other) {
+  public HashSet<T> difference(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -208,7 +220,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if every element of `this` is also contained in `other`. */
-  public boolean isSubsetOf(Set<T> other) {
+  public boolean isSubsetOf(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -225,7 +237,7 @@ class HashSet<T> implements Set<T>, Cloneable {
   }
 
   /** Returns `true` if `this` and `other` share no common elements. */
-  public boolean isDisjoint(Set<T> other) {
+  public boolean isDisjoint(ReadOnlySet<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
@@ -237,7 +249,7 @@ class HashSet<T> implements Set<T>, Cloneable {
         }
       }
     } else {
-      Iterator<T> it = other.iterator();
+      ReadOnlyIterator<T> it = other.iterator();
       while (it.hasNext()) {
         if (contains(it.next())) {
           return false;

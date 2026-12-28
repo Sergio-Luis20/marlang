@@ -1041,12 +1041,12 @@ final class LlvmOperatorCodegen {
                 fn.startBlock(nonNullLbl);
                 String box = fn.nextTemp("sambox");
                 if (isDel) {
-                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                             + "(i64 16, ptr @" + LlvmRuntimeEmitter.ARC_SLOT_RELEASE_FAT1_FN + ")");
                     cg.arcGen.emitRetainValue(val, fn);
                     fn.emit("store " + val.typed() + ", ptr " + box);
                 } else {
-                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 8, ptr null)");
+                    fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN + "(i64 8, ptr null)");
                     fn.emit("store ptr " + val.operand() + ", ptr " + box);
                 }
                 String packed = LlvmRuntimeEmitter.packInterface(fn, box, itable, "samif");
@@ -1068,7 +1068,7 @@ final class LlvmOperatorCodegen {
                         : "null";
                 String itable = cg.ooMeta.ensureBuiltInArrayProtocolItable(srcType, tc);
                 String box = fn.nextTemp("arrbox");
-                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                         + "(i64 " + boxSize + ", ptr " + dropOp + ")");
                 cg.arcGen.emitRetainValue(val, fn);
                 fn.emit("store " + val.typed() + ", ptr " + box);
@@ -1101,7 +1101,7 @@ final class LlvmOperatorCodegen {
                 cg.ooMeta.ensureItableDeclared(sc, tc);
                 String dropOp = cg.arcGen.getDropFnOperand(sc);
                 String box = fn.nextTemp("box");
-                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                         + "(i64 " + sc.sizeBytes() + ", ptr " + dropOp + ")");
                 cg.arcGen.emitRetainValue(val, fn);
                 fn.emit("store " + val.typed() + ", ptr " + box);

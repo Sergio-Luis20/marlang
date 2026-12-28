@@ -61,6 +61,7 @@ public final class BuiltinTypes {
     public static final FunctionSymbol THROWABLE_ADD_SUPPRESSED;
     public static final FunctionSymbol THROWABLE_FILL_IN_STACK_TRACE;
     public static final FunctionSymbol THROWABLE_FORMAT_STACK_TRACE;
+    public static final FunctionSymbol THROWABLE_PRINT_STACK_TRACE;
 
     public static final CompositeSemanticType ERROR;
     public static final CompositeSemanticType ASSERTION_ERROR;
@@ -104,8 +105,10 @@ public final class BuiltinTypes {
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
     private static final List<GenericFunctionTemplate> ALL_BUILTIN_GENERIC_FUNCTIONS;
 
+    public static final ModuleId CORE_MODULE_ID = new ModuleId(List.of("core"), null);
+
     static {
-        SemanticModel coreModel = SemanticModel.createBootstrapModel(TargetLayout.DEFAULT_64BIT, ModuleId.ANONYMOUS);
+        SemanticModel coreModel = SemanticModel.createBootstrapModel(TargetLayout.DEFAULT_64BIT, CORE_MODULE_ID);
         List<Statement> mergedStatements = new ArrayList<>();
 
         for (String resourcePath : CORE_RESOURCE_FILES) {
@@ -141,26 +144,6 @@ public final class BuiltinTypes {
         for (GenericTypeTemplate tpl : coreModel.localGenericTypes()) {
             tpl.markBuiltin();
         }
-        new SemanticAnalyzer(coreModel).analyze(mergedStatements);
-        new FlowValidator(coreModel).validate(mergedStatements);
-
-        if (coreModel.hasErrors()) {
-            throw new IllegalStateException(
-                    "Core prelude semantic errors: " + coreModel.diagnostics().errors()
-            );
-        }
-
-        Map<CompositeSemanticType, Statement> astMap = new IdentityHashMap<>();
-        for (Statement stmt : mergedStatements) {
-            Optional<Symbol> sym = coreModel.getSymbol(stmt);
-            if (sym.isPresent() && sym.get() instanceof TypeSymbol(CompositeSemanticType comp)) {
-                astMap.put(comp, stmt);
-            }
-        }
-
-        CORE_MODEL = coreModel;
-        CORE_STATEMENTS = List.copyOf(mergedStatements);
-        CORE_TYPE_ASTS = Collections.unmodifiableMap(astMap);
 
         // Validate and bind required core contracts
         CLOSEABLE = requireType(coreModel, "Closeable", CompositeSemanticType.Kind.INTERFACE);
@@ -180,6 +163,7 @@ public final class BuiltinTypes {
         THROWABLE_ADD_SUPPRESSED = requireMethod(THROWABLE, "addSuppressed", List.of(THROWABLE));
         THROWABLE_FILL_IN_STACK_TRACE = requireMethod(THROWABLE, "fillInStackTrace", List.of());
         THROWABLE_FORMAT_STACK_TRACE = requireMethod(THROWABLE, "formatStackTrace", List.of());
+        THROWABLE_PRINT_STACK_TRACE = requireMethod(THROWABLE, "printStackTrace", List.of());
 
         ERROR = requireExceptionSubtype(coreModel, "Error", THROWABLE);
         ASSERTION_ERROR = requireExceptionSubtype(coreModel, "AssertionError", ERROR);
@@ -224,6 +208,27 @@ public final class BuiltinTypes {
         BI_FUNCTION_TEMPLATE = requireGenericType(builtinGenMap, "BiFunction", 3);
         SUPPLIER_TEMPLATE = requireGenericType(builtinGenMap, "Supplier", 1);
         MAYBE_TEMPLATE = requireGenericType(builtinGenMap, "Maybe", 1);
+
+        new SemanticAnalyzer(coreModel).analyze(mergedStatements);
+        new FlowValidator(coreModel).validate(mergedStatements);
+
+        if (coreModel.hasErrors()) {
+            throw new IllegalStateException(
+                    "Core prelude semantic errors: " + coreModel.diagnostics().errors()
+            );
+        }
+
+        Map<CompositeSemanticType, Statement> astMap = new IdentityHashMap<>();
+        for (Statement stmt : mergedStatements) {
+            Optional<Symbol> sym = coreModel.getSymbol(stmt);
+            if (sym.isPresent() && sym.get() instanceof TypeSymbol(CompositeSemanticType comp)) {
+                astMap.put(comp, stmt);
+            }
+        }
+
+        CORE_MODEL = coreModel;
+        CORE_STATEMENTS = List.copyOf(mergedStatements);
+        CORE_TYPE_ASTS = Collections.unmodifiableMap(astMap);
 
         ALL_BUILTIN_TYPES = List.copyOf(coreModel.declaredTypes());
         ALL_BUILTIN_GENERIC_TYPES = List.copyOf(builtinGenMap.values());
@@ -371,6 +376,15 @@ public final class BuiltinTypes {
         };
     }
 
+    public static boolean isNumericProtocol(SemanticType type) {
+        return type == NUMBER
+                || type == INTEGER
+                || type == SIGNED_NUMBER
+                || type == SIGNED
+                || type == UNSIGNED
+                || type == FLOATING_POINT;
+    }
+
     public static boolean satisfiesNumericProtocol(SemanticType type, CompositeSemanticType protocol) {
         if (!(type instanceof PrimitiveType p) || protocol == null || !protocol.isInterface()) {
             return false;
@@ -492,10 +506,22 @@ public final class BuiltinTypes {
     }
 
     public static boolean isThrowable(SemanticType type) {
-        return THROWABLE != null
-                && type instanceof CompositeSemanticType comp
-                && comp.isClass()
-                && comp.isSubtypeOf(THROWABLE);
+        if (!(type instanceof CompositeSemanticType comp) || !comp.isClass()) {
+            return false;
+        }
+        if (THROWABLE != null && comp.isSubtypeOf(THROWABLE)) {
+            return true;
+        }
+        if (comp.ownerModule() != null && CORE_MODULE_ID.segments().equals(comp.ownerModule().segments())) {
+            for (CompositeSemanticType cur = comp; cur != null; cur = cur.superClass().orElse(null)) {
+                if ("Throwable".equals(cur.name())
+                        && cur.ownerModule() != null
+                        && CORE_MODULE_ID.segments().equals(cur.ownerModule().segments())) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     public static boolean isCloseable(SemanticType type) {

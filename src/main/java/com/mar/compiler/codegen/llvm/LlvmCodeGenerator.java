@@ -629,7 +629,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     String cellDrop = arcGen.needsArc(paramSym.type())
                             ? arcGen.getSlotReleaseFnOperand(paramSym.type(), isWeak) : "null";
                     String cellPtr = fn.nextTemp(sanitizeHint(paramSym.name()) + ".box");
-                    fn.emit(cellPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                    fn.emit(cellPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                             + "(i64 " + cellSize + ", ptr " + cellDrop + ")");
                     arcGen.emitRetainValue(paramArgNames.get(i), paramSym.type(), isWeak, fn);
                     emitStore(paramLlvmType, paramArgNames.get(i), cellPtr, isPackedValueType(paramSym.type()), fn);
@@ -1022,7 +1022,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 String cellDrop = arcGen.needsArc(sym.type())
                         ? arcGen.getSlotReleaseFnOperand(sym.type(), isWeak) : "null";
                 String cellPtr = fn.nextTemp(sanitizeHint(sym.name()) + ".box");
-                fn.emit(cellPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                String cellAllocFn = arcGen.needsArc(sym.type())
+                        ? LlvmRuntimeEmitter.ARC_ALLOC_FN
+                        : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN;
+                fn.emit(cellPtr + " = call ptr @" + cellAllocFn
                         + "(i64 " + cellSize + ", ptr " + cellDrop + ")");
                 fn.emit("store ptr " + cellPtr + ", ptr " + cellPtrSlot);
                 arcGen.registerSlotCleanup(cellPtrSlot, ObjectSemanticType.INSTANCE, false, fn);
@@ -2559,7 +2562,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.startBlock(doAllocLbl);
         String dropOp = arcGen.getArrayBufferDropFnOperand(sliceType.elementType());
         String allocData = fn.nextTemp("heap.data");
-        fn.emit(allocData + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+        String arrAllocFn = arcGen.needsArc(sliceType.elementType())
+                ? LlvmRuntimeEmitter.ARC_ALLOC_AUX_FN
+                : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_AUX_FN;
+        fn.emit(allocData + " = call ptr @" + arrAllocFn
                 + "(i64 " + totalBytes + ", ptr " + dropOp + ", i64 " + size.operand() + ")");
         fn.emitTerminator("br label %" + doneLbl);
 
@@ -2755,7 +2761,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         long sizeBytes = model.layout().sizeOf(innerType).orElseThrow();
         String dropOp = arcGen.needsArc(innerType) ? arcGen.getSlotReleaseFnOperand(innerType, false) : "null";
         String ptr = fn.nextTemp("new.val");
-        fn.emit(ptr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+        fn.emit(ptr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                 + "(i64 " + sizeBytes + ", ptr " + dropOp + ")");
         arcGen.emitRetainValue(val, fn);
         emitStore(LlvmTypeMapper.map(innerType), val.operand(), ptr, isPackedValueType(innerType), fn);
@@ -2917,7 +2923,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     long cellSize = Math.max(1L, model.layout().sizeOf(ps.type()).orElse(8L));
                     String cellDrop = arcGen.needsArc(ps.type()) ? arcGen.getSlotReleaseFnOperand(ps.type(), false) : "null";
                     String cellPtr = lfn.nextTemp(sanitizeHint(ps.name()) + ".box");
-                    lfn.emit(cellPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN
+                    lfn.emit(cellPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
                             + "(i64 " + cellSize + ", ptr " + cellDrop + ")");
                     arcGen.emitRetainValue(paramArgNames.get(i), ps.type(), false, lfn);
                     emitStore(pLlvm, paramArgNames.get(i), cellPtr, isPackedValueType(ps.type()), lfn);
@@ -2991,7 +2997,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emit(szPtr + " = getelementptr " + envStructName + ", ptr null, i32 1");
         fn.emit(sz + " = ptrtoint ptr " + szPtr + " to i64");
         String dropOp = needDropFn ? ("@" + dropFnName) : "null";
-        fn.emit(envPtr + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_FN + "(i64 " + sz + ", ptr " + dropOp + ")");
+        String envAllocFn = needDropFn
+                ? LlvmRuntimeEmitter.ARC_ALLOC_FN
+                : LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN;
+        fn.emit(envPtr + " = call ptr @" + envAllocFn + "(i64 " + sz + ", ptr " + dropOp + ")");
 
         int storeIdx = 0;
         if (plan.capturesThis()) {
@@ -3553,8 +3562,17 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CallExpression callNode,
             FunctionBuilder fn
     ) {
-        if (target.isExtern() && target.name().startsWith("__mar_arc_")) {
-            runtime.requireArcRuntime();
+        if (target.isExtern()) {
+            String extName = target.name();
+            if (extName.startsWith("__mar_arc_")) {
+                runtime.requireArcRuntime();
+            } else if (extName.startsWith("__mar_raw_")
+                    || LlvmRuntimeEmitter.SET_ALLOCATOR_FN.equals(extName)
+                    || LlvmRuntimeEmitter.RESET_ALLOCATOR_FN.equals(extName)) {
+                runtime.requireAllocatorRuntime();
+            } else if (LlvmRuntimeEmitter.SAFE_FREE_FN.equals(extName)) {
+                runtime.requireSafeFree();
+            }
         }
         if (!this.currentlyUnsafe
                 && target.isExtern()
@@ -5138,7 +5156,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (member.kind() == MemberKind.ENUM_FIELD) {
                     yield emitFieldPtr(ctx.thisPtr, field.owner(), field, fn);
                 }
-                String basePtr = member.autoDereferenced()
+                String basePtr = (member.autoDereferenced() || isPointerOrManagedRefExpr(mem.object()))
                         ? eval(mem.object(), ctx).operand()
                         : emitLValueAddress(mem.object(), ctx);
                 yield emitFieldPtr(basePtr, field.owner(), field, fn);
@@ -5196,8 +5214,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return tmp;
     }
 
+    private boolean isPointerOrManagedRefExpr(Expression expr) {
+        SemanticType t = QualifiedSemanticType.unwrap(exprType(expr));
+        return t instanceof PointerSemanticType || t instanceof ManagedRefSemanticType;
+    }
+
     String emitCompositeAddress(Expression expr, boolean autoDeref, CodegenContext ctx) {
-        if (autoDeref) {
+        if (autoDeref || isPointerOrManagedRefExpr(expr)) {
             return eval(expr, ctx).operand();
         }
         if (isAddressableForCodegen(expr)) {
@@ -5239,14 +5262,18 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     String emitIsNull(LlvmValue val, FunctionBuilder fn) {
-        if (val.semanticType() instanceof OptionalSemanticType) {
+        SemanticType st = val.semanticType();
+        if (st instanceof QualifiedSemanticType q) {
+            st = q.innerType();
+        }
+        if (st instanceof OptionalSemanticType) {
             String hv = fn.nextTemp("opt.hv");
             String isNull = fn.nextTemp("opt.isnull");
             fn.emit(hv + " = extractvalue " + val.llvmType() + " " + val.operand() + ", 0");
             fn.emit(isNull + " = xor i1 " + hv + ", true");
             return isNull;
         }
-        if (val.semanticType() == DynamicValueType.INSTANCE) {
+        if (st == DynamicValueType.INSTANCE) {
             runtime.declareDummyTypes();
             String tag = fn.nextTemp("dtag");
             String isNull = fn.nextTemp("disnull");
@@ -5795,6 +5822,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (isDefinedInThisModule(ownerOpt.get())) {
                 return;
             }
+            declareFunctionSignature(target);
+            return;
+        }
+        if (target.isExtern() && !target.name().startsWith("__mar_")) {
             declareFunctionSignature(target);
             return;
         }

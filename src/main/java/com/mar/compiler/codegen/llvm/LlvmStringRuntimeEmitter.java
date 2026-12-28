@@ -129,7 +129,7 @@ final class LlvmStringRuntimeEmitter {
         String buf = fn.nextTemp("buf");
         String nulPtr = fn.nextTemp("nul");
         fn.emit(allocSize + " = add i64 " + len + ", 1");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + allocSize + ", ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 " + allocSize + ", ptr null)");
         fn.emit("call ptr @memcpy(ptr " + buf + ", ptr " + ptr + ", i64 " + len + ")");
         fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 " + len);
         fn.emit("store i8 0, ptr " + nulPtr);
@@ -175,7 +175,7 @@ final class LlvmStringRuntimeEmitter {
         String buf = fn.nextTemp("buf");
         String nulPtr = fn.nextTemp("nul");
         fn.emit(allocSz + " = add i64 %len, 1");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + allocSz + ", ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 " + allocSz + ", ptr null)");
         fn.emit("call ptr @memcpy(ptr " + buf + ", ptr %src, i64 %len)");
         fn.emit(nulPtr + " = getelementptr i8, ptr " + buf + ", i64 %len");
         fn.emit("store i8 0, ptr " + nulPtr);
@@ -242,7 +242,7 @@ final class LlvmStringRuntimeEmitter {
 
         fn.startBlock(copyLbl);
         String buf = fn.nextTemp("buf");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_AUX_FN + "(i64 " + len + ", ptr null, i64 " + len + ")");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_AUX_FN + "(i64 " + len + ", ptr null, i64 " + len + ")");
         fn.emit("call ptr @memcpy(ptr " + buf + ", ptr " + ptr + ", i64 " + len + ")");
         String packed = packSlice(fn, buf, len, "res");
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
@@ -272,7 +272,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emit(bLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 1");
         fn.emit(total + " = add i64 " + aLen + ", " + bLen);
         fn.emit(allocSz + " = add i64 " + total + ", 1");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + allocSz + ", ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 " + allocSz + ", ptr null)");
 
         String copyALbl = fn.nextLabel("copyA");
         String checkBLbl = fn.nextLabel("checkB");
@@ -585,7 +585,7 @@ final class LlvmStringRuntimeEmitter {
         String doneLbl = fn.nextLabel("done");
 
         String buf = fn.nextTemp("buf");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 " + allocBytes + ", ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 " + allocBytes + ", ptr null)");
         fn.emit("store i64 0, ptr " + idxAddr);
         fn.emitTerminator("br label %" + revCondLbl);
 
@@ -629,7 +629,7 @@ final class LlvmStringRuntimeEmitter {
         );
         String lenAddr = fn.emitEntryAlloca("i64", "len");
         String buf = fn.nextTemp("buf");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 5, ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 5, ptr null)");
 
         String c1Lbl = fn.nextLabel("utf1");
         String chk2Lbl = fn.nextLabel("chk2");
@@ -724,7 +724,7 @@ final class LlvmStringRuntimeEmitter {
         String neg = fn.nextTemp("neg");
         String clamped = fn.nextTemp("cl");
         String len = fn.nextTemp("len");
-        fn.emit(buf + " = call ptr @" + ARC_ALLOC_FN + "(i64 64, ptr null)");
+        fn.emit(buf + " = call ptr @" + ARC_ALLOC_UNINIT_FN + "(i64 64, ptr null)");
         fn.emit(n + " = call i32 (ptr, i64, ptr, ...) @snprintf(ptr " + buf + ", i64 64, ptr " + fmt.globalName() + ", double %val)");
         fn.emit(neg + " = icmp slt i32 " + n + ", 0");
         fn.emit(clamped + " = select i1 " + neg + ", i32 0, i32 " + n);

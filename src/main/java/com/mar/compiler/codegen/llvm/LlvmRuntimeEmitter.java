@@ -143,6 +143,10 @@ final class LlvmRuntimeEmitter {
     static final String ARC_TRY_ALLOC_AUX_FN = "__mar_arc_try_alloc_aux";
     static final String ARC_ALLOC_FN = "__mar_arc_alloc";
     static final String ARC_ALLOC_AUX_FN = "__mar_arc_alloc_aux";
+    static final String ARC_TRY_ALLOC_UNINIT_FN = "__mar_arc_try_alloc_uninit";
+    static final String ARC_TRY_ALLOC_UNINIT_AUX_FN = "__mar_arc_try_alloc_uninit_aux";
+    static final String ARC_ALLOC_UNINIT_FN = "__mar_arc_alloc_uninit";
+    static final String ARC_ALLOC_UNINIT_AUX_FN = "__mar_arc_alloc_uninit_aux";
     static final String ARC_GET_AUX_FN = "__mar_arc_get_aux";
     static final String ARC_RETAIN_FN = "__mar_arc_retain";
     static final String ARC_RELEASE_FN = "__mar_arc_release";
@@ -179,6 +183,16 @@ final class LlvmRuntimeEmitter {
     static final String TYPE_SUPER_FN = "__mar_type_super";
     static final String TYPE_IS_SUBTYPE_FN = "__mar_type_is_subtype";
     static final String SAFE_FREE_FN = "__mar_safe_free";
+    static final String RAW_ALLOC_FN = "__mar_raw_alloc";
+    static final String RAW_CALLOC_FN = "__mar_raw_calloc";
+    static final String RAW_REALLOC_FN = "__mar_raw_realloc";
+    static final String RAW_FREE_FN = "__mar_raw_free";
+    static final String SET_ALLOCATOR_FN = "__mar_set_allocator";
+    static final String RESET_ALLOCATOR_FN = "__mar_reset_allocator";
+    static final String ALLOC_HOOK_GLOBAL = "__mar_alloc_hook";
+    static final String CALLOC_HOOK_GLOBAL = "__mar_calloc_hook";
+    static final String REALLOC_HOOK_GLOBAL = "__mar_realloc_hook";
+    static final String FREE_HOOK_GLOBAL = "__mar_free_hook";
 
     private final IrModuleBuilder module;
     private final LlvmOoRuntimeEmitter ooEmitter;
@@ -264,6 +278,7 @@ final class LlvmRuntimeEmitter {
     private boolean needMonitorRuntime = false;
     private boolean needTypeRuntime = false;
     private boolean needSafeFree = false;
+    private boolean needAllocatorRuntime = false;
 
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
@@ -596,9 +611,12 @@ final class LlvmRuntimeEmitter {
     void requireSafeFree() {
         requireArcRuntime();
         requireExceptionRuntime();
+        requireAllocatorRuntime();
         declareFree();
         needSafeFree = true;
     }
+
+    void requireAllocatorRuntime() { needAllocatorRuntime = true; }
 
     void requireTraceRuntime() {
         exceptionEmitter.declareTraceFrameType();
@@ -734,6 +752,10 @@ final class LlvmRuntimeEmitter {
         }
         if (needSafeFree && markOnce("safeFree")) {
             syncEmitter.emitSafeFreeHelper();
+            any = true;
+        }
+        if (needAllocatorRuntime && markOnce("allocatorRuntime")) {
+            arcEmitter.emitAllocatorRuntimeHelpers();
             any = true;
         }
         return any;

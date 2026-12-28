@@ -35,7 +35,10 @@ final class SemanticPatternAnalyzer {
         Map<String, VariableSymbol> uncond = innerFlow.unconditional();
 
         SemanticType targetType = sa.resolver(context).resolve(expr.targetType());
-        TypeCheckKind kind = classifyTypeCheck(sourceType, targetType, expr.operator().pos());
+        boolean inGeneric = !context.typeBindings().isEmpty();
+        TypeCheckKind kind = classifyTypeCheck(
+                sourceType, targetType, expr.hasBinding(), inGeneric, expr.operator().pos()
+        );
         model.recordTypeCheckKind(expr, kind);
 
         if (expr.hasBinding()) {
@@ -240,7 +243,19 @@ final class SemanticPatternAnalyzer {
         return StaticHasResolver.resolveStaticHas(comp, attrType, needRead, needWrite, needsNullCheck, model.moduleId(), context.currentType(), model);
     }
 
-    private TypeCheckKind classifyTypeCheck(SemanticType source, SemanticType target, Position pos) {
+    private TypeCheckKind classifyTypeCheck(
+            SemanticType source,
+            SemanticType target,
+            boolean hasBinding,
+            boolean inGeneric,
+            Position pos
+    ) {
+        if (source instanceof QualifiedSemanticType q) {
+            source = q.innerType();
+        }
+        if (target instanceof QualifiedSemanticType q) {
+            target = q.innerType();
+        }
         if (source.isError() || target.isError()) {
             return TypeCheckKind.ALWAYS_FALSE;
         }
@@ -256,6 +271,9 @@ final class SemanticPatternAnalyzer {
             if (target.isNullable() || (target instanceof CompositeSemanticType tc && tc.isValueType())) {
                 return TypeCheckKind.ALWAYS_FALSE;
             }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
             model.diagnostics().error(
                     "E3063",
                     pos,
@@ -266,11 +284,100 @@ final class SemanticPatternAnalyzer {
         if (source.equals(target)) {
             return source.isNullable() ? TypeCheckKind.NON_NULL_ONLY : TypeCheckKind.ALWAYS_TRUE;
         }
+
+        // Stack optionals T?: unwrap check (e.g., 'int? opt; if (opt is int v)', 'opt is FloatingPoint')
+        if (source instanceof OptionalSemanticType(SemanticType rawInner)) {
+            SemanticType inner = rawInner instanceof QualifiedSemanticType q ? q.innerType() : rawInner;
+            if (inner.equals(target)) {
+                return TypeCheckKind.NON_NULL_ONLY;
+            }
+            if (inner instanceof PrimitiveType p && target instanceof CompositeSemanticType tc && BuiltinTypes.isNumericProtocol(tc)) {
+                if (hasBinding) {
+                    model.diagnostics().error(
+                            "E3063",
+                            pos,
+                            "Numeric protocol '" + tc.displayName()
+                                    + "' cannot be used with a pattern binding variable; omit the binding or match a concrete primitive type."
+                    );
+                    return TypeCheckKind.ALWAYS_FALSE;
+                }
+                if (BuiltinTypes.satisfiesNumericProtocol(p, tc)) {
+                    return TypeCheckKind.NON_NULL_ONLY;
+                }
+                if (p.isNumeric() || inGeneric) {
+                    return TypeCheckKind.ALWAYS_FALSE;
+                }
+            }
+            if (inner instanceof PrimitiveType p && target instanceof PrimitiveType tp) {
+                if ((p.isNumeric() && tp.isNumeric()) || inGeneric) {
+                    return TypeCheckKind.ALWAYS_FALSE;
+                }
+            }
+            if (inner instanceof CompositeSemanticType sc && sc.isValueType()
+                    && target instanceof CompositeSemanticType tc && tc.isInterface()
+                    && sc.isSubtypeOf(tc)) {
+                return TypeCheckKind.NON_NULL_ONLY;
+            }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: cannot test whether '"
+                            + source.displayName() + "' is '" + target.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+
+        // Primitives against numeric protocols (Number, Integer, SignedNumber, Signed, Unsigned, FloatingPoint)
+        if (source instanceof PrimitiveType sp && target instanceof CompositeSemanticType tc && BuiltinTypes.isNumericProtocol(tc)) {
+            if (hasBinding) {
+                model.diagnostics().error(
+                        "E3063",
+                        pos,
+                        "Numeric protocol '" + tc.displayName()
+                                + "' cannot be used with a pattern binding variable; omit the binding or match a concrete primitive type."
+                );
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            if (BuiltinTypes.satisfiesNumericProtocol(sp, tc)) {
+                return TypeCheckKind.ALWAYS_TRUE;
+            }
+            if (sp.isNumeric() || inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: '" + sp.displayName()
+                            + "' is not a numeric type compatible with '" + tc.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+
+        // Distinct primitive types (numeric-to-numeric or inside monomorphized generics -> ALWAYS_FALSE)
+        if (source instanceof PrimitiveType sp && target instanceof PrimitiveType tp) {
+            if ((sp.isNumeric() && tp.isNumeric()) || inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
+            model.diagnostics().error(
+                    "E3063",
+                    pos,
+                    "Incompatible types in 'is' check: cannot test whether '"
+                            + sp.displayName() + "' is '" + tp.displayName() + "'."
+            );
+            return TypeCheckKind.ALWAYS_FALSE;
+        }
+
         if (target == ObjectSemanticType.INSTANCE) {
             if (source == ObjectSemanticType.INSTANCE
                     || source instanceof DummySemanticType
                     || (source instanceof CompositeSemanticType sc && sc.isReferenceType())) {
                 return TypeCheckKind.NON_NULL_ONLY;
+            }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
             }
             model.diagnostics().error(
                     "E3063",
@@ -287,6 +394,9 @@ final class SemanticPatternAnalyzer {
                 if (tc.isClass() || tc.isDummy()) return TypeCheckKind.CLASS_CHECK;
                 if (tc.isInterface()) return TypeCheckKind.OBJ_TO_IFACE_CHECK;
             }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
             model.diagnostics().error(
                     "E3063",
                     pos,
@@ -297,6 +407,9 @@ final class SemanticPatternAnalyzer {
         if (source instanceof DummySemanticType) {
             if (target instanceof CompositeSemanticType tc && tc.isDummy()) {
                 return TypeCheckKind.CLASS_CHECK;
+            }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
             }
             model.diagnostics().error(
                     "E3063",
@@ -309,6 +422,9 @@ final class SemanticPatternAnalyzer {
             if (source instanceof CompositeSemanticType sc && sc.isDummy()) {
                 return TypeCheckKind.NON_NULL_ONLY;
             }
+            if (inGeneric) {
+                return TypeCheckKind.ALWAYS_FALSE;
+            }
             model.diagnostics().error(
                     "E3063",
                     pos,
@@ -320,6 +436,7 @@ final class SemanticPatternAnalyzer {
             if (sc.isClass() && tc.isClass()) {
                 if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
                 if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
+                if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                 model.diagnostics().error(
                         "E3063",
                         pos,
@@ -330,6 +447,7 @@ final class SemanticPatternAnalyzer {
             if (sc.isDummy() && tc.isDummy()) {
                 if (sc.isSubtypeOf(tc)) return TypeCheckKind.NON_NULL_ONLY;
                 if (tc.isSubtypeOf(sc)) return TypeCheckKind.CLASS_CHECK;
+                if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                 model.diagnostics().error(
                         "E3063",
                         pos,
@@ -339,6 +457,7 @@ final class SemanticPatternAnalyzer {
             }
             if (sc.isClass() && tc.isInterface()) {
                 if (sc.isRecord() && !sc.isSubtypeOf(tc)) {
+                    if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                     model.diagnostics().error(
                             "E3063",
                             pos,
@@ -350,6 +469,7 @@ final class SemanticPatternAnalyzer {
             }
             if (sc.isInterface() && tc.isClass()) {
                 if (tc.isRecord() && !tc.isSubtypeOf(sc)) {
+                    if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                     model.diagnostics().error(
                             "E3063",
                             pos,
@@ -364,6 +484,7 @@ final class SemanticPatternAnalyzer {
             }
             if (sc.isValueType() && tc.isInterface()) {
                 if (sc.isSubtypeOf(tc)) return TypeCheckKind.ALWAYS_TRUE;
+                if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                 model.diagnostics().error(
                         "E3063",
                         pos,
@@ -373,6 +494,7 @@ final class SemanticPatternAnalyzer {
             }
             if (sc.isInterface() && tc.isValueType()) {
                 if (tc.isSubtypeOf(sc)) return TypeCheckKind.IFACE_TO_CLASS_OR_VALUE_CHECK;
+                if (inGeneric) return TypeCheckKind.ALWAYS_FALSE;
                 model.diagnostics().error(
                         "E3063",
                         pos,
@@ -386,6 +508,9 @@ final class SemanticPatternAnalyzer {
                 && target instanceof CompositeSemanticType tc && tc.isInterface()
                 && sc.isSubtypeOf(tc)) {
             return TypeCheckKind.NON_NULL_ONLY;
+        }
+        if (inGeneric) {
+            return TypeCheckKind.ALWAYS_FALSE;
         }
         model.diagnostics().error(
                 "E3063",

@@ -10,7 +10,7 @@ import validation;
  * @apiNote Not thread-safe; synchronize externally if shared across threads.
  * @since 0.1.2
  */
-public class StringBuilder {
+public class StringBuilder implements TextSink {
   /** Default initial internal buffer capacity in bytes. */
   public static const ulong DEFAULT_INITIAL_CAPACITY = 64ul;
 
@@ -51,6 +51,16 @@ public class StringBuilder {
     ulong cap = initial.length > DEFAULT_INITIAL_CAPACITY ? initial.length : DEFAULT_INITIAL_CAPACITY;
     this(cap);
     append(initial);
+  }
+
+  @Override
+  public void print(string text) {
+    append(text);
+  }
+
+  @Override
+  public void println() {
+    appendLine();
   }
 
   /**

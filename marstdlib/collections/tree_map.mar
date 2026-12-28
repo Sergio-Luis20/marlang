@@ -19,11 +19,15 @@ internal class RBNode<K, V> {
 internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<MapEntry<K, V>> {
   private TreeMap<K, V> map;
   private ArrayList<RBNode<K, V>> stack;
+  private K lastKey;
+  private K zeroKey;
+  private boolean canRemove;
   private ulong expectedModCount;
 
   internal TreeMapIterator(TreeMap<K, V> map, RBNode<K, V> root) {
     this.map = map;
     this.stack = new ArrayList<RBNode<K, V>>();
+    this.canRemove = false;
     this.expectedModCount = map.modCount;
     pushLeft(root);
   }
@@ -42,6 +46,20 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
     }
   }
 
+  private void rebuildStackAfter(K removedKey) {
+    stack.clear();
+    RBNode<K, V> cur = map.root;
+    while (cur != null) {
+      int cmp = map.compareKeys(removedKey, cur.key);
+      if (cmp < 0) {
+        stack.add(cur);
+        cur = cur.left;
+      } else {
+        cur = cur.right;
+      }
+    }
+  }
+
   @Override
   public boolean hasNext() {
     checkForComodification();
@@ -64,6 +82,8 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
     if (node.right != null) {
       pushLeft(node.right);
     }
+    lastKey = node.key;
+    canRemove = true;
     return MapEntry<K, V>(node.key, node.value);
   }
 
@@ -77,7 +97,37 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
     if (node.right != null) {
       pushLeft(node.right);
     }
+    lastKey = node.key;
+    canRemove = true;
     return MapEntry<K, V>(node.key, node.value);
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    K keyToRemove = lastKey;
+    map.remove(keyToRemove);
+    canRemove = false;
+    lastKey = zeroKey;
+    expectedModCount = map.modCount;
+    rebuildStackAfter(keyToRemove);
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    K keyToRemove = lastKey;
+    map.remove(keyToRemove);
+    canRemove = false;
+    lastKey = zeroKey;
+    expectedModCount = map.modCount;
+    rebuildStackAfter(keyToRemove);
   }
 }
 
@@ -94,12 +144,13 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
  * are fail-fast in safe contexts and unchecked inside lexical `unsafe { ... }` blocks.
  *
  * @see Map
+ * @see ReadOnlyMap
  * @see TreeSet
  * @see HashMap
  * @since 0.1.2
  */
 class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
-  private RBNode<K, V> root;
+  internal RBNode<K, V> root;
   private ulong count;
   private Comparator<K> comparator;
   internal ulong modCount;
@@ -126,7 +177,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
     this.modCount = 0ul;
   }
 
-  private int compareKeys(K a, K b) {
+  internal int compareKeys(K a, K b) {
     if (comparator != null) {
       return comparator.compare(a, b);
     }

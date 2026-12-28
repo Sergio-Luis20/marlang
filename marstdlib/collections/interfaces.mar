@@ -1,18 +1,19 @@
 import parent collections;
 
 /**
- * Sequential forward cursor over elements of type `T`.
+ * Sequential read-only forward cursor over elements of type `T`.
  *
  * Implementations in `collections` are fail-fast in safe contexts (throwing
  * `ConcurrentModificationException` if the backing collection is structurally
  * modified) and provide `@UnsafeCall` siblings for unchecked iteration inside
- * `unsafe { ... }` blocks.
+ * lexical `unsafe { ... }` blocks.
  *
- * @see Iterable
+ * @see Iterator
+ * @see ReadOnlyIterable
  * @see ConcurrentModificationException
- * @since 0.1.2
+ * @since 0.1.4
  */
-interface Iterator<T> {
+interface ReadOnlyIterator<T> {
   /**
    * Returns `true` if there is at least one more element to visit.
    *
@@ -30,16 +31,37 @@ interface Iterator<T> {
 }
 
 /**
- * Marks a container that can produce an `Iterator<T>` over its elements.
+ * Mutable forward cursor over elements of type `T`, extending `ReadOnlyIterator<T>`
+ * with in-place `remove()`.
  *
- * @see Iterator
+ * @see ReadOnlyIterator
+ * @see Iterable
  * @since 0.1.2
  */
-interface Iterable<T> {
+interface Iterator<T> extends ReadOnlyIterator<T> {
   /**
-   * Returns a new iterator positioned before the first element.
+   * Removes from the underlying collection the last element returned by `next()`.
+   * Can be called at most once per call to `next()`.
+   *
+   * @throws IllegalStateException If `next()` has not been called yet or `remove()`
+   *         was already called after the last `next()`.
+   * @throws ConcurrentModificationException If the backing collection was structurally
+   *         modified externally (safe context only).
    */
-  Iterator<T> iterator();
+  void remove();
+}
+
+/**
+ * Marks a container that can produce a read-only cursor (`ReadOnlyIterator<T>`)
+ * over its elements.
+ *
+ * @see ReadOnlyIterator
+ * @see Iterable
+ * @since 0.1.4
+ */
+interface ReadOnlyIterable<T> {
+  /** Returns a new read-only iterator positioned before the first element. */
+  ReadOnlyIterator<T> iterator();
 
   /**
    * Invokes `action` for each element in iteration order.
@@ -51,7 +73,7 @@ interface Iterable<T> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
-    Iterator<T> it = iterator();
+    ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
       action.accept(it.next());
     }
@@ -62,7 +84,7 @@ interface Iterable<T> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
-    Iterator<T> it = iterator();
+    ReadOnlyIterator<T> it = iterator();
     while (it.hasNext()) {
       action.accept(it.next());
     }
@@ -70,14 +92,27 @@ interface Iterable<T> {
 }
 
 /**
- * Root contract for mutable finite collections of elements of type `T`.
+ * Marks a mutable container that can produce an `Iterator<T>` supporting `remove()`.
  *
- * @see List
- * @see Queue
- * @see Deque
+ * @see Iterator
+ * @see ReadOnlyIterable
  * @since 0.1.2
  */
-interface Collection<T> extends Iterable<T> {
+interface Iterable<T> extends ReadOnlyIterable<T> {
+  /** Returns a new mutable iterator positioned before the first element. */
+  @Override
+  Iterator<T> iterator();
+}
+
+/**
+ * Read-only contract for finite collections of elements of type `T`.
+ *
+ * @see Collection
+ * @see ReadOnlyList
+ * @see ReadOnlySet
+ * @since 0.1.4
+ */
+interface ReadOnlyCollection<T> extends ReadOnlyIterable<T> {
   /** Number of elements currently stored in this collection. */
   ulong size();
 
@@ -89,6 +124,27 @@ interface Collection<T> extends Iterable<T> {
   /** Returns `true` if this collection contains an element equal (`==`) to `value`. */
   boolean contains(T value);
 
+  /** Materializes all elements into a freshly allocated `T[]` array. */
+  T[] toArray();
+
+  /** Formats this collection as `[e1, e2, ...]` with self-reference protection. */
+  @Override
+  default string toString() {
+    return to_string(this, "[", "]", ", ");
+  }
+}
+
+/**
+ * Root contract for mutable finite collections of elements of type `T`.
+ *
+ * @see ReadOnlyCollection
+ * @see List
+ * @see Queue
+ * @see Deque
+ * @see Set
+ * @since 0.1.2
+ */
+interface Collection<T> extends ReadOnlyCollection<T>, Iterable<T> {
   /** Appends or inserts `value` into this collection; returns `true` if modified. */
   boolean add(T value);
 
@@ -97,36 +153,43 @@ interface Collection<T> extends Iterable<T> {
 
   /** Removes all elements from this collection. */
   void clear();
+}
 
-  /** Materializes all elements into a freshly allocated `T[]` array. */
-  T[] toArray();
+/**
+ * Read-only ordered, indexed sequence supporting native `list[i]` and `list[a..b]`
+ * via `Sliceable<T>`.
+ *
+ * @see List
+ * @see Sliceable
+ * @since 0.1.4
+ */
+interface ReadOnlyList<T> extends ReadOnlyCollection<T>, Sliceable<T> {
+  /** Returns the index of the first occurrence of `value`, or `null` if not present. */
+  ulong? indexOf(T value);
 
+  /** Returns the index of the last occurrence of `value`, or `null` if not present. */
+  ulong? lastIndexOf(T value);
+
+  /** Returns a new `ReadOnlyList<T>` containing the elements in `[start, end)`. */
   @Override
-  default string toString() {
-    return to_string(this, "[", "]", ", ");
-  }
+  ReadOnlyList<T> slice(ulong start, ulong end);
 }
 
 /**
  * Ordered, indexed, mutable sequence of elements supporting native `list[i]`,
  * `list[i] = v`, and `list[a..b]` operations via `WritableSliceable<T>`.
  *
+ * @see ReadOnlyList
  * @see ArrayList
  * @see WritableSliceable
  * @since 0.1.2
  */
-interface List<T> extends Collection<T>, WritableSliceable<T> {
+interface List<T> extends ReadOnlyList<T>, Collection<T>, WritableSliceable<T> {
   /** Inserts `value` at `index` (`0..size()`), shifting subsequent elements right. */
   void insert(ulong index, T value);
 
   /** Removes and returns the element at `index`, shifting subsequent elements left. */
   T removeAt(ulong index);
-
-  /** Returns the index of the first occurrence of `value`, or `null` if not present. */
-  ulong? indexOf(T value);
-
-  /** Returns the index of the last occurrence of `value`, or `null` if not present. */
-  ulong? lastIndexOf(T value);
 
   /** Returns a new `List<T>` containing the elements in `[start, end)`. */
   @Override
@@ -210,8 +273,10 @@ interface Deque<T> extends Queue<T> {
 }
 
 /**
- * Value-type key-value pair yielded by `Map<K, V>` iteration and entry snapshots.
+ * Value-type key-value pair yielded by `ReadOnlyMap<K, V>` / `Map<K, V>` iteration
+ * and entry snapshots.
  *
+ * @see ReadOnlyMap
  * @see Map
  * @since 0.1.2
  */
@@ -239,19 +304,20 @@ struct MapEntry<K, V> {
 }
 
 /**
- * Unordered or ordered collection containing no duplicate elements (`==`).
+ * Read-only collection containing no duplicate elements (`==`).
  *
+ * @see Set
  * @see HashSet
  * @see TreeSet
- * @since 0.1.2
+ * @since 0.1.4
  */
-interface Set<T> extends Collection<T> {
+interface ReadOnlySet<T> extends ReadOnlyCollection<T> {
   /** Returns `true` if every element yielded by `other` is present in this set. */
-  default boolean containsAll(Iterable<T> other) {
+  default boolean containsAll(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
-    Iterator<T> it = other.iterator();
+    ReadOnlyIterator<T> it = other.iterator();
     while (it.hasNext()) {
       if (!contains(it.next())) {
         return false;
@@ -260,13 +326,29 @@ interface Set<T> extends Collection<T> {
     return true;
   }
 
+  /** Formats this set as `{e1, e2, ...}` with self-reference protection. */
+  @Override
+  default string toString() {
+    return to_string(this, "{", "}", ", ");
+  }
+}
+
+/**
+ * Mutable collection containing no duplicate elements (`==`).
+ *
+ * @see ReadOnlySet
+ * @see HashSet
+ * @see TreeSet
+ * @since 0.1.2
+ */
+interface Set<T> extends ReadOnlySet<T>, Collection<T> {
   /** Inserts every element yielded by `other`; returns `true` if this set changed. */
-  default boolean addAll(Iterable<T> other) {
+  default boolean addAll(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     boolean changed = false;
-    Iterator<T> it = other.iterator();
+    ReadOnlyIterator<T> it = other.iterator();
     while (it.hasNext()) {
       if (add(it.next())) {
         changed = true;
@@ -276,12 +358,12 @@ interface Set<T> extends Collection<T> {
   }
 
   /** Removes every element yielded by `other`; returns `true` if this set changed. */
-  default boolean removeAll(Iterable<T> other) {
+  default boolean removeAll(ReadOnlyIterable<T> other) {
     if (other == null) {
       throw new NullPointerException("other must not be null.");
     }
     boolean changed = false;
-    Iterator<T> it = other.iterator();
+    ReadOnlyIterator<T> it = other.iterator();
     while (it.hasNext()) {
       if (remove(it.next())) {
         changed = true;
@@ -289,25 +371,21 @@ interface Set<T> extends Collection<T> {
     }
     return changed;
   }
-
-  @Override
-  default string toString() {
-    return to_string(this, "{", "}", ", ");
-  }
 }
 
 /**
- * Associative container mapping unique keys of type `K` to values of type `V`.
+ * Read-only associative container mapping unique keys of type `K` to values of type `V`.
  *
- * Extends `WritableIndexable<K, V>` for native `map[k]` and `map[k] = v` syntax,
- * and `Iterable<MapEntry<K, V>>` for entry iteration.
+ * Extends `Indexable<K, V>` for native `map[k]` syntax and `ReadOnlyIterable<MapEntry<K, V>>`
+ * for entry iteration.
  *
+ * @see Map
  * @see HashMap
  * @see TreeMap
  * @see MapEntry
- * @since 0.1.2
+ * @since 0.1.4
  */
-interface Map<K, V> extends WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
+interface ReadOnlyMap<K, V> extends Indexable<K, V>, ReadOnlyIterable<MapEntry<K, V>> {
   /** Returns `true` if this map contains zero key-value entries. */
   default boolean isEmpty() {
     return size() == 0;
@@ -325,33 +403,11 @@ interface Map<K, V> extends WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
     return found.isPresent ? found.unwrap() : fallback;
   }
 
-  /**
-   * Associates `value` with `key`, returning the previous value wrapped in
-   * `Maybe<V>` (or `Maybe.none()` if `key` was not previously present).
-   */
-  Maybe<V> put(K key, V value);
-
-  /**
-   * Inserts `(key, value)` only if `key` is not already present.
-   *
-   * @return `true` if the entry was inserted, `false` if `key` already existed.
-   */
-  boolean putIfAbsent(K key, V value);
-
   /** Returns `true` if this map contains an entry for `key`. */
   boolean containsKey(K key);
 
   /** Returns `true` if at least one entry in this map has a value equal (`==`) to `value`. */
   boolean containsValue(V value);
-
-  /**
-   * Removes the entry for `key`, returning the removed value wrapped in `Maybe<V>`,
-   * or `Maybe.none()` if `key` was not present.
-   */
-  Maybe<V> remove(K key);
-
-  /** Removes all entries from this map. */
-  void clear();
 
   /** Materializes all keys currently in this map into a freshly allocated `K[]` array. */
   K[] keys();
@@ -372,7 +428,7 @@ interface Map<K, V> extends WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
-    Iterator<MapEntry<K, V>> it = iterator();
+    ReadOnlyIterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       MapEntry<K, V> entry = it.next();
       action.accept(entry.key, entry.value);
@@ -384,15 +440,52 @@ interface Map<K, V> extends WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
     }
-    Iterator<MapEntry<K, V>> it = iterator();
+    ReadOnlyIterator<MapEntry<K, V>> it = iterator();
     while (it.hasNext()) {
       MapEntry<K, V> entry = it.next();
       action.accept(entry.key, entry.value);
     }
   }
 
+  /** Formats this map as `{k1=v1, k2=v2, ...}` with self-reference protection on keys and values. */
   @Override
   default string toString() {
     return to_string(this, "{", "}", ", ", e -> "\{format_element(e.key, this)}=\{format_element(e.value, this)}");
   }
+}
+
+/**
+ * Mutable associative container mapping unique keys of type `K` to values of type `V`.
+ *
+ * Extends `ReadOnlyMap<K, V>`, `WritableIndexable<K, V>` for native `map[k]` and
+ * `map[k] = v` syntax, and `Iterable<MapEntry<K, V>>` for mutable entry iteration.
+ *
+ * @see ReadOnlyMap
+ * @see HashMap
+ * @see TreeMap
+ * @see MapEntry
+ * @since 0.1.2
+ */
+interface Map<K, V> extends ReadOnlyMap<K, V>, WritableIndexable<K, V>, Iterable<MapEntry<K, V>> {
+  /**
+   * Associates `value` with `key`, returning the previous value wrapped in
+   * `Maybe<V>` (or `Maybe.none()` if `key` was not previously present).
+   */
+  Maybe<V> put(K key, V value);
+
+  /**
+   * Inserts `(key, value)` only if `key` is not already present.
+   *
+   * @return `true` if the entry was inserted, `false` if `key` already existed.
+   */
+  boolean putIfAbsent(K key, V value);
+
+  /**
+   * Removes the entry for `key`, returning the removed value wrapped in `Maybe<V>`,
+   * or `Maybe.none()` if `key` was not present.
+   */
+  Maybe<V> remove(K key);
+
+  /** Removes all entries from this map. */
+  void clear();
 }

@@ -364,24 +364,14 @@ final class LlvmExceptionRuntimeEmitter {
         FunctionBuilder fn = new FunctionBuilder(
                 cg.buildFunctionHeader("void", LlvmRuntimeEmitter.EX_UNCAUGHT_FN, "ptr %ex", false, true, false)
         );
-        StringGlobal prefix = module.internString("Uncaught exception: ");
-        fn.emit("call void @" + LlvmRuntimeEmitter.WRITE_STDERR_FN
-                + "(ptr " + prefix.globalName() + ", i64 " + prefix.utf8ByteLength() + ")");
-
-        LlvmValue formatted = cg.emitClassMethodCall(
+        cg.emitClassMethodCall(
                 BuiltinTypes.THROWABLE,
-                BuiltinTypes.THROWABLE_FORMAT_STACK_TRACE,
+                BuiltinTypes.THROWABLE_PRINT_STACK_TRACE,
                 "%ex",
                 List.of(),
                 null,
                 fn
         );
-        String buf = fn.nextTemp("buf");
-        String len = fn.nextTemp("len");
-        fn.emit(buf + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + formatted.operand() + ", 0");
-        fn.emit(len + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + formatted.operand() + ", 1");
-        fn.emit("call void @" + LlvmRuntimeEmitter.WRITE_STDERR_FN + "(ptr " + buf + ", i64 " + len + ")");
-        cg.arcGen.emitReleaseValue(formatted.operand(), StringSemanticType.INSTANCE, false, fn);
         fn.emit("call void @exit(i32 1)");
         fn.emitTerminator("unreachable");
         module.addFunction(fn);

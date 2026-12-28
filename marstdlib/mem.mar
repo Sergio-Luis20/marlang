@@ -1,0 +1,286 @@
+/**module
+ * Safe manual memory allocation, replaceable allocator hooks, and raw byte
+ * buffer utilities for Mar.
+ *
+ * Allocating functions (`malloc`, `calloc`, `realloc`, `alloc<T>`,
+ * `alloc_zeroed<T>`) route through Mar's replaceable runtime allocator hooks
+ * (`__mar_raw_*`), validate integer overflows, and throw `AllocationException`
+ * on failure instead of silently returning `null`.
+ *
+ * `free(void*)` validates in safe contexts that the pointer is neither a stack
+ * address nor an ARC-managed heap block; inside `unsafe { ... }`, it dispatches
+ * to its zero-overhead `@UnsafeCall` sibling.
+ *
+ * Custom allocators (such as `jemalloc`, `mimalloc`, `ptmalloc`, arenas, or
+ * OOM test harnesses) can be installed globally at runtime via `set_allocator`
+ * and restored to the default libc allocator via `reset_allocator`.
+ *
+ * @since 0.1.4
+ */
+
+// ==================== Internal Runtime Allocator Hooks ====================
+
+internal extern void* __mar_raw_alloc(ulong size);
+internal extern void* __mar_raw_calloc(ulong count, ulong elemSize);
+internal extern void* __mar_raw_realloc(void* ptr, ulong newSize);
+internal extern void __mar_raw_free(void* ptr);
+internal extern void __mar_safe_free(void* ptr);
+internal extern void __mar_set_allocator(
+    void*(ulong) allocFn,
+    void*(ulong, ulong) callocFn,
+    void*(void*, ulong) reallocFn,
+    void(void*) freeFn
+);
+internal extern void __mar_reset_allocator();
+
+// ==================== Checked Allocation & Deallocation ====================
+
+/**
+ * Allocates `size` uninitialized bytes through Mar's active allocator.
+ *
+ * Returns `null` deterministically when `size == 0`.
+ *
+ * @throws AllocationException If the allocator fails to satisfy the request.
+ */
+void* malloc(ulong size) {
+  if (size == 0ul) {
+    return null;
+  }
+  void* ptr = __mar_raw_alloc(size);
+  if (ptr == null) {
+    throw new AllocationException("Failed to allocate \{size} bytes");
+  }
+  return ptr;
+}
+
+/**
+ * Allocates zero-initialized memory for `count` elements of `elemSize` bytes each.
+ *
+ * Returns `null` deterministically when `count == 0` or `elemSize == 0`.
+ *
+ * @throws AllocationException If `count * elemSize` overflows `ulong` or allocation fails.
+ */
+void* calloc(ulong count, ulong elemSize) {
+  if (count == 0ul || elemSize == 0ul) {
+    return null;
+  }
+  if (count > ulong.MAX_VALUE / elemSize) {
+    throw new AllocationException("Allocation size overflow in calloc");
+  }
+  void* ptr = __mar_raw_calloc(count, elemSize);
+  if (ptr == null) {
+    throw new AllocationException("Failed to allocate \{count * elemSize} zeroed bytes");
+  }
+  return ptr;
+}
+
+/**
+ * Resizes a previously allocated memory block to `newSize` bytes.
+ *
+ * - If `ptr == null`, behaves like `malloc(newSize)`.
+ * - If `newSize == 0`, frees `ptr` safely and returns `null`.
+ * - If reallocation fails, leaves the original `ptr` untouched and throws
+ *   `AllocationException`.
+ *
+ * @throws AllocationException If the allocator cannot resize the block.
+ */
+void* realloc(void* ptr, ulong newSize) {
+  if (ptr == null) {
+    return malloc(newSize);
+  }
+  if (newSize == 0ul) {
+    free(ptr);
+    return null;
+  }
+  void* grown = __mar_raw_realloc(ptr, newSize);
+  if (grown == null) {
+    throw new AllocationException("Failed to reallocate block to \{newSize} bytes");
+  }
+  return grown;
+}
+
+/**
+ * Safely frees a manually allocated memory block (`null` is a no-op).
+ *
+ * Validates that `ptr` does not point to an ARC-managed heap allocation or
+ * stack frame before passing it to the active allocator's `free` hook.
+ *
+ * @throws IllegalArgumentException If `ptr` is an ARC-managed or stack pointer.
+ */
+void free(void* ptr) {
+  __mar_safe_free(ptr);
+}
+
+/**
+ * Unchecked zero-overhead deallocation dispatched inside lexical `unsafe { ... }` blocks.
+ */
+@UnsafeCall
+void free(void* ptr) {
+  if (ptr != null) {
+    __mar_raw_free(ptr);
+  }
+}
+
+// ==================== Non-Throwing (Try) Variants ====================
+
+/** Allocates `size` bytes, returning `null` on `size == 0` or allocation failure. */
+void* try_malloc(ulong size) {
+  if (size == 0ul) {
+    return null;
+  }
+  return __mar_raw_alloc(size);
+}
+
+/** Allocates zeroed memory for `count * elemSize` bytes, returning `null` on overflow or failure. */
+void* try_calloc(ulong count, ulong elemSize) {
+  if (count == 0ul || elemSize == 0ul) {
+    return null;
+  }
+  if (count > ulong.MAX_VALUE / elemSize) {
+    return null;
+  }
+  return __mar_raw_calloc(count, elemSize);
+}
+
+/** Resizes `ptr` to `newSize` bytes, returning `null` on failure without freeing `ptr`. */
+void* try_realloc(void* ptr, ulong newSize) {
+  if (ptr == null) {
+    return try_malloc(newSize);
+  }
+  if (newSize == 0ul) {
+    free(ptr);
+    return null;
+  }
+  return __mar_raw_realloc(ptr, newSize);
+}
+
+// ==================== Typed Generic Allocation Helpers ====================
+
+/**
+ * Allocates uninitialized storage for `count` contiguous elements of type `T`.
+ *
+ * @throws AllocationException If `count * sizeof(T)` overflows or allocation fails.
+ */
+<T> T* alloc(ulong count) {
+  if (count == 0ul) {
+    return null;
+  }
+  ulong elemSize = sizeof(T);
+  if (count > ulong.MAX_VALUE / elemSize) {
+    throw new AllocationException("Typed allocation size overflow");
+  }
+  return (T*) malloc(count * elemSize);
+}
+
+/**
+ * Allocates zero-initialized storage for `count` contiguous elements of type `T`.
+ *
+ * @throws AllocationException If `count * sizeof(T)` overflows or allocation fails.
+ */
+<T> T* alloc_zeroed(ulong count) {
+  return (T*) calloc(count, sizeof(T));
+}
+
+// ==================== Replaceable Global Allocator Hooks ====================
+
+/**
+ * Replaces the process-wide raw allocator hooks used by both `mem` and Mar's
+ * ARC runtime (as well as `Throwable` stack-trace formatting).
+ *
+ * Passing `null` for any hook falls back to the default C runtime function
+ * (`malloc`, `calloc`, `realloc`, `free`) for that slot.
+ *
+ * @apiNote Call at process startup before allocating objects that outlive the
+ *          swap, or restore matching hooks before freeing blocks from another heap.
+ */
+void set_allocator(
+    void*(ulong) allocFn,
+    void*(ulong, ulong) callocFn,
+    void*(void*, ulong) reallocFn,
+    void(void*) freeFn
+) {
+  __mar_set_allocator(allocFn, callocFn, reallocFn, freeFn);
+}
+
+/** Restores all runtime allocator hooks to the default C runtime allocator. */
+void reset_allocator() {
+  __mar_reset_allocator();
+}
+
+// ==================== Raw Byte Buffer Utilities ====================
+
+/** Copies `count` non-overlapping bytes from `src` to `dest`. */
+void copy(void* dest, const void* src, ulong count) {
+  if (count == 0ul || dest == src) {
+    return;
+  }
+  if (dest == null || src == null) {
+    throw new NullPointerException("copy destination and source pointers must not be null.");
+  }
+  ubyte* d = (ubyte*) dest;
+  const ubyte* s = (const ubyte*) src;
+  for (ulong i = 0ul; i < count; i++) {
+    d[i] = s[i];
+  }
+}
+
+/** Copies `count` bytes from `src` to `dest`, safely handling overlapping regions. */
+void move(void* dest, const void* src, ulong count) {
+  if (count == 0ul || dest == src) {
+    return;
+  }
+  if (dest == null || src == null) {
+    throw new NullPointerException("move destination and source pointers must not be null.");
+  }
+  ubyte* d = (ubyte*) dest;
+  const ubyte* s = (const ubyte*) src;
+  ulong dAddr = (ulong) dest;
+  ulong sAddr = (ulong) src;
+  if (dAddr < sAddr || dAddr >= sAddr + count) {
+    for (ulong i = 0ul; i < count; i++) {
+      d[i] = s[i];
+    }
+  } else {
+    ulong i = count;
+    while (i > 0ul) {
+      i--;
+      d[i] = s[i];
+    }
+  }
+}
+
+/** Fills `count` bytes starting at `dest` with `value`. */
+void fill(void* dest, ubyte value, ulong count) {
+  if (count == 0ul) {
+    return;
+  }
+  if (dest == null) {
+    throw new NullPointerException("fill destination pointer must not be null.");
+  }
+  ubyte* d = (ubyte*) dest;
+  for (ulong i = 0ul; i < count; i++) {
+    d[i] = value;
+  }
+}
+
+/**
+ * Lexicographically compares `count` unsigned bytes from `a` and `b`.
+ *
+ * @return Negative if `a < b`, `0` if equal, positive if `a > b`.
+ */
+int compare(const void* a, const void* b, ulong count) {
+  if (count == 0ul || a == b) {
+    return 0;
+  }
+  if (a == null || b == null) {
+    throw new NullPointerException("compare pointers must not be null.");
+  }
+  const ubyte* pa = (const ubyte*) a;
+  const ubyte* pb = (const ubyte*) b;
+  for (ulong i = 0ul; i < count; i++) {
+    if (pa[i] != pb[i]) {
+      return (int) pa[i] - (int) pb[i];
+    }
+  }
+  return 0;
+}

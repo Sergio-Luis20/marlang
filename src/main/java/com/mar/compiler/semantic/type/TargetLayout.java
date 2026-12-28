@@ -101,11 +101,10 @@ public final class TargetLayout {
                 long valOffset = alignUp(1L, al);
                 yield OptionalLong.of(alignUp(valOffset + innerSz.getAsLong(), al));
             }
-            case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerSizeBytes);
+            case ObjectSemanticType _, DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerSizeBytes);
             case DynamicValueType _ -> OptionalLong.of(32L);
             case StructuralDummyType sd -> structuralSizeOf(sd);
-            case ObjectSemanticType _, NullType _, ErrorType _ ->
-                    OptionalLong.empty();
+            case NullType _, ErrorType _ -> OptionalLong.empty();
         };
     }
 
@@ -129,11 +128,10 @@ public final class TargetLayout {
             };
             case QualifiedSemanticType q -> alignOf(q.innerType());
             case OptionalSemanticType opt -> alignOf(opt.innerType());
-            case DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerAlignBytes);
+            case ObjectSemanticType _, DummySemanticType _, TypeSemanticType _ -> OptionalLong.of(pointerAlignBytes);
             case DynamicValueType _ -> OptionalLong.of(pointerAlignBytes);
             case StructuralDummyType sd -> structuralAlignOf(sd);
-            case ObjectSemanticType _, NullType _, ErrorType _ ->
-                    OptionalLong.empty();
+            case NullType _, ErrorType _ -> OptionalLong.empty();
         };
     }
 

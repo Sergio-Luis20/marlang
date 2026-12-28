@@ -3,11 +3,15 @@ import parent collections;
 internal class ArrayDequeIterator<T> implements Iterator<T> {
   private ArrayDeque<T> deque;
   private ulong offset;
+  private ulong lastRet;
+  private boolean canRemove;
   private ulong expectedModCount;
 
   internal ArrayDequeIterator(ArrayDeque<T> deque) {
     this.deque = deque;
-    this.offset = 0;
+    this.offset = 0ul;
+    this.lastRet = 0ul;
+    this.canRemove = false;
     this.expectedModCount = deque.modCount;
   }
 
@@ -36,7 +40,9 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
       throw new NoSuchElementException("ArrayDeque iterator exhausted");
     }
     T item = deque.get(offset);
+    lastRet = offset;
     offset++;
+    canRemove = true;
     return item;
   }
 
@@ -47,8 +53,34 @@ internal class ArrayDequeIterator<T> implements Iterator<T> {
       throw new NoSuchElementException("ArrayDeque iterator exhausted");
     }
     T item = deque.get(offset);
+    lastRet = offset;
     offset++;
+    canRemove = true;
     return item;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    deque.removeAtOffset(lastRet);
+    offset = lastRet;
+    canRemove = false;
+    expectedModCount = deque.modCount;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    deque.removeAtOffset(lastRet);
+    offset = lastRet;
+    canRemove = false;
+    expectedModCount = deque.modCount;
   }
 }
 
@@ -70,6 +102,9 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
   /** Default initial ring buffer capacity (power of 2). */
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
 
+  /** Maximum power-of-2 ring buffer capacity supported without overflow. */
+  public static const ulong MAX_CAPACITY = 1ul << 62;
+
   private T[] data;
   private ulong head;
   private ulong count;
@@ -86,12 +121,11 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
     if (minCap <= DEFAULT_INITIAL_CAPACITY) {
       return DEFAULT_INITIAL_CAPACITY;
     }
+    if (minCap > MAX_CAPACITY) {
+      throw new AllocationException("ArrayDeque capacity overflow");
+    }
     ulong cap = DEFAULT_INITIAL_CAPACITY;
-    ulong maxPow2 = 1ul << 62;
     while (cap < minCap) {
-      if (cap >= maxPow2) {
-        throw new AllocationException("ArrayDeque capacity overflow");
-      }
       cap = cap << 1;
     }
     return cap;
@@ -113,6 +147,9 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
 
   private void grow() {
     ulong oldCap = data.length;
+    if (oldCap >= MAX_CAPACITY) {
+      throw new AllocationException("ArrayDeque capacity overflow");
+    }
     ulong newCap = oldCap == 0 ? DEFAULT_INITIAL_CAPACITY : (oldCap << 1);
     T[] grown = new T[newCap];
     ulong mask = oldCap - 1;
@@ -121,6 +158,24 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
     }
     data = grown;
     head = 0;
+  }
+
+  internal void removeAtOffset(ulong index) {
+    if (index == 0ul) {
+      removeFirst();
+      return;
+    }
+    if (index + 1ul == count) {
+      removeLast();
+      return;
+    }
+    ulong mask = data.length - 1;
+    for (ulong j = index + 1ul; j < count; j++) {
+      data[(head + j - 1ul) & mask] = data[(head + j) & mask];
+    }
+    count--;
+    data[(head + count) & mask] = zeroSlot;
+    modCount++;
   }
 
   @Override
@@ -301,12 +356,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
     ulong mask = data.length - 1;
     for (ulong i = 0; i < count; i++) {
       if (data[(head + i) & mask] == value) {
-        for (ulong j = i + 1; j < count; j++) {
-          data[(head + j - 1) & mask] = data[(head + j) & mask];
-        }
-        count--;
-        data[(head + count) & mask] = zeroSlot;
-        modCount++;
+        removeAtOffset(i);
         return true;
       }
     }
