@@ -12,7 +12,9 @@ ROADMAP PENDENTE
       * Etapa 3: algoritmos (`sort`, `binary_search`, `reverse`, `fill`, `min`/`max`), views imutáveis e views sincronizadas (`unmodifiable*` / `synchronized*`).
       * Futuro (módulo separado `collections.concurrent`, não filho de `collections`): coleções concorrentes após primitivas de concorrência/threads.
     - [BASE INICIADA] math: constantes (`PI*`, `E*`) e `abs`/`abs0` já iniciados; expandir com acesso completo a `POS_INF`, `NEG_INF` e `NAN` para todos os `FloatingPoint`, verificadores `isFinite`, `isInfinity` e `isNaN`, além de trigonométricas, exponenciais, logaritmos, `sqrt`, `pow`, arredondamento, `clamp`, `min`/`max`.
-    - [PRÓXIMO APÓS math] bytes / mem / simd (operações de desempenho de baixo nível): cópia massiva e rápida de arrays/memória (`copy`, `move`, `fill`, `zero`, `compare`) aproveitável em `collections`, vetorização/SIMD, `ByteBuffer` / leitura e escrita binária (Big-Endian e Little-Endian) e intrínsecas de bits (`byteSwap`, `popcount`, `leadingZeros`, `rotate`).
+    - [EM ANDAMENTO] bytes / mem / simd (operações de desempenho de baixo nível):
+      * [CONCLUÍDO] mem (operações de baixo nível de memória/buffers e `TextSink`, validados com testes em `test_mem.mar`).
+      * Pendente: integração/aproveitamento em `collections`, `bytes` (`ByteBuffer` / leitura e escrita binária Big-Endian e Little-Endian), intrínsecas de bits (`byteSwap`, `popcount`, `leadingZeros`, `rotate`) e vetorização/SIMD.
     - [EM ANDAMENTO] core / fmt:
       * [CONCLUÍDO] prelude (`core`), `Maybe<T>`, `Closeable`, `Cloneable`, `Comparable<T>`, `Comparator<T>`, protocolos de indexação/slicing, interfaces funcionais SAM, protocolos numéricos (`Number`, `Integer`, `SignedNumber`, `Signed`, `Unsigned`, `FloatingPoint`) e exceções base (`NoSuchElementException`, `IllegalStateException`, etc.).
       * Pendente: `is_unsafe()`, `Equatable<T>`, `Hashable`, `Enum<T extends Enum<T>>` (ligada implicitamente aos enums) e formatação avançada (`fmt`).
@@ -37,6 +39,7 @@ Parser e AST
 
 Sistema de Tipos e Análise Semântica
 - [CONCLUÍDO] Supertipos / protocolos numéricos built-in para genéricos monomorfizados (`Number` -> `Integer` (`Signed`, `Unsigned`), `SignedNumber` e `FloatingPoint`), habilitando operadores aritméticos/comparação e adaptação de literais em `<T extends Number>` para unificar `validation` e `math` sem duplicação por tipo primitivo.
+- [CONCLUÍDO] Resolução cross-module de variantes `@UnsafeCall` em `SemanticModel` respeitando o módulo proprietário (`ownerModule`) e ignorando funções `extern`.
 - Conformidade built-in de tipos primitivos e `string` com `Comparable<T>` (para viabilizar `TreeMap<int, V>`, `TreeMap<string, V>`, `TreeSet<int>`, etc. com ordenação natural).
 - Meta-annotations (`@Target`, `@Retention`), emissão de metadados retidos em runtime (`.rodata`) e intrínsecas futuras (`@flags` em enum, `@align`).
 - Resolução de símbolos em templates genéricos importados entre módulos.
@@ -46,12 +49,15 @@ Sistema de Tipos e Análise Semântica
 - Revisar promoção de `char` para `uint` em `extern object...` (`promoteCVariadicArgument`) conforme a ABI C do alvo.
 - Revisar acesso de baixo nível / ergonomia de `Slice<T>` e views imutáveis de buffer quando necessário para zero-copy avançado.
 
-Runtime e Diagnósticos de Exceção
+Runtime, Memória e Diagnósticos de Exceção
+- [CONCLUÍDO] Separação entre alocadores zerados (`__mar_arc_alloc` / `__mar_raw_calloc`) para tipos com ARC, classes, dummies e enums, e alocadores não-inicializados rápidos (`__mar_arc_alloc_uninit` / `__mar_raw_alloc`) para locais POD na stack, arrays heap POD (`new int[n]`), crescimento de dynamic dummies e `f128.toString()` (zero ARC leak).
 - Qualificar o nome da exceção com o módulo de origem no cabeçalho de stack traces não capturadas e `Throwable.formatStackTrace()` (ex.: `mario.IOException: ...` em vez de apenas `IOException: ...`).
 - Incluir o nome/caminho do arquivo físico `.mar` em `StackTraceElement` e nos frames da shadow stack (ex.: `at mario.ByteReader.readByte (mario/charset.mar:223)`), já que em Mar múltiplos tipos podem coexistir no mesmo arquivo e módulos multifile (`import child`) distribuem tipos por vários arquivos.
 
-LSP e Ferramentas
+LSP, Performance de Compilação e Ferramentas
 - [CONCLUÍDO] Troca automática de `TargetPlatform` ao abrir arquivos `import child` com `@file:Platform(...)` / `@Platform(...) import parent ...;`, spans completos de diagnóstico e isolamento de hover multifile.
 - [CONCLUÍDO] Extensão VS Code: continuação automática com `* ` em comentários multilinha (`/* ... */`, `/** ... */` e `/**module ... */`) via `onEnterRules`.
+- [CONCLUÍDO] Compilação rápida e cache incremental (Fase 1): padrão `-O0` no `mar run` (mantendo `-O2` no `mar build`), cache content-addressed em disco (`~/.mar/cache/obj` e `exe`), emissão paralela de `.obj` entre módulos, detecção automática de `lld` (`-fuse-ld=lld`) com fallback, cache de triple/CPU/features do LLVM, `LLVMVerifyModule` sob demanda (`--verify-ir`) e flags `--timings`, `--no-cache`, `--no-lld`.
+- [CONCLUÍDO] Compilação na JVM quente via LSP e Extensão VS Code (Fase 2): cache transitivo de IR (`ir/` + LRU em memória) para módulos não-entry, source-manifest fast path (`manifest/`), reuso da análise validada do LSP (`compileFromAnalysis`), requests JSON-RPC `mar/compileForRun` e `mar/buildFile` com `-O0`..`-O3` configurável na JVM quente, botão Run de 1 clique via LSP no VS Code (`mar.run.optLevel`, `mar.build.optLevel`, `mar.run.useLsp`, `mar.run.showTimings`, fallback automático para CLI e comando `Mar: Run File with Optimization...`).
 - Invalidação de diagnósticos no LSP quando um arquivo `import child` (ou módulo importado) é alterado sem reabrir o arquivo consumidor.
 - Aprimorar navegação cross-platform (ex.: "go to definition" saltando entre `@Expect` e os `@Actual` de múltiplas plataformas).
