@@ -167,6 +167,11 @@ public final class OverloadResolver {
         if (TypeCompatibility.isAssignable(target, source, null, null, false)) {
             return 2;
         }
+        if (arg.intLiteralValue() != null
+                && target instanceof PrimitiveType tp && tp.isFloating()
+                && source instanceof PrimitiveType sp && sp.isInteger()) {
+            return tp.fitsExactIntegerInFloat(arg.intLiteralValue()) ? 3 : -1;
+        }
         return -1;
     }
 }

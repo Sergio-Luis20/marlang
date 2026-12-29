@@ -494,23 +494,46 @@ decimal fmod(decimal x, decimal y) {
   return r == 0.0m ? copysign(0.0m, x) : r;
 }
 
-/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+/**
+ * IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer
+ * (ties to even).
+ *
+ * Uses `fmod(|x|, 2 * |y|)` (fdlibm reduction) so ties-to-even remains exact
+ * even when `|x / y| >= 2^53`, `|x / y|` overflows, `|y| > MAX_VALUE / 2`,
+ * or `y` is subnormal.
+ */
 double remainder(double x, double y) {
   if (!double.isFinite(x) || double.isNaN(y) || y == 0.0) return double.NAN;
   if (double.isInfinite(y) || x == 0.0) return x;
+  boolean negX = signbit(x);
+  double ax = fabs(x);
   double ay = fabs(y);
-  double r = fmod(x, ay);
-  double ar = fabs(r);
-  double halfY = 0.5 * ay;
-  if (ar > halfY) {
-    r = r > 0.0 ? r - ay : r + ay;
-  } else if (ar == halfY) {
-    double q = trunc((x - r) / ay);
-    if (trunc(q * 0.5) * 2.0 != q) {
-      r = r > 0.0 ? r - ay : r + ay;
+  // Reduce modulo 2 * |y| when 2 * |y| is finite; this directly encodes parity of floor(|x| / |y|).
+  if (ay <= 0.5 * double.MAX_VALUE) {
+    ax = fmod(ax, ay + ay);
+  }
+  if (ax == ay) {
+    return copysign(0.0, x);
+  }
+  if (ay < 2.0 * double.MIN_NORMAL) {
+    // Subnormal / tiny |y|: ax + ax cannot overflow, avoids underflow in 0.5 * ay.
+    if (ax + ax > ay) {
+      ax = ax - ay;
+      if (ax + ax >= ay) {
+        ax = ax - ay;
+      }
+    }
+  } else {
+    double halfY = 0.5 * ay;
+    if (ax > halfY) {
+      ax = ax - ay;
+      if (ax >= halfY) {
+        ax = ax - ay;
+      }
     }
   }
-  return r == 0.0 ? copysign(0.0, x) : r;
+  if (ax == 0.0) return copysign(0.0, x);
+  return negX ? -ax : ax;
 }
 
 /** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
@@ -529,47 +552,130 @@ half remainder(half x, half y) {
   return (half) remainder((double) x, (double) y);
 }
 
-/** IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer (ties to even). */
+/**
+ * IEEE 754 `remainder(x, y) = x - n * y` where `n` is the nearest integer
+ * (ties to even), exact across huge quotients and subnormal `y`.
+ */
 decimal remainder(decimal x, decimal y) {
   if (!decimal.isFinite(x) || decimal.isNaN(y) || y == 0.0m) return decimal.NAN;
   if (decimal.isInfinite(y) || x == 0.0m) return x;
+  boolean negX = signbit(x);
+  decimal ax = fabs(x);
   decimal ay = fabs(y);
-  decimal r = fmod(x, ay);
-  decimal ar = fabs(r);
-  decimal halfY = 0.5m * ay;
-  if (ar > halfY) {
-    r = r > 0.0m ? r - ay : r + ay;
-  } else if (ar == halfY) {
-    decimal q = trunc((x - r) / ay);
-    if (trunc(q * 0.5m) * 2.0m != q) {
-      r = r > 0.0m ? r - ay : r + ay;
+  if (ay <= 0.5m * decimal.MAX_VALUE) {
+    ax = fmod(ax, ay + ay);
+  }
+  if (ax == ay) {
+    return copysign(0.0m, x);
+  }
+  if (ay < 2.0m * decimal.MIN_NORMAL) {
+    if (ax + ax > ay) {
+      ax = ax - ay;
+      if (ax + ax >= ay) {
+        ax = ax - ay;
+      }
+    }
+  } else {
+    decimal halfY = 0.5m * ay;
+    if (ax > halfY) {
+      ax = ax - ay;
+      if (ax >= halfY) {
+        ax = ax - ay;
+      }
     }
   }
-  return r == 0.0m ? copysign(0.0m, x) : r;
+  if (ax == 0.0m) return copysign(0.0m, x);
+  return negX ? -ax : ax;
 }
 
-/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
-@Inline(InlineMode.ALWAYS)
+/**
+ * Exact IEEE 754 single-rounding fused multiply-add `a * b + c` for `half`
+ * using exact product + TwoSum + Boldo–Melquiond round-to-odd in `double`.
+ */
+@Inline
 half fma(half a, half b, half c) {
-  return (half) ((double) a * (double) b + (double) c);
+  if (!half.isFinite(a) || !half.isFinite(b) || !half.isFinite(c)) {
+    return a * b + c;
+  }
+  double p = (double) a * (double) b;
+  double cd = (double) c;
+  if (p == 0.0 && cd == 0.0) {
+    return (half) (p + cd);
+  }
+  double s = p + cd;
+  double v = s - p;
+  double err = (p - (s - v)) + (cd - v);
+  if (err != 0.0) {
+    ulong sb = to_bits(s);
+    if ((sb & 1ul) == 0ul) {
+      sb = ((s > 0.0) == (err > 0.0)) ? (sb + 1ul) : (sb - 1ul);
+      s = from_bits_double(sb);
+    }
+  }
+  return (half) s;
 }
 
-/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
-@Inline(InlineMode.ALWAYS)
+/**
+ * Exact IEEE 754 single-rounding fused multiply-add `a * b + c` for `float`
+ * using exact 48-bit product + TwoSum + Boldo–Melquiond round-to-odd in `double`.
+ */
+@Inline
 float fma(float a, float b, float c) {
-  return (float) ((double) a * (double) b + (double) c);
+  if (!float.isFinite(a) || !float.isFinite(b) || !float.isFinite(c)) {
+    return a * b + c;
+  }
+  double p = (double) a * (double) b;
+  double cd = (double) c;
+  if (p == 0.0 && cd == 0.0) {
+    return (float) (p + cd);
+  }
+  double s = p + cd;
+  double v = s - p;
+  double err = (p - (s - v)) + (cd - v);
+  if (err != 0.0) {
+    ulong sb = to_bits(s);
+    if ((sb & 1ul) == 0ul) {
+      sb = ((s > 0.0) == (err > 0.0)) ? (sb + 1ul) : (sb - 1ul);
+      s = from_bits_double(sb);
+    }
+  }
+  return (float) s;
 }
 
-/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
-@Inline(InlineMode.ALWAYS)
+/**
+ * Exact IEEE 754 single-rounding fused multiply-add `a * b + c` for `double`
+ * using exact 106-bit product + TwoSum + Boldo–Melquiond round-to-odd in `decimal` (binary128).
+ */
+@Inline
 double fma(double a, double b, double c) {
   if (!double.isFinite(a) || !double.isFinite(b) || !double.isFinite(c)) {
     return a * b + c;
   }
-  return (double) ((decimal) a * (decimal) b + (decimal) c);
+  decimal p = (decimal) a * (decimal) b;
+  decimal cd = (decimal) c;
+  if (p == 0.0m && cd == 0.0m) {
+    return (double) (p + cd);
+  }
+  decimal s = p + cd;
+  decimal v = s - p;
+  decimal err = (p - (s - v)) + (cd - v);
+  if (err != 0.0m) {
+    ucent sb = to_bits(s);
+    if ((sb & 1u128) == 0u128) {
+      sb = ((s > 0.0m) == (err > 0.0m)) ? (sb + 1u128) : (sb - 1u128);
+      s = from_bits_decimal(sb);
+    }
+  }
+  return (double) s;
 }
 
-/** Computes fused multiply-add `a * b + c` (using higher precision for `half`, `float`, and `double`). */
+/**
+ * Computes multiply-add `a * b + c` for `decimal` (binary128).
+ *
+ * Note: unlike `half`, `float`, and `double` (which are bit-exact single-rounding
+ * IEEE 754 FMAs), `decimal` currently evaluates `a * b + c` with standard
+ * binary128 rounding (113-bit significand).
+ */
 @Inline(InlineMode.ALWAYS)
 decimal fma(decimal a, decimal b, decimal c) {
   return a * b + c;

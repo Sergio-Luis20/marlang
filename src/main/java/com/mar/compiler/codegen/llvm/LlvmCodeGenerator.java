@@ -4352,8 +4352,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (pt.isInteger()) {
                     yield pt.fitsIn(v) ? v.toString() : null;
                 }
-                if (pt.isFloating() && v.abs().bitLength() <= 53) {
-                    yield LlvmTypeMapper.formatFloatConstant(v.doubleValue(), pt);
+                if (pt.isFloating() && pt.fitsExactIntegerInFloat(v)) {
+                    yield IeeeFloatCodec.encode(v.abs().toString(), false, pt, v.signum() < 0).toLlvmHex();
                 }
                 yield null;
             }

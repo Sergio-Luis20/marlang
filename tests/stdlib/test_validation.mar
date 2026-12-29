@@ -42,9 +42,17 @@ void test_numeric_guards() {
   assert_throws<IllegalArgumentException>(() -> { diff(1.0, 1.001, 0.01); });
 }
 
+void test_validation_boundaries() {
+  assert_throws<IllegalArgumentException>(() -> { int x = gt(int.MIN_VALUE, int.MAX_VALUE); });
+  assert_throws<IllegalArgumentException>(() -> { double x = ge(double.NAN, 0.0); });
+  assert_throws<IllegalArgumentException>(() -> { double x = le(double.POS_INF, 1.0); });
+  assert_throws<IllegalArgumentException>(() -> { double x = ge(double.NEG_INF, -1.0); });
+}
+
 int main() {
   test_null_guards();
   test_numeric_guards();
+  test_validation_boundaries();
   stdout.println("ALL validation tests passed!");
   return 0;
 }

@@ -1,0 +1,38 @@
+import parent compression;
+
+/**
+ * Thrown when compressed data is malformed, truncated, fails checksum
+ * verification, uses an unsupported feature, or exceeds a configured
+ * decompression output limit.
+ *
+ * @since 0.1.6
+ */
+class CompressionException extends IOException {
+  /** Creates a `CompressionException` with the given diagnostic message. */
+  public CompressionException(string message) {
+    super(message);
+  }
+
+  /** Creates a `CompressionException` with a message and underlying cause. */
+  public CompressionException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Compression effort / speed trade-off for DEFLATE, Zlib, and Gzip encoders.
+ *
+ * @since 0.1.6
+ */
+enum CompressionLevel : int {
+  /** No compression (stored RFC 1951 blocks only). */
+  NONE = 0,
+  /** Fastest LZ77 search (short hash chains, greedy matching). */
+  FASTEST = 1,
+  /** Fast LZ77 search (moderate hash chains, greedy matching). */
+  FAST = 3,
+  /** Balanced speed and ratio (lazy matching + Package-Merge dynamic Huffman). */
+  DEFAULT = 6,
+  /** Maximum compression ratio (deep hash chains + lazy matching). */
+  BEST = 9
+}

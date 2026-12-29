@@ -59,8 +59,42 @@ void test_alloc_and_buffer_ops() {
   free((void*) ints);
 }
 
+void test_mem_zero_and_realloc_contracts() {
+  assert_true(malloc(0ul) == null);
+  assert_true(calloc(0ul, 8ul) == null);
+  assert_true(calloc(8ul, 0ul) == null);
+  assert_true(try_calloc(ulong.MAX_VALUE, 2ul) == null);
+
+  ubyte* p = (ubyte*) malloc(8ul);
+  for (ulong i = 0ul; i < 8ul; i++) p[i] = (ubyte) (i + 1ul);
+
+  // realloc(null, n) behaves like malloc(n)
+  ubyte* q = (ubyte*) realloc(null, 8ul);
+  assert_true(q != null);
+  free((void*) q);
+
+  // Growth preserves prefix
+  ubyte* grown = (ubyte*) realloc((void*) p, 32ul);
+  for (ulong i = 0ul; i < 8ul; i++) assert_equals((ubyte) (i + 1ul), grown[i]);
+
+  // realloc(ptr, 0) frees and returns null
+  void* zero = realloc((void*) grown, 0ul);
+  assert_true(zero == null);
+  free(null);
+
+  // Zero-length copy/move/fill/compare are safe no-ops
+  ubyte[4] src = { 1u8, 2u8, 3u8, 4u8 };
+  ubyte[4] dst = { 9u8, 9u8, 9u8, 9u8 };
+  copy((void*) &dst[0], (const void*) &src[0], 0ul);
+  move((void*) &dst[0], (const void*) &src[0], 0ul);
+  fill((void*) &dst[0], 0u8, 0ul);
+  assert_equals(0, compare((const void*) &dst[0], (const void*) &src[0], 0ul));
+  assert_equals(9u8, dst[0]);
+}
+
 int main() {
   test_alloc_and_buffer_ops();
+  test_mem_zero_and_realloc_contracts();
   stdout.println("ALL mem tests passed!");
   return 0;
 }

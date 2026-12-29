@@ -68,9 +68,41 @@ void test_closeable_and_exceptions() {
   assert_true(wrap.formatStackTrace().length > 0ul);
 }
 
+class FailingCloseResource implements Closeable {
+  @Override
+  public void close() {
+    throw new IOException("close failed");
+  }
+}
+
+void test_maybe_composition_and_suppressed_exceptions() {
+  Maybe<int> none = Maybe<int>.none();
+  assert_true(none.map<int>((int x) -> x + 1).isEmpty);
+  assert_true(none.flatMap<int>((int x) -> some(x + 1)).isEmpty);
+
+  Maybe<int> value = some(10);
+  assert_equals(20, value.map<int>((int x) -> x * 2).unwrap());
+  assert_equals(11, value.flatMap<int>((int x) -> some(x + 1)).unwrap());
+
+  // try-with-resources attaches close() exception as suppressed when body throws
+  boolean caught = false;
+  try {
+    try (FailingCloseResource r = new FailingCloseResource()) {
+      throw new IllegalStateException("body failed");
+    }
+  } catch (IllegalStateException ex) {
+    caught = true;
+    assert_equals("body failed", ex.message);
+    assert_equals(1ul, ex.getSuppressed().length);
+    assert_equals("close failed", ex.getSuppressed()[0].message);
+  }
+  assert_true(caught);
+}
+
 int main() {
   test_maybe();
   test_closeable_and_exceptions();
+  test_maybe_composition_and_suppressed_exceptions();
   stdout.println("ALL core tests passed!");
   return 0;
 }

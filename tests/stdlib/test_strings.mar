@@ -55,9 +55,36 @@ void test_transform_and_builder() {
   assert_equals("", sb.toString());
 }
 
+void test_strings_boundaries_and_unicode() {
+  assert_equals(0ul, count_matches("", "x"));
+  assert_equals(0ul, index_of("", "")!);
+  assert_true(contains("abc", ""));
+  assert_equals("", trim(" \t\r\n"));
+
+  assert_equals("a,,b,", join(split("a,,b,", ","), ","));
+  assert_equals(0ul, index_of("abc", "a")!);
+  assert_equals(5ul, last_index_of("abcabc", "c")!);
+  assert_equals("b", substring_between("abc", "a", "c")!);
+
+  string unicode = "Ação 🚀 café";
+  assert_true(starts_with(unicode, "Ação"));
+  assert_true(ends_with(unicode, "café"));
+  assert_equals("🚀 oãçA", reverse("Ação 🚀"));
+  assert_equals(unicode, reverse(reverse(unicode)));
+
+  StringBuilder sb = new StringBuilder();
+  sb.append("🚀");
+  sb.insert(0ul, "A");
+  sb.append("ção");
+  assert_equals("A🚀ção", sb.toString());
+  sb.clear();
+  assert_equals("", sb.toString());
+}
+
 int main() {
   test_inspect_and_search();
   test_transform_and_builder();
+  test_strings_boundaries_and_unicode();
   stdout.println("ALL strings tests passed!");
   return 0;
 }

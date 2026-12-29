@@ -75,10 +75,54 @@ void test_file_seek_and_open_modes() {
   }
 }
 
+void test_mario_stream_and_charset_edges() {
+  ubyte[] empty = new ubyte[0];
+  ByteArrayInputStream emptyIn = new ByteArrayInputStream(empty);
+  assert_equals(0ul, emptyIn.readAllBytes().length);
+
+  ByteArrayOutputStream out = new ByteArrayOutputStream();
+  try (BufferedOutputStream buffered = new BufferedOutputStream(out, 3ul)) {
+    buffered.write("abcdefghi");
+    buffered.flush();
+    buffered.flush();
+  }
+  assert_equals("abcdefghi", out.toString());
+
+  try (BufferedInputStream input = new BufferedInputStream(
+      new ByteArrayInputStream(out.toByteArray()), 2ul
+  )) {
+    assert_equals("abcdefghi", Charset.UTF_8.decode(input.readAllBytes()));
+  }
+
+  // Round-trip across 1-, 2-, 3-, and 4-byte UTF-8 sequences
+  string unicode = "A¢€𐍈🚀";
+  assert_equals(unicode, Charset.UTF_8.decode(Charset.UTF_8.encode(unicode)));
+
+  // Malformed UTF-8 bytes must decode safely with replacement characters (never crash)
+  ubyte[] badUtf8 = { 0x41u8, 0xC0u8, 0xAFu8, 0x80u8, 0xE2u8, 0x82u8, 0x42u8 };
+  string decodedBad = Charset.UTF_8.decode(badUtf8);
+  assert_true(decodedBad.length >= 2ul);
+  assert_equals((ubyte) 65u8, ((const ubyte*) decodedBad.buffer)[0]);
+  assert_equals((ubyte) 66u8, ((const ubyte*) decodedBad.buffer)[decodedBad.length - 1ul]);
+
+  // MemoryFileSystem empty file + overwrite
+  MemoryFileSystem fs = new MemoryFileSystem();
+  fs.mkdirAll(Path.of("/edge"));
+  Path p = Path.of("/edge/data.txt");
+  fs.writeAllText(p, "");
+  assert_true(fs.exists(p));
+  assert_true(fs.isFile(p));
+  assert_equals("", fs.readAllText(p));
+  fs.writeAllText(p, "one");
+  fs.writeAllText(p, "two");
+  assert_equals("two", fs.readAllText(p));
+}
+
 int main() {
   test_memory_and_buffered_streams();
   test_charsets_and_text_readers_writers();
   test_file_seek_and_open_modes();
+  test_mario_stream_and_charset_edges();
   stdout.println("ALL mario tests passed!");
   return 0;
 }

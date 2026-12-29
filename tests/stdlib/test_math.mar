@@ -71,9 +71,70 @@ void test_bits_exp_trig_hyperbolic() {
   assert_approx(0.5, atanh(tanh(0.5)), 1e-10);
 }
 
+void test_math_edges_remainder_and_fma() {
+  // IEEE remainder (nearest integer, ties to even) vs fmod (truncate toward zero)
+  assert_approx(1.0, remainder(5.0, 2.0), 0.0);
+  assert_approx(-1.0, remainder(7.0, 2.0), 0.0);
+  assert_approx(-1.0, fmod(-5.0, 2.0), 0.0);
+  assert_approx(1.0, fmod(5.0, 2.0), 0.0);
+
+  // Huge quotients (|x/y| >= 2^53 and overflowing x/y), |y| > MAX/2, and subnormal y
+  assert_equals(0.0, remainder(1e308, 5e-324));
+  assert_approx(1.0, remainder(ldexp(1.0, 52) + 1.0, 2.0), 0.0);
+  assert_approx(-1.0, remainder(ldexp(1.0, 52) + 3.0, 2.0), 0.0);
+  assert_approx(256.0, remainder(ldexp(1.0, 60) + 256.0, 512.0), 0.0);
+  assert_approx(-256.0, remainder(ldexp(1.0, 60) + 768.0, 512.0), 0.0);
+  assert_approx(-0.3e308, remainder(1.7e308, 1.0e308), 1e292);
+  double subY = from_bits_double(2ul);
+  double subX3 = from_bits_double(3ul); // 1.5 * subY -> tie, odd quotient -> -0.5 * subY
+  assert_equals(to_bits(-from_bits_double(1ul)), to_bits(remainder(subX3, subY)));
+  double subX5 = from_bits_double(5ul); // 2.5 * subY -> tie, even quotient -> +0.5 * subY
+  assert_equals(to_bits(from_bits_double(1ul)), to_bits(remainder(subX5, subY)));
+
+  // FMA distinguishing vectors (cancellation + double-rounding prevention)
+  // 1) double cancellation: (1 + 2^-27) * (1 - 2^-27) - 1 = -2^-54 exact
+  double da = 1.0 + ldexp(1.0, -27);
+  double db = 1.0 - ldexp(1.0, -27);
+  assert_equals(-ldexp(1.0, -54), fma(da, db, -1.0));
+
+  // 2) float double-rounding vector where naive (float)((double)a * (double)b + (double)c) fails!
+  float fa = ldexp(1.0f, 15) + ldexp(1.0f, -8);
+  float fb = ldexp(1.0f, 15) - ldexp(1.0f, -8);
+  float fc = ldexp(1.0f, 54) + ldexp(1.0f, 31);
+  assert_equals(to_bits(fc), to_bits(fma(fa, fb, fc)));
+
+  // 3) float intermediate overflow recovered by c: 2^100 * 2^28 - 2^127 = 2^127
+  assert_equals(ldexp(1.0f, 127), fma(ldexp(1.0f, 100), ldexp(1.0f, 28), -ldexp(1.0f, 127)));
+
+  // Domain errors & classification
+  assert_true(is_nan(sqrt(-1.0)));
+  assert_true(is_nan(ln(-1.0)));
+  assert_true(is_nan(asin(1.0001)));
+  assert_true(is_nan(acos(-1.0001)));
+  assert_true(is_infinite(exp(10000.0)));
+  assert_equals(0.0, exp(-10000.0));
+
+  // Zero sign, trig symmetry, nextafter / ulp, bit round-trip
+  assert_true(signbit(-0.0));
+  assert_false(signbit(0.0));
+  assert_true(is_neg_zero(copysign(0.0, -1.0)));
+  assert_approx(-sin(0.25), sin(-0.25), 1e-15);
+  assert_approx(cos(0.25), cos(-0.25), 1e-15);
+  assert_approx(0.25, atan(tan(0.25)), 1e-14);
+
+  double oneUp = nextafter(1.0, double.POS_INF);
+  assert_true(oneUp > 1.0);
+  assert_approx(ulp(1.0), oneUp - 1.0, 0.0);
+  assert_true(nextafter(0.0, -1.0) < 0.0);
+  assert_true(ulp(1.0) > 0.0);
+  assert_equals(to_bits(-0.0), to_bits(from_bits_double(to_bits(-0.0))));
+  assert_true(is_nan(from_bits_double(to_bits(double.NAN))));
+}
+
 int main() {
   test_basic_and_exact();
   test_bits_exp_trig_hyperbolic();
+  test_math_edges_remainder_and_fma();
   stdout.println("ALL math tests passed!");
   return 0;
 }

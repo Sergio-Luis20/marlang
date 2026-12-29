@@ -130,10 +130,63 @@ void test_tree_map_and_set() {
   assert_equals(5, ts.ceiling(OrderedInt(4)).unwrap().value);
 }
 
+void test_collection_boundaries_and_iterator_contracts() {
+  ArrayList<int> list = new ArrayList<int>(1ul);
+  assert_true(list.isEmpty());
+  assert_throws<NoSuchElementException>(() -> { int x = list.first(); });
+  assert_throws<NoSuchElementException>(() -> { int x = list.last(); });
+  assert_throws<IndexOutOfBoundsException>(() -> { int x = list.get(0ul); });
+
+  for (int i = 0; i < 128; i++) list.add(i);
+  list.ensureCapacity(256ul);
+  assert_true(list.capacity >= 256ul);
+  list.trimToSize();
+  assert_equals(list.size(), list.capacity);
+
+  Iterator<int> it = list.iterator();
+  assert_throws<IllegalStateException>(() -> { it.remove(); });
+  assert_equals(0, it.next());
+  it.remove();
+  assert_throws<IllegalStateException>(() -> { it.remove(); });
+  assert_equals(1, it.next());
+
+  // ArrayDeque wrap-around stress
+  ArrayDeque<int> dq = new ArrayDeque<int>();
+  for (int i = 0; i < 80; i++) dq.addLast(i);
+  for (int i = 0; i < 30; i++) assert_equals(i, dq.removeFirst());
+  for (int i = 80; i < 120; i++) dq.addLast(i);
+  for (int i = 30; i < 120; i++) assert_equals(i, dq.removeFirst());
+  assert_true(dq.isEmpty());
+
+  // HashMap tombstone / rehash / clone isolation
+  HashMap<string, int> map = new HashMap<string, int>();
+  for (int i = 0; i < 300; i++) map.put("k\{i}", i);
+  for (int i = 0; i < 300; i += 2) assert_equals(i, map.remove("k\{i}").unwrap());
+  for (int i = 1; i < 300; i += 2) assert_equals(i, map.get("k\{i}"));
+  for (int i = 1; i < 300; i += 2) assert_true(map.containsKey("k\{i}"));
+  assert_equals(150ul, map.size());
+
+  HashMap<string, int> copy = map.clone();
+  copy.put("extra", 999);
+  assert_false(map.containsKey("extra"));
+  assert_equals(151ul, copy.size());
+
+  // TreeMap rebalancing under bulk deletion
+  TreeMap<OrderedInt, int> tree = new TreeMap<OrderedInt, int>();
+  for (int i = 0; i < 100; i++) tree.put(OrderedInt(i), i);
+  for (int i = 0; i < 100; i += 2) tree.remove(OrderedInt(i));
+  OrderedInt[] keys = tree.keys();
+  assert_equals(50ul, keys.length);
+  for (ulong i = 1ul; i < 50ul; i++) {
+    assert_true(keys[i - 1ul].value < keys[i].value);
+  }
+}
+
 int main() {
   test_array_list_and_deque();
   test_hash_map_and_set();
   test_tree_map_and_set();
+  test_collection_boundaries_and_iterator_contracts();
   stdout.println("ALL collections tests passed!");
   return 0;
 }

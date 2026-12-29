@@ -115,6 +115,44 @@ public enum PrimitiveType implements SemanticType {
         return isFloating() && literal != null && literal.fitsIn(this);
     }
 
+    /**
+     * Returns {@code true} when an untyped integer literal {@code value} can be represented
+     * exactly (with zero precision loss and a finite exponent) in this floating-point type:
+     * <ul>
+     *   <li>{@code half}: 11-bit significand, max exponent 15 ({@code 0..2048}, {@code 65504}; rejects {@code 2049}, {@code 65536});</li>
+     *   <li>{@code float}: 24-bit significand, max exponent 127 ({@code 0..16777216}; rejects {@code 16777217});</li>
+     *   <li>{@code double}: 53-bit significand, max exponent 1023 ({@code 0..2^53}; rejects {@code 2^53 + 1});</li>
+     *   <li>{@code decimal}: 113-bit significand, max exponent 16383.</li>
+     * </ul>
+     */
+    public boolean fitsExactIntegerInFloat(BigInteger value) {
+        if (!isFloating() || value == null) {
+            return false;
+        }
+        if (value.signum() == 0) {
+            return true;
+        }
+        BigInteger mag = value.abs();
+        int highestBit = mag.bitLength() - 1;
+        int lowestBit = mag.getLowestSetBit();
+        int significantBits = highestBit - lowestBit + 1;
+        int maxPrecision = switch (this) {
+            case HALF -> 11;
+            case FLOAT -> 24;
+            case DOUBLE -> 53;
+            case DECIMAL -> 113;
+            default -> 0;
+        };
+        int maxExponent = switch (this) {
+            case HALF -> 15;
+            case FLOAT -> 127;
+            case DOUBLE -> 1023;
+            case DECIMAL -> 16383;
+            default -> -1;
+        };
+        return significantBits <= maxPrecision && highestBit <= maxExponent;
+    }
+
     @Override
     public String displayName() {
         return name;

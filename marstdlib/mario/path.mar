@@ -391,7 +391,7 @@ public struct Path implements Comparable<Path> {
     return Path.cwd().join(*this).normalize();
   }
 
-  /** Resolves the canonical filesystem path via the OS (`GetFullPathNameA` / `realpath`). */
+  /** Resolves the canonical filesystem path via the OS (`GetFullPathNameW` / `realpath`). */
   public Path realPath() {
     if (isEmpty) {
       throw new IOException("Cannot resolve realPath of empty path");

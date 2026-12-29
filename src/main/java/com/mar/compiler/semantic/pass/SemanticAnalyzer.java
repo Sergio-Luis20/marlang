@@ -4553,6 +4553,16 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             SemanticType right,
             BigInteger rightLit
     ) {
+        if (left instanceof PrimitiveType lp && lp.isFloating()
+                && right instanceof PrimitiveType rp && rp.isInteger()
+                && rightLit != null && lp.fitsExactIntegerInFloat(rightLit)) {
+            return Optional.of(lp);
+        }
+        if (right instanceof PrimitiveType rp && rp.isFloating()
+                && left instanceof PrimitiveType lp && lp.isInteger()
+                && leftLit != null && rp.fitsExactIntegerInFloat(leftLit)) {
+            return Optional.of(rp);
+        }
         Optional<PrimitiveType> common = TypeCompatibility.commonNumericType(left, right);
         if (common.isPresent()) {
             return common;

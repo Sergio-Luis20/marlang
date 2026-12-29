@@ -1,0 +1,339 @@
+import parent compression;
+
+// ==================== RFC 1952 Gzip Header & Metadata ====================
+
+private const ubyte GZIP_ID1 = 0x1Fu8;
+private const ubyte GZIP_ID2 = 0x8Bu8;
+private const ubyte GZIP_CM_DEFLATE = 8u8;
+private const ubyte GZIP_FLAG_FTEXT = 0x01u8;
+private const ubyte GZIP_FLAG_FHCRC = 0x02u8;
+private const ubyte GZIP_FLAG_FEXTRA = 0x04u8;
+private const ubyte GZIP_FLAG_FNAME = 0x08u8;
+private const ubyte GZIP_FLAG_FCOMMENT = 0x10u8;
+private const ubyte GZIP_FLAG_RESERVED = 0xE0u8;
+
+/**
+ * Parsed metadata from an RFC 1952 Gzip member header.
+ *
+ * @since 0.1.6
+ */
+struct GzipHeader {
+  /** Raw FLG byte from the Gzip header. */
+  public ubyte flags;
+  /** Modification timestamp in seconds since Unix epoch (`0` = unset). */
+  public uint mtime;
+  /** Extra compression flags (`XFL`: `2` = best, `4` = fastest, `0` = default). */
+  public ubyte extraFlags;
+  /** Originating OS identifier (`3` = Unix, `0` = FAT, `255` = unknown). */
+  public ubyte os;
+  /** Original filename (`FNAME`), or empty string if absent. */
+  public string filename;
+  /** Embedded file comment (`FCOMMENT`), or empty string if absent. */
+  public string comment;
+  /** Optional `FEXTRA` payload bytes (empty if absent). */
+  public ubyte[] extra;
+  /** Whether the `FHCRC` 16-bit header CRC flag was set. */
+  public boolean hasHeaderCrc;
+  /** Whether the `FTEXT` ASCII-text hint flag was set. */
+  public boolean isText;
+
+  /** Creates a default empty `GzipHeader`. */
+  public GzipHeader() {
+    this.flags = 0u8;
+    this.mtime = 0u32;
+    this.extraFlags = 0u8;
+    this.os = 255u8;
+    this.filename = "";
+    this.comment = "";
+    this.extra = new ubyte[0];
+    this.hasHeaderCrc = false;
+    this.isText = false;
+  }
+}
+
+private uint read_u32_le(const ubyte* ptr, ulong off) {
+  return ((uint) ptr[off])
+    | (((uint) ptr[off + 1ul]) << 8u32)
+    | (((uint) ptr[off + 2ul]) << 16u32)
+    | (((uint) ptr[off + 3ul]) << 24u32);
+}
+
+private ushort read_u16_le(const ubyte* ptr, ulong off) {
+  return ((ushort) ptr[off]) | (((ushort) ptr[off + 1ul]) << 8u16);
+}
+
+private string read_cstr_slice(const ubyte* ptr, ulong len, ulong* posIo, string fieldName) {
+  ulong start = *posIo;
+  ulong p = start;
+  while (p < len && ptr[p] != 0u8) {
+    p++;
+  }
+  if (p >= len) {
+    throw new CompressionException("Unterminated Gzip header field: " + fieldName);
+  }
+  ulong strLen = p - start;
+  *posIo = p + 1ul;
+  if (strLen == 0ul) {
+    return "";
+  }
+  ubyte[] tmp = new ubyte[strLen];
+  copy((void*) tmp.buffer, (const void*) (ptr + start), strLen);
+  return string.fromBytes(tmp);
+}
+
+private GzipHeader parse_gzip_header_at(const ubyte* ptr, ulong len, ulong startOff, ulong* payloadStartOut) {
+  if (startOff + 10ul > len) {
+    throw new CompressionException("Truncated Gzip header (fewer than 10 bytes)");
+  }
+  if (ptr[startOff] != GZIP_ID1 || ptr[startOff + 1ul] != GZIP_ID2) {
+    throw new CompressionException("Invalid Gzip magic bytes (expected 0x1F 0x8B)");
+  }
+  if (ptr[startOff + 2ul] != GZIP_CM_DEFLATE) {
+    throw new CompressionException("Unsupported Gzip compression method (expected 8 / DEFLATE)");
+  }
+  ubyte flg = ptr[startOff + 3ul];
+  if ((flg & GZIP_FLAG_RESERVED) != 0u8) {
+    throw new CompressionException("Invalid Gzip header: reserved flag bits are set");
+  }
+
+  GzipHeader hdr = GzipHeader();
+  hdr.flags = flg;
+  hdr.mtime = read_u32_le(ptr, startOff + 4ul);
+  hdr.extraFlags = ptr[startOff + 8ul];
+  hdr.os = ptr[startOff + 9ul];
+  hdr.isText = (flg & GZIP_FLAG_FTEXT) != 0u8;
+  hdr.hasHeaderCrc = (flg & GZIP_FLAG_FHCRC) != 0u8;
+
+  ulong pos = startOff + 10ul;
+
+  if ((flg & GZIP_FLAG_FEXTRA) != 0u8) {
+    if (pos + 2ul > len) {
+      throw new CompressionException("Truncated Gzip FEXTRA length");
+    }
+    ulong xlen = (ulong) read_u16_le(ptr, pos);
+    pos += 2ul;
+    if (pos + xlen > len) {
+      throw new CompressionException("Truncated Gzip FEXTRA payload");
+    }
+    ubyte[] ex = new ubyte[xlen];
+    if (xlen > 0ul) {
+      copy((void*) ex.buffer, (const void*) (ptr + pos), xlen);
+    }
+    hdr.extra = ex;
+    pos += xlen;
+  }
+
+  if ((flg & GZIP_FLAG_FNAME) != 0u8) {
+    hdr.filename = read_cstr_slice(ptr, len, &pos, "FNAME");
+  }
+
+  if ((flg & GZIP_FLAG_FCOMMENT) != 0u8) {
+    hdr.comment = read_cstr_slice(ptr, len, &pos, "FCOMMENT");
+  }
+
+  if ((flg & GZIP_FLAG_FHCRC) != 0u8) {
+    if (pos + 2ul > len) {
+      throw new CompressionException("Truncated Gzip FHCRC field");
+    }
+    ushort expectedHcrc = read_u16_le(ptr, pos);
+    ushort actualHcrc = (ushort) (crc32(ptr + startOff, pos - startOff) & 0xFFFFu32);
+    if (actualHcrc != expectedHcrc) {
+      throw new CompressionException("Gzip header CRC-16 (FHCRC) mismatch");
+    }
+    pos += 2ul;
+  }
+
+  if (payloadStartOut != null) {
+    *payloadStartOut = pos;
+  }
+  return hdr;
+}
+
+/**
+ * Parses and validates the RFC 1952 header of the first member in `data`.
+ *
+ * @throws CompressionException If the header is invalid, truncated, or fails FHCRC.
+ * @since 0.1.6
+ */
+GzipHeader gzip_read_header(Slice<const ubyte> data) {
+  return parse_gzip_header_at(data.buffer, data.length, 0ul, null);
+}
+
+private ubyte[] gzip_compress_raw(
+  const ubyte* data,
+  ulong len,
+  CompressionLevel level,
+  string filename,
+  string comment,
+  uint mtime
+) {
+  ubyte[] deflated = deflate_raw(data, len, level);
+  uint checksum = crc32(data, len);
+  uint isize = (uint) (len & 0xFFFFFFFFul);
+
+  ubyte flg = 0u8;
+  if (filename.length > 0ul) {
+    flg |= GZIP_FLAG_FNAME;
+  }
+  if (comment.length > 0ul) {
+    flg |= GZIP_FLAG_FCOMMENT;
+  }
+  int lv = level.value();
+  ubyte xfl = lv >= 9 ? 2u8 : (lv <= 1 ? 4u8 : 0u8);
+
+  ByteGrowBuf out = new ByteGrowBuf(18ul + filename.length + comment.length + deflated.length);
+  out.pushByte(GZIP_ID1);
+  out.pushByte(GZIP_ID2);
+  out.pushByte(GZIP_CM_DEFLATE);
+  out.pushByte(flg);
+  out.pushU32LE(mtime);
+  out.pushByte(xfl);
+  out.pushByte(255u8); // OS = unknown (portable)
+
+  if (filename.length > 0ul) {
+    out.pushBytes(filename.buffer, filename.length);
+    out.pushByte(0u8);
+  }
+  if (comment.length > 0ul) {
+    out.pushBytes(comment.buffer, comment.length);
+    out.pushByte(0u8);
+  }
+
+  out.pushBytes(deflated.buffer, deflated.length);
+  out.pushU32LE(checksum);
+  out.pushU32LE(isize);
+  return out.toByteArray();
+}
+
+/**
+ * Compresses `data` into RFC 1952 Gzip format using `CompressionLevel.DEFAULT`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] gzip_compress(Slice<const ubyte> data) {
+  return gzip_compress_raw(data.buffer, data.length, CompressionLevel.DEFAULT, "", "", 0u32);
+}
+
+/**
+ * Compresses `data` into RFC 1952 Gzip format using the specified `level`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] gzip_compress(Slice<const ubyte> data, CompressionLevel level) {
+  return gzip_compress_raw(data.buffer, data.length, level, "", "", 0u32);
+}
+
+/**
+ * Compresses `data` into RFC 1952 Gzip format with explicit `filename`,
+ * `comment`, and Unix `mtime` header metadata.
+ *
+ * @since 0.1.6
+ */
+ubyte[] gzip_compress(
+  Slice<const ubyte> data,
+  CompressionLevel level,
+  string filename,
+  string comment,
+  uint mtime
+) {
+  return gzip_compress_raw(data.buffer, data.length, level, filename, comment, mtime);
+}
+
+/** Compresses the UTF-8 bytes of `text` into RFC 1952 Gzip format. */
+ubyte[] gzip_compress(string text) {
+  return gzip_compress_raw(text.buffer, text.length, CompressionLevel.DEFAULT, "", "", 0u32);
+}
+
+/** Compresses the UTF-8 bytes of `text` into RFC 1952 Gzip format at `level`. */
+ubyte[] gzip_compress(string text, CompressionLevel level) {
+  return gzip_compress_raw(text.buffer, text.length, level, "", "", 0u32);
+}
+
+/**
+ * Decompresses RFC 1952 Gzip data (including concatenated multi-member archives)
+ * and verifies CRC-32 and ISIZE trailers for every member.
+ *
+ * @throws CompressionException If any member header, payload, CRC-32, or ISIZE is invalid.
+ * @since 0.1.6
+ */
+ubyte[] gzip_decompress(Slice<const ubyte> data) {
+  return gzip_decompress(data, 0ul);
+}
+
+/**
+ * Decompresses RFC 1952 Gzip data (including concatenated multi-member archives)
+ * with a total output limit (`maxOutputBytes`, `0` = unlimited).
+ *
+ * @throws CompressionException If any member is invalid or total output exceeds `maxOutputBytes`.
+ * @since 0.1.6
+ */
+ubyte[] gzip_decompress(Slice<const ubyte> data, ulong maxOutputBytes) {
+  if (data.length < 18ul) {
+    throw new CompressionException("Truncated Gzip archive (fewer than 18 bytes)");
+  }
+  const ubyte* ptr = data.buffer;
+  ulong totalLen = data.length;
+
+  ulong pos = 0ul;
+  ulong memberCount = 0ul;
+  ubyte[] firstMember = new ubyte[0];
+  ByteGrowBuf combined = null;
+  ulong totalOut = 0ul;
+
+  while (pos < totalLen) {
+    ulong payloadStart = 0ul;
+    parse_gzip_header_at(ptr, totalLen, pos, &payloadStart);
+
+    ulong remainingBudget = 0ul;
+    if (maxOutputBytes > 0ul) {
+      if (totalOut > maxOutputBytes) {
+        throw new CompressionException(
+          "Decompressed output exceeds configured maximum of \{maxOutputBytes} bytes"
+        );
+      }
+      remainingBudget = maxOutputBytes - totalOut;
+      if (remainingBudget == 0ul) {
+        // Still allow a 0-byte member; check length explicitly below
+        remainingBudget = 1ul;
+      }
+    }
+
+    ulong deflateEnd = 0ul;
+    ubyte[] memberPlain = inflate_raw_ex(ptr, totalLen, payloadStart, remainingBudget, &deflateEnd);
+    if (maxOutputBytes > 0ul && (memberPlain.length > maxOutputBytes - totalOut)) {
+      throw new CompressionException(
+        "Decompressed output exceeds configured maximum of \{maxOutputBytes} bytes"
+      );
+    }
+
+    if (deflateEnd + 8ul > totalLen) {
+      throw new CompressionException("Truncated Gzip trailer (expected 8 bytes for CRC32 + ISIZE)");
+    }
+    uint expectedCrc = read_u32_le(ptr, deflateEnd);
+    uint expectedIsize = read_u32_le(ptr, deflateEnd + 4ul);
+
+    uint actualCrc = crc32(memberPlain.buffer, memberPlain.length);
+    if (actualCrc != expectedCrc) {
+      throw new CompressionException("Gzip CRC-32 checksum mismatch");
+    }
+    uint actualIsize = (uint) (memberPlain.length & 0xFFFFFFFFul);
+    if (actualIsize != expectedIsize) {
+      throw new CompressionException("Gzip ISIZE length mismatch");
+    }
+
+    if (memberCount == 0ul) {
+      firstMember = memberPlain;
+    } else {
+      if (combined == null) {
+        combined = new ByteGrowBuf(firstMember.length + memberPlain.length);
+        combined.pushBytes(firstMember.buffer, firstMember.length);
+      }
+      combined.pushBytes(memberPlain.buffer, memberPlain.length);
+    }
+    totalOut += memberPlain.length;
+    memberCount++;
+    pos = deflateEnd + 8ul;
+  }
+
+  return combined != null ? combined.toByteArray() : firstMember;
+}

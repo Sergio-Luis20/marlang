@@ -273,12 +273,32 @@ void test_unicode_paths_and_env() {
   }
 }
 
+void test_path_edge_cases_and_memory_fs_errors() {
+  Path root = Path.of("/");
+  assert_true(root.isAbsolute);
+  assert_equals("a/c", Path.of("a/./b/../c").normalize().toPosixString());
+
+  Path noExt = Path.of("archive");
+  assert_equals("", noExt.extension());
+  assert_equals("archive", noExt.stem());
+
+  MemoryFileSystem fs = new MemoryFileSystem();
+  fs.mkdirAll(Path.of("/root"));
+  Path file = Path.of("/root/file.txt");
+  fs.writeAllText(file, "data");
+  assert_throws<IOException>(() -> { fs.mkdir(Path.of("/root")); });
+  assert_equals("data", fs.readAllText(file));
+  fs.delete(file);
+  assert_false(fs.exists(file));
+}
+
 int main() {
   test_path_lexical();
   test_memory_filesystem();
   test_os_filesystem_and_streams();
   test_env_and_os();
   test_unicode_paths_and_env();
+  test_path_edge_cases_and_memory_fs_errors();
   stdout.println("ALL os/env/fs tests passed! OS=\{OS_NAME}/\{ARCH_NAME} CPUs=\{available_processors()} PID=\{pid()}");
   return 0;
 }

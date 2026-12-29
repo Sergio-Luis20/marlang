@@ -277,6 +277,34 @@ void test_split_independence_regression() {
   assert_true(xChild1.randULong() != xChild2.randULong());
 }
 
+void test_random_reproducibility_and_fill_edges() {
+  XoshiroRandom a = new XoshiroRandom(0x12345678ul);
+  XoshiroRandom b = new XoshiroRandom(0x12345678ul);
+  for (int i = 0; i < 1000; i++) {
+    assert_equals(a.randULong(), b.randULong());
+  }
+
+  XoshiroRandom parent = new XoshiroRandom(77ul);
+  XoshiroRandom child = parent.split();
+  boolean differs = false;
+  for (int i = 0; i < 16; i++) {
+    if (parent.randULong() != child.randULong()) differs = true;
+  }
+  assert_true(differs);
+
+  SecureRandom secure = new SecureRandom();
+  ubyte[] bytes = new ubyte[64];
+  secure.fillBytes(bytes);
+  boolean nonzero = false;
+  for (ulong i = 0ul; i < bytes.length; i++) {
+    if (bytes[i] != 0u8) nonzero = true;
+  }
+  assert_true(nonzero);
+
+  ubyte[] empty = new ubyte[0];
+  secure.fillBytes(empty);
+}
+
 int main() {
   test_determinism_and_jump();
   test_all_primitives_and_bounds();
@@ -284,6 +312,7 @@ int main() {
   test_bytes_shuffle_and_choose();
   test_sync_global_and_secure();
   test_split_independence_regression();
+  test_random_reproducibility_and_fill_edges();
   stdout.println("ALL random tests passed! Sample global rng int(1..100): \{rng.randInt(1, 101)}");
   return 0;
 }

@@ -1,0 +1,1277 @@
+import parent compression;
+
+// ==================== RFC 1951 Standard Tables ====================
+
+private const ushort[29] DEFLATE_LEN_BASE = {
+  3u16, 4u16, 5u16, 6u16, 7u16, 8u16, 9u16, 10u16,
+  11u16, 13u16, 15u16, 17u16, 19u16, 23u16, 27u16, 31u16,
+  35u16, 43u16, 51u16, 59u16, 67u16, 83u16, 99u16, 115u16,
+  131u16, 163u16, 195u16, 227u16, 258u16
+};
+
+private const ubyte[29] DEFLATE_LEN_EXTRA = {
+  0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+  1u8, 1u8, 1u8, 1u8, 2u8, 2u8, 2u8, 2u8,
+  3u8, 3u8, 3u8, 3u8, 4u8, 4u8, 4u8, 4u8,
+  5u8, 5u8, 5u8, 5u8, 0u8
+};
+
+private const ushort[30] DEFLATE_DIST_BASE = {
+  1u16, 2u16, 3u16, 4u16, 5u16, 7u16, 9u16, 13u16,
+  17u16, 25u16, 33u16, 49u16, 65u16, 97u16, 129u16, 193u16,
+  257u16, 385u16, 513u16, 769u16, 1025u16, 1537u16, 2049u16, 3073u16,
+  4097u16, 6145u16, 8193u16, 12289u16, 16385u16, 24577u16
+};
+
+private const ubyte[30] DEFLATE_DIST_EXTRA = {
+  0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 2u8, 2u8,
+  3u8, 3u8, 4u8, 4u8, 5u8, 5u8, 6u8, 6u8,
+  7u8, 7u8, 8u8, 8u8, 9u8, 9u8, 10u8, 10u8,
+  11u8, 11u8, 12u8, 12u8, 13u8, 13u8
+};
+
+private const ubyte[19] DEFLATE_CL_ORDER = {
+  16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8,
+  11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8
+};
+
+private const ulong DEFLATE_WIN_SIZE = 32768ul;
+private const ulong DEFLATE_WIN_MASK = 32767ul;
+private const ulong DEFLATE_HASH_SIZE = 32768ul;
+private const ulong DEFLATE_HASH_MASK = 32767ul;
+private const ulong DEFLATE_MAX_TOKENS = 32768ul;
+private const ulong DEFLATE_FAST_BITS = 9ul;
+private const ulong DEFLATE_FAST_SIZE = 512ul;
+private const ulong DEFLATE_FAST_MASK = 511ul;
+
+// ==================== Internal Growable Byte Buffer ====================
+
+internal class ByteGrowBuf {
+  public ubyte[] data;
+  public ulong length;
+
+  public ByteGrowBuf(ulong initialCap) {
+    ulong cap = initialCap < 64ul ? 64ul : initialCap;
+    this.data = new ubyte[cap];
+    this.length = 0ul;
+  }
+
+  public void ensureAdditional(ulong additional) {
+    if (additional == 0ul) {
+      return;
+    }
+    if (additional > ulong.MAX_VALUE - this.length) {
+      throw new CompressionException("Output buffer size overflow");
+    }
+    ulong needed = this.length + additional;
+    if (needed <= this.data.length) {
+      return;
+    }
+    ulong newCap = this.data.length;
+    if (newCap == 0ul) {
+      newCap = 64ul;
+    }
+    while (newCap < needed) {
+      if (newCap > (ulong.MAX_VALUE >> 1ul)) {
+        newCap = needed;
+        break;
+      }
+      newCap <<= 1ul;
+    }
+    ubyte[] grown = new ubyte[newCap];
+    if (this.length > 0ul) {
+      copy((void*) grown.buffer, (const void*) this.data.buffer, this.length);
+    }
+    this.data = grown;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public void pushByte(ubyte b) {
+    if (this.length >= this.data.length) {
+      ensureAdditional(1ul);
+    }
+    this.data[this.length] = b;
+    this.length++;
+  }
+
+  public void pushBytes(const ubyte* ptr, ulong count) {
+    if (count == 0ul) {
+      return;
+    }
+    ensureAdditional(count);
+    copy((void*) (this.data.buffer + this.length), (const void*) ptr, count);
+    this.length += count;
+  }
+
+  public void pushU16LE(ushort v) {
+    ensureAdditional(2ul);
+    this.data[this.length] = (ubyte) (v & 0xFFu16);
+    this.data[this.length + 1ul] = (ubyte) ((v >> 8u16) & 0xFFu16);
+    this.length += 2ul;
+  }
+
+  public void pushU32LE(uint v) {
+    ensureAdditional(4ul);
+    this.data[this.length] = (ubyte) (v & 0xFFu32);
+    this.data[this.length + 1ul] = (ubyte) ((v >> 8u32) & 0xFFu32);
+    this.data[this.length + 2ul] = (ubyte) ((v >> 16u32) & 0xFFu32);
+    this.data[this.length + 3ul] = (ubyte) ((v >> 24u32) & 0xFFu32);
+    this.length += 4ul;
+  }
+
+  public void pushU32BE(uint v) {
+    ensureAdditional(4ul);
+    this.data[this.length] = (ubyte) ((v >> 24u32) & 0xFFu32);
+    this.data[this.length + 1ul] = (ubyte) ((v >> 16u32) & 0xFFu32);
+    this.data[this.length + 2ul] = (ubyte) ((v >> 8u32) & 0xFFu32);
+    this.data[this.length + 3ul] = (ubyte) (v & 0xFFu32);
+    this.length += 4ul;
+  }
+
+  public ubyte[] toByteArray() {
+    if (this.length == 0ul) {
+      return new ubyte[0];
+    }
+    if (this.length == this.data.length) {
+      return this.data;
+    }
+    ubyte[] out = new ubyte[this.length];
+    copy((void*) out.buffer, (const void*) this.data.buffer, this.length);
+    return out;
+  }
+}
+
+// ==================== Bit-Level Helpers ====================
+
+@Inline(InlineMode.ALWAYS)
+private uint bit_reverse(uint code, int bits) {
+  uint r = 0u32;
+  uint c = code;
+  for (int i = 0; i < bits; i++) {
+    r = (r << 1u32) | (c & 1u32);
+    c >>= 1u32;
+  }
+  return r;
+}
+
+private class BitReader {
+  public const ubyte* src;
+  public ulong srcLen;
+  public ulong pos;
+  public ulong bitBuf;
+  public int bitCount;
+
+  public BitReader(const ubyte* src, ulong srcLen, ulong startOffset) {
+    this.src = src;
+    this.srcLen = srcLen;
+    this.pos = startOffset;
+    this.bitBuf = 0ul;
+    this.bitCount = 0;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public void refill() {
+    while (this.bitCount <= 56 && this.pos < this.srcLen) {
+      this.bitBuf |= ((ulong) this.src[this.pos]) << (ulong) this.bitCount;
+      this.pos++;
+      this.bitCount += 8;
+    }
+  }
+
+  public uint readBits(int n) {
+    if (n == 0) {
+      return 0u32;
+    }
+    if (this.bitCount < n) {
+      refill();
+      if (this.bitCount < n) {
+        throw new CompressionException("Unexpected end of DEFLATE stream");
+      }
+    }
+    ulong mask = (1ul << (ulong) n) - 1ul;
+    uint val = (uint) (this.bitBuf & mask);
+    this.bitBuf >>= (ulong) n;
+    this.bitCount -= n;
+    return val;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public uint readBit() {
+    if (this.bitCount == 0) {
+      refill();
+      if (this.bitCount == 0) {
+        throw new CompressionException("Unexpected end of DEFLATE stream");
+      }
+    }
+    uint b = (uint) (this.bitBuf & 1ul);
+    this.bitBuf >>= 1ul;
+    this.bitCount--;
+    return b;
+  }
+
+  /** Discards remaining bits of the current byte and rewinds any prefetched whole bytes. */
+  public void alignToByteAndRewind() {
+    int drop = this.bitCount & 7;
+    if (drop > 0) {
+      this.bitBuf >>= (ulong) drop;
+      this.bitCount -= drop;
+    }
+    ulong unreadWholeBytes = (ulong) (this.bitCount >> 3);
+    this.pos -= unreadWholeBytes;
+    this.bitBuf = 0ul;
+    this.bitCount = 0;
+  }
+
+  public ushort readAlignedU16LE() {
+    if (this.pos + 2ul > this.srcLen) {
+      throw new CompressionException("Unexpected end of DEFLATE stored block header");
+    }
+    ushort lo = (ushort) this.src[this.pos];
+    ushort hi = (ushort) this.src[this.pos + 1ul];
+    this.pos += 2ul;
+    return lo | (hi << 8u16);
+  }
+}
+
+private class BitWriter {
+  public ByteGrowBuf out;
+  public ulong bitBuf;
+  public int bitCount;
+
+  public BitWriter(ulong initialCap) {
+    this.out = new ByteGrowBuf(initialCap);
+    this.bitBuf = 0ul;
+    this.bitCount = 0;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  public void writeBits(uint val, int n) {
+    if (n == 0) {
+      return;
+    }
+    ulong mask = (1ul << (ulong) n) - 1ul;
+    this.bitBuf |= (((ulong) val) & mask) << (ulong) this.bitCount;
+    this.bitCount += n;
+    while (this.bitCount >= 8) {
+      this.out.pushByte((ubyte) (this.bitBuf & 0xFFul));
+      this.bitBuf >>= 8ul;
+      this.bitCount -= 8;
+    }
+  }
+
+  public void alignByte() {
+    if (this.bitCount > 0) {
+      this.out.pushByte((ubyte) (this.bitBuf & 0xFFul));
+      this.bitBuf = 0ul;
+      this.bitCount = 0;
+    }
+  }
+}
+
+// ==================== Canonical Huffman Decoder (RFC 1951) ====================
+
+private class HuffmanDecoder {
+  public int[16] counts;
+  public ushort[] symbols;
+  public uint[] fastTable;
+  public int maxBits;
+  public boolean isEmpty;
+
+  public HuffmanDecoder() {
+    this.symbols = new ushort[288];
+    this.fastTable = new uint[DEFLATE_FAST_SIZE];
+    this.maxBits = 0;
+    this.isEmpty = true;
+  }
+
+  public void build(const ubyte* lengths, ulong numSymbols) {
+    for (ulong i = 0ul; i < 16ul; i++) {
+      this.counts[i] = 0;
+    }
+    for (ulong i = 0ul; i < DEFLATE_FAST_SIZE; i++) {
+      this.fastTable[i] = 0u32;
+    }
+
+    int maxLen = 0;
+    int totalSyms = 0;
+    for (ulong sym = 0ul; sym < numSymbols; sym++) {
+      int len = (int) lengths[sym];
+      if (len > 15) {
+        throw new CompressionException("Invalid Huffman code length > 15");
+      }
+      if (len > 0) {
+        this.counts[(ulong) len]++;
+        totalSyms++;
+        if (len > maxLen) {
+          maxLen = len;
+        }
+      }
+    }
+
+    this.maxBits = maxLen;
+    if (totalSyms == 0) {
+      this.isEmpty = true;
+      return;
+    }
+    this.isEmpty = false;
+
+    // Validate Kraft inequality
+    int left = 1;
+    for (int len = 1; len <= 15; len++) {
+      left <<= 1;
+      left -= this.counts[(ulong) len];
+      if (left < 0) {
+        throw new CompressionException("Oversubscribed Huffman code table");
+      }
+    }
+    if (left > 0 && !(totalSyms == 1 && maxLen == 1)) {
+      throw new CompressionException("Incomplete Huffman code table");
+    }
+
+    if (this.symbols.length < numSymbols) {
+      this.symbols = new ushort[numSymbols];
+    }
+
+    int[16] offsets;
+    int[16] nextCode;
+    int off = 0;
+    int code = 0;
+    offsets[0] = 0;
+    nextCode[0] = 0;
+    for (int len = 1; len <= 15; len++) {
+      offsets[(ulong) len] = off;
+      off += this.counts[(ulong) len];
+      code = (code + this.counts[(ulong) (len - 1)]) << 1;
+      nextCode[(ulong) len] = code;
+    }
+
+    for (ulong sym = 0ul; sym < numSymbols; sym++) {
+      int len = (int) lengths[sym];
+      if (len > 0) {
+        int slot = offsets[(ulong) len];
+        offsets[(ulong) len] = slot + 1;
+        this.symbols[(ulong) slot] = (ushort) sym;
+
+        uint c = (uint) nextCode[(ulong) len];
+        nextCode[(ulong) len] = (int) c + 1;
+
+        if (len <= (int) DEFLATE_FAST_BITS) {
+          uint rev = bit_reverse(c, len);
+          uint step = 1u32 << (uint) len;
+          uint entry = (((uint) sym) << 4u32) | (uint) len;
+          uint idx = rev;
+          while (idx < (uint) DEFLATE_FAST_SIZE) {
+            this.fastTable[(ulong) idx] = entry;
+            idx += step;
+          }
+        }
+      }
+    }
+  }
+
+  public int decode(BitReader br) {
+    if (this.isEmpty) {
+      throw new CompressionException("Attempted to decode symbol from empty Huffman table");
+    }
+    br.refill();
+    if (br.bitCount == 0) {
+      throw new CompressionException("Unexpected end of DEFLATE stream");
+    }
+    // 9-bit fast lookup path
+    uint fast = this.fastTable[br.bitBuf & DEFLATE_FAST_MASK];
+    if (fast != 0u32) {
+      int bits = (int) (fast & 0xFu32);
+      if (bits > br.bitCount) {
+        throw new CompressionException("Unexpected end of DEFLATE stream");
+      }
+      br.bitBuf >>= (ulong) bits;
+      br.bitCount -= bits;
+      return (int) (fast >> 4u32);
+    }
+
+    // Canonical slow path for codes of length 10..15
+    int code = 0;
+    int first = 0;
+    int index = 0;
+    for (int len = 1; len <= this.maxBits; len++) {
+      code = (code << 1) | (int) br.readBit();
+      int count = this.counts[(ulong) len];
+      if (code - count < first) {
+        return (int) this.symbols[(ulong) (index + (code - first))];
+      }
+      index += count;
+      first = (first + count) << 1;
+    }
+    throw new CompressionException("Invalid Huffman code in DEFLATE stream");
+  }
+}
+
+// ==================== RFC 1951 Inflate Implementation ====================
+
+private void build_fixed_lit_lengths(ubyte* outLens) {
+  for (ulong i = 0ul; i < 144ul; i++) outLens[i] = 8u8;
+  for (ulong i = 144ul; i < 256ul; i++) outLens[i] = 9u8;
+  for (ulong i = 256ul; i < 280ul; i++) outLens[i] = 7u8;
+  for (ulong i = 280ul; i < 288ul; i++) outLens[i] = 8u8;
+}
+
+private void build_fixed_dist_lengths(ubyte* outLens) {
+  for (ulong i = 0ul; i < 32ul; i++) outLens[i] = 5u8;
+}
+
+private void check_output_limit(ulong newLength, ulong maxOutputBytes) {
+  if (maxOutputBytes > 0ul && newLength > maxOutputBytes) {
+    throw new CompressionException(
+      "Decompressed output exceeds configured maximum of \{maxOutputBytes} bytes"
+    );
+  }
+}
+
+internal ubyte[] inflate_raw_ex(
+  const ubyte* src,
+  ulong srcLen,
+  ulong startOffset,
+  ulong maxOutputBytes,
+  ulong* consumedEndOut
+) {
+  if (src == null || startOffset > srcLen) {
+    throw new CompressionException("Invalid DEFLATE input buffer");
+  }
+  BitReader br = new BitReader(src, srcLen, startOffset);
+  ulong initCap = srcLen > startOffset ? (srcLen - startOffset) * 2ul : 64ul;
+  if (initCap > 65536ul) {
+    initCap = 65536ul;
+  }
+  ByteGrowBuf out = new ByteGrowBuf(initCap);
+
+  HuffmanDecoder litDec = new HuffmanDecoder();
+  HuffmanDecoder distDec = new HuffmanDecoder();
+  HuffmanDecoder clDec = new HuffmanDecoder();
+
+  ubyte[288] fixedLitLens;
+  ubyte[32] fixedDistLens;
+  boolean fixedBuilt = false;
+
+  ubyte[19] clLens;
+  ubyte[320] dynLens;
+
+  boolean isFinal = false;
+  while (!isFinal) {
+    isFinal = br.readBits(1) != 0u32;
+    uint btype = br.readBits(2);
+
+    if (btype == 0u32) {
+      // Stored (uncompressed) block
+      br.alignToByteAndRewind();
+      ushort len = br.readAlignedU16LE();
+      ushort nlen = br.readAlignedU16LE();
+      if ((ushort) (len ^ nlen) != 0xFFFFu16) {
+        throw new CompressionException("Corrupt DEFLATE stored block length complement");
+      }
+      ulong chunkLen = (ulong) len;
+      if (br.pos + chunkLen > br.srcLen) {
+        throw new CompressionException("Truncated DEFLATE stored block");
+      }
+      check_output_limit(out.length + chunkLen, maxOutputBytes);
+      out.pushBytes(br.src + br.pos, chunkLen);
+      br.pos += chunkLen;
+    } else if (btype == 1u32 || btype == 2u32) {
+      if (btype == 1u32) {
+        if (!fixedBuilt) {
+          build_fixed_lit_lengths(&fixedLitLens[0]);
+          build_fixed_dist_lengths(&fixedDistLens[0]);
+          fixedBuilt = true;
+        }
+        litDec.build(&fixedLitLens[0], 288ul);
+        distDec.build(&fixedDistLens[0], 32ul);
+      } else {
+        ulong hlit = (ulong) br.readBits(5) + 257ul;
+        ulong hdist = (ulong) br.readBits(5) + 1ul;
+        ulong hclen = (ulong) br.readBits(4) + 4ul;
+        if (hlit > 286ul || hdist > 30ul) {
+          throw new CompressionException("Invalid dynamic Huffman header counts (HLIT/HDIST)");
+        }
+        for (ulong i = 0ul; i < 19ul; i++) {
+          clLens[i] = 0u8;
+        }
+        for (ulong i = 0ul; i < hclen; i++) {
+          clLens[(ulong) DEFLATE_CL_ORDER[i]] = (ubyte) br.readBits(3);
+        }
+        clDec.build(&clLens[0], 19ul);
+
+        ulong totalLens = hlit + hdist;
+        ulong idx = 0ul;
+        while (idx < totalLens) {
+          int sym = clDec.decode(br);
+          if (sym < 16) {
+            dynLens[idx] = (ubyte) sym;
+            idx++;
+          } else if (sym == 16) {
+            if (idx == 0ul) {
+              throw new CompressionException("Invalid code-length repeat (symbol 16) at start of table");
+            }
+            ulong rep = (ulong) br.readBits(2) + 3ul;
+            if (idx + rep > totalLens) {
+              throw new CompressionException("Dynamic Huffman code-length repeat overflows table");
+            }
+            ubyte prevLen = dynLens[idx - 1ul];
+            for (ulong k = 0ul; k < rep; k++) {
+              dynLens[idx] = prevLen;
+              idx++;
+            }
+          } else if (sym == 17) {
+            ulong rep = (ulong) br.readBits(3) + 3ul;
+            if (idx + rep > totalLens) {
+              throw new CompressionException("Dynamic Huffman zero-run (17) overflows table");
+            }
+            for (ulong k = 0ul; k < rep; k++) {
+              dynLens[idx] = 0u8;
+              idx++;
+            }
+          } else if (sym == 18) {
+            ulong rep = (ulong) br.readBits(7) + 11ul;
+            if (idx + rep > totalLens) {
+              throw new CompressionException("Dynamic Huffman zero-run (18) overflows table");
+            }
+            for (ulong k = 0ul; k < rep; k++) {
+              dynLens[idx] = 0u8;
+              idx++;
+            }
+          } else {
+            throw new CompressionException("Invalid code-length alphabet symbol");
+          }
+        }
+        if (dynLens[256] == 0u8) {
+          throw new CompressionException("Dynamic Huffman table missing end-of-block symbol 256");
+        }
+        litDec.build(&dynLens[0], hlit);
+        distDec.build(&dynLens[hlit], hdist);
+      }
+
+      // Decode Huffman symbols until end-of-block (256)
+      while (true) {
+        int sym = litDec.decode(br);
+        if (sym < 256) {
+          check_output_limit(out.length + 1ul, maxOutputBytes);
+          out.pushByte((ubyte) sym);
+        } else if (sym == 256) {
+          break;
+        } else if (sym <= 285) {
+          ulong lenIdx = (ulong) (sym - 257);
+          ulong matchLen = (ulong) DEFLATE_LEN_BASE[lenIdx];
+          int extraLenBits = (int) DEFLATE_LEN_EXTRA[lenIdx];
+          if (extraLenBits > 0) {
+            matchLen += (ulong) br.readBits(extraLenBits);
+          }
+
+          int distSym = distDec.decode(br);
+          if (distSym < 0 || distSym >= 30) {
+            throw new CompressionException("Invalid distance code in DEFLATE stream");
+          }
+          ulong dist = (ulong) DEFLATE_DIST_BASE[(ulong) distSym];
+          int extraDistBits = (int) DEFLATE_DIST_EXTRA[(ulong) distSym];
+          if (extraDistBits > 0) {
+            dist += (ulong) br.readBits(extraDistBits);
+          }
+          if (dist == 0ul || dist > out.length) {
+            throw new CompressionException("DEFLATE back-reference distance exceeds output history");
+          }
+          check_output_limit(out.length + matchLen, maxOutputBytes);
+          out.ensureAdditional(matchLen);
+
+          // Copy match (supports overlapping RLE copies when dist < matchLen)
+          ulong srcOff = out.length - dist;
+          if (dist >= matchLen) {
+            copy((void*) (out.data.buffer + out.length), (const void*) (out.data.buffer + srcOff), matchLen);
+            out.length += matchLen;
+          } else {
+            for (ulong k = 0ul; k < matchLen; k++) {
+              out.data[out.length] = out.data[srcOff + k];
+              out.length++;
+            }
+          }
+        } else {
+          throw new CompressionException("Invalid literal/length code (286/287) in DEFLATE stream");
+        }
+      }
+    } else {
+      throw new CompressionException("Invalid DEFLATE block type (BTYPE=3)");
+    }
+  }
+
+  br.alignToByteAndRewind();
+  if (consumedEndOut != null) {
+    *consumedEndOut = br.pos;
+  }
+  return out.toByteArray();
+}
+
+// ==================== RFC 1951 Deflate (Encoder) ====================
+
+private void build_canonical_codes(const ubyte* lengths, ulong n, int maxBits, ushort* outCodes) {
+  int[16] blCount;
+  int[16] nextCode;
+  for (ulong i = 0ul; i < 16ul; i++) {
+    blCount[i] = 0;
+    nextCode[i] = 0;
+  }
+  for (ulong i = 0ul; i < n; i++) {
+    int l = (int) lengths[i];
+    if (l > 0) {
+      blCount[(ulong) l]++;
+    }
+  }
+  int code = 0;
+  for (int bits = 1; bits <= maxBits; bits++) {
+    code = (code + blCount[(ulong) (bits - 1)]) << 1;
+    nextCode[(ulong) bits] = code;
+  }
+  for (ulong sym = 0ul; sym < n; sym++) {
+    int l = (int) lengths[sym];
+    if (l > 0) {
+      uint c = (uint) nextCode[(ulong) l];
+      nextCode[(ulong) l] = (int) c + 1;
+      outCodes[sym] = (ushort) bit_reverse(c, l);
+    } else {
+      outCodes[sym] = 0u16;
+    }
+  }
+}
+
+/**
+ * Optimal length-limited canonical Huffman code-length builder using flat-array
+ * Package-Merge (Larmore & Hirschberg 1990). Guaranteed <= `maxBits` and Kraft-exact.
+ */
+private void build_length_limited_huffman(const uint* freqs, ulong n, int maxBits, ubyte* outLengths) {
+  for (ulong i = 0ul; i < n; i++) {
+    outLengths[i] = 0u8;
+  }
+
+  // Collect active symbols
+  ulong[] activeFreq = new ulong[n];
+  ushort[] activeSym = new ushort[n];
+  ulong m = 0ul;
+  for (ulong i = 0ul; i < n; i++) {
+    if (freqs[i] > 0u32) {
+      activeFreq[m] = (ulong) freqs[i];
+      activeSym[m] = (ushort) i;
+      m++;
+    }
+  }
+
+  if (m == 0ul) {
+    return;
+  }
+  if (m == 1ul) {
+    outLengths[(ulong) activeSym[0]] = 1u8;
+    return;
+  }
+
+  // Insertion sort active symbols by (freq ascending, sym ascending) — n <= 286 so very fast
+  for (ulong i = 1ul; i < m; i++) {
+    ulong kf = activeFreq[i];
+    ushort ks = activeSym[i];
+    ulong j = i;
+    while (j > 0ul && (activeFreq[j - 1ul] > kf || (activeFreq[j - 1ul] == kf && activeSym[j - 1ul] > ks))) {
+      activeFreq[j] = activeFreq[j - 1ul];
+      activeSym[j] = activeSym[j - 1ul];
+      j--;
+    }
+    activeFreq[j] = kf;
+    activeSym[j] = ks;
+  }
+
+  // Flat Package-Merge levels: stride = 2 * m items per level
+  ulong stride = m * 2ul;
+  ulong maxLevels = (ulong) maxBits;
+  short[] levelKinds = new short[maxLevels * stride];
+  ulong[] prevW = new ulong[stride];
+  ulong[] currW = new ulong[stride];
+
+  // Level 0: all m sorted leaves
+  for (ulong i = 0ul; i < m; i++) {
+    prevW[i] = activeFreq[i];
+    levelKinds[i] = (short) i;
+  }
+  ulong prevLen = m;
+
+  for (ulong d = 1ul; d < maxLevels; d++) {
+    ulong numPairs = prevLen >> 1ul;
+    ulong baseOff = d * stride;
+    ulong il = 0ul;
+    ulong ip = 0ul;
+    ulong outIdx = 0ul;
+
+    while (il < m && ip < numPairs) {
+      ulong pw = prevW[ip * 2ul] + prevW[ip * 2ul + 1ul];
+      if (activeFreq[il] <= pw) {
+        currW[outIdx] = activeFreq[il];
+        levelKinds[baseOff + outIdx] = (short) il;
+        il++;
+      } else {
+        currW[outIdx] = pw;
+        levelKinds[baseOff + outIdx] = -1i16;
+        ip++;
+      }
+      outIdx++;
+    }
+    while (il < m) {
+      currW[outIdx] = activeFreq[il];
+      levelKinds[baseOff + outIdx] = (short) il;
+      il++;
+      outIdx++;
+    }
+    while (ip < numPairs) {
+      currW[outIdx] = prevW[ip * 2ul] + prevW[ip * 2ul + 1ul];
+      levelKinds[baseOff + outIdx] = -1i16;
+      ip++;
+      outIdx++;
+    }
+
+    // Swap prevW / currW
+    ulong[] tmp = prevW;
+    prevW = currW;
+    currW = tmp;
+    prevLen = outIdx;
+  }
+
+  // Backtrack from top level (maxBits - 1) down to 0
+  ulong take = m * 2ul - 2ul;
+  for (int d = maxBits - 1; d >= 0; d--) {
+    ulong baseOff = ((ulong) d) * stride;
+    ulong pkgs = 0ul;
+    for (ulong k = 0ul; k < take; k++) {
+      short kind = levelKinds[baseOff + k];
+      if (kind >= 0i16) {
+        ulong sym = (ulong) activeSym[(ulong) kind];
+        outLengths[sym] = (ubyte) ((uint) outLengths[sym] + 1u32);
+      } else {
+        pkgs++;
+      }
+    }
+    take = pkgs * 2ul;
+  }
+}
+
+@Inline(InlineMode.ALWAYS)
+private ulong encode_length_code(uint matchLen) {
+  if (matchLen == 258u32) {
+    return 28ul;
+  }
+  for (ulong i = 0ul; i < 28ul; i++) {
+    if (matchLen < (uint) DEFLATE_LEN_BASE[i + 1ul]) {
+      return i;
+    }
+  }
+  return 27ul;
+}
+
+@Inline(InlineMode.ALWAYS)
+private ulong encode_dist_code(uint dist) {
+  for (ulong i = 0ul; i < 29ul; i++) {
+    if (dist < (uint) DEFLATE_DIST_BASE[i + 1ul]) {
+      return i;
+    }
+  }
+  return 29ul;
+}
+
+private ulong rle_encode_code_lengths(const ubyte* combined, ulong total, ubyte* rleSyms, ubyte* rleExtras) {
+  ulong outCount = 0ul;
+  ulong i = 0ul;
+  while (i < total) {
+    ubyte cur = combined[i];
+    ulong run = 1ul;
+    while (i + run < total && combined[i + run] == cur) {
+      run++;
+    }
+    i += run;
+    if (cur == 0u8) {
+      while (run > 0ul) {
+        if (run >= 11ul) {
+          ulong cnt = run < 138ul ? run : 138ul;
+          rleSyms[outCount] = 18u8;
+          rleExtras[outCount] = (ubyte) (cnt - 11ul);
+          outCount++;
+          run -= cnt;
+        } else if (run >= 3ul) {
+          rleSyms[outCount] = 17u8;
+          rleExtras[outCount] = (ubyte) (run - 3ul);
+          outCount++;
+          run = 0ul;
+        } else {
+          for (ulong k = 0ul; k < run; k++) {
+            rleSyms[outCount] = 0u8;
+            rleExtras[outCount] = 0u8;
+            outCount++;
+          }
+          run = 0ul;
+        }
+      }
+    } else {
+      rleSyms[outCount] = cur;
+      rleExtras[outCount] = 0u8;
+      outCount++;
+      run--;
+      while (run > 0ul) {
+        if (run >= 3ul) {
+          ulong cnt = run < 6ul ? run : 6ul;
+          rleSyms[outCount] = 16u8;
+          rleExtras[outCount] = (ubyte) (cnt - 3ul);
+          outCount++;
+          run -= cnt;
+        } else {
+          for (ulong k = 0ul; k < run; k++) {
+            rleSyms[outCount] = cur;
+            rleExtras[outCount] = 0u8;
+            outCount++;
+          }
+          run = 0ul;
+        }
+      }
+    }
+  }
+  return outCount;
+}
+
+private void emit_deflate_block(
+  BitWriter bw,
+  const ubyte* raw,
+  ulong bstart,
+  ulong bend,
+  const ushort* tokVal,
+  const ushort* tokDist,
+  ulong tokCount,
+  boolean isFinal
+) {
+  ulong rawLen = bend - bstart;
+
+  uint[286] litFreq;
+  uint[30] distFreq;
+  for (ulong i = 0ul; i < 286ul; i++) litFreq[i] = 0u32;
+  for (ulong i = 0ul; i < 30ul; i++) distFreq[i] = 0u32;
+  litFreq[256] = 1u32;
+
+  for (ulong t = 0ul; t < tokCount; t++) {
+    uint d = (uint) tokDist[t];
+    if (d == 0u32) {
+      litFreq[(ulong) tokVal[t]]++;
+    } else {
+      ulong lc = encode_length_code((uint) tokVal[t]);
+      ulong dc = encode_dist_code(d);
+      litFreq[257ul + lc]++;
+      distFreq[dc]++;
+    }
+  }
+
+  // 1. Fixed Huffman bit cost
+  ubyte[288] fixedLitLens;
+  ubyte[32] fixedDistLens;
+  build_fixed_lit_lengths(&fixedLitLens[0]);
+  build_fixed_dist_lengths(&fixedDistLens[0]);
+
+  ulong fixedBits = 3ul;
+  for (ulong s = 0ul; s < 286ul; s++) {
+    if (litFreq[s] > 0u32) {
+      ulong extra = s >= 257ul ? (ulong) DEFLATE_LEN_EXTRA[s - 257ul] : 0ul;
+      fixedBits += ((ulong) litFreq[s]) * ((ulong) fixedLitLens[s] + extra);
+    }
+  }
+  for (ulong d = 0ul; d < 30ul; d++) {
+    if (distFreq[d] > 0u32) {
+      fixedBits += ((ulong) distFreq[d]) * (5ul + (ulong) DEFLATE_DIST_EXTRA[d]);
+    }
+  }
+
+  // 2. Dynamic Huffman tree + bit cost
+  ubyte[286] dynLitLens;
+  ubyte[30] dynDistLens;
+  build_length_limited_huffman(&litFreq[0], 286ul, 15, &dynLitLens[0]);
+  build_length_limited_huffman(&distFreq[0], 30ul, 15, &dynDistLens[0]);
+
+  ulong hlit = 286ul;
+  while (hlit > 257ul && dynLitLens[hlit - 1ul] == 0u8) {
+    hlit--;
+  }
+  ulong hdist = 30ul;
+  while (hdist > 1ul && dynDistLens[hdist - 1ul] == 0u8) {
+    hdist--;
+  }
+
+  ubyte[316] combined;
+  for (ulong i = 0ul; i < hlit; i++) combined[i] = dynLitLens[i];
+  for (ulong i = 0ul; i < hdist; i++) combined[hlit + i] = dynDistLens[i];
+
+  ubyte[316] rleSyms;
+  ubyte[316] rleExtras;
+  ulong rleCount = rle_encode_code_lengths(&combined[0], hlit + hdist, &rleSyms[0], &rleExtras[0]);
+
+  uint[19] clFreq;
+  for (ulong i = 0ul; i < 19ul; i++) clFreq[i] = 0u32;
+  for (ulong i = 0ul; i < rleCount; i++) {
+    clFreq[(ulong) rleSyms[i]]++;
+  }
+  ubyte[19] clLens;
+  build_length_limited_huffman(&clFreq[0], 19ul, 7, &clLens[0]);
+
+  ulong hclen = 19ul;
+  while (hclen > 4ul && clLens[(ulong) DEFLATE_CL_ORDER[hclen - 1ul]] == 0u8) {
+    hclen--;
+  }
+
+  ulong dynBits = 17ul + 3ul * hclen;
+  for (ulong i = 0ul; i < rleCount; i++) {
+    ubyte s = rleSyms[i];
+    ulong eb = s == 16u8 ? 2ul : (s == 17u8 ? 3ul : (s == 18u8 ? 7ul : 0ul));
+    dynBits += (ulong) clLens[(ulong) s] + eb;
+  }
+  for (ulong s = 0ul; s < 286ul; s++) {
+    if (litFreq[s] > 0u32) {
+      ulong extra = s >= 257ul ? (ulong) DEFLATE_LEN_EXTRA[s - 257ul] : 0ul;
+      dynBits += ((ulong) litFreq[s]) * ((ulong) dynLitLens[s] + extra);
+    }
+  }
+  for (ulong d = 0ul; d < 30ul; d++) {
+    if (distFreq[d] > 0u32) {
+      dynBits += ((ulong) distFreq[d]) * ((ulong) dynDistLens[d] + (ulong) DEFLATE_DIST_EXTRA[d]);
+    }
+  }
+
+  // 3. Stored block cost (only if rawLen <= 65535)
+  ulong storedBits = ulong.MAX_VALUE;
+  if (rawLen <= 65535ul) {
+    ulong pad = (8ul - (((ulong) bw.bitCount + 3ul) & 7ul)) & 7ul;
+    storedBits = 3ul + pad + 32ul + rawLen * 8ul;
+  }
+
+  uint bfinal = isFinal ? 1u32 : 0u32;
+
+  if (storedBits <= fixedBits && storedBits <= dynBits) {
+    bw.writeBits(bfinal, 3);
+    bw.alignByte();
+    ushort len16 = (ushort) rawLen;
+    bw.out.pushU16LE(len16);
+    bw.out.pushU16LE((ushort) (~len16));
+    bw.out.pushBytes(raw + bstart, rawLen);
+    return;
+  }
+
+  ushort[288] litCodes;
+  ushort[32] distCodes;
+  ubyte[288] activeLitLens;
+  ubyte[32] activeDistLens;
+
+  if (fixedBits <= dynBits) {
+    bw.writeBits(bfinal | (1u32 << 1u32), 3);
+    build_canonical_codes(&fixedLitLens[0], 288ul, 15, &litCodes[0]);
+    build_canonical_codes(&fixedDistLens[0], 32ul, 15, &distCodes[0]);
+    for (ulong i = 0ul; i < 288ul; i++) activeLitLens[i] = fixedLitLens[i];
+    for (ulong i = 0ul; i < 32ul; i++) activeDistLens[i] = fixedDistLens[i];
+  } else {
+    bw.writeBits(bfinal | (2u32 << 1u32), 3);
+    bw.writeBits((uint) (hlit - 257ul), 5);
+    bw.writeBits((uint) (hdist - 1ul), 5);
+    bw.writeBits((uint) (hclen - 4ul), 4);
+    for (ulong i = 0ul; i < hclen; i++) {
+      bw.writeBits((uint) clLens[(ulong) DEFLATE_CL_ORDER[i]], 3);
+    }
+    ushort[19] clCodes;
+    build_canonical_codes(&clLens[0], 19ul, 7, &clCodes[0]);
+    for (ulong i = 0ul; i < rleCount; i++) {
+      ubyte s = rleSyms[i];
+      bw.writeBits((uint) clCodes[(ulong) s], (int) clLens[(ulong) s]);
+      if (s == 16u8) {
+        bw.writeBits((uint) rleExtras[i], 2);
+      } else if (s == 17u8) {
+        bw.writeBits((uint) rleExtras[i], 3);
+      } else if (s == 18u8) {
+        bw.writeBits((uint) rleExtras[i], 7);
+      }
+    }
+    build_canonical_codes(&dynLitLens[0], 286ul, 15, &litCodes[0]);
+    build_canonical_codes(&dynDistLens[0], 30ul, 15, &distCodes[0]);
+    for (ulong i = 0ul; i < 286ul; i++) activeLitLens[i] = dynLitLens[i];
+    for (ulong i = 0ul; i < 30ul; i++) activeDistLens[i] = dynDistLens[i];
+  }
+
+  for (ulong t = 0ul; t < tokCount; t++) {
+    uint d = (uint) tokDist[t];
+    if (d == 0u32) {
+      ulong sym = (ulong) tokVal[t];
+      bw.writeBits((uint) litCodes[sym], (int) activeLitLens[sym]);
+    } else {
+      uint mlen = (uint) tokVal[t];
+      ulong lc = encode_length_code(mlen);
+      ulong dc = encode_dist_code(d);
+      ulong lsym = 257ul + lc;
+      bw.writeBits((uint) litCodes[lsym], (int) activeLitLens[lsym]);
+      int le = (int) DEFLATE_LEN_EXTRA[lc];
+      if (le > 0) {
+        bw.writeBits(mlen - (uint) DEFLATE_LEN_BASE[lc], le);
+      }
+      bw.writeBits((uint) distCodes[dc], (int) activeDistLens[dc]);
+      int de = (int) DEFLATE_DIST_EXTRA[dc];
+      if (de > 0) {
+        bw.writeBits(d - (uint) DEFLATE_DIST_BASE[dc], de);
+      }
+    }
+  }
+  bw.writeBits((uint) litCodes[256], (int) activeLitLens[256]);
+}
+
+@Inline(InlineMode.ALWAYS)
+private ulong deflate_hash3(const ubyte* data, ulong pos) {
+  return ((((ulong) data[pos]) << 10ul) ^ (((ulong) data[pos + 1ul]) << 5ul) ^ ((ulong) data[pos + 2ul])) & DEFLATE_HASH_MASK;
+}
+
+private ulong find_best_match(
+  const ubyte* data,
+  ulong dataLen,
+  ulong pos,
+  const int* head,
+  const int* prev,
+  int maxChain,
+  uint* outDist
+) {
+  if (pos + 3ul > dataLen) {
+    *outDist = 0u32;
+    return 0ul;
+  }
+  ulong h = deflate_hash3(data, pos);
+  int cand = head[h];
+  ulong bestLen = 2ul;
+  uint bestDist = 0u32;
+  ulong rem = dataLen - pos;
+  ulong maxLen = rem < 258ul ? rem : 258ul;
+  ubyte b0 = data[pos];
+  ubyte b1 = data[pos + 1ul];
+  ubyte b2 = data[pos + 2ul];
+
+  int chain = maxChain;
+  while (cand >= 0 && chain > 0) {
+    ulong cpos = (ulong) cand;
+    if (cpos >= pos) {
+      break;
+    }
+    ulong dist = pos - cpos;
+    if (dist > DEFLATE_WIN_SIZE) {
+      break;
+    }
+    if (data[cpos + bestLen] == data[pos + bestLen]
+        && data[cpos] == b0
+        && data[cpos + 1ul] == b1
+        && data[cpos + 2ul] == b2) {
+      ulong l = 3ul;
+      while (l < maxLen && data[cpos + l] == data[pos + l]) {
+        l++;
+      }
+      if (l > bestLen) {
+        bestLen = l;
+        bestDist = (uint) dist;
+        if (bestLen == maxLen) {
+          break;
+        }
+      }
+    }
+    cand = prev[cpos & DEFLATE_WIN_MASK];
+    chain--;
+  }
+
+  if (bestLen >= 3ul) {
+    *outDist = bestDist;
+    return bestLen;
+  }
+  *outDist = 0u32;
+  return 0ul;
+}
+
+internal ubyte[] deflate_raw(const ubyte* data, ulong len, CompressionLevel level) {
+  BitWriter bw = new BitWriter(len < 64ul ? 64ul : (len / 2ul + 32ul));
+
+  // Level NONE or empty input: emit stored blocks directly
+  if (level == CompressionLevel.NONE || len == 0ul || data == null) {
+    if (len == 0ul || data == null) {
+      bw.writeBits(1u32, 3);
+      bw.alignByte();
+      bw.out.pushU16LE(0u16);
+      bw.out.pushU16LE(0xFFFFu16);
+      return bw.out.toByteArray();
+    }
+    ulong pos = 0ul;
+    while (pos < len) {
+      ulong rem = len - pos;
+      ulong chunk = rem < 65535ul ? rem : 65535ul;
+      boolean isFinal = (pos + chunk == len);
+      bw.writeBits(isFinal ? 1u32 : 0u32, 3);
+      bw.alignByte();
+      ushort len16 = (ushort) chunk;
+      bw.out.pushU16LE(len16);
+      bw.out.pushU16LE((ushort) (~len16));
+      bw.out.pushBytes(data + pos, chunk);
+      pos += chunk;
+    }
+    return bw.out.toByteArray();
+  }
+
+  int lv = level.value();
+  int maxChain = lv <= 1 ? 4 : (lv <= 3 ? 16 : (lv <= 6 ? 64 : 256));
+  boolean useLazy = lv >= 6;
+
+  int[] head = new int[DEFLATE_HASH_SIZE];
+  int[] prev = new int[DEFLATE_WIN_SIZE];
+  for (ulong i = 0ul; i < DEFLATE_HASH_SIZE; i++) head[i] = -1;
+  for (ulong i = 0ul; i < DEFLATE_WIN_SIZE; i++) prev[i] = -1;
+
+  ushort[] tokVal = new ushort[DEFLATE_MAX_TOKENS];
+  ushort[] tokDist = new ushort[DEFLATE_MAX_TOKENS];
+  ulong tokCount = 0ul;
+  ulong bstart = 0ul;
+  ulong pos = 0ul;
+
+  while (pos < len) {
+    uint mdist = 0u32;
+    ulong mlen = find_best_match(data, len, pos, head.buffer, prev.buffer, maxChain, &mdist);
+
+    if (mlen >= 3ul) {
+      if (useLazy && mlen < 128ul && pos + 1ul < len) {
+        // Insert current position into hash chain and look ahead 1 byte for a strictly better match
+        if (pos + 3ul <= len) {
+          ulong h0 = deflate_hash3(data, pos);
+          prev[pos & DEFLATE_WIN_MASK] = head[h0];
+          head[h0] = (int) pos;
+        }
+        uint ndist = 0u32;
+        ulong nlen = find_best_match(data, len, pos + 1ul, head.buffer, prev.buffer, maxChain, &ndist);
+        if (nlen > mlen + 1ul) {
+          // Emit current byte as literal, then take the better match at pos + 1
+          tokVal[tokCount] = (ushort) data[pos];
+          tokDist[tokCount] = 0u16;
+          tokCount++;
+          pos++;
+          if (tokCount >= DEFLATE_MAX_TOKENS || (pos - bstart) >= 65535ul) {
+            emit_deflate_block(bw, data, bstart, pos, tokVal.buffer, tokDist.buffer, tokCount, false);
+            tokCount = 0ul;
+            bstart = pos;
+          }
+          tokVal[tokCount] = (ushort) nlen;
+          tokDist[tokCount] = (ushort) ndist;
+          tokCount++;
+          ulong endM = pos + nlen;
+          ulong q = pos;
+          while (q < endM) {
+            if (q + 3ul <= len) {
+              ulong hq = deflate_hash3(data, q);
+              prev[q & DEFLATE_WIN_MASK] = head[hq];
+              head[hq] = (int) q;
+            }
+            q++;
+          }
+          pos = endM;
+        } else {
+          tokVal[tokCount] = (ushort) mlen;
+          tokDist[tokCount] = (ushort) mdist;
+          tokCount++;
+          ulong endM = pos + mlen;
+          ulong q = pos + 1ul;
+          while (q < endM) {
+            if (q + 3ul <= len) {
+              ulong hq = deflate_hash3(data, q);
+              prev[q & DEFLATE_WIN_MASK] = head[hq];
+              head[hq] = (int) q;
+            }
+            q++;
+          }
+          pos = endM;
+        }
+      } else {
+        tokVal[tokCount] = (ushort) mlen;
+        tokDist[tokCount] = (ushort) mdist;
+        tokCount++;
+        ulong endM = pos + mlen;
+        ulong q = pos;
+        while (q < endM) {
+          if (q + 3ul <= len) {
+            ulong hq = deflate_hash3(data, q);
+            prev[q & DEFLATE_WIN_MASK] = head[hq];
+            head[hq] = (int) q;
+          }
+          q++;
+        }
+        pos = endM;
+      }
+    } else {
+      if (pos + 3ul <= len) {
+        ulong h0 = deflate_hash3(data, pos);
+        prev[pos & DEFLATE_WIN_MASK] = head[h0];
+        head[h0] = (int) pos;
+      }
+      tokVal[tokCount] = (ushort) data[pos];
+      tokDist[tokCount] = 0u16;
+      tokCount++;
+      pos++;
+    }
+
+    if (tokCount >= DEFLATE_MAX_TOKENS || (pos - bstart) >= 65535ul) {
+      emit_deflate_block(bw, data, bstart, pos, tokVal.buffer, tokDist.buffer, tokCount, pos == len);
+      tokCount = 0ul;
+      bstart = pos;
+    }
+  }
+
+  if (tokCount > 0ul || bstart < len) {
+    emit_deflate_block(bw, data, bstart, len, tokVal.buffer, tokDist.buffer, tokCount, true);
+  }
+  bw.alignByte();
+  return bw.out.toByteArray();
+}
+
+// ==================== Public DEFLATE / INFLATE API ====================
+
+/**
+ * Compresses `data` into raw RFC 1951 DEFLATE bytes using `CompressionLevel.DEFAULT`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] deflate(Slice<const ubyte> data) {
+  return deflate_raw(data.buffer, data.length, CompressionLevel.DEFAULT);
+}
+
+/**
+ * Compresses `data` into raw RFC 1951 DEFLATE bytes using the given `level`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] deflate(Slice<const ubyte> data, CompressionLevel level) {
+  return deflate_raw(data.buffer, data.length, level);
+}
+
+/** Compresses the UTF-8 bytes of `text` into raw RFC 1951 DEFLATE bytes. */
+ubyte[] deflate(string text) {
+  return deflate_raw(text.buffer, text.length, CompressionLevel.DEFAULT);
+}
+
+/** Compresses the UTF-8 bytes of `text` into raw RFC 1951 DEFLATE bytes at `level`. */
+ubyte[] deflate(string text, CompressionLevel level) {
+  return deflate_raw(text.buffer, text.length, level);
+}
+
+/**
+ * Decompresses raw RFC 1951 DEFLATE bytes without an explicit size limit.
+ *
+ * @throws CompressionException If the stream is malformed or truncated.
+ * @since 0.1.6
+ */
+ubyte[] inflate(Slice<const ubyte> data) {
+  return inflate_raw_ex(data.buffer, data.length, 0ul, 0ul, null);
+}
+
+/**
+ * Decompresses raw RFC 1951 DEFLATE bytes, throwing `CompressionException` if
+ * the output would exceed `maxOutputBytes` (`0` disables the limit).
+ *
+ * @throws CompressionException If the stream is malformed, truncated, or exceeds `maxOutputBytes`.
+ * @since 0.1.6
+ */
+ubyte[] inflate(Slice<const ubyte> data, ulong maxOutputBytes) {
+  return inflate_raw_ex(data.buffer, data.length, 0ul, maxOutputBytes, null);
+}

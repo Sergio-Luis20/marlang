@@ -169,12 +169,38 @@ void test_concurrent_large_stdin_stdout_and_edge_cases() {
   }
 }
 
+void test_process_failure_and_repeat_wait() {
+  // Missing executable: CreateProcessW throws IOException on Windows; POSIX execvp exits 127
+  if (is_windows()) {
+    assert_throws<IOException>(() -> {
+      new Command("mar_executable_that_does_not_exist_987654").output();
+    });
+  } else {
+    ProcessOutput missing = new Command("mar_executable_that_does_not_exist_987654").output();
+    assert_false(missing.succeeded);
+    assert_equals(127, missing.exitCode);
+  }
+
+  Process p = shell_cmd(is_windows() ? "exit /b 7" : "exit 7").spawn();
+  try {
+    int first = p.waitFor();
+    assert_equals(7, first);
+    int second = p.waitFor();
+    assert_equals(7, second);
+    assert_false(p.isAlive());
+  } finally {
+    p.close();
+    p.close();
+  }
+}
+
 int main() {
   test_capture_stdout_stderr_and_exit_code();
   test_custom_env_and_working_dir();
   test_stdin_pipe_and_file_redirection();
   test_spawn_timeout_and_kill();
   test_concurrent_large_stdin_stdout_and_edge_cases();
+  test_process_failure_and_repeat_wait();
   stdout.println("ALL process tests passed!");
   return 0;
 }

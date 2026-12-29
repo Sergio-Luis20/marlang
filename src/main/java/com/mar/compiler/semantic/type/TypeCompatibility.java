@@ -120,6 +120,9 @@ public final class TypeCompatibility {
             case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && sp.isInteger() -> {
                 return tp.fitsIn(intLiteralValue);
             }
+            case PrimitiveType tp when intLiteralValue != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isInteger() -> {
+                return tp.fitsExactIntegerInFloat(intLiteralValue);
+            }
             case PrimitiveType tp when floatLiteral != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isFloating() -> {
                 return tp.fitsFloat(floatLiteral);
             }

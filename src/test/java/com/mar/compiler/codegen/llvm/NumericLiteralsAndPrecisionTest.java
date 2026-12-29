@@ -180,4 +180,82 @@ class NumericLiteralsAndPrecisionTest {
                 normalizeNewlines(run.output())
         );
     }
+
+    @Test
+    @DisplayName("Semantic + E2E: Untyped integer literals adapt losslessly to half/float/double/decimal (scalars, T[] initializers, arithmetic, overloads) and reject precision loss")
+    void exactIntegerLiteralsAdaptToFloatingPointTypes(@TempDir Path tempDir) throws Exception {
+        // 1. Semantic rejections when an untyped int literal loses precision or overflows target float,
+        //    or when the literal has an explicit integer suffix or comes from an int variable.
+        assertTrue(analyze("void f() { half h = 2049; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { half h = 65536; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { float x = 16777217; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { double d = 9007199254740993; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { float x = 2L; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { int n = 2; float x = n; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+        assertTrue(analyze("void f() { float[] buf = { 1, 16777217 }; }").diagnostics().errors().stream().anyMatch(d -> "E3048".equals(d.code())));
+
+        // 2. E2E runtime verification of exact adaptation
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        String src = """
+                const float G_FLOAT = 2;
+                const half G_HALF = 2048;
+                const double G_DOUBLE = 9007199254740992;
+
+                float takeFloat(float x) { return x + 3; }
+                half takeHalf(half x) { return x + 1; }
+                int pickOverload(float x) { return 1; }
+                int pickOverload(double x) { return 2; }
+
+                int main() {
+                    float x = 2;
+                    float neg = -16777216;
+                    float[] buffer = { 1, 2, 3, 4, 5, 6 };
+                    half[3] hbuf = { 0, 2048, 65504 };
+                    double d = 9007199254740992;
+                    decimal dec = 9007199254740993;
+
+                    if (x != 2.0f || G_FLOAT != 2.0f) return 1;
+                    if (neg != -16777216.0f) return 2;
+                    if (buffer.length != 6ul) return 3;
+                    float sum = 0;
+                    for (ulong i = 0ul; i < buffer.length; i++) {
+                        sum += buffer[i];
+                    }
+                    if (sum != 21.0f) return 4;
+
+                    // Compound assignment & arithmetic stay in float without widening to double
+                    x += 5;
+                    float y = x * 2;
+                    if (y != 14.0f) return 5;
+                    if (takeFloat(4) != 7.0f) return 6;
+
+                    // half exact boundaries (2048 and 65504)
+                    if (G_HALF != 2048.0h || hbuf[1] != 2048.0h || hbuf[2] != 65504.0h) return 7;
+                    if (takeHalf(9) != 10.0h) return 8;
+
+                    // double (2^53) and decimal (2^53 + 1)
+                    if (d != G_DOUBLE) return 9;
+                    if (dec != 9007199254740993.0m) return 10;
+
+                    // Overload priority: lossless widening to double beats int-literal-to-float adaptation
+                    if (pickOverload(5) != 2) return 11;
+
+                    return 0;
+                }
+                """;
+        List<Statement> stmts = parse(src);
+        SemanticModel model = new SemanticChecker().analyze(stmts);
+        assertFalse(model.hasErrors(), () -> "Semantic errors: " + model.diagnostics().errors());
+
+        String ir = new LlvmCodeGenerator(model).generate(stmts);
+        String objExt = ClangDriver.isWindows() ? ".obj" : ".o";
+        Path obj = tempDir.resolve("exact_int_to_float" + objExt);
+        Path exe = tempDir.resolve("exact_int_to_float");
+        nativeBackend.emitObjectFile(ir, obj, LlvmNativeBackend.OptLevel.O0);
+        ClangDriver.ProcessResult link = clang.linkObjectFile(obj, exe);
+        assertTrue(link.succeeded(), () -> "clang link failed:\n" + link.output());
+        ClangDriver.ProcessResult run = clang.runExecutable(exe);
+        assertEquals(0, run.exitCode(), () -> "Unexpected exit code " + run.exitCode() + ":\n" + run.output());
+    }
+
 }

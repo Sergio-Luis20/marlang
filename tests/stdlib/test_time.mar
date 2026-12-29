@@ -246,6 +246,36 @@ void test_adjacent_year_and_month_weekday_parsing() {
   });
 }
 
+void test_time_parse_format_roundtrips() {
+  Date d = parse_date("2000-02-29");
+  assert_equals("2000-02-29", d.toString());
+  assert_equals(d, parse_date(d.toString()));
+
+  LocalTime t = parse_time("23:59:58.125");
+  assert_equals(t, parse_time(t.toString()));
+
+  DateTime dt = parse_datetime("2024-02-29T12:34:56.125");
+  assert_equals(dt, parse_datetime(dt.toString()));
+
+  UtcOffset off = parse_offset("-03:30");
+  assert_equals(off, parse_offset(off.toString()));
+
+  OffsetDateTime odt = parse_offset_datetime("2026-12-28T19:30:00-03:00");
+  assert_equals(odt, parse_offset_datetime(odt.toString()));
+
+  assert_equals(Duration.ofMillis(1500l), parse_duration_iso("PT1.5S"));
+  assert_equals(Duration.ofSeconds(-2l), parse_duration_iso("-PT2S"));
+
+  assert_throws<IllegalArgumentException>(() -> { Date x = parse_date("2023-02-29"); });
+  assert_throws<IllegalArgumentException>(() -> { LocalTime x = parse_time("24:00:00"); });
+  assert_throws<IllegalArgumentException>(() -> { UtcOffset x = parse_offset("+99:99"); });
+
+  // Calendar boundaries across Unix epoch and century leap rules
+  assert_equals(Date.of(1969, 12, 31), Date.of(1970, 1, 1).plusDays(-1l));
+  assert_equals(Date.of(2000, 2, 29), Date.of(2000, 2, 28).plusDays(1l));
+  assert_equals(Date.of(1900, 3, 1), Date.of(1900, 2, 28).plusDays(1l));
+}
+
 int main() {
   test_duration();
   test_instant_and_stopwatch();
@@ -253,6 +283,7 @@ int main() {
   test_system_time_and_offsets();
   test_format_and_parse();
   test_adjacent_year_and_month_weekday_parsing();
+  test_time_parse_format_roundtrips();
   stdout.println("ALL time tests passed! Local now: \{OffsetDateTime.nowLocal()}");
   return 0;
 }

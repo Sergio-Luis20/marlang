@@ -1,0 +1,111 @@
+import parent compression;
+
+// ==================== RFC 1950 Zlib Compression & Decompression ====================
+
+private ubyte[] zlib_compress_raw(const ubyte* data, ulong len, CompressionLevel level) {
+  ubyte[] deflated = deflate_raw(data, len, level);
+  uint checksum = adler32(data, len);
+
+  // CMF: CM=8 (DEFLATE), CINFO=7 (32K window) -> 0x78
+  uint cmf = 0x78u32;
+  int lv = level.value();
+  uint flevel = lv <= 1 ? 0u32 : (lv <= 3 ? 1u32 : (lv <= 6 ? 2u32 : 3u32));
+  uint flg = flevel << 6u32;
+  uint fcheck = (31u32 - (((cmf << 8u32) | flg) % 31u32)) % 31u32;
+  flg |= fcheck;
+
+  ubyte[] out = new ubyte[2ul + deflated.length + 4ul];
+  out[0] = (ubyte) cmf;
+  out[1] = (ubyte) flg;
+  if (deflated.length > 0ul) {
+    copy((void*) (out.buffer + 2ul), (const void*) deflated.buffer, deflated.length);
+  }
+  ulong tr = 2ul + deflated.length;
+  out[tr] = (ubyte) ((checksum >> 24u32) & 0xFFu32);
+  out[tr + 1ul] = (ubyte) ((checksum >> 16u32) & 0xFFu32);
+  out[tr + 2ul] = (ubyte) ((checksum >> 8u32) & 0xFFu32);
+  out[tr + 3ul] = (ubyte) (checksum & 0xFFu32);
+  return out;
+}
+
+/**
+ * Compresses `data` into RFC 1950 Zlib format using `CompressionLevel.DEFAULT`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] zlib_compress(Slice<const ubyte> data) {
+  return zlib_compress_raw(data.buffer, data.length, CompressionLevel.DEFAULT);
+}
+
+/**
+ * Compresses `data` into RFC 1950 Zlib format using the specified `level`.
+ *
+ * @since 0.1.6
+ */
+ubyte[] zlib_compress(Slice<const ubyte> data, CompressionLevel level) {
+  return zlib_compress_raw(data.buffer, data.length, level);
+}
+
+/** Compresses the UTF-8 bytes of `text` into RFC 1950 Zlib format. */
+ubyte[] zlib_compress(string text) {
+  return zlib_compress_raw(text.buffer, text.length, CompressionLevel.DEFAULT);
+}
+
+/** Compresses the UTF-8 bytes of `text` into RFC 1950 Zlib format at `level`. */
+ubyte[] zlib_compress(string text, CompressionLevel level) {
+  return zlib_compress_raw(text.buffer, text.length, level);
+}
+
+/**
+ * Decompresses RFC 1950 Zlib data and validates both the header check and
+ * trailing Adler-32 checksum.
+ *
+ * @throws CompressionException If header, DEFLATE stream, or Adler-32 is invalid.
+ * @since 0.1.6
+ */
+ubyte[] zlib_decompress(Slice<const ubyte> data) {
+  return zlib_decompress(data, 0ul);
+}
+
+/**
+ * Decompresses RFC 1950 Zlib data with a maximum output guard (`0` = unlimited).
+ *
+ * @throws CompressionException If header, DEFLATE stream, Adler-32, or size limit fails.
+ * @since 0.1.6
+ */
+ubyte[] zlib_decompress(Slice<const ubyte> data, ulong maxOutputBytes) {
+  if (data.length < 6ul) {
+    throw new CompressionException("Truncated Zlib stream (fewer than 6 bytes)");
+  }
+  const ubyte* ptr = data.buffer;
+  uint cmf = (uint) ptr[0];
+  uint flg = (uint) ptr[1];
+
+  if ((cmf & 0x0Fu32) != 8u32) {
+    throw new CompressionException("Unsupported Zlib compression method (expected 8 / DEFLATE)");
+  }
+  if ((cmf >> 4u32) > 7u32) {
+    throw new CompressionException("Invalid Zlib window size (CINFO > 7)");
+  }
+  if ((((cmf << 8u32) | flg) % 31u32) != 0u32) {
+    throw new CompressionException("Invalid Zlib header checksum (FCHECK)");
+  }
+  if ((flg & 0x20u32) != 0u32) {
+    throw new CompressionException("Zlib preset dictionaries (FDICT) are not supported");
+  }
+
+  ulong consumedEnd = 0ul;
+  ubyte[] plain = inflate_raw_ex(ptr, data.length, 2ul, maxOutputBytes, &consumedEnd);
+  if (consumedEnd + 4ul > data.length) {
+    throw new CompressionException("Truncated Zlib Adler-32 trailer");
+  }
+  uint expectedAdler = (((uint) ptr[consumedEnd]) << 24u32)
+    | (((uint) ptr[consumedEnd + 1ul]) << 16u32)
+    | (((uint) ptr[consumedEnd + 2ul]) << 8u32)
+    | ((uint) ptr[consumedEnd + 3ul]);
+  uint actualAdler = adler32(plain.buffer, plain.length);
+  if (actualAdler != expectedAdler) {
+    throw new CompressionException("Zlib Adler-32 checksum mismatch");
+  }
+  return plain;
+}
