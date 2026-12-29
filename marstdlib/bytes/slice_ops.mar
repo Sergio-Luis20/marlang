@@ -1,0 +1,207 @@
+import parent bytes;
+
+/** Returns `true` if `a` and `b` have the same length and identical bytes. */
+boolean bytes_equal(Slice<const ubyte> a, Slice<const ubyte> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  if (a.length == 0ul) {
+    return true;
+  }
+  return mem.compare((const void*) a.buffer, (const void*) b.buffer, a.length) == 0;
+}
+
+/**
+ * Lexicographically compares two byte sequences as unsigned bytes, returning
+ * `< 0` if `a < b`, `0` if equal, or `> 0` if `a > b`.
+ */
+int bytes_compare(Slice<const ubyte> a, Slice<const ubyte> b) {
+  ulong minLen = a.length < b.length ? a.length : b.length;
+  if (minLen > 0ul) {
+    int cmp = mem.compare((const void*) a.buffer, (const void*) b.buffer, minLen);
+    if (cmp != 0) {
+      return cmp;
+    }
+  }
+  if (a.length < b.length) return -1;
+  if (a.length > b.length) return 1;
+  return 0;
+}
+
+/** Returns `true` if `data` starts with `prefix`. */
+boolean bytes_starts_with(Slice<const ubyte> data, Slice<const ubyte> prefix) {
+  if (prefix.length > data.length) {
+    return false;
+  }
+  if (prefix.length == 0ul) {
+    return true;
+  }
+  return mem.compare((const void*) data.buffer, (const void*) prefix.buffer, prefix.length) == 0;
+}
+
+/** Returns `true` if `data` ends with `suffix`. */
+boolean bytes_ends_with(Slice<const ubyte> data, Slice<const ubyte> suffix) {
+  if (suffix.length > data.length) {
+    return false;
+  }
+  if (suffix.length == 0ul) {
+    return true;
+  }
+  ulong off = data.length - suffix.length;
+  return mem.compare((const void*) (data.buffer + off), (const void*) suffix.buffer, suffix.length) == 0;
+}
+
+/** Finds the first index of byte `needle` in `haystack` starting at `fromIndex`, or `null`. */
+ulong? bytes_index_of(Slice<const ubyte> haystack, ubyte needle, ulong fromIndex) {
+  if (fromIndex >= haystack.length) {
+    return null;
+  }
+  const ubyte* ptr = haystack.buffer;
+  for (ulong i = fromIndex; i < haystack.length; i++) {
+    if (ptr[i] == needle) {
+      return i;
+    }
+  }
+  return null;
+}
+
+/** Finds the first index of byte `needle` in `haystack`, or `null`. */
+ulong? bytes_index_of(Slice<const ubyte> haystack, ubyte needle) {
+  return bytes_index_of(haystack, needle, 0ul);
+}
+
+/** Finds the first index of byte pattern `needle` in `haystack` starting at `fromIndex`, or `null`. */
+ulong? bytes_index_of(Slice<const ubyte> haystack, Slice<const ubyte> needle, ulong fromIndex) {
+  if (fromIndex > haystack.length) {
+    return null;
+  }
+  if (needle.length == 0ul) {
+    return fromIndex;
+  }
+  if (needle.length > haystack.length - fromIndex) {
+    return null;
+  }
+  const ubyte* hay = haystack.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong limit = haystack.length - needle.length;
+  for (ulong i = fromIndex; i <= limit; i++) {
+    if (hay[i] == first) {
+      if (needle.length == 1ul || mem.compare((const void*) (hay + i + 1ul), (const void*) (ndl + 1ul), needle.length - 1ul) == 0) {
+        return i;
+      }
+    }
+  }
+  return null;
+}
+
+/** Finds the first index of byte pattern `needle` in `haystack`, or `null`. */
+ulong? bytes_index_of(Slice<const ubyte> haystack, Slice<const ubyte> needle) {
+  return bytes_index_of(haystack, needle, 0ul);
+}
+
+/** Finds the last index of byte `needle` in `haystack`, or `null`. */
+ulong? bytes_last_index_of(Slice<const ubyte> haystack, ubyte needle) {
+  if (haystack.length == 0ul) {
+    return null;
+  }
+  const ubyte* ptr = haystack.buffer;
+  ulong i = haystack.length;
+  while (i > 0ul) {
+    i--;
+    if (ptr[i] == needle) {
+      return i;
+    }
+  }
+  return null;
+}
+
+/** Finds the last index of byte pattern `needle` in `haystack`, or `null`. */
+ulong? bytes_last_index_of(Slice<const ubyte> haystack, Slice<const ubyte> needle) {
+  if (needle.length == 0ul) {
+    return haystack.length;
+  }
+  if (needle.length > haystack.length) {
+    return null;
+  }
+  const ubyte* hay = haystack.buffer;
+  const ubyte* ndl = needle.buffer;
+  ubyte first = ndl[0];
+  ulong i = haystack.length - needle.length;
+  while (true) {
+    if (hay[i] == first) {
+      if (needle.length == 1ul || mem.compare((const void*) (hay + i + 1ul), (const void*) (ndl + 1ul), needle.length - 1ul) == 0) {
+        return i;
+      }
+    }
+    if (i == 0ul) {
+      break;
+    }
+    i--;
+  }
+  return null;
+}
+
+/** Returns `true` if `haystack` contains byte pattern `needle`. */
+boolean bytes_contains(Slice<const ubyte> haystack, Slice<const ubyte> needle) {
+  return bytes_index_of(haystack, needle, 0ul) != null;
+}
+
+/** Concatenates two byte slices into a newly allocated `ubyte[]`. */
+ubyte[] bytes_concat(Slice<const ubyte> a, Slice<const ubyte> b) {
+  if (b.length > ulong.MAX_VALUE - a.length) {
+    throw new AllocationException("Concatenated byte array length overflow");
+  }
+  ulong total = a.length + b.length;
+  ubyte[] out = new ubyte[total];
+  if (a.length > 0ul) {
+    mem.copy((void*) out.buffer, (const void*) a.buffer, a.length);
+  }
+  if (b.length > 0ul) {
+    mem.copy((void*) (out.buffer + a.length), (const void*) b.buffer, b.length);
+  }
+  return out;
+}
+
+/** Repeats `pattern` `count` times into a newly allocated `ubyte[]`. */
+ubyte[] bytes_repeat(Slice<const ubyte> pattern, ulong count) {
+  if (pattern.length == 0ul || count == 0ul) {
+    return new ubyte[0];
+  }
+  if (count > ulong.MAX_VALUE / pattern.length) {
+    throw new AllocationException("Repeated byte array length overflow");
+  }
+  ulong total = pattern.length * count;
+  ubyte[] out = new ubyte[total];
+  ulong off = 0ul;
+  for (ulong i = 0ul; i < count; i++) {
+    mem.copy((void*) (out.buffer + off), (const void*) pattern.buffer, pattern.length);
+    off += pattern.length;
+  }
+  return out;
+}
+
+/** Reverses all bytes in `data` in place. */
+void bytes_reverse_in_place(Slice<ubyte> data) {
+  if (data.length <= 1ul) {
+    return;
+  }
+  ubyte* ptr = data.buffer;
+  ulong lo = 0ul;
+  ulong hi = data.length - 1ul;
+  while (lo < hi) {
+    ubyte tmp = ptr[lo];
+    ptr[lo] = ptr[hi];
+    ptr[hi] = tmp;
+    lo++;
+    hi--;
+  }
+}
+
+/** Fills every byte in `data` with `value`. */
+void bytes_fill(Slice<ubyte> data, ubyte value) {
+  if (data.length == 0ul) {
+    return;
+  }
+  mem.fill((void*) data.buffer, value, data.length);
+}

@@ -1433,7 +1433,7 @@ public final class MarWorkspaceService {
                 }
             }
         } else if (t == StringSemanticType.INSTANCE) {
-            for (String m : List.of("length", "buffer", "cString", "isNullTerminated", "toCReady", "toBytes", "intLength", "uintLength", "equals", "hashCode", "toString")) {
+            for (String m : List.of("length", "buffer", "cString", "isNullTerminated", "toCReady", "toBytes", "intLength", "uintLength", "equals", "hashCode", "toString", "compareTo")) {
                 if (m.startsWith(prefix)) {
                     items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer")) ? 10 : 2, "string"));
                 }
@@ -1456,6 +1456,12 @@ public final class MarWorkspaceService {
                     "addAll", "addAllIfAbsent", "matchesSchema", "sameSchema", "isDynamic", "typeOf")) {
                 if (m.startsWith(prefix)) {
                     items.putIfAbsent(m, makeCompletionItem(m, (m.equals("fieldCount") || m.equals("fields")) ? 10 : 2, "dummy"));
+                }
+            }
+        } else if (t instanceof PrimitiveType p && !p.isVoid()) {
+            for (String m : List.of("equals", "hashCode", "toString", "compareTo")) {
+                if (m.startsWith(prefix)) {
+                    items.putIfAbsent(m, makeCompletionItem(m, 2, p.displayName()));
                 }
             }
         }

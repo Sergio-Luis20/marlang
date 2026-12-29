@@ -315,6 +315,22 @@ public final class NameMangler {
                 + (retIface != null ? "_" + encodeType(retIface) : "");
     }
 
+    public static String mangleBuiltInComparableTypeInfo(SemanticType valueType) {
+        return "__mar_ti_cmp_" + encodeType(valueType);
+    }
+
+    public static String mangleBuiltInComparableIfaceEntries(SemanticType valueType) {
+        return "__mar_ifentries_cmp_" + encodeType(valueType);
+    }
+
+    public static String mangleBuiltInComparableItable(SemanticType valueType, CompositeSemanticType iface) {
+        return "__mar_itable_cmp_" + encodeType(valueType) + "_" + encodeType(iface);
+    }
+
+    public static String mangleBuiltInComparableThunk(SemanticType valueType) {
+        return "__mar_cmpp_compareTo_" + encodeType(valueType);
+    }
+
     public static String mangleSamTypeInfo(SemanticType callableType, CompositeSemanticType targetIface) {
         return "__mar_ti_sam_" + encodeType(callableType) + "__" + encodeType(targetIface);
     }

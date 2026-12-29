@@ -1,0 +1,749 @@
+import parent bytes;
+
+private const ulong BYTE_BUFFER_NO_MARK = ulong.MAX_VALUE;
+
+/**
+ * Binary byte buffer supporting both fixed-capacity protocol framing (like
+ * Java NIO `ByteBuffer`) and auto-growing dynamic serialization (`ByteBuffer.dynamic()`).
+ *
+ * Maintains cursor invariants `0 <= mark <= position <= limit <= capacity`,
+ * supports Big-Endian (default) and Little-Endian byte orders across all
+ * primitive numeric types (`byte`..`ucent`, `half`..`decimal`), zero-copy
+ * `slice()` / `duplicate()` / `asReadOnly()` views, and native `buf[i]` /
+ * `buf[start..end]` access via `WritableSliceable<ubyte>`.
+ *
+ * @see ByteOrder
+ * @see BufferUnderflowException
+ * @see BufferOverflowException
+ * @since 0.1.7
+ */
+public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
+  private ubyte[] storage;
+  private ulong baseOff;
+  private ulong cap;
+  private ulong pos;
+  private ulong lim;
+  private ulong markPos;
+  private ByteOrder byteOrder;
+  private boolean ro;
+  private boolean dyn;
+
+  private ByteBuffer(
+    ubyte[] storage,
+    ulong baseOff,
+    ulong cap,
+    ulong pos,
+    ulong lim,
+    ByteOrder order,
+    boolean readOnly,
+    boolean dynamic
+  ) {
+    this.storage = storage;
+    this.baseOff = baseOff;
+    this.cap = cap;
+    this.pos = pos;
+    this.lim = lim;
+    this.markPos = BYTE_BUFFER_NO_MARK;
+    this.byteOrder = order;
+    this.ro = readOnly;
+    this.dyn = dynamic;
+  }
+
+  // ==================== Static Factories ====================
+
+  /** Allocates a zero-initialized fixed-capacity `ByteBuffer` of `capacity` bytes (Big-Endian). */
+  public static ByteBuffer allocate(ulong capacity) {
+    return allocate(capacity, ByteOrder.BIG_ENDIAN);
+  }
+
+  /** Allocates a zero-initialized fixed-capacity `ByteBuffer` with explicit `order`. */
+  public static ByteBuffer allocate(ulong capacity, ByteOrder order) {
+    ubyte[] data = new ubyte[capacity];
+    return new ByteBuffer(data, 0ul, capacity, 0ul, capacity, order, false, false);
+  }
+
+  /** Creates an auto-growing dynamic `ByteBuffer` with default initial capacity (64 bytes). */
+  public static ByteBuffer dynamic() {
+    return dynamic(64ul, ByteOrder.BIG_ENDIAN);
+  }
+
+  /** Creates an auto-growing dynamic `ByteBuffer` with the specified `initialCapacity`. */
+  public static ByteBuffer dynamic(ulong initialCapacity) {
+    return dynamic(initialCapacity, ByteOrder.BIG_ENDIAN);
+  }
+
+  /** Creates an auto-growing dynamic `ByteBuffer` with explicit `initialCapacity` and `order`. */
+  public static ByteBuffer dynamic(ulong initialCapacity, ByteOrder order) {
+    ulong c = initialCapacity < 16ul ? 16ul : initialCapacity;
+    ubyte[] data = new ubyte[c];
+    return new ByteBuffer(data, 0ul, c, 0ul, c, order, false, true);
+  }
+
+  /**
+   * Wraps an existing `ubyte[]` array without copying. Changes to the buffer
+   * mutate `data` directly and vice-versa.
+   */
+  public static ByteBuffer wrap(ubyte[] data) {
+    return new ByteBuffer(data, 0ul, data.length, 0ul, data.length, ByteOrder.BIG_ENDIAN, false, false);
+  }
+
+  /**
+   * Wraps a sub-range `[offset, offset + length)` of `data` without copying,
+   * setting `position = 0` and `limit = capacity = length` relative to the view.
+   */
+  public static ByteBuffer wrap(ubyte[] data, ulong offset, ulong length) {
+    if (offset > data.length || length > data.length - offset) {
+      throw new IndexOutOfBoundsException(
+        "Wrap range [\{offset}, +\{length}) out of bounds for array of length \{data.length}"
+      );
+    }
+    return new ByteBuffer(data, offset, length, 0ul, length, ByteOrder.BIG_ENDIAN, false, false);
+  }
+
+  /** Creates a read-only `ByteBuffer` populated from a copy of `data`. */
+  public static ByteBuffer wrapReadOnly(Slice<const ubyte> data) {
+    ubyte[] copyBuf = new ubyte[data.length];
+    if (data.length > 0ul) {
+      mem.copy((void*) copyBuf.buffer, (const void*) data.buffer, data.length);
+    }
+    return new ByteBuffer(copyBuf, 0ul, copyBuf.length, 0ul, copyBuf.length, ByteOrder.BIG_ENDIAN, true, false);
+  }
+
+  // ==================== Properties ====================
+
+  /** Total capacity of this buffer/view in bytes. */
+  public ulong capacity => cap;
+
+  /** Current read/write cursor position (`0 <= position <= limit`). */
+  public ulong position {
+    get => pos;
+    set {
+      if (value > lim) {
+        throw new IllegalArgumentException("New position \{value} exceeds limit \{lim}");
+      }
+      pos = value;
+      if (markPos != BYTE_BUFFER_NO_MARK && markPos > pos) {
+        markPos = BYTE_BUFFER_NO_MARK;
+      }
+    }
+  }
+
+  /** Active upper bound for reads/writes (`0 <= limit <= capacity`). */
+  public ulong limit {
+    get => lim;
+    set {
+      if (value > cap) {
+        throw new IllegalArgumentException("New limit \{value} exceeds capacity \{cap}");
+      }
+      lim = value;
+      if (pos > lim) {
+        pos = lim;
+      }
+      if (markPos != BYTE_BUFFER_NO_MARK && markPos > lim) {
+        markPos = BYTE_BUFFER_NO_MARK;
+      }
+    }
+  }
+
+  /** Number of bytes between `position` and `limit`. */
+  public ulong remaining => pos < lim ? (lim - pos) : 0ul;
+
+  /** Whether at least one byte remains between `position` and `limit`. */
+  public boolean hasRemaining => pos < lim;
+
+  /** Active byte order (`BIG_ENDIAN` by default). */
+  public ByteOrder order {
+    get => byteOrder;
+    set => byteOrder = value;
+  }
+
+  /** Whether this buffer rejects write operations. */
+  public boolean isReadOnly => ro;
+
+  /** Whether this buffer automatically grows on writes past `capacity`. */
+  public boolean isDynamic => dyn;
+
+  /** Starting byte offset within the underlying backing array (non-zero for sliced views). */
+  public ulong arrayOffset => baseOff;
+
+  /** Fluent helper setting `order` and returning `this`. */
+  public ByteBuffer withOrder(ByteOrder newOrder) {
+    this.byteOrder = newOrder;
+    return this;
+  }
+
+  // ==================== Lifecycle & Positioning ====================
+
+  /** Records the current `position` so `reset()` can return to it later. */
+  public ByteBuffer mark() {
+    this.markPos = this.pos;
+    return this;
+  }
+
+  /**
+   * Restores `position` to the previously marked position.
+   *
+   * @throws IllegalStateException If no mark is currently set.
+   */
+  public ByteBuffer reset() {
+    if (this.markPos == BYTE_BUFFER_NO_MARK) {
+      throw new IllegalStateException("ByteBuffer mark has not been set or was invalidated");
+    }
+    this.pos = this.markPos;
+    return this;
+  }
+
+  /** Resets `position = 0`, `limit = capacity`, and discards any mark (prepares for writing). */
+  public ByteBuffer clear() {
+    this.pos = 0ul;
+    this.lim = this.cap;
+    this.markPos = BYTE_BUFFER_NO_MARK;
+    return this;
+  }
+
+  /** Sets `limit = position`, `position = 0`, and discards any mark (switches from writing to reading). */
+  public ByteBuffer flip() {
+    this.lim = this.pos;
+    this.pos = 0ul;
+    this.markPos = BYTE_BUFFER_NO_MARK;
+    return this;
+  }
+
+  /** Resets `position = 0` and discards any mark while keeping `limit` unchanged (re-reads data). */
+  public ByteBuffer rewind() {
+    this.pos = 0ul;
+    this.markPos = BYTE_BUFFER_NO_MARK;
+    return this;
+  }
+
+  /**
+   * Moves remaining unread bytes `[position, limit)` down to index `0`, sets
+   * `position = remaining`, `limit = capacity`, and discards any mark.
+   *
+   * @throws UnsupportedOperationException If this buffer is read-only.
+   */
+  public ByteBuffer compact() {
+    ensureWritableState();
+    ulong rem = remaining;
+    if (rem > 0ul && pos > 0ul) {
+      mem.move((void*) (storage.buffer + baseOff), (const void*) (storage.buffer + baseOff + pos), rem);
+    }
+    this.pos = rem;
+    this.lim = this.cap;
+    this.markPos = BYTE_BUFFER_NO_MARK;
+    return this;
+  }
+
+  /** Advances `position` by `count` bytes without reading them. */
+  public ByteBuffer skip(ulong count) {
+    ensureReadable(count);
+    this.pos += count;
+    return this;
+  }
+
+  // ==================== Views & Snapshots ====================
+
+  /**
+   * Returns a zero-copy sub-buffer sharing this buffer's storage over
+   * `[position, limit)` with its own independent `position = 0` and `limit = remaining`.
+   */
+  public ByteBuffer slice() {
+    ulong rem = remaining;
+    return new ByteBuffer(storage, baseOff + pos, rem, 0ul, rem, byteOrder, ro, false);
+  }
+
+  /**
+   * Returns a zero-copy sub-buffer covering `[start, end)` relative to this buffer.
+   *
+   * Satisfies `WritableSliceable<ubyte>` (`buf[start..end]`).
+   */
+  @Override
+  public ByteBuffer slice(ulong start, ulong end) {
+    if (start > end || end > lim) {
+      throw new IndexOutOfBoundsException("Slice range [\{start}, \{end}) out of bounds for ByteBuffer limit \{lim}");
+    }
+    ulong len = end - start;
+    return new ByteBuffer(storage, baseOff + start, len, 0ul, len, byteOrder, ro, false);
+  }
+
+  /**
+   * Returns a new `ByteBuffer` sharing this buffer's storage with independent
+   * `position`, `limit`, `mark`, and `order`.
+   */
+  public ByteBuffer duplicate() {
+    ByteBuffer dup = new ByteBuffer(storage, baseOff, cap, pos, lim, byteOrder, ro, false);
+    dup.markPos = this.markPos;
+    return dup;
+  }
+
+  /** Returns a read-only `ByteBuffer` sharing this buffer's storage. */
+  public ByteBuffer asReadOnly() {
+    ByteBuffer view = new ByteBuffer(storage, baseOff, cap, pos, lim, byteOrder, true, false);
+    view.markPos = this.markPos;
+    return view;
+  }
+
+  /** Creates an independent deep copy of this buffer's `[0, capacity)` content and state. */
+  @Override
+  public ByteBuffer clone() {
+    ubyte[] copyBuf = new ubyte[cap];
+    if (cap > 0ul) {
+      mem.copy((void*) copyBuf.buffer, (const void*) (storage.buffer + baseOff), cap);
+    }
+    ByteBuffer c = new ByteBuffer(copyBuf, 0ul, cap, pos, lim, byteOrder, ro, dyn);
+    c.markPos = this.markPos;
+    return c;
+  }
+
+  /** Copies the active readable range `[position, limit)` into a fresh `ubyte[]`. */
+  public ubyte[] toByteArray() {
+    ulong rem = remaining;
+    ubyte[] out = new ubyte[rem];
+    if (rem > 0ul) {
+      mem.copy((void*) out.buffer, (const void*) (storage.buffer + baseOff + pos), rem);
+    }
+    return out;
+  }
+
+  /** Copies all bytes written so far `[0, position)` into a fresh `ubyte[]`. */
+  public ubyte[] toWrittenBytes() {
+    ubyte[] out = new ubyte[pos];
+    if (pos > 0ul) {
+      mem.copy((void*) out.buffer, (const void*) (storage.buffer + baseOff), pos);
+    }
+    return out;
+  }
+
+  /**
+   * Returns a zero-copy `Slice<ubyte>` covering `[position, limit)`.
+   *
+   * @throws UnsupportedOperationException If this buffer is read-only.
+   */
+  public Slice<ubyte> toSlice() {
+    ensureWritableState();
+    return storage[(baseOff + pos)..(baseOff + lim)];
+  }
+
+  /** Returns a zero-copy read-only `Slice<const ubyte>` covering `[position, limit)`. */
+  public Slice<const ubyte> toReadOnlySlice() {
+    return storage[(baseOff + pos)..(baseOff + lim)];
+  }
+
+  // ==================== WritableSliceable<ubyte> & Absolute Access ====================
+
+  /** Returns the active `limit` of this buffer (for `Indexable<ulong, ubyte>`). */
+  @Override
+  public ulong size() {
+    return lim;
+  }
+
+  /** Reads the byte at absolute `index` (`0 <= index < limit`) without advancing `position`. */
+  @Override
+  public ubyte get(ulong index) {
+    if (index >= lim) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ByteBuffer limit \{lim}");
+    }
+    return storage[baseOff + index];
+  }
+
+  /** Writes `value` at absolute `index` (`0 <= index < limit`) without advancing `position`. */
+  @Override
+  public void set(ulong index, ubyte value) {
+    ensureWritableState();
+    if (index >= lim) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for ByteBuffer limit \{lim}");
+    }
+    storage[baseOff + index] = value;
+  }
+
+  /** Reads a `ushort` at absolute `index` using `order` without advancing `position`. */
+  public ushort getUShortAt(ulong index) {
+    checkAbsRange(index, 2ul);
+    const ubyte* p = storage.buffer + baseOff + index;
+    return byteOrder == ByteOrder.BIG_ENDIAN ? read_u16_be(p) : read_u16_le(p);
+  }
+
+  /** Reads a `uint` at absolute `index` using `order` without advancing `position`. */
+  public uint getUIntAt(ulong index) {
+    checkAbsRange(index, 4ul);
+    const ubyte* p = storage.buffer + baseOff + index;
+    return byteOrder == ByteOrder.BIG_ENDIAN ? read_u32_be(p) : read_u32_le(p);
+  }
+
+  /** Reads a `ulong` at absolute `index` using `order` without advancing `position`. */
+  public ulong getULongAt(ulong index) {
+    checkAbsRange(index, 8ul);
+    const ubyte* p = storage.buffer + baseOff + index;
+    return byteOrder == ByteOrder.BIG_ENDIAN ? read_u64_be(p) : read_u64_le(p);
+  }
+
+  /** Writes a `ushort` at absolute `index` using `order` without advancing `position`. */
+  public ByteBuffer putUShortAt(ulong index, ushort value) {
+    ensureWritableState();
+    checkAbsRange(index, 2ul);
+    ubyte* p = storage.buffer + baseOff + index;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u16_be(p, value);
+    else write_u16_le(p, value);
+    return this;
+  }
+
+  /** Writes a `uint` at absolute `index` using `order` without advancing `position`. */
+  public ByteBuffer putUIntAt(ulong index, uint value) {
+    ensureWritableState();
+    checkAbsRange(index, 4ul);
+    ubyte* p = storage.buffer + baseOff + index;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u32_be(p, value);
+    else write_u32_le(p, value);
+    return this;
+  }
+
+  /** Writes a `ulong` at absolute `index` using `order` without advancing `position`. */
+  public ByteBuffer putULongAt(ulong index, ulong value) {
+    ensureWritableState();
+    checkAbsRange(index, 8ul);
+    ubyte* p = storage.buffer + baseOff + index;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u64_be(p, value);
+    else write_u64_le(p, value);
+    return this;
+  }
+
+  // ==================== Internal Guards & Dynamic Growth ====================
+
+  private void ensureWritableState() {
+    if (ro) {
+      throw new UnsupportedOperationException("Cannot mutate a read-only ByteBuffer");
+    }
+  }
+
+  private void checkAbsRange(ulong index, ulong needed) {
+    if (index > lim || needed > lim - index) {
+      throw new IndexOutOfBoundsException(
+        "Absolute access of \{needed} byte(s) at index \{index} out of bounds for ByteBuffer limit \{lim}"
+      );
+    }
+  }
+
+  private void ensureReadable(ulong needed) {
+    if (needed > remaining) {
+      throw new BufferUnderflowException(
+        "Cannot read \{needed} byte(s); only \{remaining} byte(s) remaining"
+      );
+    }
+  }
+
+  /**
+   * Ensures at least `additional` bytes can be written from `position`.
+   * If `isDynamic` is `true`, automatically grows the backing array and updates
+   * `capacity` and `limit`; otherwise throws `BufferOverflowException`.
+   */
+  public void ensureWritable(ulong additional) {
+    ensureWritableState();
+    if (additional <= remaining) {
+      return;
+    }
+    if (!dyn) {
+      throw new BufferOverflowException(
+        "Cannot write \{additional} byte(s); only \{remaining} byte(s) remaining"
+      );
+    }
+    if (additional > ulong.MAX_VALUE - pos) {
+      throw new AllocationException("Dynamic ByteBuffer size overflow");
+    }
+    ulong needed = pos + additional;
+    if (needed > cap) {
+      ulong newCap = cap < 16ul ? 16ul : cap;
+      while (newCap < needed) {
+        if (newCap > (ulong.MAX_VALUE >> 1ul)) {
+          newCap = needed;
+          break;
+        }
+        newCap <<= 1ul;
+      }
+      ubyte[] grown = new ubyte[newCap];
+      if (pos > 0ul) {
+        mem.copy((void*) grown.buffer, (const void*) (storage.buffer + baseOff), pos);
+      }
+      this.storage = grown;
+      this.baseOff = 0ul;
+      this.cap = newCap;
+    }
+    if (lim < needed) {
+      lim = cap;
+    }
+  }
+
+  // ==================== Relative Reads (Advance Position) ====================
+
+  /** Reads a single unsigned byte and advances `position` by 1. */
+  public ubyte getUByte() {
+    ensureReadable(1ul);
+    ubyte v = storage[baseOff + pos];
+    pos++;
+    return v;
+  }
+
+  /** Reads a single signed byte and advances `position` by 1. */
+  public byte getByte() {
+    return (byte) getUByte();
+  }
+
+  /** Reads a boolean (`0` = `false`, non-zero = `true`) and advances `position` by 1. */
+  public boolean getBool() {
+    return getUByte() != 0u8;
+  }
+
+  /** Reads a 16-bit unsigned integer using `order` and advances `position` by 2. */
+  public ushort getUShort() {
+    ensureReadable(2ul);
+    const ubyte* p = storage.buffer + baseOff + pos;
+    ushort v = byteOrder == ByteOrder.BIG_ENDIAN ? read_u16_be(p) : read_u16_le(p);
+    pos += 2ul;
+    return v;
+  }
+
+  /** Reads a 16-bit signed integer using `order` and advances `position` by 2. */
+  public short getShort() { return (short) getUShort(); }
+
+  /** Reads a 32-bit unsigned integer using `order` and advances `position` by 4. */
+  public uint getUInt() {
+    ensureReadable(4ul);
+    const ubyte* p = storage.buffer + baseOff + pos;
+    uint v = byteOrder == ByteOrder.BIG_ENDIAN ? read_u32_be(p) : read_u32_le(p);
+    pos += 4ul;
+    return v;
+  }
+
+  /** Reads a 32-bit signed integer using `order` and advances `position` by 4. */
+  public int getInt() { return (int) getUInt(); }
+
+  /** Reads a 64-bit unsigned integer using `order` and advances `position` by 8. */
+  public ulong getULong() {
+    ensureReadable(8ul);
+    const ubyte* p = storage.buffer + baseOff + pos;
+    ulong v = byteOrder == ByteOrder.BIG_ENDIAN ? read_u64_be(p) : read_u64_le(p);
+    pos += 8ul;
+    return v;
+  }
+
+  /** Reads a 64-bit signed integer using `order` and advances `position` by 8. */
+  public long getLong() { return (long) getULong(); }
+
+  /** Reads a 128-bit unsigned integer using `order` and advances `position` by 16. */
+  public ucent getUCent() {
+    ensureReadable(16ul);
+    const ubyte* p = storage.buffer + baseOff + pos;
+    ucent v = byteOrder == ByteOrder.BIG_ENDIAN ? read_u128_be(p) : read_u128_le(p);
+    pos += 16ul;
+    return v;
+  }
+
+  /** Reads a 128-bit signed integer using `order` and advances `position` by 16. */
+  public cent getCent() { return (cent) getUCent(); }
+
+  /** Reads an IEEE 754 `half` using `order` and advances `position` by 2. */
+  public half getHalf() { return from_bits_half(getUShort()); }
+
+  /** Reads an IEEE 754 `float` using `order` and advances `position` by 4. */
+  public float getFloat() { return from_bits_float(getUInt()); }
+
+  /** Reads an IEEE 754 `double` using `order` and advances `position` by 8. */
+  public double getDouble() { return from_bits_double(getULong()); }
+
+  /** Reads an IEEE 754 `decimal` using `order` and advances `position` by 16. */
+  public decimal getDecimal() { return from_bits_decimal(getUCent()); }
+
+  /** Reads `count` bytes into a new `ubyte[]` and advances `position` by `count`. */
+  public ubyte[] getBytes(ulong count) {
+    ensureReadable(count);
+    ubyte[] out = new ubyte[count];
+    if (count > 0ul) {
+      mem.copy((void*) out.buffer, (const void*) (storage.buffer + baseOff + pos), count);
+      pos += count;
+    }
+    return out;
+  }
+
+  /** Reads `dst.length` bytes into `dst` and advances `position` by `dst.length`. */
+  public ByteBuffer getBytes(Slice<ubyte> dst) {
+    ensureReadable(dst.length);
+    if (dst.length > 0ul) {
+      mem.copy((void*) dst.buffer, (const void*) (storage.buffer + baseOff + pos), dst.length);
+      pos += dst.length;
+    }
+    return this;
+  }
+
+  /** Reads `byteLen` UTF-8 bytes as a `string` and advances `position` by `byteLen`. */
+  public string getString(ulong byteLen) {
+    if (byteLen == 0ul) {
+      return "";
+    }
+    return string.fromBytes(getBytes(byteLen));
+  }
+
+  /**
+   * Reads a NUL-terminated (`0x00`) UTF-8 C-string and advances `position` past the NUL byte.
+   *
+   * @throws BufferUnderflowException If no `0x00` terminator is found before `limit`.
+   */
+  public string getCString() {
+    const ubyte* ptr = storage.buffer + baseOff;
+    ulong scan = pos;
+    while (scan < lim && ptr[scan] != 0u8) {
+      scan++;
+    }
+    if (scan >= lim) {
+      throw new BufferUnderflowException("Unterminated C-string in ByteBuffer");
+    }
+    ulong strLen = scan - pos;
+    string result = strLen == 0ul ? "" : getString(strLen);
+    pos++; // consume NUL terminator
+    return result;
+  }
+
+  // ==================== Relative Writes (Advance Position, Fluent) ====================
+
+  /** Writes a single unsigned byte and advances `position` by 1. */
+  public ByteBuffer putUByte(ubyte value) {
+    ensureWritable(1ul);
+    storage[baseOff + pos] = value;
+    pos++;
+    return this;
+  }
+
+  /** Writes a single signed byte and advances `position` by 1. */
+  public ByteBuffer putByte(byte value) {
+    return putUByte((ubyte) value);
+  }
+
+  /** Writes a boolean (`1` for `true`, `0` for `false`) and advances `position` by 1. */
+  public ByteBuffer putBool(boolean value) {
+    return putUByte(value ? 1u8 : 0u8);
+  }
+
+  /** Writes a 16-bit unsigned integer using `order` and advances `position` by 2. */
+  public ByteBuffer putUShort(ushort value) {
+    ensureWritable(2ul);
+    ubyte* p = storage.buffer + baseOff + pos;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u16_be(p, value);
+    else write_u16_le(p, value);
+    pos += 2ul;
+    return this;
+  }
+
+  /** Writes a 16-bit signed integer using `order` and advances `position` by 2. */
+  public ByteBuffer putShort(short value) { return putUShort((ushort) value); }
+
+  /** Writes a 32-bit unsigned integer using `order` and advances `position` by 4. */
+  public ByteBuffer putUInt(uint value) {
+    ensureWritable(4ul);
+    ubyte* p = storage.buffer + baseOff + pos;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u32_be(p, value);
+    else write_u32_le(p, value);
+    pos += 4ul;
+    return this;
+  }
+
+  /** Writes a 32-bit signed integer using `order` and advances `position` by 4. */
+  public ByteBuffer putInt(int value) { return putUInt((uint) value); }
+
+  /** Writes a 64-bit unsigned integer using `order` and advances `position` by 8. */
+  public ByteBuffer putULong(ulong value) {
+    ensureWritable(8ul);
+    ubyte* p = storage.buffer + baseOff + pos;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u64_be(p, value);
+    else write_u64_le(p, value);
+    pos += 8ul;
+    return this;
+  }
+
+  /** Writes a 64-bit signed integer using `order` and advances `position` by 8. */
+  public ByteBuffer putLong(long value) { return putULong((ulong) value); }
+
+  /** Writes a 128-bit unsigned integer using `order` and advances `position` by 16. */
+  public ByteBuffer putUCent(ucent value) {
+    ensureWritable(16ul);
+    ubyte* p = storage.buffer + baseOff + pos;
+    if (byteOrder == ByteOrder.BIG_ENDIAN) write_u128_be(p, value);
+    else write_u128_le(p, value);
+    pos += 16ul;
+    return this;
+  }
+
+  /** Writes a 128-bit signed integer using `order` and advances `position` by 16. */
+  public ByteBuffer putCent(cent value) { return putUCent((ucent) value); }
+
+  /** Writes an IEEE 754 `half` using `order` and advances `position` by 2. */
+  public ByteBuffer putHalf(half value) { return putUShort(to_bits(value)); }
+
+  /** Writes an IEEE 754 `float` using `order` and advances `position` by 4. */
+  public ByteBuffer putFloat(float value) { return putUInt(to_bits(value)); }
+
+  /** Writes an IEEE 754 `double` using `order` and advances `position` by 8. */
+  public ByteBuffer putDouble(double value) { return putULong(to_bits(value)); }
+
+  /** Writes an IEEE 754 `decimal` using `order` and advances `position` by 16. */
+  public ByteBuffer putDecimal(decimal value) { return putUCent(to_bits(value)); }
+
+  /** Writes `len` raw bytes from `ptr` and advances `position` by `len`. */
+  public ByteBuffer putBytes(const ubyte* ptr, ulong len) {
+    if (len == 0ul) {
+      ensureWritableState();
+      return this;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source pointer cannot be null");
+    }
+    ensureWritable(len);
+    mem.move((void*) (storage.buffer + baseOff + pos), (const void*) ptr, len);
+    pos += len;
+    return this;
+  }
+
+  /** Writes all bytes from `src` and advances `position` by `src.length`. */
+  public ByteBuffer putBytes(Slice<const ubyte> src) {
+    return putBytes(src.buffer, src.length);
+  }
+
+  /** Transfers all remaining bytes from `src` into `this`, advancing both buffers' positions. */
+  public ByteBuffer putBuffer(ByteBuffer src) {
+    if (src == null) {
+      throw new IllegalArgumentException("Source ByteBuffer cannot be null");
+    }
+    if (src === this) {
+      throw new IllegalArgumentException("Cannot put a ByteBuffer into itself");
+    }
+    ulong rem = src.remaining;
+    if (rem == 0ul) {
+      ensureWritableState();
+      return this;
+    }
+    ensureWritable(rem);
+    mem.move((void*) (storage.buffer + baseOff + pos), (const void*) (src.storage.buffer + src.baseOff + src.pos), rem);
+    pos += rem;
+    src.pos += rem;
+    return this;
+  }
+
+  /** Writes the raw UTF-8 bytes of `text` (without NUL terminator). */
+  public ByteBuffer putString(string text) {
+    return putBytes(text.buffer, text.length);
+  }
+
+  /** Writes the UTF-8 bytes of `text` followed by a `0x00` NUL terminator. */
+  public ByteBuffer putCString(string text) {
+    ensureWritable(text.length + 1ul);
+    if (text.length > 0ul) {
+      mem.copy((void*) (storage.buffer + baseOff + pos), (const void*) text.buffer, text.length);
+      pos += text.length;
+    }
+    storage[baseOff + pos] = 0u8;
+    pos++;
+    return this;
+  }
+
+  @Override
+  public string toString() {
+    return "ByteBuffer(pos=\{pos}, lim=\{lim}, cap=\{cap}, order=\{byteOrder.name()}, ro=\{ro}, dyn=\{dyn})";
+  }
+}

@@ -1,0 +1,370 @@
+import parent collections;
+
+internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterator<T> {
+  private PriorityQueue<T> queue;
+  private ulong cursor;
+  private ulong lastRet;
+  private boolean canRemove;
+  private ulong expectedModCount;
+
+  internal PriorityQueueIterator(PriorityQueue<T> queue) {
+    this.queue = queue;
+    this.cursor = 0ul;
+    this.lastRet = 0ul;
+    this.canRemove = false;
+    this.expectedModCount = queue.modCount;
+  }
+
+  private void checkForComodification() {
+    if (queue.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("PriorityQueue was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor < queue.size();
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < queue.size();
+  }
+
+  @Override
+  public T next() {
+    checkForComodification();
+    if (cursor >= queue.size()) {
+      throw new NoSuchElementException("PriorityQueue iterator exhausted");
+    }
+    T val = queue.elementAtSlot(cursor);
+    lastRet = cursor;
+    cursor++;
+    canRemove = true;
+    return val;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    if (cursor >= queue.size()) {
+      throw new NoSuchElementException("PriorityQueue iterator exhausted");
+    }
+    T val = queue.elementAtSlot(cursor);
+    lastRet = cursor;
+    cursor++;
+    canRemove = true;
+    return val;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    queue.removeAtSlot(lastRet);
+    cursor = lastRet;
+    canRemove = false;
+    expectedModCount = queue.modCount;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    queue.removeAtSlot(lastRet);
+    cursor = lastRet;
+    canRemove = false;
+    expectedModCount = queue.modCount;
+  }
+}
+
+/**
+ * Unbounded binary **min-heap** `Queue<T>` ordered by natural `Comparable<T>`
+ * order (or a custom `Comparator<T>`, such as `reverse_order<T>()` for a max-heap).
+ *
+ * Provides $O(\log n)$ `enqueue`/`add`/`dequeue`/`poll` and $O(1)$ `peek`.
+ *
+ * @see Queue
+ * @see ArrayDeque
+ * @since 0.1.7
+ */
+class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+
+  private T[] heap;
+  private ulong count;
+  private T zeroSlot;
+  private Comparator<T> comparator;
+  internal ulong modCount;
+
+  /** Number of elements currently in this priority queue. */
+  public ulong length => count;
+
+  /** Creates an empty `PriorityQueue<T>` using natural `Comparable<T>` order. */
+  public PriorityQueue() {
+    this(DEFAULT_INITIAL_CAPACITY, null);
+  }
+
+  /** Creates an empty `PriorityQueue<T>` with initial capacity `initialCapacity`. */
+  public PriorityQueue(ulong initialCapacity) {
+    this(initialCapacity, null);
+  }
+
+  /** Creates an empty `PriorityQueue<T>` ordered by `comparator`. */
+  public PriorityQueue(Comparator<T> comparator) {
+    if (comparator == null) {
+      throw new NullPointerException("comparator must not be null.");
+    }
+    this.heap = new T[DEFAULT_INITIAL_CAPACITY];
+    this.count = 0ul;
+    this.comparator = comparator;
+    this.modCount = 0ul;
+  }
+
+  /** Creates an empty `PriorityQueue<T>` with explicit `initialCapacity` and optional `comparator`. */
+  public PriorityQueue(ulong initialCapacity, Comparator<T> comparator) {
+    ulong cap = initialCapacity < 4ul ? 4ul : initialCapacity;
+    this.heap = new T[cap];
+    this.count = 0ul;
+    this.comparator = comparator;
+    this.modCount = 0ul;
+  }
+
+  /** Creates a `PriorityQueue<T>` heapified in $O(n)$ from `items`. */
+  public PriorityQueue(T[] items) {
+    ulong cap = items.length < DEFAULT_INITIAL_CAPACITY ? DEFAULT_INITIAL_CAPACITY : items.length;
+    this.heap = new T[cap];
+    this.count = items.length;
+    this.comparator = null;
+    this.modCount = 0ul;
+    for (ulong i = 0ul; i < items.length; i++) {
+      this.heap[i] = items[i];
+    }
+    heapify();
+  }
+
+  private int compareItems(T a, T b) {
+    if (comparator != null) {
+      return comparator.compare(a, b);
+    }
+    return a.compareTo(b);
+  }
+
+  private void ensureCapacity(ulong minCap) {
+    if (minCap <= heap.length) {
+      return;
+    }
+    ulong newCap = heap.length < 4ul ? 4ul : heap.length;
+    while (newCap < minCap) {
+      ulong halfCap = newCap >> 1ul;
+      ulong step = halfCap == 0ul ? 1ul : halfCap;
+      if (newCap > ulong.MAX_VALUE - step) {
+        newCap = minCap;
+        break;
+      }
+      newCap += step;
+    }
+    T[] grown = new T[newCap];
+    for (ulong i = 0ul; i < count; i++) {
+      grown[i] = heap[i];
+    }
+    heap = grown;
+  }
+
+  private void siftUp(ulong idx, T value) {
+    ulong k = idx;
+    while (k > 0ul) {
+      ulong parent = (k - 1ul) >> 1ul;
+      T pVal = heap[parent];
+      if (compareItems(value, pVal) >= 0) {
+        break;
+      }
+      heap[k] = pVal;
+      k = parent;
+    }
+    heap[k] = value;
+  }
+
+  private void siftDown(ulong idx, T value) {
+    ulong k = idx;
+    ulong halfCount = count >> 1ul;
+    while (k < halfCount) {
+      ulong child = (k << 1ul) + 1ul;
+      T best = heap[child];
+      ulong right = child + 1ul;
+      if (right < count && compareItems(heap[right], best) < 0) {
+        child = right;
+        best = heap[right];
+      }
+      if (compareItems(value, best) <= 0) {
+        break;
+      }
+      heap[k] = best;
+      k = child;
+    }
+    heap[k] = value;
+  }
+
+  private void heapify() {
+    if (count <= 1ul) {
+      return;
+    }
+    ulong i = count >> 1ul;
+    while (i > 0ul) {
+      i--;
+      siftDown(i, heap[i]);
+    }
+  }
+
+  internal T elementAtSlot(ulong idx) {
+    return heap[idx];
+  }
+
+  internal void removeAtSlot(ulong idx) {
+    count--;
+    modCount++;
+    if (idx == count) {
+      heap[idx] = zeroSlot;
+      return;
+    }
+    T moved = heap[count];
+    heap[count] = zeroSlot;
+    siftDown(idx, moved);
+    if (heap[idx] == moved) {
+      siftUp(idx, moved);
+    }
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public void enqueue(T value) {
+    ensureCapacity(count + 1ul);
+    ulong i = count;
+    count++;
+    modCount++;
+    if (i == 0ul) {
+      heap[0] = value;
+    } else {
+      siftUp(i, value);
+    }
+  }
+
+  @Override
+  public boolean add(T value) {
+    enqueue(value);
+    return true;
+  }
+
+  @Override
+  public T dequeue() {
+    if (count == 0ul) {
+      throw new NoSuchElementException("PriorityQueue is empty");
+    }
+    T result = heap[0];
+    count--;
+    modCount++;
+    T last = heap[count];
+    heap[count] = zeroSlot;
+    if (count > 0ul) {
+      siftDown(0ul, last);
+    }
+    return result;
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    if (count == 0ul) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(dequeue());
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    if (count == 0ul) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(heap[0]);
+  }
+
+  @Override
+  public boolean contains(T value) {
+    for (ulong i = 0ul; i < count; i++) {
+      if (heap[i] == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    for (ulong i = 0ul; i < count; i++) {
+      if (heap[i] == value) {
+        removeAtSlot(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public void clear() {
+    for (ulong i = 0ul; i < count; i++) {
+      heap[i] = zeroSlot;
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public T[] toArray() {
+    T[] out = new T[count];
+    for (ulong i = 0ul; i < count; i++) {
+      out[i] = heap[i];
+    }
+    return out;
+  }
+
+  /** Returns a freshly allocated `T[]` sorted in priority order without mutating this queue. */
+  public T[] toSortedArray() {
+    PriorityQueue<T> copy = clone();
+    T[] out = new T[copy.count];
+    ulong i = 0ul;
+    while (!copy.isEmpty()) {
+      out[i] = copy.dequeue();
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new PriorityQueueIterator<T>(this);
+  }
+
+  @Override
+  public PriorityQueue<T> clone() {
+    PriorityQueue<T> copy = new PriorityQueue<T>(count < DEFAULT_INITIAL_CAPACITY ? DEFAULT_INITIAL_CAPACITY : count, comparator);
+    copy.count = count;
+    for (ulong i = 0ul; i < count; i++) {
+      copy.heap[i] = heap[i];
+    }
+    return copy;
+  }
+}

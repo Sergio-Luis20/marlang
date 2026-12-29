@@ -1,0 +1,377 @@
+import parent bytes;
+
+private void check_slice_range(ulong length, ulong offset, ulong needed) {
+  if (offset > length || needed > length - offset) {
+    throw new IndexOutOfBoundsException(
+      "Binary access of \{needed} byte(s) at offset \{offset} out of bounds for length \{length}"
+    );
+  }
+}
+
+// ==================== Raw Pointer Unaligned Readers ====================
+
+/** Reads a 16-bit unsigned big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ushort read_u16_be(const ubyte* ptr) {
+  return (((ushort) ptr[0]) << 8u16) | ((ushort) ptr[1]);
+}
+
+/** Reads a 16-bit unsigned little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ushort read_u16_le(const ubyte* ptr) {
+  return ((ushort) ptr[0]) | (((ushort) ptr[1]) << 8u16);
+}
+
+/** Reads a 16-bit signed big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+short read_i16_be(const ubyte* ptr) { return (short) read_u16_be(ptr); }
+
+/** Reads a 16-bit signed little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+short read_i16_le(const ubyte* ptr) { return (short) read_u16_le(ptr); }
+
+/** Reads a 32-bit unsigned big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+uint read_u32_be(const ubyte* ptr) {
+  return (((uint) ptr[0]) << 24u32)
+    | (((uint) ptr[1]) << 16u32)
+    | (((uint) ptr[2]) << 8u32)
+    | ((uint) ptr[3]);
+}
+
+/** Reads a 32-bit unsigned little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+uint read_u32_le(const ubyte* ptr) {
+  return ((uint) ptr[0])
+    | (((uint) ptr[1]) << 8u32)
+    | (((uint) ptr[2]) << 16u32)
+    | (((uint) ptr[3]) << 24u32);
+}
+
+/** Reads a 32-bit signed big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+int read_i32_be(const ubyte* ptr) { return (int) read_u32_be(ptr); }
+
+/** Reads a 32-bit signed little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+int read_i32_le(const ubyte* ptr) { return (int) read_u32_le(ptr); }
+
+/** Reads a 64-bit unsigned big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ulong read_u64_be(const ubyte* ptr) {
+  return (((ulong) read_u32_be(ptr)) << 32ul) | ((ulong) read_u32_be(ptr + 4ul));
+}
+
+/** Reads a 64-bit unsigned little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ulong read_u64_le(const ubyte* ptr) {
+  return ((ulong) read_u32_le(ptr)) | (((ulong) read_u32_le(ptr + 4ul)) << 32ul);
+}
+
+/** Reads a 64-bit signed big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+long read_i64_be(const ubyte* ptr) { return (long) read_u64_be(ptr); }
+
+/** Reads a 64-bit signed little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+long read_i64_le(const ubyte* ptr) { return (long) read_u64_le(ptr); }
+
+/** Reads a 128-bit unsigned big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ucent read_u128_be(const ubyte* ptr) {
+  return (((ucent) read_u64_be(ptr)) << 64u128) | ((ucent) read_u64_be(ptr + 8ul));
+}
+
+/** Reads a 128-bit unsigned little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+ucent read_u128_le(const ubyte* ptr) {
+  return ((ucent) read_u64_le(ptr)) | (((ucent) read_u64_le(ptr + 8ul)) << 64u128);
+}
+
+/** Reads a 128-bit signed big-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+cent read_i128_be(const ubyte* ptr) { return (cent) read_u128_be(ptr); }
+
+/** Reads a 128-bit signed little-endian integer from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+cent read_i128_le(const ubyte* ptr) { return (cent) read_u128_le(ptr); }
+
+/** Reads an IEEE 754 binary16 `half` in big-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+half read_f16_be(const ubyte* ptr) { return from_bits_half(read_u16_be(ptr)); }
+/** Reads an IEEE 754 binary16 `half` in little-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+half read_f16_le(const ubyte* ptr) { return from_bits_half(read_u16_le(ptr)); }
+/** Reads an IEEE 754 binary32 `float` in big-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+float read_f32_be(const ubyte* ptr) { return from_bits_float(read_u32_be(ptr)); }
+/** Reads an IEEE 754 binary32 `float` in little-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+float read_f32_le(const ubyte* ptr) { return from_bits_float(read_u32_le(ptr)); }
+/** Reads an IEEE 754 binary64 `double` in big-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+double read_f64_be(const ubyte* ptr) { return from_bits_double(read_u64_be(ptr)); }
+/** Reads an IEEE 754 binary64 `double` in little-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+double read_f64_le(const ubyte* ptr) { return from_bits_double(read_u64_le(ptr)); }
+/** Reads an IEEE 754 binary128 `decimal` in big-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+decimal read_f128_be(const ubyte* ptr) { return from_bits_decimal(read_u128_be(ptr)); }
+/** Reads an IEEE 754 binary128 `decimal` in little-endian byte order from `ptr`. */
+@Inline(InlineMode.ALWAYS)
+decimal read_f128_le(const ubyte* ptr) { return from_bits_decimal(read_u128_le(ptr)); }
+
+// ==================== Raw Pointer Unaligned Writers ====================
+
+/** Writes a 16-bit unsigned integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u16_be(ubyte* ptr, ushort value) {
+  ptr[0] = (ubyte) ((value >> 8u16) & 0xFFu16);
+  ptr[1] = (ubyte) (value & 0xFFu16);
+}
+
+/** Writes a 16-bit unsigned integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u16_le(ubyte* ptr, ushort value) {
+  ptr[0] = (ubyte) (value & 0xFFu16);
+  ptr[1] = (ubyte) ((value >> 8u16) & 0xFFu16);
+}
+
+/** Writes a 16-bit signed integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i16_be(ubyte* ptr, short value) { write_u16_be(ptr, (ushort) value); }
+/** Writes a 16-bit signed integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i16_le(ubyte* ptr, short value) { write_u16_le(ptr, (ushort) value); }
+
+/** Writes a 32-bit unsigned integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u32_be(ubyte* ptr, uint value) {
+  ptr[0] = (ubyte) ((value >> 24u32) & 0xFFu32);
+  ptr[1] = (ubyte) ((value >> 16u32) & 0xFFu32);
+  ptr[2] = (ubyte) ((value >> 8u32) & 0xFFu32);
+  ptr[3] = (ubyte) (value & 0xFFu32);
+}
+
+/** Writes a 32-bit unsigned integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u32_le(ubyte* ptr, uint value) {
+  ptr[0] = (ubyte) (value & 0xFFu32);
+  ptr[1] = (ubyte) ((value >> 8u32) & 0xFFu32);
+  ptr[2] = (ubyte) ((value >> 16u32) & 0xFFu32);
+  ptr[3] = (ubyte) ((value >> 24u32) & 0xFFu32);
+}
+
+/** Writes a 32-bit signed integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i32_be(ubyte* ptr, int value) { write_u32_be(ptr, (uint) value); }
+/** Writes a 32-bit signed integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i32_le(ubyte* ptr, int value) { write_u32_le(ptr, (uint) value); }
+
+/** Writes a 64-bit unsigned integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u64_be(ubyte* ptr, ulong value) {
+  write_u32_be(ptr, (uint) (value >> 32ul));
+  write_u32_be(ptr + 4ul, (uint) value);
+}
+
+/** Writes a 64-bit unsigned integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u64_le(ubyte* ptr, ulong value) {
+  write_u32_le(ptr, (uint) value);
+  write_u32_le(ptr + 4ul, (uint) (value >> 32ul));
+}
+
+/** Writes a 64-bit signed integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i64_be(ubyte* ptr, long value) { write_u64_be(ptr, (ulong) value); }
+/** Writes a 64-bit signed integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i64_le(ubyte* ptr, long value) { write_u64_le(ptr, (ulong) value); }
+
+/** Writes a 128-bit unsigned integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u128_be(ubyte* ptr, ucent value) {
+  write_u64_be(ptr, (ulong) (value >> 64u128));
+  write_u64_be(ptr + 8ul, (ulong) value);
+}
+
+/** Writes a 128-bit unsigned integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_u128_le(ubyte* ptr, ucent value) {
+  write_u64_le(ptr, (ulong) value);
+  write_u64_le(ptr + 8ul, (ulong) (value >> 64u128));
+}
+
+/** Writes a 128-bit signed integer in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i128_be(ubyte* ptr, cent value) { write_u128_be(ptr, (ucent) value); }
+/** Writes a 128-bit signed integer in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_i128_le(ubyte* ptr, cent value) { write_u128_le(ptr, (ucent) value); }
+
+/** Writes an IEEE 754 `half` in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f16_be(ubyte* ptr, half value) { write_u16_be(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `half` in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f16_le(ubyte* ptr, half value) { write_u16_le(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `float` in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f32_be(ubyte* ptr, float value) { write_u32_be(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `float` in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f32_le(ubyte* ptr, float value) { write_u32_le(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `double` in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f64_be(ubyte* ptr, double value) { write_u64_be(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `double` in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f64_le(ubyte* ptr, double value) { write_u64_le(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `decimal` in big-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f128_be(ubyte* ptr, decimal value) { write_u128_be(ptr, to_bits(value)); }
+/** Writes an IEEE 754 `decimal` in little-endian byte order to `ptr`. */
+@Inline(InlineMode.ALWAYS)
+void write_f128_le(ubyte* ptr, decimal value) { write_u128_le(ptr, to_bits(value)); }
+
+// ==================== Bounds-Checked Slice Readers & Writers ====================
+
+ushort read_u16_be(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 2ul);
+  return read_u16_be(src.buffer + offset);
+}
+ushort read_u16_le(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 2ul);
+  return read_u16_le(src.buffer + offset);
+}
+short read_i16_be(Slice<const ubyte> src, ulong offset) { return (short) read_u16_be(src, offset); }
+short read_i16_le(Slice<const ubyte> src, ulong offset) { return (short) read_u16_le(src, offset); }
+
+uint read_u32_be(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 4ul);
+  return read_u32_be(src.buffer + offset);
+}
+uint read_u32_le(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 4ul);
+  return read_u32_le(src.buffer + offset);
+}
+int read_i32_be(Slice<const ubyte> src, ulong offset) { return (int) read_u32_be(src, offset); }
+int read_i32_le(Slice<const ubyte> src, ulong offset) { return (int) read_u32_le(src, offset); }
+
+ulong read_u64_be(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 8ul);
+  return read_u64_be(src.buffer + offset);
+}
+ulong read_u64_le(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 8ul);
+  return read_u64_le(src.buffer + offset);
+}
+long read_i64_be(Slice<const ubyte> src, ulong offset) { return (long) read_u64_be(src, offset); }
+long read_i64_le(Slice<const ubyte> src, ulong offset) { return (long) read_u64_le(src, offset); }
+
+ucent read_u128_be(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 16ul);
+  return read_u128_be(src.buffer + offset);
+}
+ucent read_u128_le(Slice<const ubyte> src, ulong offset) {
+  check_slice_range(src.length, offset, 16ul);
+  return read_u128_le(src.buffer + offset);
+}
+cent read_i128_be(Slice<const ubyte> src, ulong offset) { return (cent) read_u128_be(src, offset); }
+cent read_i128_le(Slice<const ubyte> src, ulong offset) { return (cent) read_u128_le(src, offset); }
+
+half read_f16_be(Slice<const ubyte> src, ulong offset) { return from_bits_half(read_u16_be(src, offset)); }
+half read_f16_le(Slice<const ubyte> src, ulong offset) { return from_bits_half(read_u16_le(src, offset)); }
+float read_f32_be(Slice<const ubyte> src, ulong offset) { return from_bits_float(read_u32_be(src, offset)); }
+float read_f32_le(Slice<const ubyte> src, ulong offset) { return from_bits_float(read_u32_le(src, offset)); }
+double read_f64_be(Slice<const ubyte> src, ulong offset) { return from_bits_double(read_u64_be(src, offset)); }
+double read_f64_le(Slice<const ubyte> src, ulong offset) { return from_bits_double(read_u64_le(src, offset)); }
+decimal read_f128_be(Slice<const ubyte> src, ulong offset) { return from_bits_decimal(read_u128_be(src, offset)); }
+decimal read_f128_le(Slice<const ubyte> src, ulong offset) { return from_bits_decimal(read_u128_le(src, offset)); }
+
+void write_u16_be(Slice<ubyte> dst, ulong offset, ushort value) {
+  check_slice_range(dst.length, offset, 2ul);
+  write_u16_be(dst.buffer + offset, value);
+}
+void write_u16_le(Slice<ubyte> dst, ulong offset, ushort value) {
+  check_slice_range(dst.length, offset, 2ul);
+  write_u16_le(dst.buffer + offset, value);
+}
+void write_i16_be(Slice<ubyte> dst, ulong offset, short value) { write_u16_be(dst, offset, (ushort) value); }
+void write_i16_le(Slice<ubyte> dst, ulong offset, short value) { write_u16_le(dst, offset, (ushort) value); }
+
+void write_u32_be(Slice<ubyte> dst, ulong offset, uint value) {
+  check_slice_range(dst.length, offset, 4ul);
+  write_u32_be(dst.buffer + offset, value);
+}
+void write_u32_le(Slice<ubyte> dst, ulong offset, uint value) {
+  check_slice_range(dst.length, offset, 4ul);
+  write_u32_le(dst.buffer + offset, value);
+}
+void write_i32_be(Slice<ubyte> dst, ulong offset, int value) { write_u32_be(dst, offset, (uint) value); }
+void write_i32_le(Slice<ubyte> dst, ulong offset, int value) { write_u32_le(dst, offset, (uint) value); }
+
+void write_u64_be(Slice<ubyte> dst, ulong offset, ulong value) {
+  check_slice_range(dst.length, offset, 8ul);
+  write_u64_be(dst.buffer + offset, value);
+}
+void write_u64_le(Slice<ubyte> dst, ulong offset, ulong value) {
+  check_slice_range(dst.length, offset, 8ul);
+  write_u64_le(dst.buffer + offset, value);
+}
+void write_i64_be(Slice<ubyte> dst, ulong offset, long value) { write_u64_be(dst, offset, (ulong) value); }
+void write_i64_le(Slice<ubyte> dst, ulong offset, long value) { write_u64_le(dst, offset, (ulong) value); }
+
+void write_u128_be(Slice<ubyte> dst, ulong offset, ucent value) {
+  check_slice_range(dst.length, offset, 16ul);
+  write_u128_be(dst.buffer + offset, value);
+}
+void write_u128_le(Slice<ubyte> dst, ulong offset, ucent value) {
+  check_slice_range(dst.length, offset, 16ul);
+  write_u128_le(dst.buffer + offset, value);
+}
+void write_i128_be(Slice<ubyte> dst, ulong offset, cent value) { write_u128_be(dst, offset, (ucent) value); }
+void write_i128_le(Slice<ubyte> dst, ulong offset, cent value) { write_u128_le(dst, offset, (ucent) value); }
+
+void write_f16_be(Slice<ubyte> dst, ulong offset, half value) { write_u16_be(dst, offset, to_bits(value)); }
+void write_f16_le(Slice<ubyte> dst, ulong offset, half value) { write_u16_le(dst, offset, to_bits(value)); }
+void write_f32_be(Slice<ubyte> dst, ulong offset, float value) { write_u32_be(dst, offset, to_bits(value)); }
+void write_f32_le(Slice<ubyte> dst, ulong offset, float value) { write_u32_le(dst, offset, to_bits(value)); }
+void write_f64_be(Slice<ubyte> dst, ulong offset, double value) { write_u64_be(dst, offset, to_bits(value)); }
+void write_f64_le(Slice<ubyte> dst, ulong offset, double value) { write_u64_le(dst, offset, to_bits(value)); }
+void write_f128_be(Slice<ubyte> dst, ulong offset, decimal value) { write_u128_be(dst, offset, to_bits(value)); }
+void write_f128_le(Slice<ubyte> dst, ulong offset, decimal value) { write_u128_le(dst, offset, to_bits(value)); }
+
+// ==================== Dynamic ByteOrder Helpers ====================
+
+ushort read_u16(Slice<const ubyte> src, ulong offset, ByteOrder order) {
+  return order == ByteOrder.BIG_ENDIAN ? read_u16_be(src, offset) : read_u16_le(src, offset);
+}
+uint read_u32(Slice<const ubyte> src, ulong offset, ByteOrder order) {
+  return order == ByteOrder.BIG_ENDIAN ? read_u32_be(src, offset) : read_u32_le(src, offset);
+}
+ulong read_u64(Slice<const ubyte> src, ulong offset, ByteOrder order) {
+  return order == ByteOrder.BIG_ENDIAN ? read_u64_be(src, offset) : read_u64_le(src, offset);
+}
+ucent read_u128(Slice<const ubyte> src, ulong offset, ByteOrder order) {
+  return order == ByteOrder.BIG_ENDIAN ? read_u128_be(src, offset) : read_u128_le(src, offset);
+}
+
+void write_u16(Slice<ubyte> dst, ulong offset, ushort value, ByteOrder order) {
+  if (order == ByteOrder.BIG_ENDIAN) write_u16_be(dst, offset, value);
+  else write_u16_le(dst, offset, value);
+}
+void write_u32(Slice<ubyte> dst, ulong offset, uint value, ByteOrder order) {
+  if (order == ByteOrder.BIG_ENDIAN) write_u32_be(dst, offset, value);
+  else write_u32_le(dst, offset, value);
+}
+void write_u64(Slice<ubyte> dst, ulong offset, ulong value, ByteOrder order) {
+  if (order == ByteOrder.BIG_ENDIAN) write_u64_be(dst, offset, value);
+  else write_u64_le(dst, offset, value);
+}
+void write_u128(Slice<ubyte> dst, ulong offset, ucent value, ByteOrder order) {
+  if (order == ByteOrder.BIG_ENDIAN) write_u128_be(dst, offset, value);
+  else write_u128_le(dst, offset, value);
+}

@@ -56,7 +56,7 @@ internal class TreeSetIterator<T> implements Iterator<T> {
  * @see HashSet
  * @since 0.1.2
  */
-class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
+class TreeSet<T extends Comparable<T>> implements NavigableSet<T>, Cloneable {
   private TreeMap<T, boolean> map;
   private Comparator<T> comparator;
 
@@ -167,53 +167,63 @@ class TreeSet<T extends Comparable<T>> implements Set<T>, Cloneable {
   // ==================== Ordered / Navigable Queries ====================
 
   /** Returns the smallest element, or throws `NoSuchElementException` if empty. */
+  @Override
   public T first() {
     return map.firstKey();
   }
 
   /** Returns the largest element, or throws `NoSuchElementException` if empty. */
+  @Override
   public T last() {
     return map.lastKey();
   }
 
   /** Returns the smallest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<T> tryFirst() {
     return map.tryFirstKey();
   }
 
   /** Returns the largest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<T> tryLast() {
     return map.tryLastKey();
   }
 
   /** Removes and returns the smallest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<T> pollFirst() {
     Maybe<MapEntry<T, boolean>> entry = map.pollFirstEntry();
     return entry.isPresent ? Maybe<T>(entry.unwrap().key) : Maybe<T>();
   }
 
   /** Removes and returns the largest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<T> pollLast() {
     Maybe<MapEntry<T, boolean>> entry = map.pollLastEntry();
     return entry.isPresent ? Maybe<T>(entry.unwrap().key) : Maybe<T>();
   }
 
   /** Returns the greatest element `<= value`, wrapped in `Maybe<T>`. */
+  @Override
   public Maybe<T> floor(T value) {
     return map.floorKey(value);
   }
 
   /** Returns the least element `>= value`, wrapped in `Maybe<T>`. */
+  @Override
   public Maybe<T> ceiling(T value) {
     return map.ceilingKey(value);
   }
 
   /** Returns the greatest element `< value`, wrapped in `Maybe<T>`. */
+  @Override
   public Maybe<T> lower(T value) {
     return map.lowerKey(value);
   }
 
   /** Returns the least element `> value`, wrapped in `Maybe<T>`. */
+  @Override
   public Maybe<T> higher(T value) {
     return map.higherKey(value);
   }

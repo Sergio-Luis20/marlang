@@ -1521,6 +1521,16 @@ final class SemanticMemberResolver {
                         true,
                         autoDeref
                 );
+                case "compareTo" -> BuiltinTypes.isBuiltInComparable(baseType)
+                        ? new ResolvedMember(
+                                MemberKind.BUILTIN_COMPARE_TO,
+                                "compareTo",
+                                new FunctionSemanticType(PrimitiveType.INT, List.of(baseType)),
+                                true,
+                                true,
+                                autoDeref
+                        )
+                        : null;
                 default -> null;
             };
         }

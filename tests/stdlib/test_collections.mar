@@ -182,11 +182,281 @@ void test_collection_boundaries_and_iterator_contracts() {
   }
 }
 
+class IdentityTag {
+  public int code;
+  public IdentityTag(int code) {
+    this.code = code;
+  }
+
+  @Override
+  public boolean equals(IdentityTag other) {
+    return other != null && this.code == other.code;
+  }
+
+  @Override
+  public long hashCode() {
+    return (long) this.code;
+  }
+}
+
+struct SortItem {
+  public int key;
+  public int order;
+  public SortItem(int key, int order) {
+    this.key = key;
+    this.order = order;
+  }
+}
+
+void test_builtin_comparable_trees_and_navigable() {
+  // TreeMap<int, string> & TreeMap<string, int> directly using built-in Comparable<T>
+  NavigableMap<int, string> imap = new TreeMap<int, string>();
+  imap[30] = "thirty";
+  imap[10] = "ten";
+  imap[20] = "twenty";
+  assert_equals(10, imap.firstKey());
+  assert_equals(30, imap.lastKey());
+  assert_equals("twenty", imap.floorEntry(25).unwrap().value);
+  assert_equals("thirty", imap.ceilingEntry(25).unwrap().value);
+  assert_equals("ten", imap.lowerEntry(20).unwrap().value);
+  assert_equals("thirty", imap.higherEntry(20).unwrap().value);
+
+  NavigableMap<string, int> smap = new TreeMap<string, int>();
+  smap["charlie"] = 3;
+  smap["alpha"] = 1;
+  smap["bravo"] = 2;
+  string[] skeys = smap.keys();
+  assert_equals("alpha", skeys[0]);
+  assert_equals("bravo", skeys[1]);
+  assert_equals("charlie", skeys[2]);
+
+  NavigableSet<double> dset = new TreeSet<double>();
+  dset.add(3.5);
+  dset.add(-1.0);
+  dset.add(double.NAN);
+  dset.add(0.0);
+  assert_equals(-1.0, dset.first());
+  assert_true(double.isNaN(dset.last()));
+  assert_equals(0.0, dset.higher(-1.0).unwrap());
+}
+
+void test_linked_list_and_linked_hash_collections() {
+  // LinkedList as List + Deque
+  LinkedList<int> ll = new LinkedList<int>();
+  ll.addLast(20);
+  ll.addFirst(10);
+  ll.addLast(30);
+  ll.insert(1ul, 15);
+  assert_equals(4ul, ll.size());
+  assert_equals(10, ll[0]);
+  assert_equals(15, ll[1]);
+  assert_equals(20, ll[2]);
+  assert_equals(30, ll[3]);
+  assert_equals(15, ll.removeAt(1ul));
+  assert_equals(30, ll.pop());
+  assert_equals(10, ll.dequeue());
+  assert_equals(1ul, ll.size());
+  assert_equals(20, ll.first());
+
+  // Iterator removal + slice
+  ll.addLast(25);
+  ll.addLast(35);
+  Iterator<int> it = ll.iterator();
+  assert_equals(20, it.next());
+  assert_equals(25, it.next());
+  it.remove();
+  assert_equals(2ul, ll.size());
+  LinkedList<int> sub = ll[0..2];
+  assert_equals(20, sub[0]);
+  assert_equals(35, sub[1]);
+
+  // LinkedHashMap: insertion order
+  LinkedHashMap<string, int> lhm = new LinkedHashMap<string, int>();
+  lhm["c"] = 3;
+  lhm["a"] = 1;
+  lhm["b"] = 2;
+  lhm["a"] = 10; // updating existing key preserves insertion order
+  string[] insKeys = lhm.keys();
+  assert_equals("c", insKeys[0]);
+  assert_equals("a", insKeys[1]);
+  assert_equals("b", insKeys[2]);
+  assert_equals(10, lhm["a"]);
+  assert_equals("c", lhm.pollFirstEntry().unwrap().key);
+  assert_equals("b", lhm.pollLastEntry().unwrap().key);
+  assert_equals(1ul, lhm.size());
+
+  // LinkedHashMap: LRU access order
+  LinkedHashMap<string, int> lru = new LinkedHashMap<string, int>(16ul, true);
+  lru["k1"] = 1;
+  lru["k2"] = 2;
+  lru["k3"] = 3;
+  int touched = lru["k1"]; // moves k1 to most-recent tail -> order: k2, k3, k1
+  assert_equals(1, touched);
+  assert_equals("k2", lru.firstEntry().unwrap().key);
+  assert_equals("k1", lru.lastEntry().unwrap().key);
+
+  // LinkedHashSet
+  LinkedHashSet<string> lhs = new LinkedHashSet<string>();
+  lhs.add("third");
+  lhs.add("first");
+  lhs.add("second");
+  lhs.add("first");
+  string[] lhsArr = lhs.toArray();
+  assert_equals(3ul, lhsArr.length);
+  assert_equals("third", lhsArr[0]);
+  assert_equals("first", lhsArr[1]);
+  assert_equals("second", lhsArr[2]);
+}
+
+void test_value_hash_and_weak_hash_collections() {
+  // ValueHashMap / ValueHashSet compare strictly by === ignoring equals/hashCode overrides
+  IdentityTag t1 = new IdentityTag(42);
+  IdentityTag t2 = new IdentityTag(42);
+  assert_true(t1 == t2);
+  assert_false(t1 === t2);
+
+  ValueHashMap<IdentityTag, string> vmap = new ValueHashMap<IdentityTag, string>();
+  vmap[t1] = "first";
+  vmap[t2] = "second";
+  assert_equals(2ul, vmap.size());
+  assert_equals("first", vmap[t1]);
+  assert_equals("second", vmap[t2]);
+  assert_true(vmap.remove(t1).isPresent);
+  assert_false(vmap.containsKey(t1));
+  assert_true(vmap.containsKey(t2));
+
+  ValueHashSet<IdentityTag> vset = new ValueHashSet<IdentityTag>();
+  assert_true(vset.add(t1));
+  assert_true(vset.add(t2));
+  assert_false(vset.add(t1));
+  assert_equals(2ul, vset.size());
+
+  // WeakHashMap / WeakHashSet automatically expunge keys collected by ARC
+  WeakHashMap<IdentityTag, string> wmap = new WeakHashMap<IdentityTag, string>();
+  WeakHashSet<IdentityTag> wset = new WeakHashSet<IdentityTag>();
+  IdentityTag survivor = new IdentityTag(1);
+  wmap[survivor] = "alive";
+  wset.add(survivor);
+  {
+    IdentityTag transientKey = new IdentityTag(2);
+    wmap[transientKey] = "ephemeral";
+    wset.add(transientKey);
+    assert_equals(2ul, wmap.size());
+    assert_equals(2ul, wset.size());
+  }
+  // transientKey was deterministically dropped by ARC at block exit!
+  assert_equals(1ul, wmap.size());
+  assert_equals("alive", wmap[survivor]);
+  assert_equals(1ul, wset.size());
+  assert_true(wset.contains(survivor));
+  assert_throws<NullPointerException>(() -> { wmap.put(null, "bad"); });
+}
+
+void test_priority_queue_algorithms_and_views() {
+  // Min-heap (natural Comparable<int>)
+  PriorityQueue<int> minHeap = new PriorityQueue<int>();
+  minHeap.enqueue(40);
+  minHeap.enqueue(10);
+  minHeap.enqueue(30);
+  minHeap.enqueue(20);
+  assert_equals(10, minHeap.peek().unwrap());
+  assert_equals(10, minHeap.dequeue());
+  assert_equals(20, minHeap.dequeue());
+  assert_equals(30, minHeap.dequeue());
+  assert_equals(40, minHeap.dequeue());
+  assert_true(minHeap.poll().isEmpty);
+
+  // Max-heap using reverse_order<int>()
+  PriorityQueue<int> maxHeap = new PriorityQueue<int>(reverse_order<int>());
+  maxHeap.enqueue(5);
+  maxHeap.enqueue(25);
+  maxHeap.enqueue(15);
+  assert_equals(25, maxHeap.dequeue());
+  assert_equals(15, maxHeap.dequeue());
+  assert_equals(5, maxHeap.dequeue());
+
+  // Stable sort on arrays & lists + Comparator combinators
+  int[] nums = { 9, 1, 5, 3, 7, 2, 8, 4, 6, 0 };
+  sort(nums);
+  assert_true(is_sorted(nums));
+  for (int i = 0; i < 10; i++) {
+    assert_equals(i, nums[(ulong) i]);
+  }
+  assert_equals(6ul, binary_search(nums, 6)!);
+  assert_true(binary_search(nums, 99) == null);
+  assert_equals(4ul, lower_bound(nums, 4));
+  assert_equals(5ul, upper_bound(nums, 4));
+
+  // Verify sort stability using comparing(keyExtractor)
+  ArrayList<SortItem> items = new ArrayList<SortItem>();
+  for (int i = 0; i < 40; i++) {
+    items.add(SortItem(i % 5, i));
+  }
+  sort<SortItem>(items, comparing<SortItem, int>((SortItem s) -> s.key));
+  for (ulong i = 1ul; i < items.size(); i++) {
+    assert_true(items[i - 1ul].key <= items[i].key);
+    if (items[i - 1ul].key == items[i].key) {
+      assert_true(items[i - 1ul].order < items[i].order);
+    }
+  }
+
+  // reverse, rotate, fill, min_element, max_element, frequency
+  int[] seq = { 1, 2, 3, 4, 5 };
+  rotate(seq, 2l); // -> { 4, 5, 1, 2, 3 }
+  assert_equals(4, seq[0]);
+  assert_equals(3, seq[4]);
+  reverse(seq);    // -> { 3, 2, 1, 5, 4 }
+  assert_equals(3, seq[0]);
+  swap_elements(seq, 0ul, 4ul);
+  assert_equals(4, seq[0]);
+  assert_equals(3, seq[4]);
+  assert_equals(5, max_element(seq).unwrap());
+  assert_equals(1, min_element(seq).unwrap());
+  fill(seq, 7);
+  assert_equals(5ul, frequency(seq, 7));
+
+  // Unmodifiable views
+  ArrayList<int> baseList = new ArrayList<int>();
+  baseList.add(10);
+  baseList.add(20);
+  List<int> roList = unmodifiable_list(baseList);
+  assert_equals(2ul, roList.size());
+  assert_equals(10, roList[0]);
+  assert_throws<UnsupportedOperationException>(() -> { roList.add(30); });
+  assert_throws<UnsupportedOperationException>(() -> { roList[0] = 99; });
+  Iterator<int> roIt = roList.iterator();
+  assert_equals(10, roIt.next());
+  assert_throws<UnsupportedOperationException>(() -> { roIt.remove(); });
+
+  TreeMap<int, string> baseMap = new TreeMap<int, string>();
+  baseMap[1] = "one";
+  NavigableMap<int, string> roMap = unmodifiable_navigable_map(baseMap);
+  assert_equals("one", roMap[1]);
+  assert_throws<UnsupportedOperationException>(() -> { roMap[2] = "two"; });
+
+  // Synchronized views
+  List<int> syncList = synchronized_list(new ArrayList<int>());
+  syncList.add(1);
+  syncList.add(2);
+  assert_equals(2ul, syncList.size());
+  assert_equals(2, syncList[1]);
+
+  NavigableMap<string, int> syncMap = synchronized_navigable_map(new TreeMap<string, int>());
+  syncMap["b"] = 2;
+  syncMap["a"] = 1;
+  assert_equals("a", syncMap.firstKey());
+  assert_equals(1, syncMap["a"]);
+}
+
 int main() {
   test_array_list_and_deque();
   test_hash_map_and_set();
   test_tree_map_and_set();
   test_collection_boundaries_and_iterator_contracts();
+  test_builtin_comparable_trees_and_navigable();
+  test_linked_list_and_linked_hash_collections();
+  test_value_hash_and_weak_hash_collections();
+  test_priority_queue_algorithms_and_views();
   stdout.println("ALL collections tests passed!");
   return 0;
 }

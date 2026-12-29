@@ -389,6 +389,10 @@ final class LlvmBuiltInCodegen {
             }
             case BUILTIN_HASH_CODE -> emitHashCode(recv, fn);
             case BUILTIN_TO_STRING -> emitToString(recv, fn);
+            case BUILTIN_COMPARE_TO -> {
+                LlvmValue arg = cg.opGen.convertValue(cg.eval(arguments.getFirst(), ctx), recv.semanticType(), fn);
+                yield emitCompareTo(recv, arg, fn);
+            }
             case SLICE_SIZE -> {
                 if (recv.semanticType() instanceof FixedArraySemanticType fa) {
                     yield new LlvmValue("i64", Long.toString(fa.length()), PrimitiveType.ULONG);
@@ -768,6 +772,99 @@ final class LlvmBuiltInCodegen {
         }
         String packed = LlvmRuntimeEmitter.packSliceView(fn, subPtr, subLen, ownerPtr, "asl.v");
         return new LlvmValue(LlvmTypeMapper.SLICE_VIEW_LLVM_TYPE, packed, new SliceViewSemanticType(elemType));
+    }
+
+    LlvmValue emitCompareTo(LlvmValue left, LlvmValue right, FunctionBuilder fn) {
+        SemanticType type = QualifiedSemanticType.unwrap(left.semanticType());
+        if (type == StringSemanticType.INSTANCE) {
+            runtime.requireStrCmp();
+            String res = fn.nextTemp("strcmp");
+            fn.emit(res + " = call i32 @" + LlvmRuntimeEmitter.STR_CMP_FN + "(" + left.typed() + ", " + right.typed() + ")");
+            return new LlvmValue("i32", res, PrimitiveType.INT);
+        }
+        if (type instanceof PrimitiveType p) {
+            if (p == PrimitiveType.DECIMAL) {
+                runtime.requireF128Cmp();
+                String ord = fn.nextTemp("qcmp");
+                String isUno = fn.nextTemp("quno");
+                String unoLbl = fn.nextLabel("qcmp.uno");
+                String doneLbl = fn.nextLabel("qcmp.done");
+                String startBlock = fn.currentBlock();
+                fn.emit(ord + " = call i32 @" + LlvmRuntimeEmitter.F128_CMP_FN + "(fp128 " + left.operand() + ", fp128 " + right.operand() + ")");
+                fn.emit(isUno + " = icmp eq i32 " + ord + ", 2");
+                fn.emitTerminator("br i1 " + isUno + ", label %" + unoLbl + ", label %" + doneLbl);
+
+                fn.startBlock(unoLbl);
+                String ac = fn.nextTemp("qac");
+                String bc = fn.nextTemp("qbc");
+                String an = fn.nextTemp("qan");
+                String bn = fn.nextTemp("qbn");
+                String ani = fn.nextTemp("qani");
+                String bni = fn.nextTemp("qbni");
+                String ures = fn.nextTemp("qures");
+                fn.emit(ac + " = call i32 @" + LlvmRuntimeEmitter.F128_CMP_FN + "(fp128 " + left.operand() + ", fp128 " + left.operand() + ")");
+                fn.emit(bc + " = call i32 @" + LlvmRuntimeEmitter.F128_CMP_FN + "(fp128 " + right.operand() + ", fp128 " + right.operand() + ")");
+                fn.emit(an + " = icmp eq i32 " + ac + ", 2");
+                fn.emit(bn + " = icmp eq i32 " + bc + ", 2");
+                fn.emit(ani + " = zext i1 " + an + " to i32");
+                fn.emit(bni + " = zext i1 " + bn + " to i32");
+                fn.emit(ures + " = sub i32 " + ani + ", " + bni);
+                String unoEnd = fn.currentBlock();
+                fn.emitTerminator("br label %" + doneLbl);
+
+                fn.startBlock(doneLbl);
+                String phi = fn.nextTemp("qcmp.res");
+                fn.emit(phi + " = phi i32 [ " + ord + ", %" + startBlock + " ], [ " + ures + ", %" + unoEnd + " ]");
+                return new LlvmValue("i32", phi, PrimitiveType.INT);
+            }
+            if (p.isFloating()) {
+                // Total order consistent with equals/hashCode: -0.0 == +0.0, NaN > +Inf, NaN == NaN
+                String ft = left.llvmType();
+                String olt = fn.nextTemp("folt");
+                String ogt = fn.nextTemp("fogt");
+                String an = fn.nextTemp("fan");
+                String bn = fn.nextTemp("fbn");
+                String notAn = fn.nextTemp("fnan");
+                String notBn = fn.nextTemp("fnbn");
+                String nanLt = fn.nextTemp("fnlt");
+                String nanGt = fn.nextTemp("fngt");
+                String isLt = fn.nextTemp("flt");
+                String isGt = fn.nextTemp("fgt");
+                String gti = fn.nextTemp("fgti");
+                String lti = fn.nextTemp("flti");
+                String res = fn.nextTemp("fcmp");
+                fn.emit(olt + " = fcmp olt " + ft + " " + left.operand() + ", " + right.operand());
+                fn.emit(ogt + " = fcmp ogt " + ft + " " + left.operand() + ", " + right.operand());
+                fn.emit(an + " = fcmp uno " + ft + " " + left.operand() + ", " + left.operand());
+                fn.emit(bn + " = fcmp uno " + ft + " " + right.operand() + ", " + right.operand());
+                fn.emit(notAn + " = xor i1 " + an + ", true");
+                fn.emit(notBn + " = xor i1 " + bn + ", true");
+                fn.emit(nanLt + " = and i1 " + notAn + ", " + bn);
+                fn.emit(nanGt + " = and i1 " + an + ", " + notBn);
+                fn.emit(isLt + " = or i1 " + olt + ", " + nanLt);
+                fn.emit(isGt + " = or i1 " + ogt + ", " + nanGt);
+                fn.emit(gti + " = zext i1 " + isGt + " to i32");
+                fn.emit(lti + " = zext i1 " + isLt + " to i32");
+                fn.emit(res + " = sub i32 " + gti + ", " + lti);
+                return new LlvmValue("i32", res, PrimitiveType.INT);
+            }
+            // Signed integers, unsigned integers, char, and boolean (overflow-free)
+            String it = left.llvmType();
+            String gtPred = p.isSignedInteger() ? "sgt" : "ugt";
+            String ltPred = p.isSignedInteger() ? "slt" : "ult";
+            String gt = fn.nextTemp("cgt");
+            String lt = fn.nextTemp("clt");
+            String gti = fn.nextTemp("cgti");
+            String lti = fn.nextTemp("clti");
+            String res = fn.nextTemp("icmp");
+            fn.emit(gt + " = icmp " + gtPred + " " + it + " " + left.operand() + ", " + right.operand());
+            fn.emit(lt + " = icmp " + ltPred + " " + it + " " + left.operand() + ", " + right.operand());
+            fn.emit(gti + " = zext i1 " + gt + " to i32");
+            fn.emit(lti + " = zext i1 " + lt + " to i32");
+            fn.emit(res + " = sub i32 " + gti + ", " + lti);
+            return new LlvmValue("i32", res, PrimitiveType.INT);
+        }
+        throw new IllegalStateException("Unsupported built-in compareTo receiver type: " + type.displayName());
     }
 
     LlvmValue emitHashCode(LlvmValue val, FunctionBuilder fn) {

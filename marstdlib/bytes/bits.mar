@@ -1,0 +1,701 @@
+import parent bytes;
+
+// ==================== Byte Swap (Endian Reversal) ====================
+
+/** Reverses the byte order of a 16-bit unsigned integer. */
+@Inline(InlineMode.ALWAYS)
+ushort byte_swap(ushort x) {
+  return (ushort) ((x >> 8u16) | (x << 8u16));
+}
+
+/** Reverses the byte order of a 16-bit signed integer. */
+@Inline(InlineMode.ALWAYS)
+short byte_swap(short x) {
+  return (short) byte_swap((ushort) x);
+}
+
+/** Reverses the byte order of a 32-bit unsigned integer. */
+@Inline(InlineMode.ALWAYS)
+uint byte_swap(uint x) {
+  return ((x & 0x0000_00FFu32) << 24u32)
+    | ((x & 0x0000_FF00u32) << 8u32)
+    | ((x & 0x00FF_0000u32) >> 8u32)
+    | ((x & 0xFF00_0000u32) >> 24u32);
+}
+
+/** Reverses the byte order of a 32-bit signed integer. */
+@Inline(InlineMode.ALWAYS)
+int byte_swap(int x) {
+  return (int) byte_swap((uint) x);
+}
+
+/** Reverses the byte order of a 64-bit unsigned integer. */
+@Inline(InlineMode.ALWAYS)
+ulong byte_swap(ulong x) {
+  return ((x & 0x0000_0000_0000_00FFul) << 56ul)
+    | ((x & 0x0000_0000_0000_FF00ul) << 40ul)
+    | ((x & 0x0000_0000_00FF_0000ul) << 24ul)
+    | ((x & 0x0000_0000_FF00_0000ul) << 8ul)
+    | ((x & 0x0000_00FF_0000_0000ul) >> 8ul)
+    | ((x & 0x0000_FF00_0000_0000ul) >> 24ul)
+    | ((x & 0x00FF_0000_0000_0000ul) >> 40ul)
+    | ((x & 0xFF00_0000_0000_0000ul) >> 56ul);
+}
+
+/** Reverses the byte order of a 64-bit signed integer. */
+@Inline(InlineMode.ALWAYS)
+long byte_swap(long x) {
+  return (long) byte_swap((ulong) x);
+}
+
+/** Reverses the byte order of a 128-bit unsigned integer. */
+@Inline(InlineMode.ALWAYS)
+ucent byte_swap(ucent x) {
+  ulong lo = (ulong) x;
+  ulong hi = (ulong) (x >> 64u128);
+  return (((ucent) byte_swap(lo)) << 64u128) | ((ucent) byte_swap(hi));
+}
+
+/** Reverses the byte order of a 128-bit signed integer. */
+@Inline(InlineMode.ALWAYS)
+cent byte_swap(cent x) {
+  return (cent) byte_swap((ucent) x);
+}
+
+// ==================== Host <-> Big-Endian / Little-Endian Conversions ====================
+
+/** Converts a native-endian `ushort` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ushort to_be(ushort x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `short` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+short to_be(short x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `uint` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+uint to_be(uint x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `int` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+int to_be(int x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `ulong` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ulong to_be(ulong x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `long` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+long to_be(long x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `ucent` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ucent to_be(ucent x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `cent` to big-endian representation. */
+@Inline(InlineMode.ALWAYS)
+cent to_be(cent x) { return native_byte_order() == ByteOrder.BIG_ENDIAN ? x : byte_swap(x); }
+
+/** Converts a big-endian `ushort` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ushort from_be(ushort x) { return to_be(x); }
+/** Converts a big-endian `short` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+short from_be(short x) { return to_be(x); }
+/** Converts a big-endian `uint` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+uint from_be(uint x) { return to_be(x); }
+/** Converts a big-endian `int` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+int from_be(int x) { return to_be(x); }
+/** Converts a big-endian `ulong` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ulong from_be(ulong x) { return to_be(x); }
+/** Converts a big-endian `long` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+long from_be(long x) { return to_be(x); }
+/** Converts a big-endian `ucent` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ucent from_be(ucent x) { return to_be(x); }
+/** Converts a big-endian `cent` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+cent from_be(cent x) { return to_be(x); }
+
+/** Converts a native-endian `ushort` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ushort to_le(ushort x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `short` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+short to_le(short x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `uint` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+uint to_le(uint x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `int` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+int to_le(int x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `ulong` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ulong to_le(ulong x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `long` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+long to_le(long x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `ucent` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ucent to_le(ucent x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+/** Converts a native-endian `cent` to little-endian representation. */
+@Inline(InlineMode.ALWAYS)
+cent to_le(cent x) { return native_byte_order() == ByteOrder.LITTLE_ENDIAN ? x : byte_swap(x); }
+
+/** Converts a little-endian `ushort` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ushort from_le(ushort x) { return to_le(x); }
+/** Converts a little-endian `short` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+short from_le(short x) { return to_le(x); }
+/** Converts a little-endian `uint` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+uint from_le(uint x) { return to_le(x); }
+/** Converts a little-endian `int` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+int from_le(int x) { return to_le(x); }
+/** Converts a little-endian `ulong` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ulong from_le(ulong x) { return to_le(x); }
+/** Converts a little-endian `long` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+long from_le(long x) { return to_le(x); }
+/** Converts a little-endian `ucent` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+ucent from_le(ucent x) { return to_le(x); }
+/** Converts a little-endian `cent` to native-endian representation. */
+@Inline(InlineMode.ALWAYS)
+cent from_le(cent x) { return to_le(x); }
+
+// ==================== Population Count (Count Set Bits) ====================
+
+/** Returns the number of `1` bits in `x` (`0..8`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(ubyte x) {
+  return popcount((uint) x);
+}
+
+/** Returns the number of `1` bits in the two's-complement representation of `x` (`0..8`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(byte x) {
+  return popcount((ubyte) x);
+}
+
+/** Returns the number of `1` bits in `x` (`0..16`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(ushort x) {
+  return popcount((uint) x);
+}
+
+/** Returns the number of `1` bits in the two's-complement representation of `x` (`0..16`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(short x) {
+  return popcount((ushort) x);
+}
+
+/** Returns the number of `1` bits in `x` (`0..32`, SWAR bit-parallel algorithm). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(uint x) {
+  uint v = x - ((x >> 1u32) & 0x5555_5555u32);
+  v = (v & 0x3333_3333u32) + ((v >> 2u32) & 0x3333_3333u32);
+  v = (v + (v >> 4u32)) & 0x0F0F_0F0Fu32;
+  return (v * 0x0101_0101u32) >> 24u32;
+}
+
+/** Returns the number of `1` bits in the two's-complement representation of `x` (`0..32`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(int x) {
+  return popcount((uint) x);
+}
+
+/** Returns the number of `1` bits in `x` (`0..64`, SWAR bit-parallel algorithm). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(ulong x) {
+  ulong v = x - ((x >> 1ul) & 0x5555_5555_5555_5555ul);
+  v = (v & 0x3333_3333_3333_3333ul) + ((v >> 2ul) & 0x3333_3333_3333_3333ul);
+  v = (v + (v >> 4ul)) & 0x0F0F_0F0F_0F0F_0F0Ful;
+  return (uint) ((v * 0x0101_0101_0101_0101ul) >> 56ul);
+}
+
+/** Returns the number of `1` bits in the two's-complement representation of `x` (`0..64`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(long x) {
+  return popcount((ulong) x);
+}
+
+/** Returns the number of `1` bits in `x` (`0..128`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(ucent x) {
+  return popcount((ulong) x) + popcount((ulong) (x >> 64u128));
+}
+
+/** Returns the number of `1` bits in the two's-complement representation of `x` (`0..128`). */
+@Inline(InlineMode.ALWAYS)
+uint popcount(cent x) {
+  return popcount((ucent) x);
+}
+
+// ==================== Leading Zeros (CLZ) ====================
+
+/** Returns the number of leading `0` bits in `x` (`8` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(ubyte x) {
+  return x == 0u8 ? 8u32 : (leading_zeros((uint) x) - 24u32);
+}
+
+/** Returns the number of leading `0` bits in `x` (`8` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(byte x) {
+  return leading_zeros((ubyte) x);
+}
+
+/** Returns the number of leading `0` bits in `x` (`16` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(ushort x) {
+  return x == 0u16 ? 16u32 : (leading_zeros((uint) x) - 16u32);
+}
+
+/** Returns the number of leading `0` bits in `x` (`16` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(short x) {
+  return leading_zeros((ushort) x);
+}
+
+/** Returns the number of leading `0` bits in `x` (`32` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(uint x) {
+  if (x == 0u32) {
+    return 32u32;
+  }
+  uint v = x;
+  uint n = 0u32;
+  if ((v & 0xFFFF_0000u32) == 0u32) { n += 16u32; v <<= 16u32; }
+  if ((v & 0xFF00_0000u32) == 0u32) { n += 8u32;  v <<= 8u32; }
+  if ((v & 0xF000_0000u32) == 0u32) { n += 4u32;  v <<= 4u32; }
+  if ((v & 0xC000_0000u32) == 0u32) { n += 2u32;  v <<= 2u32; }
+  if ((v & 0x8000_0000u32) == 0u32) { n += 1u32; }
+  return n;
+}
+
+/** Returns the number of leading `0` bits in `x` (`32` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(int x) {
+  return leading_zeros((uint) x);
+}
+
+/** Returns the number of leading `0` bits in `x` (`64` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(ulong x) {
+  if (x == 0ul) {
+    return 64u32;
+  }
+  ulong v = x;
+  uint n = 0u32;
+  if ((v & 0xFFFF_FFFF_0000_0000ul) == 0ul) { n += 32u32; v <<= 32ul; }
+  if ((v & 0xFFFF_0000_0000_0000ul) == 0ul) { n += 16u32; v <<= 16ul; }
+  if ((v & 0xFF00_0000_0000_0000ul) == 0ul) { n += 8u32;  v <<= 8ul; }
+  if ((v & 0xF000_0000_0000_0000ul) == 0ul) { n += 4u32;  v <<= 4ul; }
+  if ((v & 0xC000_0000_0000_0000ul) == 0ul) { n += 2u32;  v <<= 2ul; }
+  if ((v & 0x8000_0000_0000_0000ul) == 0ul) { n += 1u32; }
+  return n;
+}
+
+/** Returns the number of leading `0` bits in `x` (`64` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(long x) {
+  return leading_zeros((ulong) x);
+}
+
+/** Returns the number of leading `0` bits in `x` (`128` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(ucent x) {
+  ulong hi = (ulong) (x >> 64u128);
+  if (hi != 0ul) {
+    return leading_zeros(hi);
+  }
+  return 64u32 + leading_zeros((ulong) x);
+}
+
+/** Returns the number of leading `0` bits in `x` (`128` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint leading_zeros(cent x) {
+  return leading_zeros((ucent) x);
+}
+
+// ==================== Trailing Zeros (CTZ) ====================
+
+/** Returns the number of trailing `0` bits in `x` (`8` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(ubyte x) {
+  return x == 0u8 ? 8u32 : trailing_zeros((uint) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`8` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(byte x) {
+  return trailing_zeros((ubyte) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`16` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(ushort x) {
+  return x == 0u16 ? 16u32 : trailing_zeros((uint) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`16` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(short x) {
+  return trailing_zeros((ushort) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`32` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(uint x) {
+  if (x == 0u32) {
+    return 32u32;
+  }
+  uint v = x;
+  uint n = 0u32;
+  if ((v & 0x0000_FFFFu32) == 0u32) { n += 16u32; v >>= 16u32; }
+  if ((v & 0x0000_00FFu32) == 0u32) { n += 8u32;  v >>= 8u32; }
+  if ((v & 0x0000_000Fu32) == 0u32) { n += 4u32;  v >>= 4u32; }
+  if ((v & 0x0000_0003u32) == 0u32) { n += 2u32;  v >>= 2u32; }
+  if ((v & 0x0000_0001u32) == 0u32) { n += 1u32; }
+  return n;
+}
+
+/** Returns the number of trailing `0` bits in `x` (`32` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(int x) {
+  return trailing_zeros((uint) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`64` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(ulong x) {
+  if (x == 0ul) {
+    return 64u32;
+  }
+  ulong v = x;
+  uint n = 0u32;
+  if ((v & 0x0000_0000_FFFF_FFFFul) == 0ul) { n += 32u32; v >>= 32ul; }
+  if ((v & 0x0000_0000_0000_FFFFul) == 0ul) { n += 16u32; v >>= 16ul; }
+  if ((v & 0x0000_0000_0000_00FFul) == 0ul) { n += 8u32;  v >>= 8ul; }
+  if ((v & 0x0000_0000_0000_000Ful) == 0ul) { n += 4u32;  v >>= 4ul; }
+  if ((v & 0x0000_0000_0000_0003ul) == 0ul) { n += 2u32;  v >>= 2ul; }
+  if ((v & 0x0000_0000_0000_0001ul) == 0ul) { n += 1u32; }
+  return n;
+}
+
+/** Returns the number of trailing `0` bits in `x` (`64` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(long x) {
+  return trailing_zeros((ulong) x);
+}
+
+/** Returns the number of trailing `0` bits in `x` (`128` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(ucent x) {
+  ulong lo = (ulong) x;
+  if (lo != 0ul) {
+    return trailing_zeros(lo);
+  }
+  return 64u32 + trailing_zeros((ulong) (x >> 64u128));
+}
+
+/** Returns the number of trailing `0` bits in `x` (`128` when `x == 0`). */
+@Inline(InlineMode.ALWAYS)
+uint trailing_zeros(cent x) {
+  return trailing_zeros((ucent) x);
+}
+
+// ==================== Leading / Trailing Ones ====================
+
+/** Returns the number of leading `1` bits in `x`. */
+@Inline(InlineMode.ALWAYS)
+uint leading_ones(ubyte x) { return leading_zeros((ubyte) (~x)); }
+@Inline(InlineMode.ALWAYS)
+uint leading_ones(ushort x) { return leading_zeros((ushort) (~x)); }
+@Inline(InlineMode.ALWAYS)
+uint leading_ones(uint x) { return leading_zeros(~x); }
+@Inline(InlineMode.ALWAYS)
+uint leading_ones(ulong x) { return leading_zeros(~x); }
+@Inline(InlineMode.ALWAYS)
+uint leading_ones(ucent x) { return leading_zeros(~x); }
+
+/** Returns the number of trailing `1` bits in `x`. */
+@Inline(InlineMode.ALWAYS)
+uint trailing_ones(ubyte x) { return trailing_zeros((ubyte) (~x)); }
+@Inline(InlineMode.ALWAYS)
+uint trailing_ones(ushort x) { return trailing_zeros((ushort) (~x)); }
+@Inline(InlineMode.ALWAYS)
+uint trailing_ones(uint x) { return trailing_zeros(~x); }
+@Inline(InlineMode.ALWAYS)
+uint trailing_ones(ulong x) { return trailing_zeros(~x); }
+@Inline(InlineMode.ALWAYS)
+uint trailing_ones(ucent x) { return trailing_zeros(~x); }
+
+// ==================== Bitwise Rotate Left / Right (Safe Modulo Width) ====================
+
+/** Rotates `x` left by `shift` bits (reduced modulo 8). */
+@Inline(InlineMode.ALWAYS)
+ubyte rotate_left(ubyte x, uint shift) {
+  uint s = shift & 7u32;
+  if (s == 0u32) return x;
+  uint u = (uint) x;
+  return (ubyte) ((u << s) | (u >> (8u32 - s)));
+}
+
+/** Rotates `x` left by `shift` bits (reduced modulo 8). */
+@Inline(InlineMode.ALWAYS)
+byte rotate_left(byte x, uint shift) { return (byte) rotate_left((ubyte) x, shift); }
+
+/** Rotates `x` left by `shift` bits (reduced modulo 16). */
+@Inline(InlineMode.ALWAYS)
+ushort rotate_left(ushort x, uint shift) {
+  uint s = shift & 15u32;
+  if (s == 0u32) return x;
+  uint u = (uint) x;
+  return (ushort) ((u << s) | (u >> (16u32 - s)));
+}
+
+/** Rotates `x` left by `shift` bits (reduced modulo 16). */
+@Inline(InlineMode.ALWAYS)
+short rotate_left(short x, uint shift) { return (short) rotate_left((ushort) x, shift); }
+
+/** Rotates `x` left by `shift` bits (reduced modulo 32). */
+@Inline(InlineMode.ALWAYS)
+uint rotate_left(uint x, uint shift) {
+  uint s = shift & 31u32;
+  if (s == 0u32) return x;
+  return (x << s) | (x >> (32u32 - s));
+}
+
+/** Rotates `x` left by `shift` bits (reduced modulo 32). */
+@Inline(InlineMode.ALWAYS)
+int rotate_left(int x, uint shift) { return (int) rotate_left((uint) x, shift); }
+
+/** Rotates `x` left by `shift` bits (reduced modulo 64). */
+@Inline(InlineMode.ALWAYS)
+ulong rotate_left(ulong x, uint shift) {
+  uint s = shift & 63u32;
+  if (s == 0u32) return x;
+  return (x << (ulong) s) | (x >> (ulong) (64u32 - s));
+}
+
+/** Rotates `x` left by `shift` bits (reduced modulo 64). */
+@Inline(InlineMode.ALWAYS)
+long rotate_left(long x, uint shift) { return (long) rotate_left((ulong) x, shift); }
+
+/** Rotates `x` left by `shift` bits (reduced modulo 128). */
+@Inline(InlineMode.ALWAYS)
+ucent rotate_left(ucent x, uint shift) {
+  uint s = shift & 127u32;
+  if (s == 0u32) return x;
+  return (x << (ucent) s) | (x >> (ucent) (128u32 - s));
+}
+
+/** Rotates `x` left by `shift` bits (reduced modulo 128). */
+@Inline(InlineMode.ALWAYS)
+cent rotate_left(cent x, uint shift) { return (cent) rotate_left((ucent) x, shift); }
+
+/** Rotates `x` right by `shift` bits (reduced modulo 8). */
+@Inline(InlineMode.ALWAYS)
+ubyte rotate_right(ubyte x, uint shift) {
+  uint s = shift & 7u32;
+  if (s == 0u32) return x;
+  uint u = (uint) x;
+  return (ubyte) ((u >> s) | (u << (8u32 - s)));
+}
+
+/** Rotates `x` right by `shift` bits (reduced modulo 8). */
+@Inline(InlineMode.ALWAYS)
+byte rotate_right(byte x, uint shift) { return (byte) rotate_right((ubyte) x, shift); }
+
+/** Rotates `x` right by `shift` bits (reduced modulo 16). */
+@Inline(InlineMode.ALWAYS)
+ushort rotate_right(ushort x, uint shift) {
+  uint s = shift & 15u32;
+  if (s == 0u32) return x;
+  uint u = (uint) x;
+  return (ushort) ((u >> s) | (u << (16u32 - s)));
+}
+
+/** Rotates `x` right by `shift` bits (reduced modulo 16). */
+@Inline(InlineMode.ALWAYS)
+short rotate_right(short x, uint shift) { return (short) rotate_right((ushort) x, shift); }
+
+/** Rotates `x` right by `shift` bits (reduced modulo 32). */
+@Inline(InlineMode.ALWAYS)
+uint rotate_right(uint x, uint shift) {
+  uint s = shift & 31u32;
+  if (s == 0u32) return x;
+  return (x >> s) | (x << (32u32 - s));
+}
+
+/** Rotates `x` right by `shift` bits (reduced modulo 32). */
+@Inline(InlineMode.ALWAYS)
+int rotate_right(int x, uint shift) { return (int) rotate_right((uint) x, shift); }
+
+/** Rotates `x` right by `shift` bits (reduced modulo 64). */
+@Inline(InlineMode.ALWAYS)
+ulong rotate_right(ulong x, uint shift) {
+  uint s = shift & 63u32;
+  if (s == 0u32) return x;
+  return (x >> (ulong) s) | (x << (ulong) (64u32 - s));
+}
+
+/** Rotates `x` right by `shift` bits (reduced modulo 64). */
+@Inline(InlineMode.ALWAYS)
+long rotate_right(long x, uint shift) { return (long) rotate_right((ulong) x, shift); }
+
+/** Rotates `x` right by `shift` bits (reduced modulo 128). */
+@Inline(InlineMode.ALWAYS)
+ucent rotate_right(ucent x, uint shift) {
+  uint s = shift & 127u32;
+  if (s == 0u32) return x;
+  return (x >> (ucent) s) | (x << (ucent) (128u32 - s));
+}
+
+/** Rotates `x` right by `shift` bits (reduced modulo 128). */
+@Inline(InlineMode.ALWAYS)
+cent rotate_right(cent x, uint shift) { return (cent) rotate_right((ucent) x, shift); }
+
+// ==================== Bit Reversal ====================
+
+/** Reverses all 8 bits of `x`. */
+@Inline(InlineMode.ALWAYS)
+ubyte bit_reverse(ubyte x) {
+  uint v = (uint) x;
+  v = ((v & 0x55u32) << 1u32) | ((v >> 1u32) & 0x55u32);
+  v = ((v & 0x33u32) << 2u32) | ((v >> 2u32) & 0x33u32);
+  return (ubyte) ((v << 4u32) | (v >> 4u32));
+}
+
+/** Reverses all 16 bits of `x`. */
+@Inline(InlineMode.ALWAYS)
+ushort bit_reverse(ushort x) {
+  uint v = (uint) x;
+  v = ((v & 0x5555u32) << 1u32) | ((v >> 1u32) & 0x5555u32);
+  v = ((v & 0x3333u32) << 2u32) | ((v >> 2u32) & 0x3333u32);
+  v = ((v & 0x0F0Fu32) << 4u32) | ((v >> 4u32) & 0x0F0Fu32);
+  return (ushort) ((v << 8u32) | (v >> 8u32));
+}
+
+/** Reverses all 32 bits of `x`. */
+@Inline(InlineMode.ALWAYS)
+uint bit_reverse(uint x) {
+  uint v = ((x & 0x5555_5555u32) << 1u32) | ((x >> 1u32) & 0x5555_5555u32);
+  v = ((v & 0x3333_3333u32) << 2u32) | ((v >> 2u32) & 0x3333_3333u32);
+  v = ((v & 0x0F0F_0F0Fu32) << 4u32) | ((v >> 4u32) & 0x0F0F_0F0Fu32);
+  v = ((v & 0x00FF_00FFu32) << 8u32) | ((v >> 8u32) & 0x00FF_00FFu32);
+  return (v << 16u32) | (v >> 16u32);
+}
+
+/** Reverses all 64 bits of `x`. */
+@Inline(InlineMode.ALWAYS)
+ulong bit_reverse(ulong x) {
+  ulong v = ((x & 0x5555_5555_5555_5555ul) << 1ul) | ((x >> 1ul) & 0x5555_5555_5555_5555ul);
+  v = ((v & 0x3333_3333_3333_3333ul) << 2ul) | ((v >> 2ul) & 0x3333_3333_3333_3333ul);
+  v = ((v & 0x0F0F_0F0F_0F0F_0F0Ful) << 4ul) | ((v >> 4ul) & 0x0F0F_0F0F_0F0F_0F0Ful);
+  v = ((v & 0x00FF_00FF_00FF_00FFul) << 8ul) | ((v >> 8ul) & 0x00FF_00FF_00FF_00FFul);
+  v = ((v & 0x0000_FFFF_0000_FFFFul) << 16ul) | ((v >> 16ul) & 0x0000_FFFF_0000_FFFFul);
+  return (v << 32ul) | (v >> 32ul);
+}
+
+/** Reverses all 128 bits of `x`. */
+@Inline(InlineMode.ALWAYS)
+ucent bit_reverse(ucent x) {
+  ulong lo = (ulong) x;
+  ulong hi = (ulong) (x >> 64u128);
+  return (((ucent) bit_reverse(lo)) << 64u128) | ((ucent) bit_reverse(hi));
+}
+
+// ==================== Bit Width & Powers of Two ====================
+
+/** Minimum number of bits required to represent `x` (`0` for `0`). */
+@Inline(InlineMode.ALWAYS)
+uint bit_width(ubyte x) { return 8u32 - leading_zeros(x); }
+@Inline(InlineMode.ALWAYS)
+uint bit_width(ushort x) { return 16u32 - leading_zeros(x); }
+@Inline(InlineMode.ALWAYS)
+uint bit_width(uint x) { return 32u32 - leading_zeros(x); }
+@Inline(InlineMode.ALWAYS)
+uint bit_width(ulong x) { return 64u32 - leading_zeros(x); }
+@Inline(InlineMode.ALWAYS)
+uint bit_width(ucent x) { return 128u32 - leading_zeros(x); }
+
+/** Returns `true` if `x` is a power of two (`1, 2, 4, 8, ...`). */
+@Inline(InlineMode.ALWAYS)
+boolean is_power_of_two(ubyte x) { return x != 0u8 && (x & (ubyte) (x - 1u8)) == 0u8; }
+@Inline(InlineMode.ALWAYS)
+boolean is_power_of_two(ushort x) { return x != 0u16 && (x & (ushort) (x - 1u16)) == 0u16; }
+@Inline(InlineMode.ALWAYS)
+boolean is_power_of_two(uint x) { return x != 0u32 && (x & (x - 1u32)) == 0u32; }
+@Inline(InlineMode.ALWAYS)
+boolean is_power_of_two(ulong x) { return x != 0ul && (x & (x - 1ul)) == 0ul; }
+@Inline(InlineMode.ALWAYS)
+boolean is_power_of_two(ucent x) { return x != 0u128 && (x & (x - 1u128)) == 0u128; }
+
+/**
+ * Returns the smallest power of two greater than or equal to `x` (`1` for `0`).
+ *
+ * @throws ArithmeticException If the result overflows `ubyte` (`x > 128`).
+ */
+ubyte next_power_of_two(ubyte x) {
+  if (x <= 1u8) return 1u8;
+  if (x > 128u8) {
+    throw new ArithmeticException("next_power_of_two(ubyte) overflow for \{x}");
+  }
+  return (ubyte) (1u32 << bit_width((ubyte) (x - 1u8)));
+}
+
+/**
+ * Returns the smallest power of two greater than or equal to `x` (`1` for `0`).
+ *
+ * @throws ArithmeticException If the result overflows `ushort` (`x > 32768`).
+ */
+ushort next_power_of_two(ushort x) {
+  if (x <= 1u16) return 1u16;
+  if (x > 32768u16) {
+    throw new ArithmeticException("next_power_of_two(ushort) overflow for \{x}");
+  }
+  return (ushort) (1u32 << bit_width((ushort) (x - 1u16)));
+}
+
+/**
+ * Returns the smallest power of two greater than or equal to `x` (`1` for `0`).
+ *
+ * @throws ArithmeticException If the result overflows `uint` (`x > 2^31`).
+ */
+uint next_power_of_two(uint x) {
+  if (x <= 1u32) return 1u32;
+  if (x > 0x8000_0000u32) {
+    throw new ArithmeticException("next_power_of_two(uint) overflow for \{x}");
+  }
+  return 1u32 << bit_width(x - 1u32);
+}
+
+/**
+ * Returns the smallest power of two greater than or equal to `x` (`1` for `0`).
+ *
+ * @throws ArithmeticException If the result overflows `ulong` (`x > 2^63`).
+ */
+ulong next_power_of_two(ulong x) {
+  if (x <= 1ul) return 1ul;
+  if (x > 0x8000_0000_0000_0000ul) {
+    throw new ArithmeticException("next_power_of_two(ulong) overflow for \{x}");
+  }
+  return 1ul << (ulong) bit_width(x - 1ul);
+}
+
+/**
+ * Returns the smallest power of two greater than or equal to `x` (`1` for `0`).
+ *
+ * @throws ArithmeticException If the result overflows `ucent` (`x > 2^127`).
+ */
+ucent next_power_of_two(ucent x) {
+  if (x <= 1u128) return 1u128;
+  ucent maxPow = 1u128 << 127u128;
+  if (x > maxPow) {
+    throw new ArithmeticException("next_power_of_two(ucent) overflow");
+  }
+  return 1u128 << (ucent) bit_width(x - 1u128);
+}

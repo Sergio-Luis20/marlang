@@ -56,6 +56,31 @@ interface Comparator<T> {
    * @return Negative if `a < b`, `0` if equal, positive if `a > b`.
    */
   int compare(T a, T b);
+
+  /**
+   * Returns a comparator imposing the reverse ordering of this comparator.
+   *
+   * @since 0.1.7
+   */
+  default Comparator<T> reversed() {
+    return (T a, T b) -> this.compare(b, a);
+  }
+
+  /**
+   * Returns a lexicographic-order comparator that breaks ties with `other`.
+   *
+   * @throws NullPointerException If `other` is `null`.
+   * @since 0.1.7
+   */
+  default Comparator<T> thenComparing(Comparator<T> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    return (T a, T b) -> {
+      int c = this.compare(a, b);
+      return c != 0 ? c : other.compare(a, b);
+    };
+  }
 }
 
 /**

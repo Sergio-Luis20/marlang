@@ -5416,7 +5416,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     .map(s -> s instanceof VariableSymbol || s instanceof FieldSymbol)
                     .orElse(false);
             case UnaryExpression u -> u.operator().type() == TokenType.STAR;
-            case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty();
+            case IndexExpression idx -> model.getStackArrayAllocation(idx).isEmpty()
+                    && model.getIndexProtocolPlan(idx).isEmpty();
             case MemberAccessExpression mem -> {
                 Optional<ResolvedMember> rm = model.getResolvedMember(mem);
                 if (rm.isPresent() && (rm.get().kind() == MemberKind.MODULE_VARIABLE

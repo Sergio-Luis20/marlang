@@ -817,6 +817,10 @@ public final class GenericInstantiator {
             return true;
         }
         if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInComparableProtocol(arg, bc)) {
+            return true;
+        }
+        if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
                 && BuiltinTypes.isSamConvertible(bc, arg)) {
             return true;
         }
@@ -994,6 +998,11 @@ public final class GenericInstantiator {
                         yield unifyType(pt.parameterTypes().get(0), builtInElem.get(), inferParams, inferred, resolver);
                     }
                     yield false;
+                }
+                if (targetTpl == BuiltinTypes.COMPARABLE_TEMPLATE
+                        && pt.parameterTypes().size() == 1
+                        && BuiltinTypes.isBuiltInComparable(actual)) {
+                    yield unifyType(pt.parameterTypes().getFirst(), actual, inferParams, inferred, resolver);
                 }
                 FunctionSemanticType fnActForSam = switch (actual) {
                     case FunctionSemanticType fn -> fn;

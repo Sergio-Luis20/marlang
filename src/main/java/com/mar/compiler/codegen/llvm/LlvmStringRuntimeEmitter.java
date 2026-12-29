@@ -353,6 +353,62 @@ final class LlvmStringRuntimeEmitter {
         module.addFunction(fn);
     }
 
+    void emitStrCmpHelper() {
+        runtime.declareMemcmp();
+
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal i32 @" + STR_CMP_FN
+                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b)"
+        );
+        String aPtr = fn.nextTemp("ap");
+        String aLen = fn.nextTemp("alen");
+        String bPtr = fn.nextTemp("bp");
+        String bLen = fn.nextTemp("blen");
+        String aShorter = fn.nextTemp("ashort");
+        String minLen = fn.nextTemp("minlen");
+        String hasBytes = fn.nextTemp("hasbytes");
+        String cmpBytesLbl = fn.nextLabel("cmpbytes");
+        String cmpLenLbl = fn.nextLabel("cmplen");
+        String nonZeroLbl = fn.nextLabel("nonzero");
+
+        fn.emit(aPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 0");
+        fn.emit(aLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %a, 1");
+        fn.emit(bPtr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 0");
+        fn.emit(bLen + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %b, 1");
+        fn.emit(aShorter + " = icmp ult i64 " + aLen + ", " + bLen);
+        fn.emit(minLen + " = select i1 " + aShorter + ", i64 " + aLen + ", i64 " + bLen);
+        fn.emit(hasBytes + " = icmp ugt i64 " + minLen + ", 0");
+        fn.emitTerminator("br i1 " + hasBytes + ", label %" + cmpBytesLbl + ", label %" + cmpLenLbl);
+
+        fn.startBlock(cmpBytesLbl);
+        String mc = fn.nextTemp("mc");
+        String isZero = fn.nextTemp("iszero");
+        fn.emit(mc + " = call i32 @memcmp(ptr " + aPtr + ", ptr " + bPtr + ", i64 " + minLen + ")");
+        fn.emit(isZero + " = icmp eq i32 " + mc + ", 0");
+        fn.emitTerminator("br i1 " + isZero + ", label %" + cmpLenLbl + ", label %" + nonZeroLbl);
+
+        fn.startBlock(nonZeroLbl);
+        String isNeg = fn.nextTemp("isneg");
+        String norm = fn.nextTemp("norm");
+        fn.emit(isNeg + " = icmp slt i32 " + mc + ", 0");
+        fn.emit(norm + " = select i1 " + isNeg + ", i32 -1, i32 1");
+        fn.emitTerminator("ret i32 " + norm);
+
+        fn.startBlock(cmpLenLbl);
+        String gt = fn.nextTemp("lgt");
+        String lt = fn.nextTemp("llt");
+        String gti = fn.nextTemp("lgti");
+        String lti = fn.nextTemp("llti");
+        String diff = fn.nextTemp("ldiff");
+        fn.emit(gt + " = icmp ugt i64 " + aLen + ", " + bLen);
+        fn.emit(lt + " = icmp ult i64 " + aLen + ", " + bLen);
+        fn.emit(gti + " = zext i1 " + gt + " to i32");
+        fn.emit(lti + " = zext i1 " + lt + " to i32");
+        fn.emit(diff + " = sub i32 " + gti + ", " + lti);
+        fn.emitTerminator("ret i32 " + diff);
+        module.addFunction(fn);
+    }
+
 
     void emitStrHashHelper() {
         FunctionBuilder fn = new FunctionBuilder(

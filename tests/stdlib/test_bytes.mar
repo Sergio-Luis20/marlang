@@ -1,0 +1,303 @@
+import bytes;
+import mario;
+import testing;
+
+void test_bit_intrinsics() {
+  // byte_swap across 16/32/64/128-bit unsigned and signed
+  assert_equals(0x3412u16, byte_swap(0x1234u16));
+  assert_equals(0x7856_3412u32, byte_swap(0x1234_5678u32));
+  assert_equals(0xEFCD_AB89_6745_2301ul, byte_swap(0x0123_4567_89AB_CDEFul));
+  ucent c128 = (((ucent) 0x0123_4567_89AB_CDEFul) << 64u128) | ((ucent) 0x1122_3344_5566_7788ul);
+  ucent c128Swapped = (((ucent) 0x8877_6655_4433_2211ul) << 64u128) | ((ucent) 0xEFCD_AB89_6745_2301ul);
+  assert_equals(c128Swapped, byte_swap(c128));
+  assert_equals(c128, byte_swap(c128Swapped));
+  assert_equals(-1, byte_swap(-1));
+
+  // to_be / from_be / to_le / from_le round-trips
+  assert_equals(0x1234_5678u32, from_be(to_be(0x1234_5678u32)));
+  assert_equals(0x1234_5678u32, from_le(to_le(0x1234_5678u32)));
+  assert_equals(0x0123_4567_89AB_CDEFul, from_be(to_be(0x0123_4567_89AB_CDEFul)));
+  assert_equals(c128, from_be(to_be(c128)));
+  assert_equals(c128, from_le(to_le(c128)));
+
+  // popcount
+  assert_equals(0u32, popcount(0u8));
+  assert_equals(8u32, popcount(0xFFu8));
+  assert_equals(4u32, popcount(0xA5u8));
+  assert_equals(8u32, popcount((byte) -1));
+  assert_equals(16u32, popcount(0xFFFFu16));
+  assert_equals(0u32, popcount(0u32));
+  assert_equals(16u32, popcount(0xAAAA_AAAAu32));
+  assert_equals(32u32, popcount(-1));
+  assert_equals(64u32, popcount(ulong.MAX_VALUE));
+  assert_equals(1u32, popcount(1ul << 63ul));
+  assert_equals(128u32, popcount(~0u128));
+  assert_equals(2u32, popcount((1u128 << 127u128) | 1u128));
+
+  // leading_zeros & trailing_zeros & leading_ones & trailing_ones
+  assert_equals(8u32, leading_zeros(0u8));
+  assert_equals(8u32, trailing_zeros(0u8));
+  assert_equals(7u32, leading_zeros(1u8));
+  assert_equals(0u32, leading_zeros(0x80u8));
+  assert_equals(7u32, trailing_zeros(0x80u8));
+  assert_equals(4u32, leading_ones(0xF0u8));
+  assert_equals(4u32, trailing_ones(0x0Fu8));
+
+  assert_equals(16u32, leading_zeros(0u16));
+  assert_equals(16u32, trailing_zeros(0u16));
+  assert_equals(3u32, leading_zeros(0x1000u16));
+  assert_equals(12u32, trailing_zeros(0x1000u16));
+
+  assert_equals(32u32, leading_zeros(0u32));
+  assert_equals(32u32, trailing_zeros(0u32));
+  assert_equals(0u32, leading_zeros(0x8000_0000u32));
+  assert_equals(31u32, trailing_zeros(0x8000_0000u32));
+  assert_equals(15u32, leading_zeros(0x0001_0000u32));
+  assert_equals(16u32, trailing_zeros(0x0001_0000u32));
+
+  assert_equals(64u32, leading_zeros(0ul));
+  assert_equals(64u32, trailing_zeros(0ul));
+  assert_equals(0u32, leading_zeros(0x8000_0000_0000_0000ul));
+  assert_equals(63u32, trailing_zeros(0x8000_0000_0000_0000ul));
+  assert_equals(31u32, leading_zeros(0x0000_0001_0000_0000ul));
+  assert_equals(32u32, trailing_zeros(0x0000_0001_0000_0000ul));
+
+  assert_equals(128u32, leading_zeros(0u128));
+  assert_equals(128u32, trailing_zeros(0u128));
+  assert_equals(0u32, leading_zeros(1u128 << 127u128));
+  assert_equals(127u32, trailing_zeros(1u128 << 127u128));
+  assert_equals(64u32, leading_zeros(0x8000_0000_0000_0000u128));
+  assert_equals(64u32, trailing_zeros(1u128 << 64u128));
+
+  // rotate_left / rotate_right (including shift == 0 and shift >= width)
+  assert_equals(0x0Cu8, rotate_left(0x81u8, 3u32));
+  assert_equals(0x81u8, rotate_right(0x0Cu8, 3u32));
+  assert_equals(0x81u8, rotate_left(0x81u8, 0u32));
+  assert_equals(0x81u8, rotate_left(0x81u8, 8u32));
+  assert_equals(0x2345_6781u32, rotate_left(0x1234_5678u32, 4u32));
+  assert_equals(0x1234_5678u32, rotate_right(0x2345_6781u32, 4u32));
+  assert_equals(0x0000_0000_0000_0001ul, rotate_left(0x8000_0000_0000_0000ul, 1u32));
+  assert_equals(0x8000_0000_0000_0000ul, rotate_right(1ul, 1u32));
+  assert_equals(1u128, rotate_left(1u128 << 127u128, 1u32));
+  assert_equals(1u128 << 127u128, rotate_right(1u128, 1u32));
+
+  // bit_reverse
+  assert_equals(0xB4u8, bit_reverse(0x2Du8)); // 0010_1101 -> 1011_0100
+  assert_equals(0x8001u16, bit_reverse(0x8001u16));
+  assert_equals(0x1E6A_2C48u32, bit_reverse(0x1234_5678u32));
+  assert_equals(0x0123_4567_89AB_CDEFul, bit_reverse(bit_reverse(0x0123_4567_89AB_CDEFul)));
+  assert_equals(c128, bit_reverse(bit_reverse(c128)));
+
+  // bit_width, is_power_of_two, next_power_of_two
+  assert_equals(0u32, bit_width(0u32));
+  assert_equals(1u32, bit_width(1u32));
+  assert_equals(8u32, bit_width(255u32));
+  assert_equals(9u32, bit_width(256u32));
+  assert_false(is_power_of_two(0u32));
+  assert_true(is_power_of_two(1u32));
+  assert_true(is_power_of_two(1024u32));
+  assert_false(is_power_of_two(1023u32));
+  assert_equals(1u32, next_power_of_two(0u32));
+  assert_equals(1u32, next_power_of_two(1u32));
+  assert_equals(16u32, next_power_of_two(9u32));
+  assert_equals(16u32, next_power_of_two(16u32));
+  assert_equals(128u8, next_power_of_two(65u8));
+  assert_throws<ArithmeticException>(() -> { ubyte x = next_power_of_two(129u8); });
+  assert_throws<ArithmeticException>(() -> { uint x = next_power_of_two(0x8000_0001u32); });
+}
+
+void test_endian_readers_and_writers() {
+  ubyte[] buf = new ubyte[32];
+
+  write_u16_be(buf, 0ul, 0x1234u16);
+  assert_equals(0x12u8, buf[0]);
+  assert_equals(0x34u8, buf[1]);
+  assert_equals(0x1234u16, read_u16_be(buf, 0ul));
+  assert_equals(0x3412u16, read_u16_le(buf, 0ul));
+
+  write_u32_le(buf, 2ul, 0xDEAD_BEEFu32);
+  assert_equals(0xEFu8, buf[2]);
+  assert_equals(0xBEu8, buf[3]);
+  assert_equals(0xADu8, buf[4]);
+  assert_equals(0xDEu8, buf[5]);
+  assert_equals(0xDEAD_BEEFu32, read_u32_le(buf, 2ul));
+  assert_equals(0xEFBE_ADDEu32, read_u32_be(buf, 2ul));
+
+  write_i64_be(buf, 8ul, -123456789012345l);
+  assert_equals(-123456789012345l, read_i64_be(buf, 8ul));
+
+  write_f32_be(buf, 0ul, 3.5f);
+  assert_equals(3.5f, read_f32_be(buf, 0ul));
+  write_f64_le(buf, 4ul, -123.75);
+  assert_equals(-123.75, read_f64_le(buf, 4ul));
+  write_f16_be(buf, 12ul, 1.5h);
+  assert_equals(1.5h, read_f16_be(buf, 12ul));
+  write_f128_le(buf, 16ul, 3.14159265358979323846m);
+  assert_equals(3.14159265358979323846m, read_f128_le(buf, 16ul));
+
+  // Bounds checks
+  assert_throws<IndexOutOfBoundsException>(() -> { uint x = read_u32_be(buf, 30ul); });
+  assert_throws<IndexOutOfBoundsException>(() -> { write_u64_le(buf, 28ul, 1ul); });
+}
+
+void test_slice_ops_and_encodings() {
+  ubyte[] a = { 1u8, 2u8, 3u8, 4u8, 2u8, 3u8 };
+  ubyte[] b = { 1u8, 2u8, 3u8, 4u8, 2u8, 3u8 };
+  ubyte[] c = { 1u8, 2u8, 9u8 };
+  ubyte[] pat = { 2u8, 3u8 };
+
+  assert_true(bytes_equal(a, b));
+  assert_false(bytes_equal(a, c));
+  assert_equals(0, bytes_compare(a, b));
+  assert_true(bytes_compare(a, c) < 0);
+  assert_true(bytes_compare(c, a) > 0);
+  assert_true(bytes_starts_with(a, (ubyte[]) { 1u8, 2u8 }));
+  assert_true(bytes_ends_with(a, pat));
+  assert_equals(1ul, bytes_index_of(a, pat)!);
+  assert_equals(4ul, bytes_index_of(a, pat, 2ul)!);
+  assert_equals(4ul, bytes_last_index_of(a, pat)!);
+  assert_true(bytes_contains(a, pat));
+  assert_equals(4ul, bytes_last_index_of(a, 2u8)!);
+
+  ubyte[] joined = bytes_concat((ubyte[]) { 10u8, 20u8 }, (ubyte[]) { 30u8 });
+  assert_true(bytes_equal(joined, (ubyte[]) { 10u8, 20u8, 30u8 }));
+  ubyte[] rep = bytes_repeat((ubyte[]) { 0xAAu8, 0xBBu8 }, 3ul);
+  assert_equals(6ul, rep.length);
+  assert_equals(0xBBu8, rep[5]);
+
+  bytes_reverse_in_place(joined);
+  assert_true(bytes_equal(joined, (ubyte[]) { 30u8, 20u8, 10u8 }));
+  bytes_fill(joined, 7u8);
+  assert_true(bytes_equal(joined, (ubyte[]) { 7u8, 7u8, 7u8 }));
+
+  // Hex RFC 4648
+  ubyte[] raw = { 0x00u8, 0x0Fu8, 0xA5u8, 0xFFu8 };
+  assert_equals("000fa5ff", hex_encode(raw));
+  assert_equals("000FA5FF", hex_encode_upper(raw));
+  assert_true(bytes_equal(raw, hex_decode("000fA5ff")));
+  assert_equals(0ul, hex_decode("").length);
+  assert_throws<IllegalArgumentException>(() -> { hex_decode("abc"); });
+  assert_throws<IllegalArgumentException>(() -> { hex_decode("zz"); });
+
+  // Base64 RFC 4648 standard test vectors
+  assert_equals("", base64_encode(new ubyte[0]));
+  assert_equals("Zg==", base64_encode("f".toBytes()));
+  assert_equals("Zm8=", base64_encode("fo".toBytes()));
+  assert_equals("Zm9v", base64_encode("foo".toBytes()));
+  assert_equals("Zm9vYg==", base64_encode("foob".toBytes()));
+  assert_equals("Zm9vYmE=", base64_encode("fooba".toBytes()));
+  assert_equals("Zm9vYmFy", base64_encode("foobar".toBytes()));
+  assert_equals("foobar", string.fromBytes(base64_decode("Zm9vYmFy")));
+  assert_equals("f", string.fromBytes(base64_decode("Zg==")));
+  assert_equals("fo", string.fromBytes(base64_decode("Zm8=")));
+
+  // URL-safe Base64 ('-' and '_', unpadded and padded)
+  ubyte[] urlSample = { 0xFBu8, 0xFFu8, 0xBFu8, 0xFEu8 };
+  string stdB64 = base64_encode(urlSample);
+  string urlB64 = base64_encode_url(urlSample);
+  assert_equals("+/+//g==", stdB64);
+  assert_equals("-_-__g", urlB64);
+  assert_true(bytes_equal(urlSample, base64_decode(stdB64)));
+  assert_true(bytes_equal(urlSample, base64_decode_url(urlB64)));
+  assert_true(bytes_equal(urlSample, base64_decode_url(base64_encode_url(urlSample, true))));
+
+  // Base64 error cases (bad length, invalid char, non-canonical trailing bits)
+  assert_throws<IllegalArgumentException>(() -> { base64_decode("abc"); });
+  assert_throws<IllegalArgumentException>(() -> { base64_decode("Zg==="); });
+  assert_throws<IllegalArgumentException>(() -> { base64_decode("Zh=="); }); // non-zero trailing bits
+  assert_throws<IllegalArgumentException>(() -> { base64_decode("@@@@"); });
+}
+
+void test_byte_buffer() {
+  // 1. Dynamic ByteBuffer writing mixed BE/LE primitives, strings, and C-strings
+  ByteBuffer dyn = ByteBuffer.dynamic(8ul);
+  assert_true(dyn.isDynamic);
+  assert_false(dyn.isReadOnly);
+  assert_equals(ByteOrder.BIG_ENDIAN, dyn.order);
+
+  dyn.putUInt(0x4D41_5200u32)      // "MAR\0" BE
+     .putUShort(0u16)              // placeholder length at offset 4
+     .withOrder(ByteOrder.LITTLE_ENDIAN)
+     .putLong(-9876543210l)
+     .putDouble(6.25)
+     .putFloat(-2.5f)
+     .putHalf(0.5h)
+     .putBool(true)
+     .putCString("MarLang");
+
+  // Backpatch placeholder length in LE (current order) or switch to BE
+  dyn.order = ByteOrder.BIG_ENDIAN;
+  dyn.putUShortAt(4ul, (ushort) dyn.position);
+
+  dyn.flip();
+  assert_equals(0x4D41_5200u32, dyn.getUInt());
+  ushort totalLen = dyn.getUShort();
+  assert_equals(dyn.limit, (ulong) totalLen);
+
+  // Mark & reset
+  dyn.mark();
+  dyn.order = ByteOrder.LITTLE_ENDIAN;
+  assert_equals(-9876543210l, dyn.getLong());
+  dyn.reset();
+  assert_equals(-9876543210l, dyn.getLong());
+  assert_equals(6.25, dyn.getDouble());
+  assert_equals(-2.5f, dyn.getFloat());
+  assert_equals(0.5h, dyn.getHalf());
+  assert_true(dyn.getBool());
+  assert_equals("MarLang", dyn.getCString());
+  assert_false(dyn.hasRemaining);
+  assert_throws<BufferUnderflowException>(() -> { dyn.getUByte(); });
+
+  // 2. Fixed-capacity wrap, zero-copy slice, WritableSliceable indexing, duplicate, read-only, compact
+  ubyte[] backing = { 10u8, 20u8, 30u8, 40u8, 50u8, 60u8 };
+  ByteBuffer fixed = ByteBuffer.wrap(backing);
+  assert_equals(6ul, fixed.size());
+  assert_equals(30u8, fixed[2]);
+  fixed[2] = 33u8;
+  assert_equals(33u8, backing[2]); // zero-copy mutation visible in backing array
+
+  // Zero-copy slice view via protocol `fixed[1..5]`
+  ByteBuffer sub = fixed[1..5];
+  assert_equals(4ul, sub.capacity);
+  assert_equals(20u8, sub.getUByte());
+  assert_equals(33u8, sub.getUByte());
+  sub.putUByte(44u8);
+  assert_equals(44u8, backing[3]); // mutation propagates to parent backing array
+
+  // Fixed buffer overflow check
+  sub.putUByte(55u8);
+  assert_throws<BufferOverflowException>(() -> { sub.putUByte(99u8); });
+
+  // Compact shifts unread tail to start
+  ByteBuffer comp = ByteBuffer.allocate(6ul);
+  comp.putBytes((ubyte[]) { 1u8, 2u8, 3u8, 4u8 }).flip();
+  assert_equals(1u8, comp.getUByte());
+  assert_equals(2u8, comp.getUByte());
+  comp.compact();
+  assert_equals(2ul, comp.position);
+  assert_equals(6ul, comp.limit);
+  comp.putUByte(5u8).flip();
+  assert_true(bytes_equal((ubyte[]) { 3u8, 4u8, 5u8 }, comp.toByteArray()));
+
+  // Read-only view rejects writes
+  ByteBuffer ro = comp.asReadOnly();
+  assert_true(ro.isReadOnly);
+  assert_equals(3u8, ro.getUByte());
+  assert_throws<UnsupportedOperationException>(() -> { ro.putUByte(0u8); });
+  assert_throws<UnsupportedOperationException>(() -> { ro[0] = 0u8; });
+  assert_throws<UnsupportedOperationException>(() -> { ro.compact(); });
+
+  // Deep clone isolates mutations
+  ByteBuffer cloned = comp.clone();
+  cloned[0] = 99u8;
+  assert_equals(3u8, comp[0]);
+}
+
+int main() {
+  test_bit_intrinsics();
+  test_endian_readers_and_writers();
+  test_slice_ops_and_encodings();
+  test_byte_buffer();
+  stdout.println("ALL bytes tests passed!");
+  return 0;
+}

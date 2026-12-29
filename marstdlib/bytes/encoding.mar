@@ -1,0 +1,255 @@
+import parent bytes;
+
+// ==================== Hexadecimal Encoding / Decoding ====================
+
+private const string HEX_LOWER_DIGITS = "0123456789abcdef";
+private const string HEX_UPPER_DIGITS = "0123456789ABCDEF";
+
+private string hex_encode_impl(Slice<const ubyte> data, string alphabet) {
+  if (data.length == 0ul) {
+    return "";
+  }
+  if (data.length > (ulong.MAX_VALUE >> 1ul)) {
+    throw new AllocationException("Hex encoded length overflow");
+  }
+  ubyte[] out = new ubyte[data.length * 2ul];
+  const ubyte* src = data.buffer;
+  const ubyte* digits = alphabet.buffer;
+  for (ulong i = 0ul; i < data.length; i++) {
+    uint b = (uint) src[i];
+    out[i * 2ul] = digits[(ulong) (b >> 4u32)];
+    out[i * 2ul + 1ul] = digits[(ulong) (b & 0x0Fu32)];
+  }
+  return string.fromBytes(out);
+}
+
+/** Encodes `data` as a lowercase hexadecimal string (two ASCII chars per byte). */
+string hex_encode(Slice<const ubyte> data) {
+  return hex_encode_impl(data, HEX_LOWER_DIGITS);
+}
+
+/** Encodes `data` as an uppercase hexadecimal string (two ASCII chars per byte). */
+string hex_encode_upper(Slice<const ubyte> data) {
+  return hex_encode_impl(data, HEX_UPPER_DIGITS);
+}
+
+private int decode_hex_nibble(ubyte c) {
+  if (c >= 48u8 && c <= 57u8) return (int) (c - 48u8);        // '0'..'9'
+  if (c >= 97u8 && c <= 102u8) return (int) (c - 97u8) + 10;  // 'a'..'f'
+  if (c >= 65u8 && c <= 70u8) return (int) (c - 65u8) + 10;   // 'A'..'F'
+  return -1;
+}
+
+/**
+ * Decodes an even-length hexadecimal string (case-insensitive) into raw bytes.
+ *
+ * @throws IllegalArgumentException If `hex` has odd length or contains non-hex characters.
+ */
+ubyte[] hex_decode(string hex) {
+  if (hex.length == 0ul) {
+    return new ubyte[0];
+  }
+  if ((hex.length & 1ul) != 0ul) {
+    throw new IllegalArgumentException("Hex string must have even length (got \{hex.length})");
+  }
+  ulong outLen = hex.length >> 1ul;
+  ubyte[] out = new ubyte[outLen];
+  const ubyte* src = hex.buffer;
+  for (ulong i = 0ul; i < outLen; i++) {
+    int hi = decode_hex_nibble(src[i * 2ul]);
+    int lo = decode_hex_nibble(src[i * 2ul + 1ul]);
+    if (hi < 0 || lo < 0) {
+      throw new IllegalArgumentException("Invalid hexadecimal character at offset \{i * 2ul}");
+    }
+    out[i] = (ubyte) ((hi << 4) | lo);
+  }
+  return out;
+}
+
+// ==================== Base64 Encoding / Decoding (RFC 4648) ====================
+
+private const string BASE64_STD_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+private const string BASE64_URL_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+private string base64_encode_impl(Slice<const ubyte> data, string alphabet, boolean padded) {
+  if (data.length == 0ul) {
+    return "";
+  }
+  ulong fullGroups = data.length / 3ul;
+  ulong rem = data.length % 3ul;
+  ulong outLen = fullGroups * 4ul;
+  if (rem == 1ul) {
+    outLen += padded ? 4ul : 2ul;
+  } else if (rem == 2ul) {
+    outLen += padded ? 4ul : 3ul;
+  }
+
+  ubyte[] out = new ubyte[outLen];
+  const ubyte* src = data.buffer;
+  const ubyte* tbl = alphabet.buffer;
+  ulong si = 0ul;
+  ulong di = 0ul;
+
+  for (ulong g = 0ul; g < fullGroups; g++) {
+    uint triple = (((uint) src[si]) << 16u32)
+      | (((uint) src[si + 1ul]) << 8u32)
+      | ((uint) src[si + 2ul]);
+    out[di]       = tbl[(ulong) ((triple >> 18u32) & 0x3Fu32)];
+    out[di + 1ul] = tbl[(ulong) ((triple >> 12u32) & 0x3Fu32)];
+    out[di + 2ul] = tbl[(ulong) ((triple >> 6u32) & 0x3Fu32)];
+    out[di + 3ul] = tbl[(ulong) (triple & 0x3Fu32)];
+    si += 3ul;
+    di += 4ul;
+  }
+
+  if (rem == 1ul) {
+    uint v = ((uint) src[si]) << 16u32;
+    out[di]       = tbl[(ulong) ((v >> 18u32) & 0x3Fu32)];
+    out[di + 1ul] = tbl[(ulong) ((v >> 12u32) & 0x3Fu32)];
+    if (padded) {
+      out[di + 2ul] = 61u8; // '='
+      out[di + 3ul] = 61u8;
+    }
+  } else if (rem == 2ul) {
+    uint v = (((uint) src[si]) << 16u32) | (((uint) src[si + 1ul]) << 8u32);
+    out[di]       = tbl[(ulong) ((v >> 18u32) & 0x3Fu32)];
+    out[di + 1ul] = tbl[(ulong) ((v >> 12u32) & 0x3Fu32)];
+    out[di + 2ul] = tbl[(ulong) ((v >> 6u32) & 0x3Fu32)];
+    if (padded) {
+      out[di + 3ul] = 61u8; // '='
+    }
+  }
+
+  return string.fromBytes(out);
+}
+
+/** Encodes `data` into standard RFC 4648 Base64 (`+`/`/` with `=` padding). */
+string base64_encode(Slice<const ubyte> data) {
+  return base64_encode_impl(data, BASE64_STD_ALPHABET, true);
+}
+
+/** Encodes `data` into URL-safe RFC 4648 Base64 (`-`/`_` without `=` padding). */
+string base64_encode_url(Slice<const ubyte> data) {
+  return base64_encode_impl(data, BASE64_URL_ALPHABET, false);
+}
+
+/** Encodes `data` into URL-safe RFC 4648 Base64 (`-`/`_`) with optional `=` padding. */
+string base64_encode_url(Slice<const ubyte> data, boolean padded) {
+  return base64_encode_impl(data, BASE64_URL_ALPHABET, padded);
+}
+
+private int decode_base64_char(ubyte c, boolean urlSafe) {
+  if (c >= 65u8 && c <= 90u8) return (int) (c - 65u8);          // 'A'..'Z' -> 0..25
+  if (c >= 97u8 && c <= 122u8) return (int) (c - 97u8) + 26;    // 'a'..'z' -> 26..51
+  if (c >= 48u8 && c <= 57u8) return (int) (c - 48u8) + 52;     // '0'..'9' -> 52..61
+  if (!urlSafe) {
+    if (c == 43u8) return 62; // '+'
+    if (c == 47u8) return 63; // '/'
+  } else {
+    if (c == 45u8) return 62; // '-'
+    if (c == 95u8) return 63; // '_'
+  }
+  return -1;
+}
+
+private ubyte[] base64_decode_impl(string encoded, boolean urlSafe, boolean requirePadding) {
+  ulong len = encoded.length;
+  if (len == 0ul) {
+    return new ubyte[0];
+  }
+  const ubyte* src = encoded.buffer;
+
+  // Strip trailing '=' padding while validating structure
+  ulong pad = 0ul;
+  if (len >= 1ul && src[len - 1ul] == 61u8) {
+    pad++;
+    if (len >= 2ul && src[len - 2ul] == 61u8) {
+      pad++;
+    }
+  }
+  if (requirePadding && (len & 3ul) != 0ul) {
+    throw new IllegalArgumentException("Standard Base64 input length must be a multiple of 4 (got \{len})");
+  }
+  if (pad > 0ul && (len & 3ul) != 0ul) {
+    throw new IllegalArgumentException("Padded Base64 input length must be a multiple of 4 (got \{len})");
+  }
+
+  ulong dataChars = len - pad;
+  ulong remChars = dataChars & 3ul;
+  if (remChars == 1ul) {
+    throw new IllegalArgumentException("Invalid Base64 length (trailing single character)");
+  }
+  if (pad == 1ul && remChars != 3ul) {
+    throw new IllegalArgumentException("Invalid Base64 padding");
+  }
+  if (pad == 2ul && remChars != 2ul) {
+    throw new IllegalArgumentException("Invalid Base64 padding");
+  }
+
+  ulong fullQuads = dataChars >> 2ul;
+  ulong outLen = fullQuads * 3ul + (remChars == 2ul ? 1ul : (remChars == 3ul ? 2ul : 0ul));
+  ubyte[] out = new ubyte[outLen];
+  ulong si = 0ul;
+  ulong di = 0ul;
+
+  for (ulong q = 0ul; q < fullQuads; q++) {
+    int c0 = decode_base64_char(src[si], urlSafe);
+    int c1 = decode_base64_char(src[si + 1ul], urlSafe);
+    int c2 = decode_base64_char(src[si + 2ul], urlSafe);
+    int c3 = decode_base64_char(src[si + 3ul], urlSafe);
+    if (c0 < 0 || c1 < 0 || c2 < 0 || c3 < 0) {
+      throw new IllegalArgumentException("Invalid Base64 character near offset \{si}");
+    }
+    uint v = (((uint) c0) << 18u32) | (((uint) c1) << 12u32) | (((uint) c2) << 6u32) | ((uint) c3);
+    out[di]       = (ubyte) ((v >> 16u32) & 0xFFu32);
+    out[di + 1ul] = (ubyte) ((v >> 8u32) & 0xFFu32);
+    out[di + 2ul] = (ubyte) (v & 0xFFu32);
+    si += 4ul;
+    di += 3ul;
+  }
+
+  if (remChars == 2ul) {
+    int c0 = decode_base64_char(src[si], urlSafe);
+    int c1 = decode_base64_char(src[si + 1ul], urlSafe);
+    if (c0 < 0 || c1 < 0) {
+      throw new IllegalArgumentException("Invalid Base64 character near offset \{si}");
+    }
+    if ((c1 & 0x0F) != 0) {
+      throw new IllegalArgumentException("Non-canonical trailing bits in Base64 input");
+    }
+    out[di] = (ubyte) ((c0 << 2) | (c1 >> 4));
+  } else if (remChars == 3ul) {
+    int c0 = decode_base64_char(src[si], urlSafe);
+    int c1 = decode_base64_char(src[si + 1ul], urlSafe);
+    int c2 = decode_base64_char(src[si + 2ul], urlSafe);
+    if (c0 < 0 || c1 < 0 || c2 < 0) {
+      throw new IllegalArgumentException("Invalid Base64 character near offset \{si}");
+    }
+    if ((c2 & 0x03) != 0) {
+      throw new IllegalArgumentException("Non-canonical trailing bits in Base64 input");
+    }
+    uint v = (((uint) c0) << 10u32) | (((uint) c1) << 4u32) | (((uint) c2) >> 2u32);
+    out[di]       = (ubyte) ((v >> 8u32) & 0xFFu32);
+    out[di + 1ul] = (ubyte) (v & 0xFFu32);
+  }
+
+  return out;
+}
+
+/**
+ * Decodes a standard RFC 4648 Base64 string (`+`/`/`, padded) into raw bytes.
+ *
+ * @throws IllegalArgumentException If the string is malformed, has invalid padding, or non-canonical trailing bits.
+ */
+ubyte[] base64_decode(string encoded) {
+  return base64_decode_impl(encoded, false, true);
+}
+
+/**
+ * Decodes a URL-safe RFC 4648 Base64 string (`-`/`_`, padded or unpadded) into raw bytes.
+ *
+ * @throws IllegalArgumentException If the string is malformed or has non-canonical trailing bits.
+ */
+ubyte[] base64_decode_url(string encoded) {
+  return base64_decode_impl(encoded, true, false);
+}

@@ -1,0 +1,76 @@
+import parent bytes;
+
+/**
+ * Thrown when a relative read on a `ByteBuffer` attempts to read past its `limit`.
+ *
+ * @see ByteBuffer
+ * @since 0.1.7
+ */
+public class BufferUnderflowException extends Exception {
+  public BufferUnderflowException() {
+    super("Buffer underflow");
+  }
+
+  public BufferUnderflowException(string message) {
+    super(message);
+  }
+
+  public BufferUnderflowException(Throwable cause) {
+    super(cause);
+  }
+
+  public BufferUnderflowException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when a relative write on a fixed-capacity `ByteBuffer` attempts to
+ * write past its `limit`.
+ *
+ * @see ByteBuffer
+ * @since 0.1.7
+ */
+public class BufferOverflowException extends Exception {
+  public BufferOverflowException() {
+    super("Buffer overflow");
+  }
+
+  public BufferOverflowException(string message) {
+    super(message);
+  }
+
+  public BufferOverflowException(Throwable cause) {
+    super(cause);
+  }
+
+  public BufferOverflowException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Byte ordering (endianness) for multi-byte binary serialization.
+ *
+ * @see native_byte_order
+ * @see ByteBuffer
+ * @since 0.1.7
+ */
+public enum ByteOrder : ubyte {
+  /** Most-significant byte first (network byte order). */
+  BIG_ENDIAN = 0,
+  /** Least-significant byte first (x86/x86_64, ARM64 default). */
+  LITTLE_ENDIAN = 1
+}
+
+/**
+ * Returns the native byte order of the host CPU at runtime.
+ *
+ * @since 0.1.7
+ */
+@Inline(InlineMode.ALWAYS)
+ByteOrder native_byte_order() {
+  ushort probe = 0x0102u16;
+  const ubyte* p = (const ubyte*) &probe;
+  return p[0] == 0x01u8 ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
+}

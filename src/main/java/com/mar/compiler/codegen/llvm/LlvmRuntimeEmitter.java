@@ -19,6 +19,7 @@ final class LlvmRuntimeEmitter {
     static final String STR_TO_BYTES_FN = "__mar_str_to_bytes";
     static final String STR_CONCAT_FN = "__mar_str_concat";
     static final String STR_EQ_FN = "__mar_str_eq";
+    static final String STR_CMP_FN = "__mar_str_cmp";
     static final String STR_HASH_FN = "__mar_str_hash";
     static final String I64_TO_STR_FN = "__mar_i64_to_string";
     static final String U64_TO_STR_FN = "__mar_u64_to_string";
@@ -221,6 +222,7 @@ final class LlvmRuntimeEmitter {
     private boolean needStrToBytes = false;
     private boolean needStrConcat = false;
     private boolean needStrEq = false;
+    private boolean needStrCmp = false;
     private boolean needStrHash = false;
     private boolean needI64ToStr = false;
     private boolean needU64ToStr = false;
@@ -380,6 +382,7 @@ final class LlvmRuntimeEmitter {
     void requireStrToBytes() { needStrToBytes = true; }
     void requireStrConcat() { needStrConcat = true; }
     void requireStrEq() { needStrEq = true; }
+    void requireStrCmp() { needStrCmp = true; }
     void requireStrHash() { needStrHash = true; }
     void requireI64ToStr() { needI64ToStr = true; }
     void requireU64ToStr() { needU64ToStr = true; }
@@ -686,6 +689,7 @@ final class LlvmRuntimeEmitter {
         if (needStrToBytes && markOnce("strToBytes")) { stringEmitter.emitStrToBytesHelper(); any = true; }
         if (needStrConcat && markOnce("strConcat")) { stringEmitter.emitStrConcatHelper(); any = true; }
         if (needStrEq && markOnce("strEq")) { stringEmitter.emitStrEqHelper(); any = true; }
+        if (needStrCmp && markOnce("strCmp")) { stringEmitter.emitStrCmpHelper(); any = true; }
         if (needI64ToStr && markOnce("i64ToStr")) { stringEmitter.emitIntToStringHelper(I64_TO_STR_FN, "i64", 24, true); any = true; }
         if (needU64ToStr && markOnce("u64ToStr")) { stringEmitter.emitIntToStringHelper(U64_TO_STR_FN, "i64", 24, false); any = true; }
         if (needI128ToStr && markOnce("i128ToStr")) { stringEmitter.emitIntToStringHelper(I128_TO_STR_FN, "i128", 48, true); any = true; }

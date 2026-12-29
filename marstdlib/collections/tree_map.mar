@@ -149,7 +149,7 @@ internal class TreeMapIterator<K extends Comparable<K>, V> implements Iterator<M
  * @see HashMap
  * @since 0.1.2
  */
-class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
+class TreeMap<K extends Comparable<K>, V> implements NavigableMap<K, V>, Cloneable {
   internal RBNode<K, V> root;
   private ulong count;
   private Comparator<K> comparator;
@@ -471,6 +471,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    *
    * @throws NoSuchElementException If the map is empty.
    */
+  @Override
   public K firstKey() {
     if (root == null) {
       throw new NoSuchElementException("TreeMap is empty");
@@ -483,6 +484,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    *
    * @throws NoSuchElementException If the map is empty.
    */
+  @Override
   public K lastKey() {
     if (root == null) {
       throw new NoSuchElementException("TreeMap is empty");
@@ -491,16 +493,19 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
   }
 
   /** Returns the smallest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<K> tryFirstKey() {
     return root == null ? Maybe<K>() : Maybe<K>(minNode(root).key);
   }
 
   /** Returns the largest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<K> tryLastKey() {
     return root == null ? Maybe<K>() : Maybe<K>(maxNode(root).key);
   }
 
   /** Returns the entry with the smallest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<MapEntry<K, V>> firstEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
@@ -510,6 +515,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
   }
 
   /** Returns the entry with the largest key wrapped in `Maybe`, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<MapEntry<K, V>> lastEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
@@ -519,6 +525,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
   }
 
   /** Removes and returns the entry with the smallest key, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<MapEntry<K, V>> pollFirstEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
@@ -538,6 +545,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
   }
 
   /** Removes and returns the entry with the largest key, or `Maybe.none()` if empty. */
+  @Override
   public Maybe<MapEntry<K, V>> pollLastEntry() {
     if (root == null) {
       return Maybe<MapEntry<K, V>>();
@@ -560,6 +568,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    * Returns the greatest key less than or equal to `key`, wrapped in `Maybe<K>`,
    * or `Maybe.none()` if no such key exists.
    */
+  @Override
   public Maybe<K> floorKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
@@ -582,6 +591,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    * Returns the least key greater than or equal to `key`, wrapped in `Maybe<K>`,
    * or `Maybe.none()` if no such key exists.
    */
+  @Override
   public Maybe<K> ceilingKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
@@ -604,6 +614,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    * Returns the greatest key strictly less than `key`, wrapped in `Maybe<K>`,
    * or `Maybe.none()` if no such key exists.
    */
+  @Override
   public Maybe<K> lowerKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
@@ -623,6 +634,7 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
    * Returns the least key strictly greater than `key`, wrapped in `Maybe<K>`,
    * or `Maybe.none()` if no such key exists.
    */
+  @Override
   public Maybe<K> higherKey(K key) {
     RBNode<K, V> cur = root;
     RBNode<K, V> best = null;
@@ -636,6 +648,81 @@ class TreeMap<K extends Comparable<K>, V> implements Map<K, V>, Cloneable {
       }
     }
     return best == null ? Maybe<K>() : Maybe<K>(best.key);
+  }
+
+
+  /** Returns the entry with the greatest key `<= key`, or `Maybe.none()` if none exists. */
+  @Override
+  public Maybe<MapEntry<K, V>> floorEntry(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp == 0) {
+        return Maybe<MapEntry<K, V>>(MapEntry<K, V>(cur.key, cur.value));
+      }
+      if (cmp < 0) {
+        cur = cur.left;
+      } else {
+        best = cur;
+        cur = cur.right;
+      }
+    }
+    return best == null ? Maybe<MapEntry<K, V>>() : Maybe<MapEntry<K, V>>(MapEntry<K, V>(best.key, best.value));
+  }
+
+  /** Returns the entry with the least key `>= key`, or `Maybe.none()` if none exists. */
+  @Override
+  public Maybe<MapEntry<K, V>> ceilingEntry(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp == 0) {
+        return Maybe<MapEntry<K, V>>(MapEntry<K, V>(cur.key, cur.value));
+      }
+      if (cmp > 0) {
+        cur = cur.right;
+      } else {
+        best = cur;
+        cur = cur.left;
+      }
+    }
+    return best == null ? Maybe<MapEntry<K, V>>() : Maybe<MapEntry<K, V>>(MapEntry<K, V>(best.key, best.value));
+  }
+
+  /** Returns the entry with the greatest key strictly `< key`, or `Maybe.none()` if none exists. */
+  @Override
+  public Maybe<MapEntry<K, V>> lowerEntry(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp <= 0) {
+        cur = cur.left;
+      } else {
+        best = cur;
+        cur = cur.right;
+      }
+    }
+    return best == null ? Maybe<MapEntry<K, V>>() : Maybe<MapEntry<K, V>>(MapEntry<K, V>(best.key, best.value));
+  }
+
+  /** Returns the entry with the least key strictly `> key`, or `Maybe.none()` if none exists. */
+  @Override
+  public Maybe<MapEntry<K, V>> higherEntry(K key) {
+    RBNode<K, V> cur = root;
+    RBNode<K, V> best = null;
+    while (cur != null) {
+      int cmp = compareKeys(key, cur.key);
+      if (cmp >= 0) {
+        cur = cur.right;
+      } else {
+        best = cur;
+        cur = cur.left;
+      }
+    }
+    return best == null ? Maybe<MapEntry<K, V>>() : Maybe<MapEntry<K, V>>(MapEntry<K, V>(best.key, best.value));
   }
 
   // ==================== Snapshots, Iteration & Cloning ====================

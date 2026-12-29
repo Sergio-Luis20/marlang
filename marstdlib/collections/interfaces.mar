@@ -489,3 +489,119 @@ interface Map<K, V> extends ReadOnlyMap<K, V>, WritableIndexable<K, V>, Iterable
   /** Removes all entries from this map. */
   void clear();
 }
+
+/**
+ * Read-only sorted set supporting ordered endpoint and closest-match navigation
+ * (`first`, `last`, `floor`, `ceiling`, `lower`, `higher`).
+ *
+ * @see NavigableSet
+ * @see TreeSet
+ * @since 0.1.7
+ */
+interface ReadOnlyNavigableSet<T> extends ReadOnlySet<T> {
+  /** Returns the smallest element, or throws `NoSuchElementException` if empty. */
+  T first();
+
+  /** Returns the largest element, or throws `NoSuchElementException` if empty. */
+  T last();
+
+  /** Returns the smallest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  Maybe<T> tryFirst();
+
+  /** Returns the largest element wrapped in `Maybe<T>`, or `Maybe.none()` if empty. */
+  Maybe<T> tryLast();
+
+  /** Returns the greatest element `<= value`, or `Maybe.none()` if none exists. */
+  Maybe<T> floor(T value);
+
+  /** Returns the least element `>= value`, or `Maybe.none()` if none exists. */
+  Maybe<T> ceiling(T value);
+
+  /** Returns the greatest element strictly `< value`, or `Maybe.none()` if none exists. */
+  Maybe<T> lower(T value);
+
+  /** Returns the least element strictly `> value`, or `Maybe.none()` if none exists. */
+  Maybe<T> higher(T value);
+}
+
+/**
+ * Mutable sorted set supporting ordered navigation and endpoint polling.
+ *
+ * @see ReadOnlyNavigableSet
+ * @see TreeSet
+ * @since 0.1.7
+ */
+interface NavigableSet<T> extends ReadOnlyNavigableSet<T>, Set<T> {
+  /** Removes and returns the smallest element, or `Maybe.none()` if empty. */
+  Maybe<T> pollFirst();
+
+  /** Removes and returns the largest element, or `Maybe.none()` if empty. */
+  Maybe<T> pollLast();
+}
+
+/**
+ * Read-only sorted map supporting ordered endpoint and closest-match navigation
+ * on both keys and entries (`first*`, `last*`, `floor*`, `ceiling*`, `lower*`, `higher*`).
+ *
+ * @see NavigableMap
+ * @see TreeMap
+ * @since 0.1.7
+ */
+interface ReadOnlyNavigableMap<K, V> extends ReadOnlyMap<K, V> {
+  /** Returns the smallest key, or throws `NoSuchElementException` if empty. */
+  K firstKey();
+
+  /** Returns the largest key, or throws `NoSuchElementException` if empty. */
+  K lastKey();
+
+  /** Returns the smallest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  Maybe<K> tryFirstKey();
+
+  /** Returns the largest key wrapped in `Maybe<K>`, or `Maybe.none()` if empty. */
+  Maybe<K> tryLastKey();
+
+  /** Returns the entry with the smallest key, or `Maybe.none()` if empty. */
+  Maybe<MapEntry<K, V>> firstEntry();
+
+  /** Returns the entry with the largest key, or `Maybe.none()` if empty. */
+  Maybe<MapEntry<K, V>> lastEntry();
+
+  /** Returns the greatest key `<= key`, or `Maybe.none()` if none exists. */
+  Maybe<K> floorKey(K key);
+
+  /** Returns the least key `>= key`, or `Maybe.none()` if none exists. */
+  Maybe<K> ceilingKey(K key);
+
+  /** Returns the greatest key strictly `< key`, or `Maybe.none()` if none exists. */
+  Maybe<K> lowerKey(K key);
+
+  /** Returns the least key strictly `> key`, or `Maybe.none()` if none exists. */
+  Maybe<K> higherKey(K key);
+
+  /** Returns the entry with the greatest key `<= key`, or `Maybe.none()` if none exists. */
+  Maybe<MapEntry<K, V>> floorEntry(K key);
+
+  /** Returns the entry with the least key `>= key`, or `Maybe.none()` if none exists. */
+  Maybe<MapEntry<K, V>> ceilingEntry(K key);
+
+  /** Returns the entry with the greatest key strictly `< key`, or `Maybe.none()` if none exists. */
+  Maybe<MapEntry<K, V>> lowerEntry(K key);
+
+  /** Returns the entry with the least key strictly `> key`, or `Maybe.none()` if none exists. */
+  Maybe<MapEntry<K, V>> higherEntry(K key);
+}
+
+/**
+ * Mutable sorted map supporting ordered navigation and endpoint polling.
+ *
+ * @see ReadOnlyNavigableMap
+ * @see TreeMap
+ * @since 0.1.7
+ */
+interface NavigableMap<K, V> extends ReadOnlyNavigableMap<K, V>, Map<K, V> {
+  /** Removes and returns the entry with the smallest key, or `Maybe.none()` if empty. */
+  Maybe<MapEntry<K, V>> pollFirstEntry();
+
+  /** Removes and returns the entry with the largest key, or `Maybe.none()` if empty. */
+  Maybe<MapEntry<K, V>> pollLastEntry();
+}

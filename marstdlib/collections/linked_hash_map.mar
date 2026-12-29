@@ -1,0 +1,479 @@
+import parent collections;
+
+internal class LinkedHashNode<K, V> {
+  internal K key;
+  internal V value;
+  internal ulong hash;
+  internal LinkedHashNode<K, V> hashNext;
+  internal LinkedHashNode<K, V> after;
+  internal weak LinkedHashNode<K, V> before;
+
+  internal LinkedHashNode(K key, V value, ulong hash, LinkedHashNode<K, V> hashNext) {
+    this.key = key;
+    this.value = value;
+    this.hash = hash;
+    this.hashNext = hashNext;
+    this.after = null;
+    this.before = null;
+  }
+}
+
+internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
+  private LinkedHashMap<K, V> map;
+  private LinkedHashNode<K, V> cursor;
+  private LinkedHashNode<K, V> lastReturned;
+  private ulong expectedModCount;
+
+  internal LinkedHashMapIterator(LinkedHashMap<K, V> map, LinkedHashNode<K, V> head) {
+    this.map = map;
+    this.cursor = head;
+    this.lastReturned = null;
+    this.expectedModCount = map.modCount;
+  }
+
+  private void checkForComodification() {
+    if (map.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("LinkedHashMap was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor != null;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor != null;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkForComodification();
+    if (cursor == null) {
+      throw new NoSuchElementException("LinkedHashMap iterator exhausted");
+    }
+    LinkedHashNode<K, V> cur = cursor;
+    cursor = cur.after;
+    lastReturned = cur;
+    return MapEntry<K, V>(cur.key, cur.value);
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor == null) {
+      throw new NoSuchElementException("LinkedHashMap iterator exhausted");
+    }
+    LinkedHashNode<K, V> cur = cursor;
+    cursor = cur.after;
+    lastReturned = cur;
+    return MapEntry<K, V>(cur.key, cur.value);
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (lastReturned == null) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    LinkedHashNode<K, V> victim = lastReturned;
+    lastReturned = null;
+    map.removeNode(victim);
+    expectedModCount = map.modCount;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (lastReturned == null) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    LinkedHashNode<K, V> victim = lastReturned;
+    lastReturned = null;
+    map.removeNode(victim);
+    expectedModCount = map.modCount;
+  }
+}
+
+/**
+ * Hash-table `Map<K, V>` that maintains a predictable doubly-linked iteration
+ * order — either **insertion order** (default) or **access order** (LRU, when
+ * constructed with `accessOrder = true`).
+ *
+ * Uses `weak` backward pointers (`before`) so entries never form ARC reference cycles.
+ *
+ * @see Map
+ * @see HashMap
+ * @see LinkedHashSet
+ * @since 0.1.7
+ */
+class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  public static const ulong MAX_CAPACITY = 1ul << 62;
+  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+
+  private LinkedHashNode<K, V>[] buckets;
+  private LinkedHashNode<K, V> head;
+  private LinkedHashNode<K, V> tail;
+  private ulong count;
+  private boolean accessOrder;
+  internal ulong modCount;
+
+  /** Number of entries currently stored in this map. */
+  public ulong length => count;
+
+  /** Whether this map maintains access order (LRU) instead of insertion order. */
+  public boolean isAccessOrder => accessOrder;
+
+  private static ulong capacityForEntries(ulong expectedEntries) {
+    if (expectedEntries > MAX_ENTRIES) {
+      throw new AllocationException("LinkedHashMap capacity overflow");
+    }
+    if (expectedEntries <= 12ul) {
+      return DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong cap = DEFAULT_INITIAL_CAPACITY;
+    while (((cap >> 2) * 3ul) < expectedEntries) {
+      cap <<= 1ul;
+    }
+    return cap;
+  }
+
+  private static ulong mixHash(ulong h) {
+    h ^= h >> 30;
+    h *= 0x2545_F491_4F6C_DD1Dul;
+    h ^= h >> 27;
+    h *= 0x4CF5_AD43_2745_937Ful;
+    h ^= h >> 31;
+    return h;
+  }
+
+  private ulong hashOf(K key) {
+    return mixHash((ulong) key.hashCode());
+  }
+
+  /** Creates an empty insertion-ordered `LinkedHashMap<K, V>`. */
+  public LinkedHashMap() {
+    this(0ul, false);
+  }
+
+  /** Creates an empty insertion-ordered `LinkedHashMap<K, V>` sized for `expectedEntries`. */
+  public LinkedHashMap(ulong expectedEntries) {
+    this(expectedEntries, false);
+  }
+
+  /**
+   * Creates an empty `LinkedHashMap<K, V>` with `expectedEntries` and explicit ordering mode:
+   * `accessOrder == false` for insertion order, `accessOrder == true` for LRU access order.
+   */
+  public LinkedHashMap(ulong expectedEntries, boolean accessOrder) {
+    ulong cap = capacityForEntries(expectedEntries);
+    this.buckets = new LinkedHashNode<K, V>[cap];
+    this.head = null;
+    this.tail = null;
+    this.count = 0ul;
+    this.accessOrder = accessOrder;
+    this.modCount = 0ul;
+  }
+
+  private void linkLast(LinkedHashNode<K, V> node) {
+    LinkedHashNode<K, V> oldTail = tail;
+    node.before = oldTail;
+    node.after = null;
+    tail = node;
+    if (oldTail == null) {
+      head = node;
+    } else {
+      oldTail.after = node;
+    }
+  }
+
+  private void unlinkOrder(LinkedHashNode<K, V> node) {
+    LinkedHashNode<K, V> b = node.before;
+    LinkedHashNode<K, V> a = node.after;
+    if (b == null) {
+      head = a;
+    } else {
+      b.after = a;
+      node.before = null;
+    }
+    if (a == null) {
+      tail = b;
+    } else {
+      a.before = b;
+      node.after = null;
+    }
+  }
+
+  private void afterAccess(LinkedHashNode<K, V> node) {
+    if (accessOrder && tail !== node) {
+      unlinkOrder(node);
+      linkLast(node);
+      modCount++;
+    }
+  }
+
+  private void rehash(ulong newCap) {
+    LinkedHashNode<K, V>[] nextBuckets = new LinkedHashNode<K, V>[newCap];
+    ulong mask = newCap - 1ul;
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      ulong idx = cur.hash & mask;
+      cur.hashNext = nextBuckets[idx];
+      nextBuckets[idx] = cur;
+      cur = cur.after;
+    }
+    buckets = nextBuckets;
+  }
+
+  private LinkedHashNode<K, V> findNode(K key) {
+    ulong h = hashOf(key);
+    ulong idx = h & (buckets.length - 1ul);
+    LinkedHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      if (cur.hash == h && cur.key == key) {
+        return cur;
+      }
+      cur = cur.hashNext;
+    }
+    return null;
+  }
+
+  internal void removeNode(LinkedHashNode<K, V> target) {
+    ulong idx = target.hash & (buckets.length - 1ul);
+    LinkedHashNode<K, V> prev = null;
+    LinkedHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      if (cur === target) {
+        if (prev == null) {
+          buckets[idx] = cur.hashNext;
+        } else {
+          prev.hashNext = cur.hashNext;
+        }
+        cur.hashNext = null;
+        unlinkOrder(cur);
+        count--;
+        modCount++;
+        return;
+      }
+      prev = cur;
+      cur = cur.hashNext;
+    }
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public V get(K key) {
+    LinkedHashNode<K, V> n = findNode(key);
+    if (n == null) {
+      throw new NoSuchElementException("Key not found in LinkedHashMap");
+    }
+    afterAccess(n);
+    return n.value;
+  }
+
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    LinkedHashNode<K, V> n = findNode(key);
+    if (n == null) {
+      return Maybe<V>();
+    }
+    afterAccess(n);
+    return Maybe<V>(n.value);
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    ulong h = hashOf(key);
+    ulong idx = h & (buckets.length - 1ul);
+    LinkedHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      if (cur.hash == h && cur.key == key) {
+        V old = cur.value;
+        cur.value = value;
+        afterAccess(cur);
+        return Maybe<V>(old);
+      }
+      cur = cur.hashNext;
+    }
+
+    if (count + 1ul > ((buckets.length >> 2) * 3ul)) {
+      if (buckets.length >= MAX_CAPACITY) {
+        throw new AllocationException("LinkedHashMap capacity overflow");
+      }
+      rehash(buckets.length << 1ul);
+      idx = h & (buckets.length - 1ul);
+    }
+
+    LinkedHashNode<K, V> node = new LinkedHashNode<K, V>(key, value, h, buckets[idx]);
+    buckets[idx] = node;
+    linkLast(node);
+    count++;
+    modCount++;
+    return Maybe<V>();
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    if (findNode(key) != null) {
+      return false;
+    }
+    put(key, value);
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    return findNode(key) != null;
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      if (cur.value == value) {
+        return true;
+      }
+      cur = cur.after;
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    LinkedHashNode<K, V> n = findNode(key);
+    if (n == null) {
+      return Maybe<V>();
+    }
+    V old = n.value;
+    removeNode(n);
+    return Maybe<V>(old);
+  }
+
+  @Override
+  public void clear() {
+    LinkedHashNode<K, V> cur = head;
+    head = null;
+    tail = null;
+    while (cur != null) {
+      LinkedHashNode<K, V> nxt = cur.after;
+      cur.after = null;
+      cur.before = null;
+      cur.hashNext = null;
+      cur = nxt;
+    }
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      buckets[i] = null;
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  /** Returns the oldest (first) entry in iteration order, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> firstEntry() {
+    if (head == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    return Maybe<MapEntry<K, V>>(MapEntry<K, V>(head.key, head.value));
+  }
+
+  /** Returns the newest (last) entry in iteration order, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> lastEntry() {
+    if (tail == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    return Maybe<MapEntry<K, V>>(MapEntry<K, V>(tail.key, tail.value));
+  }
+
+  /** Removes and returns the oldest (first) entry, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> pollFirstEntry() {
+    if (head == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    MapEntry<K, V> entry = MapEntry<K, V>(head.key, head.value);
+    removeNode(head);
+    return Maybe<MapEntry<K, V>>(entry);
+  }
+
+  /** Removes and returns the newest (last) entry, or `Maybe.none()` if empty. */
+  public Maybe<MapEntry<K, V>> pollLastEntry() {
+    if (tail == null) {
+      return Maybe<MapEntry<K, V>>();
+    }
+    MapEntry<K, V> entry = MapEntry<K, V>(tail.key, tail.value);
+    removeNode(tail);
+    return Maybe<MapEntry<K, V>>(entry);
+  }
+
+  @Override
+  public K[] keys() {
+    K[] out = new K[count];
+    ulong i = 0ul;
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      out[i] = cur.key;
+      cur = cur.after;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public V[] values() {
+    V[] out = new V[count];
+    ulong i = 0ul;
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      out[i] = cur.value;
+      cur = cur.after;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    MapEntry<K, V>[] out = new MapEntry<K, V>[count];
+    ulong i = 0ul;
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      out[i] = MapEntry<K, V>(cur.key, cur.value);
+      cur = cur.after;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new LinkedHashMapIterator<K, V>(this, head);
+  }
+
+  @Override
+  public LinkedHashMap<K, V> clone() {
+    LinkedHashMap<K, V> copy = new LinkedHashMap<K, V>(count, accessOrder);
+    LinkedHashNode<K, V> cur = head;
+    while (cur != null) {
+      copy.put(cur.key, cur.value);
+      cur = cur.after;
+    }
+    return copy;
+  }
+}

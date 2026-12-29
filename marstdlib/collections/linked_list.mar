@@ -1,0 +1,492 @@
+import parent collections;
+
+internal class LinkedNode<T> {
+  internal T item;
+  internal LinkedNode<T> next;
+  internal weak LinkedNode<T> prev;
+
+  internal LinkedNode(T item, LinkedNode<T> prev, LinkedNode<T> next) {
+    this.item = item;
+    this.prev = prev;
+    this.next = next;
+  }
+}
+
+internal class LinkedListIterator<T> implements Iterator<T> {
+  private LinkedList<T> list;
+  private LinkedNode<T> cursor;
+  private LinkedNode<T> lastReturned;
+  private ulong expectedModCount;
+
+  internal LinkedListIterator(LinkedList<T> list, LinkedNode<T> start) {
+    this.list = list;
+    this.cursor = start;
+    this.lastReturned = null;
+    this.expectedModCount = list.modCount;
+  }
+
+  private void checkForComodification() {
+    if (list.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("LinkedList was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor != null;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor != null;
+  }
+
+  @Override
+  public T next() {
+    checkForComodification();
+    if (cursor == null) {
+      throw new NoSuchElementException("LinkedList iterator exhausted");
+    }
+    LinkedNode<T> cur = cursor;
+    cursor = cur.next;
+    lastReturned = cur;
+    return cur.item;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    if (cursor == null) {
+      throw new NoSuchElementException("LinkedList iterator exhausted");
+    }
+    LinkedNode<T> cur = cursor;
+    cursor = cur.next;
+    lastReturned = cur;
+    return cur.item;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (lastReturned == null) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    LinkedNode<T> victim = lastReturned;
+    lastReturned = null;
+    list.unlinkNode(victim);
+    expectedModCount = list.modCount;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (lastReturned == null) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    LinkedNode<T> victim = lastReturned;
+    lastReturned = null;
+    list.unlinkNode(victim);
+    expectedModCount = list.modCount;
+  }
+}
+
+/**
+ * Doubly-linked list implementing both `List<T>` and `Deque<T>` (as well as
+ * `Queue<T>`, `WritableSliceable<T>`, and `Cloneable`).
+ *
+ * Backward links (`prev`) use `weak` ARC references so nodes never form strong
+ * reference cycles and are deterministically freed when removed or cleared.
+ *
+ * @see List
+ * @see Deque
+ * @see ArrayList
+ * @see ArrayDeque
+ * @since 0.1.7
+ */
+class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
+  private LinkedNode<T> head;
+  private LinkedNode<T> tail;
+  private ulong count;
+  internal ulong modCount;
+
+  /** Number of elements currently stored in this list. */
+  public ulong length => count;
+
+  /** Creates an empty `LinkedList<T>`. */
+  public LinkedList() {
+    this.head = null;
+    this.tail = null;
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  /** Creates a `LinkedList<T>` initialized with all elements of `items`. */
+  public LinkedList(T[] items) {
+    this();
+    for (ulong i = 0ul; i < items.length; i++) {
+      addLast(items[i]);
+    }
+  }
+
+  /** Creates a `LinkedList<T>` initialized with all elements yielded by `other`. */
+  public LinkedList(ReadOnlyIterable<T> other) {
+    this();
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    ReadOnlyIterator<T> it = other.iterator();
+    while (it.hasNext()) {
+      addLast(it.next());
+    }
+  }
+
+  private LinkedNode<T> nodeAt(ulong index) {
+    if (index <= (count >> 1ul)) {
+      LinkedNode<T> cur = head;
+      for (ulong i = 0ul; i < index; i++) {
+        cur = cur.next;
+      }
+      return cur;
+    } else {
+      LinkedNode<T> cur = tail;
+      for (ulong i = count - 1ul; i > index; i--) {
+        cur = cur.prev;
+      }
+      return cur;
+    }
+  }
+
+  internal T unlinkNode(LinkedNode<T> node) {
+    T val = node.item;
+    LinkedNode<T> p = node.prev;
+    LinkedNode<T> n = node.next;
+    if (p == null) {
+      head = n;
+    } else {
+      p.next = n;
+      node.prev = null;
+    }
+    if (n == null) {
+      tail = p;
+    } else {
+      n.prev = p;
+      node.next = null;
+    }
+    count--;
+    modCount++;
+    return val;
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public T get(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
+    }
+    return nodeAt(index).item;
+  }
+
+  @UnsafeCall
+  @Override
+  public T get(ulong index) {
+    return nodeAt(index).item;
+  }
+
+  @Override
+  public void set(ulong index, T value) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
+    }
+    nodeAt(index).item = value;
+  }
+
+  @UnsafeCall
+  @Override
+  public void set(ulong index, T value) {
+    nodeAt(index).item = value;
+  }
+
+  /** Returns the first element, or throws `NoSuchElementException` if empty. */
+  public T first() {
+    if (head == null) {
+      throw new NoSuchElementException("LinkedList is empty");
+    }
+    return head.item;
+  }
+
+  /** Returns the last element, or throws `NoSuchElementException` if empty. */
+  public T last() {
+    if (tail == null) {
+      throw new NoSuchElementException("LinkedList is empty");
+    }
+    return tail.item;
+  }
+
+  @Override
+  public void addFirst(T value) {
+    LinkedNode<T> oldHead = head;
+    LinkedNode<T> node = new LinkedNode<T>(value, null, oldHead);
+    head = node;
+    if (oldHead == null) {
+      tail = node;
+    } else {
+      oldHead.prev = node;
+    }
+    count++;
+    modCount++;
+  }
+
+  @Override
+  public void addLast(T value) {
+    LinkedNode<T> oldTail = tail;
+    LinkedNode<T> node = new LinkedNode<T>(value, oldTail, null);
+    tail = node;
+    if (oldTail == null) {
+      head = node;
+    } else {
+      oldTail.next = node;
+    }
+    count++;
+    modCount++;
+  }
+
+  @Override
+  public boolean add(T value) {
+    addLast(value);
+    return true;
+  }
+
+  @Override
+  public void insert(ulong index, T value) {
+    if (index > count) {
+      throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for LinkedList of size \{count}");
+    }
+    if (index == 0ul) {
+      addFirst(value);
+      return;
+    }
+    if (index == count) {
+      addLast(value);
+      return;
+    }
+    LinkedNode<T> succ = nodeAt(index);
+    LinkedNode<T> pred = succ.prev;
+    LinkedNode<T> node = new LinkedNode<T>(value, pred, succ);
+    succ.prev = node;
+    if (pred == null) {
+      head = node;
+    } else {
+      pred.next = node;
+    }
+    count++;
+    modCount++;
+  }
+
+  @Override
+  public T removeAt(ulong index) {
+    if (index >= count) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for LinkedList of size \{count}");
+    }
+    return unlinkNode(nodeAt(index));
+  }
+
+  @Override
+  public T removeFirst() {
+    if (head == null) {
+      throw new NoSuchElementException("LinkedList is empty");
+    }
+    return unlinkNode(head);
+  }
+
+  @Override
+  public T removeLast() {
+    if (tail == null) {
+      throw new NoSuchElementException("LinkedList is empty");
+    }
+    return unlinkNode(tail);
+  }
+
+  @Override
+  public Maybe<T> pollFirst() {
+    if (head == null) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(unlinkNode(head));
+  }
+
+  @Override
+  public Maybe<T> pollLast() {
+    if (tail == null) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(unlinkNode(tail));
+  }
+
+  @Override
+  public Maybe<T> peekFirst() {
+    if (head == null) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(head.item);
+  }
+
+  @Override
+  public Maybe<T> peekLast() {
+    if (tail == null) {
+      return Maybe<T>();
+    }
+    return Maybe<T>(tail.item);
+  }
+
+  @Override
+  public void enqueue(T value) {
+    addLast(value);
+  }
+
+  @Override
+  public T dequeue() {
+    return removeFirst();
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    return pollFirst();
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    return peekFirst();
+  }
+
+  @Override
+  public void push(T value) {
+    addLast(value);
+  }
+
+  @Override
+  public T pop() {
+    return removeLast();
+  }
+
+  @Override
+  public boolean remove(T value) {
+    LinkedNode<T> cur = head;
+    while (cur != null) {
+      if (cur.item == value) {
+        unlinkNode(cur);
+        return true;
+      }
+      cur = cur.next;
+    }
+    return false;
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return indexOf(value) != null;
+  }
+
+  @Override
+  public ulong? indexOf(T value) {
+    ulong idx = 0ul;
+    LinkedNode<T> cur = head;
+    while (cur != null) {
+      if (cur.item == value) {
+        return idx;
+      }
+      cur = cur.next;
+      idx++;
+    }
+    return null;
+  }
+
+  @Override
+  public ulong? lastIndexOf(T value) {
+    if (count == 0ul) {
+      return null;
+    }
+    ulong idx = count;
+    LinkedNode<T> cur = tail;
+    while (cur != null) {
+      idx--;
+      if (cur.item == value) {
+        return idx;
+      }
+      cur = cur.prev;
+    }
+    return null;
+  }
+
+  @Override
+  public void clear() {
+    LinkedNode<T> cur = head;
+    head = null;
+    tail = null;
+    while (cur != null) {
+      LinkedNode<T> nxt = cur.next;
+      cur.next = null;
+      cur.prev = null;
+      cur = nxt;
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public T[] toArray() {
+    T[] out = new T[count];
+    ulong i = 0ul;
+    LinkedNode<T> cur = head;
+    while (cur != null) {
+      out[i] = cur.item;
+      cur = cur.next;
+      i++;
+    }
+    return out;
+  }
+
+  @Override
+  public LinkedList<T> slice(ulong start, ulong end) {
+    if (start > end || end > count) {
+      throw new IndexOutOfBoundsException("Slice range [\{start}, \{end}) out of bounds for LinkedList of size \{count}");
+    }
+    LinkedList<T> sub = new LinkedList<T>();
+    if (start == end) {
+      return sub;
+    }
+    LinkedNode<T> cur = nodeAt(start);
+    ulong n = end - start;
+    for (ulong i = 0ul; i < n; i++) {
+      sub.addLast(cur.item);
+      cur = cur.next;
+    }
+    return sub;
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new LinkedListIterator<T>(this, head);
+  }
+
+  @Override
+  public LinkedList<T> clone() {
+    LinkedList<T> copy = new LinkedList<T>();
+    LinkedNode<T> cur = head;
+    while (cur != null) {
+      copy.addLast(cur.item);
+      cur = cur.next;
+    }
+    return copy;
+  }
+}

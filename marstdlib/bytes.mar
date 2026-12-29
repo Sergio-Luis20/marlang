@@ -1,0 +1,28 @@
+/**module
+ * Binary buffer, endianness, bit-manipulation, byte-slice, and binary-to-text
+ * encoding utilities for Mar.
+ *
+ * Provides:
+ * - Endianness & exceptions: `ByteOrder`, `native_byte_order`,
+ *   `BufferUnderflowException`, `BufferOverflowException`;
+ * - Bit manipulation across all integer widths (`ubyte`/`byte` through
+ *   `ucent`/`cent`): `byte_swap`, `to_be`, `to_le`, `from_be`, `from_le`,
+ *   `popcount`, `leading_zeros`, `trailing_zeros`, `leading_ones`,
+ *   `trailing_ones`, `rotate_left`, `rotate_right`, `bit_reverse`,
+ *   `bit_width`, `is_power_of_two`, `next_power_of_two`;
+ * - Unaligned Big-Endian and Little-Endian binary readers/writers for
+ *   16/32/64/128-bit integers and IEEE 754 `half`/`float`/`double`/`decimal`;
+ * - Byte-slice search, comparison, concatenation, and transformation helpers;
+ * - RFC 4648 Hex (`hex_encode`, `hex_encode_upper`, `hex_decode`) and Base64
+ *   (`base64_encode`, `base64_decode`, `base64_encode_url`, `base64_decode_url`);
+ * - `ByteBuffer`: fixed-capacity and auto-growing binary buffer supporting
+ *   `mark`/`reset`/`flip`/`rewind`/`clear`/`compact`, zero-copy `slice`/`duplicate`,
+ *   read-only views, `WritableSliceable<ubyte>`, and `Cloneable`.
+ *
+ * @since 0.1.7
+ */
+
+import math;
+import mem;
+
+import child bytes.*;

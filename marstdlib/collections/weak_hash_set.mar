@@ -1,0 +1,83 @@
+import parent collections;
+
+/**
+ * Weak-key `Set<T>` backed by `WeakHashMap<T, boolean>`.
+ *
+ * Elements are held via `weak T` references and automatically removed once all
+ * strong references to them are dropped by ARC. Does not permit `null` elements.
+ *
+ * @see WeakHashMap
+ * @see Set
+ * @since 0.1.7
+ */
+class WeakHashSet<T extends object> implements Set<T>, Cloneable {
+  private WeakHashMap<T, boolean> map;
+
+  /** Live element count after expunging collected elements. */
+  public ulong length => map.size();
+
+  /** Creates an empty `WeakHashSet<T>`. */
+  public WeakHashSet() {
+    this.map = new WeakHashMap<T, boolean>();
+  }
+
+  /** Creates an empty `WeakHashSet<T>` sized for `expectedElements`. */
+  public WeakHashSet(ulong expectedElements) {
+    this.map = new WeakHashMap<T, boolean>(expectedElements);
+  }
+
+  /** Expunges elements whose ARC weak references have expired. */
+  public ulong expungeStaleEntries() {
+    return map.expungeStaleEntries();
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new HashSetIterator<T>(map.iterator());
+  }
+
+  @Override
+  public WeakHashSet<T> clone() {
+    T[] snap = toArray();
+    WeakHashSet<T> copy = new WeakHashSet<T>(snap.length);
+    for (ulong i = 0ul; i < snap.length; i++) {
+      copy.add(snap[i]);
+    }
+    return copy;
+  }
+}

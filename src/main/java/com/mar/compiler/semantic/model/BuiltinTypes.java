@@ -435,6 +435,41 @@ public final class BuiltinTypes {
         return false;
     }
 
+    /**
+     * Returns {@code true} for built-in types that natively implement {@code Comparable<T>}:
+     * all 14 numeric primitives ({@code byte}..{@code ucent}, {@code half}..{@code decimal}),
+     * {@code char}, {@code boolean}, and {@code string}.
+     */
+    public static boolean isBuiltInComparable(SemanticType type) {
+        if (type == null) {
+            return false;
+        }
+        SemanticType u = QualifiedSemanticType.unwrap(type);
+        if (u == StringSemanticType.INSTANCE) {
+            return true;
+        }
+        return u instanceof PrimitiveType p && !p.isVoid();
+    }
+
+    /**
+     * Returns {@code true} when {@code source} is a built-in comparable type and
+     * {@code targetIface} is {@code Comparable<source>}.
+     */
+    public static boolean satisfiesBuiltInComparableProtocol(SemanticType source, CompositeSemanticType targetIface) {
+        if (!isBuiltInComparable(source) || targetIface == null || !targetIface.isInterface()) {
+            return false;
+        }
+        Optional<GenericTypeTemplate> tplOpt = targetIface.genericTemplate();
+        if (tplOpt.isEmpty() || tplOpt.get() != COMPARABLE_TEMPLATE) {
+            return false;
+        }
+        List<SemanticType> args = targetIface.genericTypeArguments();
+        if (args.size() != 1) {
+            return false;
+        }
+        return QualifiedSemanticType.unwrap(args.get(0)).equals(QualifiedSemanticType.unwrap(source));
+    }
+
     public static Optional<FunctionSymbol> findSamMethod(CompositeSemanticType iface) {
         if (iface == null || !iface.isInterface()) {
             return Optional.empty();

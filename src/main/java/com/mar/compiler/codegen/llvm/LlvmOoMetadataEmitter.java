@@ -24,6 +24,8 @@ final class LlvmOoMetadataEmitter {
     private final LlvmRuntimeEmitter runtime;
     private final Set<String> emittedBuiltInArrayTypeInfos = new HashSet<>();
     private final Set<String> emittedBuiltInArrayItables = new HashSet<>();
+    private final Set<String> emittedBuiltInComparableTypeInfos = new HashSet<>();
+    private final Set<String> emittedBuiltInComparableItables = new HashSet<>();
     private final Set<String> emittedSamTypeInfos = new HashSet<>();
     private final Set<String> emittedSamItables = new HashSet<>();
     private final Set<String> emittedRuntimeTypeInfos = new HashSet<>();
@@ -488,6 +490,63 @@ final class LlvmOoMetadataEmitter {
         }
 
         return "@" + NameMangler.mangleBuiltInArrayItable(arrayType, targetIface);
+    }
+
+    String ensureBuiltInComparableItable(SemanticType valueType, CompositeSemanticType targetIface) {
+        runtime.declareOoTypes();
+        ensureIfaceIdDeclared(targetIface);
+        String tiRaw = NameMangler.mangleBuiltInComparableTypeInfo(valueType);
+        String tiName = "@" + tiRaw;
+        String itRaw = NameMangler.mangleBuiltInComparableItable(valueType, targetIface);
+
+        if (emittedBuiltInComparableItables.add(itRaw)) {
+            String thunk = emitBuiltInComparableCompareToThunk(valueType);
+            List<FunctionSymbol> slots = OoLayoutBuilder.computeInterfaceSlots(targetIface);
+            StringBuilder elems = new StringBuilder();
+            elems.append("ptr ").append(tiName);
+            for (FunctionSymbol req : slots) {
+                if ("compareTo".equals(req.name())) {
+                    elems.append(", ptr @").append(thunk).append(", ptr @").append(thunk);
+                } else {
+                    throw new IllegalStateException("Unexpected Comparable method slot: " + req.name());
+                }
+            }
+            cg.addGlobalDef(itRaw, true, false, "constant [" + (1 + slots.size() * 2) + " x ptr] [ " + elems + " ]");
+        }
+
+        if (emittedBuiltInComparableTypeInfos.add(tiRaw)) {
+            String entriesRaw = NameMangler.mangleBuiltInComparableIfaceEntries(valueType);
+            String entryVal = LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE
+                    + " { ptr @" + NameMangler.mangleIfaceId(targetIface) + ", ptr @" + itRaw + " }";
+            cg.addGlobalDef(entriesRaw, true, false,
+                    "constant [1 x " + LlvmTypeMapper.IFACE_ENTRY_LLVM_TYPE + "] [ " + entryVal + " ]");
+            StringGlobal nameStr = module.internString(valueType.displayName());
+            cg.addGlobalDef(
+                    tiRaw, true, false,
+                    "constant " + LlvmTypeMapper.TYPEINFO_LLVM_TYPE
+                            + " { ptr " + nameStr.globalName()
+                            + ", ptr null, i64 1, ptr @" + entriesRaw + ", i64 0, ptr null }"
+            );
+        }
+
+        return "@" + itRaw;
+    }
+
+    private String emitBuiltInComparableCompareToThunk(SemanticType valueType) {
+        String fnName = NameMangler.mangleBuiltInComparableThunk(valueType);
+        if (!cg.emittedThunks.add(fnName)) {
+            return fnName;
+        }
+        String valLlvm = LlvmTypeMapper.map(valueType);
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i32", fnName, "ptr %box, " + valLlvm + " %other", false, true, false)
+        );
+        LlvmValue selfVal = cg.loadSlot("%box", valueType, "self", fn);
+        LlvmValue otherVal = new LlvmValue(valLlvm, "%other", valueType);
+        LlvmValue cmp = cg.builtInGen.emitCompareTo(selfVal, otherVal, fn);
+        fn.emitTerminator("ret " + cmp.typed());
+        module.addFunction(fn);
+        return fnName;
     }
 
     private String emitSingleBuiltInArrayItable(

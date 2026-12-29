@@ -153,6 +153,14 @@ public final class TypeCompatibility {
             return true;
         }
         if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInComparableProtocol(source, tc)) {
+            return true;
+        }
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
+                && BuiltinTypes.satisfiesBuiltInComparableProtocol(source, tc)) {
+            return true;
+        }
+        if (target instanceof CompositeSemanticType tc && tc.isInterface()
                 && BuiltinTypes.isSamConvertible(tc, source)) {
             return true;
         }

@@ -1,0 +1,573 @@
+import parent collections;
+
+// ==================== Comparator<T> Factories & Combinators ====================
+
+/** Returns a `Comparator<T>` imposing the natural `Comparable<T>` ordering. */
+<T extends Comparable<T>> Comparator<T> natural_order() {
+  return (T a, T b) -> a.compareTo(b);
+}
+
+/** Returns a `Comparator<T>` imposing the reverse of the natural `Comparable<T>` ordering. */
+<T extends Comparable<T>> Comparator<T> reverse_order() {
+  return (T a, T b) -> b.compareTo(a);
+}
+
+/** Returns a `Comparator<T>` imposing the reverse ordering of `comparator`. */
+<T> Comparator<T> reversed(Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  return (T a, T b) -> comparator.compare(b, a);
+}
+
+/** Returns a lexicographic `Comparator<T>` comparing with `primary` and breaking ties with `secondary`. */
+<T> Comparator<T> then_comparing(Comparator<T> primary, Comparator<T> secondary) {
+  if (primary == null || secondary == null) {
+    throw new NullPointerException("comparators must not be null.");
+  }
+  return (T a, T b) -> {
+    int c = primary.compare(a, b);
+    return c != 0 ? c : secondary.compare(a, b);
+  };
+}
+
+/** Returns a `Comparator<T>` that compares elements by a `Comparable<K>` sort key extracted via `keyExtractor`. */
+<T, K extends Comparable<K>> Comparator<T> comparing(Function<T, K> keyExtractor) {
+  if (keyExtractor == null) {
+    throw new NullPointerException("keyExtractor must not be null.");
+  }
+  return (T a, T b) -> keyExtractor.apply(a).compareTo(keyExtractor.apply(b));
+}
+
+/** Returns a `Comparator<T>` that compares elements by a key extracted via `keyExtractor` using `keyComparator`. */
+<T, K> Comparator<T> comparing(Function<T, K> keyExtractor, Comparator<K> keyComparator) {
+  if (keyExtractor == null || keyComparator == null) {
+    throw new NullPointerException("keyExtractor and keyComparator must not be null.");
+  }
+  return (T a, T b) -> keyComparator.compare(keyExtractor.apply(a), keyExtractor.apply(b));
+}
+
+// ==================== Stable Hybrid Merge/Insertion Sort ====================
+
+private const ulong INSERTION_SORT_THRESHOLD = 24ul;
+
+private <T> void insertion_sort_range(T[] arr, ulong lo, ulong hi, Comparator<T> cmp) {
+  for (ulong i = lo + 1ul; i < hi; i++) {
+    T key = arr[i];
+    ulong j = i;
+    while (j > lo && cmp.compare(arr[j - 1ul], key) > 0) {
+      arr[j] = arr[j - 1ul];
+      j--;
+    }
+    arr[j] = key;
+  }
+}
+
+private <T> void merge_sort_range(T[] src, T[] dst, ulong lo, ulong hi, Comparator<T> cmp) {
+  ulong len = hi - lo;
+  if (len <= INSERTION_SORT_THRESHOLD) {
+    insertion_sort_range<T>(dst, lo, hi, cmp);
+    return;
+  }
+  ulong mid = lo + (len >> 1ul);
+  merge_sort_range<T>(dst, src, lo, mid, cmp);
+  merge_sort_range<T>(dst, src, mid, hi, cmp);
+
+  // Already sorted fast-path
+  if (cmp.compare(src[mid - 1ul], src[mid]) <= 0) {
+    for (ulong k = lo; k < hi; k++) {
+      dst[k] = src[k];
+    }
+    return;
+  }
+
+  ulong i = lo;
+  ulong j = mid;
+  ulong k = lo;
+  while (i < mid && j < hi) {
+    if (cmp.compare(src[i], src[j]) <= 0) {
+      dst[k] = src[i];
+      i++;
+    } else {
+      dst[k] = src[j];
+      j++;
+    }
+    k++;
+  }
+  while (i < mid) {
+    dst[k] = src[i];
+    i++;
+    k++;
+  }
+  while (j < hi) {
+    dst[k] = src[j];
+    j++;
+    k++;
+  }
+}
+
+private <T> void stable_sort_array(T[] arr, Comparator<T> cmp) {
+  if (arr.length <= 1ul) {
+    return;
+  }
+  if (arr.length <= INSERTION_SORT_THRESHOLD) {
+    insertion_sort_range<T>(arr, 0ul, arr.length, cmp);
+    return;
+  }
+  T[] aux = new T[arr.length];
+  for (ulong i = 0ul; i < arr.length; i++) {
+    aux[i] = arr[i];
+  }
+  merge_sort_range<T>(aux, arr, 0ul, arr.length, cmp);
+}
+
+/** Stably sorts `items` (`T[]`, `Slice<T>`, or `T[N]`) in ascending order using `comparator`. */
+<T> void sort(Slice<T> items, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  if (items.length <= 1ul) {
+    return;
+  }
+  T[] buf = new T[items.length];
+  for (ulong i = 0ul; i < items.length; i++) {
+    buf[i] = items[i];
+  }
+  stable_sort_array<T>(buf, comparator);
+  for (ulong i = 0ul; i < items.length; i++) {
+    items[i] = buf[i];
+  }
+}
+
+/** Stably sorts `items` (`T[]`, `Slice<T>`, or `T[N]`) in ascending natural `Comparable<T>` order. */
+<T extends Comparable<T>> void sort(Slice<T> items) {
+  sort<T>(items, natural_order<T>());
+}
+
+/** Stably sorts `list` in ascending order using `comparator`. */
+<T> void sort(List<T> list, Comparator<T> comparator) {
+  if (list == null) {
+    throw new NullPointerException("list must not be null.");
+  }
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  ulong n = list.size();
+  if (n <= 1ul) {
+    return;
+  }
+  T[] buf = list.toArray();
+  stable_sort_array<T>(buf, comparator);
+  for (ulong i = 0ul; i < n; i++) {
+    list[i] = buf[i];
+  }
+}
+
+/** Stably sorts `list` in ascending natural `Comparable<T>` order. */
+<T extends Comparable<T>> void sort(List<T> list) {
+  sort<T>(list, natural_order<T>());
+}
+
+// ==================== Sorted Predicates & Binary Search ====================
+
+/** Returns `true` if `items` is sorted in non-decreasing order according to `comparator`. */
+<T> boolean is_sorted(Slice<const T> items, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  for (ulong i = 1ul; i < items.length; i++) {
+    if (comparator.compare(items[i - 1ul], items[i]) > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `items` is sorted in non-decreasing natural `Comparable<T>` order. */
+<T extends Comparable<T>> boolean is_sorted(Slice<const T> items) {
+  return is_sorted<T>(items, natural_order<T>());
+}
+
+/** Returns `true` if `list` is sorted in non-decreasing order according to `comparator`. */
+<T> boolean is_sorted(ReadOnlyList<T> list, Comparator<T> comparator) {
+  if (list == null || comparator == null) {
+    throw new NullPointerException("list and comparator must not be null.");
+  }
+  ulong n = list.size();
+  for (ulong i = 1ul; i < n; i++) {
+    if (comparator.compare(list[i - 1ul], list[i]) > 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if `list` is sorted in non-decreasing natural `Comparable<T>` order. */
+<T extends Comparable<T>> boolean is_sorted(ReadOnlyList<T> list) {
+  return is_sorted<T>(list, natural_order<T>());
+}
+
+/**
+ * Performs binary search for `target` in sorted `items` using `comparator`.
+ *
+ * @return Index of a matching element, or `null` if not found.
+ */
+<T> ulong? binary_search(Slice<const T> items, T target, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  ulong lo = 0ul;
+  ulong hi = items.length;
+  while (lo < hi) {
+    ulong mid = lo + ((hi - lo) >> 1ul);
+    int cmp = comparator.compare(items[mid], target);
+    if (cmp < 0) {
+      lo = mid + 1ul;
+    } else if (cmp > 0) {
+      hi = mid;
+    } else {
+      return mid;
+    }
+  }
+  return null;
+}
+
+/** Performs binary search for `target` in sorted `items` using natural `Comparable<T>` order. */
+<T extends Comparable<T>> ulong? binary_search(Slice<const T> items, T target) {
+  return binary_search<T>(items, target, natural_order<T>());
+}
+
+/** Performs binary search for `target` in sorted `list` using `comparator`. */
+<T> ulong? binary_search(ReadOnlyList<T> list, T target, Comparator<T> comparator) {
+  if (list == null || comparator == null) {
+    throw new NullPointerException("list and comparator must not be null.");
+  }
+  ulong lo = 0ul;
+  ulong hi = list.size();
+  while (lo < hi) {
+    ulong mid = lo + ((hi - lo) >> 1ul);
+    int cmp = comparator.compare(list[mid], target);
+    if (cmp < 0) {
+      lo = mid + 1ul;
+    } else if (cmp > 0) {
+      hi = mid;
+    } else {
+      return mid;
+    }
+  }
+  return null;
+}
+
+/** Performs binary search for `target` in sorted `list` using natural `Comparable<T>` order. */
+<T extends Comparable<T>> ulong? binary_search(ReadOnlyList<T> list, T target) {
+  return binary_search<T>(list, target, natural_order<T>());
+}
+
+/** Returns the first index in sorted `items` where `items[i] >= target` (or `items.length`). */
+<T> ulong lower_bound(Slice<const T> items, T target, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  ulong lo = 0ul;
+  ulong hi = items.length;
+  while (lo < hi) {
+    ulong mid = lo + ((hi - lo) >> 1ul);
+    if (comparator.compare(items[mid], target) < 0) {
+      lo = mid + 1ul;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/** Returns the first index in sorted `items` where `items[i] >= target` (natural order). */
+<T extends Comparable<T>> ulong lower_bound(Slice<const T> items, T target) {
+  return lower_bound<T>(items, target, natural_order<T>());
+}
+
+/** Returns the first index in sorted `items` where `items[i] > target` (or `items.length`). */
+<T> ulong upper_bound(Slice<const T> items, T target, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  ulong lo = 0ul;
+  ulong hi = items.length;
+  while (lo < hi) {
+    ulong mid = lo + ((hi - lo) >> 1ul);
+    if (comparator.compare(items[mid], target) <= 0) {
+      lo = mid + 1ul;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/** Returns the first index in sorted `items` where `items[i] > target` (natural order). */
+<T extends Comparable<T>> ulong upper_bound(Slice<const T> items, T target) {
+  return upper_bound<T>(items, target, natural_order<T>());
+}
+
+// ==================== Sequence Mutations & Queries ====================
+
+/** Swaps elements at indices `i` and `j` in `items`. */
+<T> void swap_elements(Slice<T> items, ulong i, ulong j) {
+  if (i >= items.length || j >= items.length) {
+    throw new IndexOutOfBoundsException("Swap indices (\{i}, \{j}) out of bounds for length \{items.length}");
+  }
+  if (i != j) {
+    T tmp = items[i];
+    items[i] = items[j];
+    items[j] = tmp;
+  }
+}
+
+/** Swaps elements at indices `i` and `j` in `list`. */
+<T> void swap_elements(List<T> list, ulong i, ulong j) {
+  if (list == null) {
+    throw new NullPointerException("list must not be null.");
+  }
+  if (i != j) {
+    T tmp = list[i];
+    list[i] = list[j];
+    list[j] = tmp;
+  }
+}
+
+private <T> void reverse_slice_range(Slice<T> items, ulong start, ulong end) {
+  if (end <= start + 1ul) {
+    return;
+  }
+  ulong lo = start;
+  ulong hi = end - 1ul;
+  while (lo < hi) {
+    T tmp = items[lo];
+    items[lo] = items[hi];
+    items[hi] = tmp;
+    lo++;
+    hi--;
+  }
+}
+
+private <T> void reverse_list_range(List<T> list, ulong start, ulong end) {
+  if (end <= start + 1ul) {
+    return;
+  }
+  ulong lo = start;
+  ulong hi = end - 1ul;
+  while (lo < hi) {
+    T tmp = list[lo];
+    list[lo] = list[hi];
+    list[hi] = tmp;
+    lo++;
+    hi--;
+  }
+}
+
+/** Reverses all elements of `items` in place. */
+<T> void reverse(Slice<T> items) {
+  reverse_slice_range<T>(items, 0ul, items.length);
+}
+
+/** Reverses all elements of `list` in place. */
+<T> void reverse(List<T> list) {
+  if (list == null) {
+    throw new NullPointerException("list must not be null.");
+  }
+  reverse_list_range<T>(list, 0ul, list.size());
+}
+
+/**
+ * Rotates elements in `items` right by `distance` positions (negative rotates left).
+ * Runs in $O(n)$ time and $O(1)$ space via three reversals.
+ */
+<T> void rotate(Slice<T> items, long distance) {
+  ulong n = items.length;
+  if (n <= 1ul) {
+    return;
+  }
+  long rem = distance % (long) n;
+  if (rem < 0l) {
+    rem += (long) n;
+  }
+  ulong shift = (ulong) rem;
+  if (shift == 0ul) {
+    return;
+  }
+  reverse_slice_range<T>(items, 0ul, n);
+  reverse_slice_range<T>(items, 0ul, shift);
+  reverse_slice_range<T>(items, shift, n);
+}
+
+/** Rotates elements in `list` right by `distance` positions (negative rotates left). */
+<T> void rotate(List<T> list, long distance) {
+  if (list == null) {
+    throw new NullPointerException("list must not be null.");
+  }
+  ulong n = list.size();
+  if (n <= 1ul) {
+    return;
+  }
+  long rem = distance % (long) n;
+  if (rem < 0l) {
+    rem += (long) n;
+  }
+  ulong shift = (ulong) rem;
+  if (shift == 0ul) {
+    return;
+  }
+  reverse_list_range<T>(list, 0ul, n);
+  reverse_list_range<T>(list, 0ul, shift);
+  reverse_list_range<T>(list, shift, n);
+}
+
+/** Replaces every element in `items` with `value`. */
+<T> void fill(Slice<T> items, T value) {
+  for (ulong i = 0ul; i < items.length; i++) {
+    items[i] = value;
+  }
+}
+
+/** Replaces every element in `list` with `value`. */
+<T> void fill(List<T> list, T value) {
+  if (list == null) {
+    throw new NullPointerException("list must not be null.");
+  }
+  ulong n = list.size();
+  for (ulong i = 0ul; i < n; i++) {
+    list[i] = value;
+  }
+}
+
+/** Returns the minimum element in `items` according to `comparator`, or `Maybe.none()` if empty. */
+<T> Maybe<T> min_element(Slice<const T> items, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  if (items.length == 0ul) {
+    return Maybe<T>();
+  }
+  T best = items[0];
+  for (ulong i = 1ul; i < items.length; i++) {
+    if (comparator.compare(items[i], best) < 0) {
+      best = items[i];
+    }
+  }
+  return Maybe<T>(best);
+}
+
+/** Returns the minimum element in `items` according to `Comparable<T>`, or `Maybe.none()` if empty. */
+<T extends Comparable<T>> Maybe<T> min_element(Slice<const T> items) {
+  return min_element<T>(items, natural_order<T>());
+}
+
+/** Returns the minimum element in `iterable` according to `comparator`, or `Maybe.none()` if empty. */
+<T> Maybe<T> min_element(ReadOnlyIterable<T> iterable, Comparator<T> comparator) {
+  if (iterable == null || comparator == null) {
+    throw new NullPointerException("iterable and comparator must not be null.");
+  }
+  ReadOnlyIterator<T> it = iterable.iterator();
+  if (!it.hasNext()) {
+    return Maybe<T>();
+  }
+  T best = it.next();
+  while (it.hasNext()) {
+    T cur = it.next();
+    if (comparator.compare(cur, best) < 0) {
+      best = cur;
+    }
+  }
+  return Maybe<T>(best);
+}
+
+/** Returns the minimum element in `iterable` according to `Comparable<T>`, or `Maybe.none()` if empty. */
+<T extends Comparable<T>> Maybe<T> min_element(ReadOnlyIterable<T> iterable) {
+  return min_element<T>(iterable, natural_order<T>());
+}
+
+/** Returns the maximum element in `items` according to `comparator`, or `Maybe.none()` if empty. */
+<T> Maybe<T> max_element(Slice<const T> items, Comparator<T> comparator) {
+  if (comparator == null) {
+    throw new NullPointerException("comparator must not be null.");
+  }
+  if (items.length == 0ul) {
+    return Maybe<T>();
+  }
+  T best = items[0];
+  for (ulong i = 1ul; i < items.length; i++) {
+    if (comparator.compare(items[i], best) > 0) {
+      best = items[i];
+    }
+  }
+  return Maybe<T>(best);
+}
+
+/** Returns the maximum element in `items` according to `Comparable<T>`, or `Maybe.none()` if empty. */
+<T extends Comparable<T>> Maybe<T> max_element(Slice<const T> items) {
+  return max_element<T>(items, natural_order<T>());
+}
+
+/** Returns the maximum element in `iterable` according to `comparator`, or `Maybe.none()` if empty. */
+<T> Maybe<T> max_element(ReadOnlyIterable<T> iterable, Comparator<T> comparator) {
+  if (iterable == null || comparator == null) {
+    throw new NullPointerException("iterable and comparator must not be null.");
+  }
+  ReadOnlyIterator<T> it = iterable.iterator();
+  if (!it.hasNext()) {
+    return Maybe<T>();
+  }
+  T best = it.next();
+  while (it.hasNext()) {
+    T cur = it.next();
+    if (comparator.compare(cur, best) > 0) {
+      best = cur;
+    }
+  }
+  return Maybe<T>(best);
+}
+
+/** Returns the maximum element in `iterable` according to `Comparable<T>`, or `Maybe.none()` if empty. */
+<T extends Comparable<T>> Maybe<T> max_element(ReadOnlyIterable<T> iterable) {
+  return max_element<T>(iterable, natural_order<T>());
+}
+
+/** Counts how many elements in `items` are equal (`==`) to `value`. */
+<T> ulong frequency(Slice<const T> items, T value) {
+  ulong cnt = 0ul;
+  for (ulong i = 0ul; i < items.length; i++) {
+    if (items[i] == value) {
+      cnt++;
+    }
+  }
+  return cnt;
+}
+
+/** Counts how many elements in `iterable` are equal (`==`) to `value`. */
+<T> ulong frequency(ReadOnlyIterable<T> iterable, T value) {
+  if (iterable == null) {
+    throw new NullPointerException("iterable must not be null.");
+  }
+  ulong cnt = 0ul;
+  ReadOnlyIterator<T> it = iterable.iterator();
+  while (it.hasNext()) {
+    if (it.next() == value) {
+      cnt++;
+    }
+  }
+  return cnt;
+}
+
+/** Copies all elements from `src` into `dest` (`dest.size()` must be `>= src.size()`). */
+<T> void copy_list(List<T> dest, ReadOnlyList<T> src) {
+  if (dest == null || src == null) {
+    throw new NullPointerException("dest and src must not be null.");
+  }
+  ulong n = src.size();
+  if (dest.size() < n) {
+    throw new IndexOutOfBoundsException("Destination list size \{dest.size()} is smaller than source size \{n}");
+  }
+  for (ulong i = 0ul; i < n; i++) {
+    dest[i] = src[i];
+  }
+}

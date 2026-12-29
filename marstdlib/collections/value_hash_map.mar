@@ -1,0 +1,475 @@
+import parent collections;
+
+internal class ValueHashMapIterator<K extends object, V> implements Iterator<MapEntry<K, V>> {
+  private ValueHashMap<K, V> map;
+  private ulong cursor;
+  private ulong limit;
+  private ulong lastSlot;
+  private boolean canRemove;
+  private ulong expectedModCount;
+
+  internal ValueHashMapIterator(ValueHashMap<K, V> map) {
+    this.map = map;
+    this.cursor = 0ul;
+    this.limit = map.capacity;
+    this.lastSlot = 0ul;
+    this.canRemove = false;
+    this.expectedModCount = map.modCount;
+    advance();
+  }
+
+  private void advance() {
+    while (cursor < limit && !map.isSlotOccupied(cursor)) {
+      cursor++;
+    }
+  }
+
+  private void checkForComodification() {
+    if (map.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("ValueHashMap was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor < limit;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < limit;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkForComodification();
+    if (cursor >= limit) {
+      throw new NoSuchElementException("ValueHashMap iterator exhausted");
+    }
+    lastSlot = cursor;
+    MapEntry<K, V> entry = map.entryAtSlot(lastSlot);
+    cursor++;
+    canRemove = true;
+    advance();
+    return entry;
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor >= limit) {
+      throw new NoSuchElementException("ValueHashMap iterator exhausted");
+    }
+    lastSlot = cursor;
+    MapEntry<K, V> entry = map.entryAtSlot(lastSlot);
+    cursor++;
+    canRemove = true;
+    advance();
+    return entry;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    ulong vacated = map.removeSlotAt(lastSlot);
+    if (vacated < lastSlot || vacated >= limit) {
+      limit--;
+    }
+    cursor = lastSlot;
+    canRemove = false;
+    expectedModCount = map.modCount;
+    advance();
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    ulong vacated = map.removeSlotAt(lastSlot);
+    if (vacated < lastSlot || vacated >= limit) {
+      limit--;
+    }
+    cursor = lastSlot;
+    canRemove = false;
+    expectedModCount = map.modCount;
+    advance();
+  }
+}
+
+/**
+ * Identity-based `Map<K, V>` (analogous to Java's `IdentityHashMap`) that compares
+ * keys strictly by reference identity (`===`) and hashes by object identity
+ * (`((object) key).hashCode()`), ignoring custom `equals` / `hashCode` overrides.
+ *
+ * Uses Robin Hood open addressing with backward-shift deletion.
+ *
+ * @see ValueHashSet
+ * @see HashMap
+ * @since 0.1.7
+ */
+class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  public static const ulong MAX_CAPACITY = 1ul << 62;
+  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+
+  private ulong[] hashes;
+  private K[] keySlots;
+  private V[] valSlots;
+  private ulong count;
+  private K zeroKey;
+  private V zeroVal;
+  internal ulong modCount;
+
+  /** Number of entries currently stored in this map. */
+  public ulong length => count;
+
+  /** Allocated slot capacity (always a power of 2). */
+  public ulong capacity => hashes.length;
+
+  private static ulong capacityForEntries(ulong expectedEntries) {
+    if (expectedEntries > MAX_ENTRIES) {
+      throw new AllocationException("ValueHashMap capacity overflow");
+    }
+    if (expectedEntries <= 12ul) {
+      return DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong cap = DEFAULT_INITIAL_CAPACITY;
+    while (((cap >> 2) * 3ul) < expectedEntries) {
+      cap <<= 1ul;
+    }
+    return cap;
+  }
+
+  private static ulong mixHash(ulong h) {
+    h ^= h >> 30;
+    h *= 0x2545_F491_4F6C_DD1Dul;
+    h ^= h >> 27;
+    h *= 0x4CF5_AD43_2745_937Ful;
+    h ^= h >> 31;
+    return h == 0ul ? 1ul : h;
+  }
+
+  private ulong identityHashOf(K key) {
+    object obj = (object) key;
+    return mixHash((ulong) obj.hashCode());
+  }
+
+  /** Creates an empty `ValueHashMap<K, V>` with default capacity. */
+  public ValueHashMap() {
+    this(0ul);
+  }
+
+  /** Creates an empty `ValueHashMap<K, V>` pre-sized for `expectedEntries`. */
+  public ValueHashMap(ulong expectedEntries) {
+    ulong cap = capacityForEntries(expectedEntries);
+    this.hashes = new ulong[cap];
+    for (ulong i = 0ul; i < cap; i++) {
+      this.hashes[i] = 0ul;
+    }
+    this.keySlots = new K[cap];
+    this.valSlots = new V[cap];
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  private void rehash(ulong newCap) {
+    ulong[] oldHashes = hashes;
+    K[] oldKeys = keySlots;
+    V[] oldVals = valSlots;
+    ulong oldCap = oldHashes.length;
+
+    hashes = new ulong[newCap];
+    for (ulong i = 0ul; i < newCap; i++) {
+      hashes[i] = 0ul;
+    }
+    keySlots = new K[newCap];
+    valSlots = new V[newCap];
+
+    ulong mask = newCap - 1ul;
+    for (ulong i = 0ul; i < oldCap; i++) {
+      ulong h = oldHashes[i];
+      if (h != 0ul) {
+        insertPrehashed(h, oldKeys[i], oldVals[i], mask);
+      }
+    }
+  }
+
+  private void insertPrehashed(ulong h, K k, V v, ulong mask) {
+    ulong idx = h & mask;
+    ulong dist = 0ul;
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        hashes[idx] = h;
+        keySlots[idx] = k;
+        valSlots[idx] = v;
+        return;
+      }
+      ulong existingDist = (idx - existingHash) & mask;
+      if (existingDist < dist) {
+        ulong th = existingHash;
+        K tk = keySlots[idx];
+        V tv = valSlots[idx];
+        hashes[idx] = h;
+        keySlots[idx] = k;
+        valSlots[idx] = v;
+        h = th;
+        k = tk;
+        v = tv;
+        dist = existingDist;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  private ulong? findSlot(K key) {
+    if (count == 0ul) {
+      return null;
+    }
+    ulong h = identityHashOf(key);
+    ulong mask = hashes.length - 1ul;
+    ulong idx = h & mask;
+    ulong dist = 0ul;
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        return null;
+      }
+      ulong existingDist = (idx - existingHash) & mask;
+      if (dist > existingDist) {
+        return null;
+      }
+      if (existingHash == h && keySlots[idx] === key) {
+        return idx;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  internal boolean isSlotOccupied(ulong slot) {
+    return hashes[slot] != 0ul;
+  }
+
+  internal MapEntry<K, V> entryAtSlot(ulong slot) {
+    return MapEntry<K, V>(keySlots[slot], valSlots[slot]);
+  }
+
+  internal ulong removeSlotAt(ulong slot) {
+    ulong mask = hashes.length - 1ul;
+    ulong cur = slot;
+    ulong next = (cur + 1ul) & mask;
+    while (hashes[next] != 0ul) {
+      ulong nextDist = (next - hashes[next]) & mask;
+      if (nextDist == 0ul) {
+        break;
+      }
+      hashes[cur] = hashes[next];
+      keySlots[cur] = keySlots[next];
+      valSlots[cur] = valSlots[next];
+      cur = next;
+      next = (cur + 1ul) & mask;
+    }
+    hashes[cur] = 0ul;
+    keySlots[cur] = zeroKey;
+    valSlots[cur] = zeroVal;
+    count--;
+    modCount++;
+    return cur;
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public V get(K key) {
+    ulong? slot = findSlot(key);
+    if (slot == null) {
+      throw new NoSuchElementException("Key not found in ValueHashMap");
+    }
+    return valSlots[slot!];
+  }
+
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    ulong? slot = findSlot(key);
+    if (slot == null) {
+      return Maybe<V>();
+    }
+    return Maybe<V>(valSlots[slot!]);
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    if (count + 1ul > ((hashes.length >> 2) * 3ul)) {
+      if (hashes.length >= MAX_CAPACITY) {
+        throw new AllocationException("ValueHashMap capacity overflow");
+      }
+      rehash(hashes.length << 1ul);
+    }
+    ulong h = identityHashOf(key);
+    ulong mask = hashes.length - 1ul;
+    ulong idx = h & mask;
+    ulong dist = 0ul;
+    K insKey = key;
+    V insVal = value;
+    ulong insHash = h;
+    boolean replacing = true;
+
+    while (true) {
+      ulong existingHash = hashes[idx];
+      if (existingHash == 0ul) {
+        hashes[idx] = insHash;
+        keySlots[idx] = insKey;
+        valSlots[idx] = insVal;
+        count++;
+        modCount++;
+        return Maybe<V>();
+      }
+      if (replacing && existingHash == insHash && keySlots[idx] === insKey) {
+        V old = valSlots[idx];
+        valSlots[idx] = insVal;
+        return Maybe<V>(old);
+      }
+      ulong existingDist = (idx - existingHash) & mask;
+      if (existingDist < dist) {
+        ulong th = existingHash;
+        K tk = keySlots[idx];
+        V tv = valSlots[idx];
+        hashes[idx] = insHash;
+        keySlots[idx] = insKey;
+        valSlots[idx] = insVal;
+        insHash = th;
+        insKey = tk;
+        insVal = tv;
+        dist = existingDist;
+        replacing = false;
+      }
+      idx = (idx + 1ul) & mask;
+      dist++;
+    }
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    if (findSlot(key) != null) {
+      return false;
+    }
+    put(key, value);
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    return findSlot(key) != null;
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul && valSlots[i] == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    ulong? slot = findSlot(key);
+    if (slot == null) {
+      return Maybe<V>();
+    }
+    V old = valSlots[slot!];
+    removeSlotAt(slot!);
+    return Maybe<V>(old);
+  }
+
+  @Override
+  public void clear() {
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        hashes[i] = 0ul;
+        keySlots[i] = zeroKey;
+        valSlots[i] = zeroVal;
+      }
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public K[] keys() {
+    K[] out = new K[count];
+    ulong j = 0ul;
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = keySlots[i];
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public V[] values() {
+    V[] out = new V[count];
+    ulong j = 0ul;
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = valSlots[i];
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    MapEntry<K, V>[] out = new MapEntry<K, V>[count];
+    ulong j = 0ul;
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        out[j] = MapEntry<K, V>(keySlots[i], valSlots[i]);
+        j++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new ValueHashMapIterator<K, V>(this);
+  }
+
+  @Override
+  public ValueHashMap<K, V> clone() {
+    ValueHashMap<K, V> copy = new ValueHashMap<K, V>(count);
+    for (ulong i = 0ul; i < hashes.length; i++) {
+      if (hashes[i] != 0ul) {
+        copy.put(keySlots[i], valSlots[i]);
+      }
+    }
+    return copy;
+  }
+}

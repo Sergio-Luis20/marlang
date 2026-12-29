@@ -1104,6 +1104,26 @@ final class LlvmOperatorCodegen {
                 );
                 return cg.arcGen.trackOwnedTemp(ifaceVal, fn);
             }
+            // Built-in Comparable<T> (numeric primitives, char, boolean, string) -> Comparable<T> interface box
+            if (BuiltinTypes.satisfiesBuiltInComparableProtocol(srcType, tc)) {
+                runtime.requireArcRuntime();
+                long boxSize = model.layout().sizeOf(srcType).orElseThrow();
+                String dropOp = cg.arcGen.needsArc(srcType)
+                        ? cg.arcGen.getSlotReleaseFnOperand(srcType, false)
+                        : "null";
+                String itable = cg.ooMeta.ensureBuiltInComparableItable(srcType, tc);
+                String box = fn.nextTemp("cmpbox");
+                fn.emit(box + " = call ptr @" + LlvmRuntimeEmitter.ARC_ALLOC_UNINIT_FN
+                        + "(i64 " + boxSize + ", ptr " + dropOp + ")");
+                cg.arcGen.emitRetainValue(val, fn);
+                fn.emit("store " + val.typed() + ", ptr " + box);
+                LlvmValue ifaceVal = new LlvmValue(
+                        LlvmTypeMapper.IFACE_LLVM_TYPE,
+                        LlvmRuntimeEmitter.packInterface(fn, box, itable, "cmpif"),
+                        tc
+                );
+                return cg.arcGen.trackOwnedTemp(ifaceVal, fn);
+            }
             // Class -> Interface (consulta dinâmica via TypeInfo para preservar overrides e tipo real de subclasses)
             if (srcType instanceof CompositeSemanticType sc && sc.isClass() && sc.isSubtypeOf(tc)) {
                 runtime.requireOoDynToIface();
