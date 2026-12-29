@@ -1,0 +1,1410 @@
+import parent compression;
+
+// ==================== PKWARE ZIP Format Constants ====================
+
+private const uint ZIP_SIG_LFH = 0x04034B50u32;   // Local File Header
+private const uint ZIP_SIG_CDFH = 0x02014B50u32;  // Central Directory File Header
+private const uint ZIP_SIG_EOCD = 0x06054B50u32;  // End of Central Directory
+private const ushort ZIP_FLAG_ENCRYPTED = 0x0001u16;
+private const ushort ZIP_FLAG_UTF8 = 0x0800u16;
+private const ushort ZIP_VERSION_DEFAULT = 20u16; // 2.0 (DEFLATE + folders)
+
+/**
+ * Compression method stored in a ZIP archive entry.
+ *
+ * @since 0.1.6
+ */
+public enum ZipCompressionMethod : ushort {
+  /** Uncompressed raw storage (method 0). */
+  STORED = 0,
+  /** RFC 1951 DEFLATE compression (method 8). */
+  DEFLATE = 8
+}
+
+/**
+ * Metadata descriptor for a single entry inside a `ZipArchive`.
+ *
+ * @see ZipArchive
+ * @since 0.1.6
+ */
+public struct ZipEntry {
+  /** Normalized POSIX-style entry path inside the archive (trailing `/` for directories). */
+  public string name;
+  /** Compression method used (`STORED` or `DEFLATE`). */
+  public ZipCompressionMethod method;
+  /** IEEE 802.3 CRC-32 of the uncompressed data (`0` for directories). */
+  public uint crc32;
+  /** Compressed payload size in bytes. */
+  public ulong compressedSize;
+  /** Uncompressed payload size in bytes. */
+  public ulong uncompressedSize;
+  /** Last modification timestamp (UTC, 2-second DOS resolution). */
+  public SystemTime modifiedAt;
+  /** Optional UTF-8 entry comment. */
+  public string comment;
+  /** Whether this entry represents a directory. */
+  public boolean isDirectory;
+
+  /** Creates a default empty `ZipEntry`. */
+  public ZipEntry() {
+    this.name = "";
+    this.method = ZipCompressionMethod.STORED;
+    this.crc32 = 0u32;
+    this.compressedSize = 0ul;
+    this.uncompressedSize = 0ul;
+    this.modifiedAt = SystemTime.UNIX_EPOCH;
+    this.comment = "";
+    this.isDirectory = false;
+  }
+
+  /** Creates a `ZipEntry` with explicit metadata fields. */
+  public ZipEntry(
+    string name,
+    ZipCompressionMethod method,
+    uint crc32,
+    ulong compressedSize,
+    ulong uncompressedSize,
+    SystemTime modifiedAt,
+    string comment,
+    boolean isDirectory
+  ) {
+    this.name = name;
+    this.method = method;
+    this.crc32 = crc32;
+    this.compressedSize = compressedSize;
+    this.uncompressedSize = uncompressedSize;
+    this.modifiedAt = modifiedAt;
+    this.comment = comment;
+    this.isDirectory = isDirectory;
+  }
+
+  @Override
+  public string toString() {
+    return "ZipEntry(\{name}, method=\{method.name()}, size=\{uncompressedSize}, compressed=\{compressedSize})";
+  }
+}
+
+// ==================== DOS Timestamp & Entry Path Helpers ====================
+
+private SystemTime dos_to_system_time(ushort dosDate, ushort dosTime) {
+  if (dosDate == 0u16) {
+    return SystemTime.UNIX_EPOCH;
+  }
+  int year = 1980 + (int) ((dosDate >> 9u16) & 0x7Fu16);
+  int month = (int) ((dosDate >> 5u16) & 0x0Fu16);
+  int day = (int) (dosDate & 0x1Fu16);
+  int hour = (int) ((dosTime >> 11u16) & 0x1Fu16);
+  int minute = (int) ((dosTime >> 5u16) & 0x3Fu16);
+  int second = ((int) (dosTime & 0x1Fu16)) * 2;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return SystemTime.UNIX_EPOCH;
+  }
+  try {
+    return DateTime.of(year, month, day, hour, minute, second).toSystemTime(UtcOffset.UTC);
+  } catch (IllegalArgumentException e) {
+    return SystemTime.UNIX_EPOCH;
+  }
+}
+
+private void system_time_to_dos(SystemTime ts, ushort* outDate, ushort* outTime) {
+  DateTime dt = ts.toUtcDateTime();
+  int year = dt.year;
+  int month = dt.monthValue;
+  int day = dt.day;
+  int hour = dt.hour;
+  int minute = dt.minute;
+  int second = dt.second;
+  if (year < 1980) {
+    year = 1980;
+    month = 1;
+    day = 1;
+    hour = 0;
+    minute = 0;
+    second = 0;
+  } else if (year > 2107) {
+    year = 2107;
+    month = 12;
+    day = 31;
+    hour = 23;
+    minute = 59;
+    second = 58;
+  }
+  ushort d = (ushort) ((((uint) (year - 1980)) << 9u32) | (((uint) month) << 5u32) | ((uint) day));
+  ushort t = (ushort) ((((uint) hour) << 11u32) | (((uint) minute) << 5u32) | (((uint) (second / 2))));
+  *outDate = d;
+  *outTime = t;
+}
+
+private string read_zip_string(const ubyte* ptr, ulong off, ulong len) {
+  if (len == 0ul) {
+    return "";
+  }
+  ubyte[] tmp = new ubyte[len];
+  mem.copy((void*) tmp.buffer, (const void*) (ptr + off), len);
+  return string.fromBytes(tmp);
+}
+
+/**
+ * Validates and normalizes a ZIP entry name (POSIX `/`, no leading `/`, no `..`,
+ * no NUL bytes). Preserves a trailing `/` when `isDir` is `true` or the input
+ * ends with `/`.
+ */
+private string normalize_zip_name(string rawName, boolean forceDir) {
+  if (rawName.length == 0ul) {
+    throw new CompressionException("ZIP entry name cannot be empty");
+  }
+  // Reject NUL bytes and normalize backslashes to forward slashes
+  for (ulong i = 0ul; i < rawName.length; i++) {
+    if (rawName.buffer[i] == 0u8) {
+      throw new CompressionException("ZIP entry name contains NUL byte");
+    }
+  }
+  string unified = replace(rawName, "\\", "/");
+  boolean trailingSlash = forceDir || ends_with(unified, "/");
+
+  // Strip leading slashes
+  ulong start = 0ul;
+  while (start < unified.length && unified.buffer[start] == 47u8) {
+    start++;
+  }
+  if (start > 0ul) {
+    unified = slice_bytes(unified, start, unified.length);
+  }
+  if (unified.length == 0ul) {
+    throw new CompressionException("ZIP entry name cannot refer to archive root");
+  }
+
+  // Validate segments against path traversal ("..") and collapse "." / "//"
+  string[] parts = split(unified, "/");
+  ArrayList<string> clean = new ArrayList<string>();
+  for (ulong i = 0ul; i < parts.length; i++) {
+    string seg = parts[i];
+    if (seg.length == 0ul || seg == ".") {
+      continue;
+    }
+    if (seg == "..") {
+      throw new CompressionException("Unsafe ZIP entry path traversal detected: \{rawName}");
+    }
+    if (clean.isEmpty() && ends_with(seg, ":")) {
+      throw new CompressionException("Unsafe ZIP entry drive prefix detected: \{rawName}");
+    }
+    clean.add(seg);
+  }
+  if (clean.isEmpty()) {
+    throw new CompressionException("ZIP entry name has no valid path segments: \{rawName}");
+  }
+
+  StringBuilder sb = new StringBuilder();
+  for (ulong i = 0ul; i < clean.size(); i++) {
+    if (i > 0ul) {
+      sb.append('/');
+    }
+    sb.append(clean[i]);
+  }
+  if (trailingSlash) {
+    sb.append('/');
+  }
+  return sb.toString();
+}
+
+// ==================== Internal ZIP Record ====================
+
+private class ZipRecord {
+  public ZipEntry meta;
+  public ubyte[] compressedBytes;
+
+  public ZipRecord(ZipEntry meta, ubyte[] compressedBytes) {
+    this.meta = meta;
+    this.compressedBytes = compressedBytes;
+  }
+}
+
+// ==================== ZipArchive (PKWARE ZIP Reader & Writer) ====================
+
+/**
+ * In-memory and disk-backed PKWARE ZIP archive supporting `STORED` and
+ * `DEFLATE` entries, UTF-8 filenames and comments, DOS UTC timestamps,
+ * integrity validation (CRC-32 + sizes), Zip-Slip traversal protection, and
+ * extraction to any `mario.WritableFileSystem`.
+ *
+ * @see ZipEntry
+ * @see ZipFileSystem
+ * @since 0.1.6
+ */
+public class ZipArchive {
+  private ArrayList<string> entryOrder;
+  private HashMap<string, ZipRecord> records;
+  private string archiveComment;
+
+  private ZipArchive() {
+    this.entryOrder = new ArrayList<string>();
+    this.records = new HashMap<string, ZipRecord>();
+    this.archiveComment = "";
+  }
+
+  /** Number of entries currently in this archive. */
+  public ulong entryCount => entryOrder.size();
+
+  /** Archive-level UTF-8 comment stored in the End of Central Directory record. */
+  public string comment {
+    get => archiveComment;
+    set => archiveComment = value;
+  }
+
+  /** Creates a new empty `ZipArchive`. */
+  public static ZipArchive create() {
+    return new ZipArchive();
+  }
+
+  /** Parses a `ZipArchive` from raw ZIP bytes without a total size limit. */
+  public static ZipArchive fromBytes(Slice<const ubyte> data) {
+    return fromBytes(data, 0ul);
+  }
+
+  /**
+   * Parses a `ZipArchive` from raw ZIP bytes, validating its EOCD, Central
+   * Directory, Local File Headers, and entry names (rejecting path traversal,
+   * encryption, unsupported methods, and ZIP64).
+   *
+   * @param data Raw ZIP file bytes.
+   * @param maxTotalUncompressedBytes Optional limit on the sum of declared uncompressed sizes (`0` = unlimited).
+   * @throws CompressionException If the archive is malformed, truncated, or exceeds limits.
+   */
+  public static ZipArchive fromBytes(Slice<const ubyte> data, ulong maxTotalUncompressedBytes) {
+    if (data.length < 22ul) {
+      throw new CompressionException("Truncated ZIP archive (fewer than 22 bytes)");
+    }
+    const ubyte* ptr = data.buffer;
+    ulong totalLen = data.length;
+
+    // 1. Locate End of Central Directory (EOCD) scanning backwards
+    ulong maxBack = totalLen > 65557ul ? (totalLen - 65557ul) : 0ul;
+    ulong eocdPos = totalLen;
+    boolean foundEocd = false;
+    ulong scan = totalLen - 22ul;
+    while (true) {
+      if (read_u32_le(ptr, scan) == ZIP_SIG_EOCD) {
+        ulong cmtLen = (ulong) read_u16_le(ptr, scan + 20ul);
+        if (scan + 22ul + cmtLen == totalLen) {
+          eocdPos = scan;
+          foundEocd = true;
+          break;
+        }
+      }
+      if (scan == maxBack) {
+        break;
+      }
+      scan--;
+    }
+    if (!foundEocd) {
+      throw new CompressionException("Invalid ZIP archive: End of Central Directory signature not found");
+    }
+
+    ushort diskNum = read_u16_le(ptr, eocdPos + 4ul);
+    ushort cdDisk = read_u16_le(ptr, eocdPos + 6ul);
+    ushort entriesOnDisk = read_u16_le(ptr, eocdPos + 8ul);
+    ushort totalEntries = read_u16_le(ptr, eocdPos + 10ul);
+    uint cdSize = read_u32_le(ptr, eocdPos + 12ul);
+    uint cdOffset = read_u32_le(ptr, eocdPos + 16ul);
+    ushort archiveCmtLen = read_u16_le(ptr, eocdPos + 20ul);
+
+    if (diskNum != 0u16 || cdDisk != 0u16 || entriesOnDisk != totalEntries) {
+      throw new CompressionException("Multi-disk ZIP archives are not supported");
+    }
+    if (totalEntries == 0xFFFFu16 || cdSize == 0xFFFFFFFFu32 || cdOffset == 0xFFFFFFFFu32) {
+      throw new CompressionException("ZIP64 archives are not currently supported");
+    }
+    if ((ulong) cdOffset + (ulong) cdSize > eocdPos) {
+      throw new CompressionException("ZIP Central Directory extends beyond EOCD");
+    }
+
+    ZipArchive archive = new ZipArchive();
+    archive.archiveComment = read_zip_string(ptr, eocdPos + 22ul, (ulong) archiveCmtLen);
+
+    // 2. Parse Central Directory entries
+    ulong cdPos = (ulong) cdOffset;
+    ulong cdEnd = (ulong) cdOffset + (ulong) cdSize;
+    ulong declaredTotalUncompressed = 0ul;
+
+    for (ulong e = 0ul; e < (ulong) totalEntries; e++) {
+      if (cdPos + 46ul > cdEnd) {
+        throw new CompressionException("Truncated ZIP Central Directory entry");
+      }
+      if (read_u32_le(ptr, cdPos) != ZIP_SIG_CDFH) {
+        throw new CompressionException("Invalid ZIP Central Directory header signature");
+      }
+      ushort gpFlags = read_u16_le(ptr, cdPos + 8ul);
+      ushort methodCode = read_u16_le(ptr, cdPos + 10ul);
+      ushort dosTime = read_u16_le(ptr, cdPos + 12ul);
+      ushort dosDate = read_u16_le(ptr, cdPos + 14ul);
+      uint entryCrc = read_u32_le(ptr, cdPos + 16ul);
+      uint compSize = read_u32_le(ptr, cdPos + 20ul);
+      uint uncompSize = read_u32_le(ptr, cdPos + 24ul);
+      ushort nameLen = read_u16_le(ptr, cdPos + 28ul);
+      ushort extraLen = read_u16_le(ptr, cdPos + 30ul);
+      ushort cmtLen = read_u16_le(ptr, cdPos + 32ul);
+      uint lfhOffset = read_u32_le(ptr, cdPos + 42ul);
+
+      if ((gpFlags & ZIP_FLAG_ENCRYPTED) != 0u16) {
+        throw new CompressionException("Encrypted ZIP entries are not supported");
+      }
+      if (compSize == 0xFFFFFFFFu32 || uncompSize == 0xFFFFFFFFu32 || lfhOffset == 0xFFFFFFFFu32) {
+        throw new CompressionException("ZIP64 entries are not currently supported");
+      }
+      ZipCompressionMethod method = ZipCompressionMethod.STORED;
+      if (methodCode == 0u16) {
+        method = ZipCompressionMethod.STORED;
+      } else if (methodCode == 8u16) {
+        method = ZipCompressionMethod.DEFLATE;
+      } else {
+        throw new CompressionException("Unsupported ZIP compression method: \{methodCode}");
+      }
+
+      ulong headerEnd = cdPos + 46ul + (ulong) nameLen + (ulong) extraLen + (ulong) cmtLen;
+      if (headerEnd > cdEnd) {
+        throw new CompressionException("Truncated ZIP Central Directory variable fields");
+      }
+
+      string rawName = read_zip_string(ptr, cdPos + 46ul, (ulong) nameLen);
+      string entryComment = read_zip_string(ptr, cdPos + 46ul + (ulong) nameLen + (ulong) extraLen, (ulong) cmtLen);
+      cdPos = headerEnd;
+
+      boolean isDir = ends_with(rawName, "/") || ends_with(rawName, "\\");
+      string normName = normalize_zip_name(rawName, isDir);
+
+      if (maxTotalUncompressedBytes > 0ul) {
+        if ((ulong) uncompSize > maxTotalUncompressedBytes - declaredTotalUncompressed) {
+          throw new CompressionException(
+            "ZIP declared uncompressed size exceeds maximum of \{maxTotalUncompressedBytes} bytes"
+          );
+        }
+        declaredTotalUncompressed += (ulong) uncompSize;
+      }
+
+      // 3. Validate matching Local File Header and slice out compressed payload
+      ulong lfhPos = (ulong) lfhOffset;
+      if (lfhPos + 30ul > (ulong) cdOffset) {
+        throw new CompressionException("ZIP Local File Header offset out of bounds for entry: \{normName}");
+      }
+      if (read_u32_le(ptr, lfhPos) != ZIP_SIG_LFH) {
+        throw new CompressionException("Invalid ZIP Local File Header signature for entry: \{normName}");
+      }
+      ushort lfhNameLen = read_u16_le(ptr, lfhPos + 26ul);
+      ushort lfhExtraLen = read_u16_le(ptr, lfhPos + 28ul);
+      ulong payloadStart = lfhPos + 30ul + (ulong) lfhNameLen + (ulong) lfhExtraLen;
+      ulong payloadEnd = payloadStart + (ulong) compSize;
+      if (payloadEnd > (ulong) cdOffset) {
+        throw new CompressionException("ZIP entry payload extends beyond Central Directory: \{normName}");
+      }
+
+      ubyte[] payload = new ubyte[(ulong) compSize];
+      if (compSize > 0u32) {
+        mem.copy((void*) payload.buffer, (const void*) (ptr + payloadStart), (ulong) compSize);
+      }
+
+      SystemTime modTime = dos_to_system_time(dosDate, dosTime);
+      ZipEntry meta = ZipEntry(
+        normName,
+        method,
+        entryCrc,
+        (ulong) compSize,
+        (ulong) uncompSize,
+        modTime,
+        entryComment,
+        isDir
+      );
+      archive.putRecord(normName, new ZipRecord(meta, payload));
+    }
+
+    return archive;
+  }
+
+  /** Opens and parses a `ZipArchive` from `path` on the host OS filesystem (`os_fs`). */
+  public static ZipArchive open(Path path) {
+    return open(path, os_fs);
+  }
+
+  /** Opens and parses a `ZipArchive` from `path` on the specified `FileSystem`. */
+  public static ZipArchive open(Path path, FileSystem fs) {
+    if (fs == null) {
+      throw new IllegalArgumentException("FileSystem cannot be null");
+    }
+    ubyte[] raw = fs.readAllBytes(path);
+    return fromBytes(raw);
+  }
+
+  private void putRecord(string normName, ZipRecord rec) {
+    if (!records.containsKey(normName)) {
+      entryOrder.add(normName);
+    }
+    records.put(normName, rec);
+  }
+
+  /** Returns metadata for all entries in insertion / archive order. */
+  public ZipEntry[] entries() {
+    ulong n = entryOrder.size();
+    ZipEntry[] out = new ZipEntry[n];
+    for (ulong i = 0ul; i < n; i++) {
+      out[i] = records.get(entryOrder[i]).meta;
+    }
+    return out;
+  }
+
+  /** Returns the normalized names of all entries in archive order. */
+  public string[] entryNames() {
+    return entryOrder.toArray();
+  }
+
+  /** Returns `true` if an entry with normalized `name` exists in this archive. */
+  public boolean contains(string name) {
+    if (name.length == 0ul) {
+      return false;
+    }
+    try {
+      string norm = normalize_zip_name(name, false);
+      return records.containsKey(norm);
+    } catch (CompressionException e) {
+      return false;
+    }
+  }
+
+  /** Looks up metadata for `name`, returning `Maybe.none()` if absent. */
+  public Maybe<ZipEntry> getEntry(string name) {
+    string norm = normalize_zip_name(name, false);
+    Maybe<ZipRecord> found = records.tryGet(norm);
+    if (!found.isPresent) {
+      return Maybe<ZipEntry>.none();
+    }
+    return some(found.unwrap().meta);
+  }
+
+  /**
+   * Decompresses and returns all bytes of entry `name`, verifying CRC-32 and
+   * uncompressed size against the Central Directory metadata.
+   */
+  public ubyte[] readEntry(string name) {
+    return readEntry(name, 0ul);
+  }
+
+  /**
+   * Decompresses and returns all bytes of entry `name` with an explicit
+   * `maxOutputBytes` limit (`0` = unlimited).
+   *
+   * @throws CompressionException If entry is missing, corrupt, fails CRC-32/size, or exceeds limit.
+   */
+  public ubyte[] readEntry(string name, ulong maxOutputBytes) {
+    string norm = normalize_zip_name(name, false);
+    Maybe<ZipRecord> found = records.tryGet(norm);
+    if (!found.isPresent) {
+      throw new CompressionException("ZIP entry not found: \{name}");
+    }
+    ZipRecord rec = found.unwrap();
+    if (rec.meta.isDirectory) {
+      return new ubyte[0];
+    }
+    if (maxOutputBytes > 0ul && rec.meta.uncompressedSize > maxOutputBytes) {
+      throw new CompressionException(
+        "ZIP entry '\{norm}' exceeds configured maximum of \{maxOutputBytes} bytes"
+      );
+    }
+
+    ubyte[] plain;
+    if (rec.meta.method == ZipCompressionMethod.STORED) {
+      if (rec.compressedBytes.length != rec.meta.uncompressedSize) {
+        throw new CompressionException("Corrupt STORED ZIP entry size mismatch: \{norm}");
+      }
+      plain = new ubyte[rec.compressedBytes.length];
+      if (plain.length > 0ul) {
+        mem.copy((void*) plain.buffer, (const void*) rec.compressedBytes.buffer, plain.length);
+      }
+    } else {
+      plain = inflate(rec.compressedBytes, maxOutputBytes);
+      if (plain.length != rec.meta.uncompressedSize) {
+        throw new CompressionException("ZIP entry uncompressed size mismatch: \{norm}");
+      }
+    }
+
+    uint actualCrc = crc32(plain);
+    if (actualCrc != rec.meta.crc32) {
+      throw new CompressionException("ZIP entry CRC-32 mismatch: \{norm}");
+    }
+    return plain;
+  }
+
+  /** Decompresses entry `name` and decodes it as UTF-8 text. */
+  public string readEntryText(string name) {
+    return Charset.UTF_8.decode(readEntry(name));
+  }
+
+  /** Opens an `InputStream` reading the uncompressed bytes of entry `name`. */
+  public InputStream openEntry(string name) {
+    return new ByteArrayInputStream(readEntry(name));
+  }
+
+  /** Adds or replaces file entry `name` using `ZipCompressionMethod.DEFLATE` at `CompressionLevel.DEFAULT`. */
+  public void addEntry(string name, Slice<const ubyte> data) {
+    addEntry(name, data, ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
+  }
+
+  /** Adds or replaces file entry `name` with explicit `method` and `level`. */
+  public void addEntry(
+    string name,
+    Slice<const ubyte> data,
+    ZipCompressionMethod method,
+    CompressionLevel level
+  ) {
+    addEntry(name, data, method, level, SystemTime.now(), "");
+  }
+
+  /** Adds or replaces file entry `name` with full metadata control. */
+  public void addEntry(
+    string name,
+    Slice<const ubyte> data,
+    ZipCompressionMethod method,
+    CompressionLevel level,
+    SystemTime modifiedAt,
+    string entryComment
+  ) {
+    string norm = normalize_zip_name(name, false);
+    if (ends_with(norm, "/")) {
+      throw new IllegalArgumentException("File entry name cannot end with '/': \{name}");
+    }
+    uint entryCrc = crc32(data);
+    ubyte[] payload;
+    ZipCompressionMethod effMethod = method;
+    if (method == ZipCompressionMethod.STORED || level == CompressionLevel.NONE) {
+      effMethod = ZipCompressionMethod.STORED;
+      payload = new ubyte[data.length];
+      if (data.length > 0ul) {
+        mem.copy((void*) payload.buffer, (const void*) data.buffer, data.length);
+      }
+    } else {
+      payload = deflate_raw(data.buffer, data.length, level);
+    }
+
+    ZipEntry meta = ZipEntry(
+      norm,
+      effMethod,
+      entryCrc,
+      payload.length,
+      data.length,
+      modifiedAt,
+      entryComment,
+      false
+    );
+    putRecord(norm, new ZipRecord(meta, payload));
+  }
+
+  /** Adds or replaces file entry `name` with UTF-8 text compressed using DEFLATE. */
+  public void addTextEntry(string name, string text) {
+    addEntry(name, text.toBytes(), ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
+  }
+
+  /** Adds or replaces an explicit directory entry (trailing `/` normalized automatically). */
+  public void addDirectory(string name) {
+    addDirectory(name, SystemTime.now(), "");
+  }
+
+  /** Adds or replaces an explicit directory entry with custom `modifiedAt` and `comment`. */
+  public void addDirectory(string name, SystemTime modifiedAt, string entryComment) {
+    string norm = normalize_zip_name(name, true);
+    ZipEntry meta = ZipEntry(
+      norm,
+      ZipCompressionMethod.STORED,
+      0u32,
+      0ul,
+      0ul,
+      modifiedAt,
+      entryComment,
+      true
+    );
+    putRecord(norm, new ZipRecord(meta, new ubyte[0]));
+  }
+
+  /** Removes entry `name` from this archive, returning `true` if it existed. */
+  public boolean removeEntry(string name) {
+    string norm = normalize_zip_name(name, false);
+    if (!records.containsKey(norm)) {
+      return false;
+    }
+    records.remove(norm);
+    for (ulong i = 0ul; i < entryOrder.size(); i++) {
+      if (entryOrder[i] == norm) {
+        entryOrder.removeAt(i);
+        break;
+      }
+    }
+    return true;
+  }
+
+  /** Serializes this entire `ZipArchive` to a standards-compliant PKWARE ZIP byte array. */
+  public ubyte[] toBytes() {
+    ulong n = entryOrder.size();
+    if (n > 65534ul) {
+      throw new CompressionException("Standard ZIP archive supports at most 65534 entries");
+    }
+
+    ByteGrowBuf out = new ByteGrowBuf(256ul + n * 128ul);
+    ulong[] lfhOffsets = new ulong[n];
+
+    // 1. Write Local File Headers + payloads
+    for (ulong i = 0ul; i < n; i++) {
+      ZipRecord rec = records.get(entryOrder[i]);
+      ZipEntry meta = rec.meta;
+      lfhOffsets[i] = out.length;
+
+      ushort dosDate = 0u16;
+      ushort dosTime = 0u16;
+      system_time_to_dos(meta.modifiedAt, &dosDate, &dosTime);
+
+      if (meta.name.length > 65535ul) {
+        throw new CompressionException("ZIP entry name exceeds 65535 bytes: \{meta.name}");
+      }
+      if (rec.compressedBytes.length > 0xFFFFFFFFul || meta.uncompressedSize > 0xFFFFFFFFul) {
+        throw new CompressionException("Entry exceeds 4 GiB standard ZIP limit: \{meta.name}");
+      }
+
+      out.pushU32LE(ZIP_SIG_LFH);
+      out.pushU16LE(ZIP_VERSION_DEFAULT);
+      out.pushU16LE(ZIP_FLAG_UTF8);
+      out.pushU16LE(meta.method.value());
+      out.pushU16LE(dosTime);
+      out.pushU16LE(dosDate);
+      out.pushU32LE(meta.crc32);
+      out.pushU32LE((uint) rec.compressedBytes.length);
+      out.pushU32LE((uint) meta.uncompressedSize);
+      out.pushU16LE((ushort) meta.name.length);
+      out.pushU16LE(0u16); // extra length
+      out.pushBytes(meta.name.buffer, meta.name.length);
+      if (rec.compressedBytes.length > 0ul) {
+        out.pushBytes(rec.compressedBytes.buffer, rec.compressedBytes.length);
+      }
+    }
+
+    // 2. Write Central Directory
+    ulong cdStart = out.length;
+    if (cdStart > 0xFFFFFFFFul) {
+      throw new CompressionException("Archive exceeds 4 GiB standard ZIP offset limit");
+    }
+
+    for (ulong i = 0ul; i < n; i++) {
+      ZipRecord rec = records.get(entryOrder[i]);
+      ZipEntry meta = rec.meta;
+
+      ushort dosDate = 0u16;
+      ushort dosTime = 0u16;
+      system_time_to_dos(meta.modifiedAt, &dosDate, &dosTime);
+
+      if (meta.comment.length > 65535ul) {
+        throw new CompressionException("ZIP entry comment exceeds 65535 bytes: \{meta.name}");
+      }
+
+      out.pushU32LE(ZIP_SIG_CDFH);
+      out.pushU16LE((ushort) ((3u16 << 8u16) | ZIP_VERSION_DEFAULT)); // version made by: Unix + 2.0
+      out.pushU16LE(ZIP_VERSION_DEFAULT);
+      out.pushU16LE(ZIP_FLAG_UTF8);
+      out.pushU16LE(meta.method.value());
+      out.pushU16LE(dosTime);
+      out.pushU16LE(dosDate);
+      out.pushU32LE(meta.crc32);
+      out.pushU32LE((uint) rec.compressedBytes.length);
+      out.pushU32LE((uint) meta.uncompressedSize);
+      out.pushU16LE((ushort) meta.name.length);
+      out.pushU16LE(0u16); // extra length
+      out.pushU16LE((ushort) meta.comment.length);
+      out.pushU16LE(0u16); // disk number start
+      out.pushU16LE(0u16); // internal file attributes
+      // External attributes: DOS directory bit 0x10 + Unix mode (0755 dir / 0644 file)
+      uint extAttrs = meta.isDirectory ? ((0x41EDu32 << 16u32) | 0x10u32) : (0x81A4u32 << 16u32);
+      out.pushU32LE(extAttrs);
+      out.pushU32LE((uint) lfhOffsets[i]);
+      out.pushBytes(meta.name.buffer, meta.name.length);
+      if (meta.comment.length > 0ul) {
+        out.pushBytes(meta.comment.buffer, meta.comment.length);
+      }
+    }
+
+    ulong cdSize = out.length - cdStart;
+
+    // 3. Write End of Central Directory (EOCD)
+    if (archiveComment.length > 65535ul) {
+      throw new CompressionException("ZIP archive comment exceeds 65535 bytes");
+    }
+    out.pushU32LE(ZIP_SIG_EOCD);
+    out.pushU16LE(0u16); // disk number
+    out.pushU16LE(0u16); // start disk
+    out.pushU16LE((ushort) n);
+    out.pushU16LE((ushort) n);
+    out.pushU32LE((uint) cdSize);
+    out.pushU32LE((uint) cdStart);
+    out.pushU16LE((ushort) archiveComment.length);
+    if (archiveComment.length > 0ul) {
+      out.pushBytes(archiveComment.buffer, archiveComment.length);
+    }
+
+    return out.toByteArray();
+  }
+
+  /** Saves this archive to `path` on the host OS filesystem (`os_fs`). */
+  public void save(Path path) {
+    save(path, os_fs);
+  }
+
+  /** Saves this archive to `path` on the specified `WritableFileSystem`. */
+  public void save(Path path, WritableFileSystem fs) {
+    if (fs == null) {
+      throw new IllegalArgumentException("WritableFileSystem cannot be null");
+    }
+    fs.writeAllBytes(path, toBytes());
+  }
+
+  /** Extracts all entries into `destDir` on the host OS filesystem (`os_fs`). */
+  public void extractTo(Path destDir) {
+    extractTo(os_fs, destDir);
+  }
+
+  /**
+   * Safely extracts all entries into `destDir` on `targetFs` (creating parent
+   * directories as needed and rejecting path traversal).
+   */
+  public void extractTo(WritableFileSystem targetFs, Path destDir) {
+    if (targetFs == null) {
+      throw new IllegalArgumentException("Target WritableFileSystem cannot be null");
+    }
+    targetFs.mkdirAll(destDir);
+    for (ulong i = 0ul; i < entryOrder.size(); i++) {
+      ZipRecord rec = records.get(entryOrder[i]);
+      ZipEntry meta = rec.meta;
+      string cleanName = normalize_zip_name(meta.name, meta.isDirectory);
+      string trimmed = ends_with(cleanName, "/")
+        ? slice_bytes(cleanName, 0ul, cleanName.length - 1ul)
+        : cleanName;
+
+      string[] segs = split(trimmed, "/");
+      Path cur = destDir;
+      for (ulong s = 0ul; s < segs.length; s++) {
+        cur = cur.join(segs[s]);
+      }
+
+      if (meta.isDirectory) {
+        targetFs.mkdirAll(cur);
+      } else {
+        if (segs.length > 1ul) {
+          Path parentDir = destDir;
+          for (ulong s = 0ul; s + 1ul < segs.length; s++) {
+            parentDir = parentDir.join(segs[s]);
+          }
+          targetFs.mkdirAll(parentDir);
+        }
+        ubyte[] content = readEntry(meta.name);
+        targetFs.writeAllBytes(cur, content);
+      }
+    }
+  }
+}
+
+// ==================== ZipFileSystem (mario.WritableFileSystem) ====================
+
+private class ZipFsNode {
+  public boolean isDir;
+  public ubyte[] data;
+  public SystemTime modifiedAt;
+  public string comment;
+  public ZipCompressionMethod method;
+
+  public ZipFsNode(
+    boolean isDir,
+    ubyte[] data,
+    SystemTime modifiedAt,
+    string comment,
+    ZipCompressionMethod method
+  ) {
+    this.isDir = isDir;
+    this.data = data;
+    this.modifiedAt = modifiedAt;
+    this.comment = comment;
+    this.method = method;
+  }
+}
+
+private class ZipFileOutputStream extends ByteArrayOutputStream {
+  private ZipFileSystem zfs;
+  private string key;
+  private boolean appendMode;
+
+  public ZipFileOutputStream(ZipFileSystem zfs, string key, boolean appendMode) {
+    super();
+    this.zfs = zfs;
+    this.key = key;
+    this.appendMode = appendMode;
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+    zfs.commitBytes(key, toByteArray(), appendMode);
+    if (appendMode) {
+      reset();
+    }
+  }
+
+  @Override
+  public synchronized void close() {
+    if (!isClosed) {
+      zfs.commitBytes(key, toByteArray(), appendMode);
+      super.close();
+    }
+  }
+}
+
+/**
+ * Virtual `mario.WritableFileSystem` mounting a ZIP archive as a full
+ * POSIX-style filesystem rooted at `"/"`.
+ *
+ * Automatically synthesizes implicit ancestor directories when loading archives
+ * that omit explicit directory entries, supports read-only and writable modes,
+ * and persists modifications back to disk/backing filesystem on `save()` or
+ * `close()` (including `try (ZipFileSystem zfs = ...)` blocks).
+ *
+ * @see ZipArchive
+ * @see mario.FileSystem
+ * @see mario.WritableFileSystem
+ * @since 0.1.6
+ */
+public class ZipFileSystem implements WritableFileSystem, Closeable {
+  private HashMap<string, ZipFsNode> nodes;
+  private string archiveComment;
+  private boolean readOnly;
+  private boolean dirty;
+  private boolean closed;
+  private boolean hasBackingPath;
+  private Path backingPath;
+  private WritableFileSystem backingFs;
+  private CompressionLevel compLevel;
+
+  private ZipFileSystem(
+    boolean readOnly,
+    boolean hasBackingPath,
+    Path backingPath,
+    WritableFileSystem backingFs
+  ) {
+    this.nodes = new HashMap<string, ZipFsNode>();
+    this.archiveComment = "";
+    this.readOnly = readOnly;
+    this.dirty = false;
+    this.closed = false;
+    this.hasBackingPath = hasBackingPath;
+    this.backingPath = backingPath;
+    this.backingFs = backingFs;
+    this.compLevel = CompressionLevel.DEFAULT;
+    this.nodes.put("/", new ZipFsNode(true, new ubyte[0], SystemTime.now(), "", ZipCompressionMethod.STORED));
+  }
+
+  /** Whether this `ZipFileSystem` is mounted read-only. */
+  public boolean isReadOnly => readOnly;
+
+  /** Whether modifications have been made since the last `save()`. */
+  public boolean isDirty => dirty;
+
+  /** Whether this `ZipFileSystem` has been closed. */
+  public boolean isClosed => closed;
+
+  /** Compression level used when serializing modified or new entries. */
+  public CompressionLevel compressionLevel {
+    get => compLevel;
+    set => compLevel = value;
+  }
+
+  /** Archive-level UTF-8 comment. */
+  public string comment {
+    get => archiveComment;
+    set {
+      ensureWritable();
+      archiveComment = value;
+      dirty = true;
+    }
+  }
+
+  /** Creates a new empty in-memory writable `ZipFileSystem`. */
+  public static ZipFileSystem inMemory() {
+    return new ZipFileSystem(false, false, Path(), null);
+  }
+
+  /** Mounts existing ZIP bytes in memory as a writable `ZipFileSystem`. */
+  public static ZipFileSystem fromBytes(Slice<const ubyte> data) {
+    ZipFileSystem zfs = new ZipFileSystem(false, false, Path(), null);
+    zfs.loadFromArchive(ZipArchive.fromBytes(data));
+    return zfs;
+  }
+
+  /** Mounts existing ZIP bytes in memory as a read-only `ZipFileSystem`. */
+  public static ZipFileSystem fromBytesReadOnly(Slice<const ubyte> data) {
+    ZipFileSystem zfs = new ZipFileSystem(true, false, Path(), null);
+    zfs.loadFromArchive(ZipArchive.fromBytes(data));
+    return zfs;
+  }
+
+  /** Opens an existing ZIP file on `os_fs` as a writable `ZipFileSystem`. */
+  public static ZipFileSystem open(Path path) {
+    return open(path, os_fs);
+  }
+
+  /** Opens an existing ZIP file on `fs` as a writable `ZipFileSystem`. */
+  public static ZipFileSystem open(Path path, WritableFileSystem fs) {
+    if (fs == null) {
+      throw new IllegalArgumentException("WritableFileSystem cannot be null");
+    }
+    ZipFileSystem zfs = new ZipFileSystem(false, true, path, fs);
+    zfs.loadFromArchive(ZipArchive.open(path, fs));
+    return zfs;
+  }
+
+  /** Opens an existing ZIP file on `os_fs` as a read-only `ZipFileSystem`. */
+  public static ZipFileSystem openReadOnly(Path path) {
+    return openReadOnly(path, os_fs);
+  }
+
+  /** Opens an existing ZIP file on `fs` as a read-only `ZipFileSystem`. */
+  public static ZipFileSystem openReadOnly(Path path, FileSystem fs) {
+    if (fs == null) {
+      throw new IllegalArgumentException("FileSystem cannot be null");
+    }
+    ZipFileSystem zfs = new ZipFileSystem(true, false, path, null);
+    zfs.loadFromArchive(ZipArchive.open(path, fs));
+    return zfs;
+  }
+
+  /** Creates a new empty `ZipFileSystem` backed by `path` on `os_fs`. */
+  public static ZipFileSystem create(Path path) {
+    return create(path, os_fs);
+  }
+
+  /** Creates a new empty `ZipFileSystem` backed by `path` on `fs`. */
+  public static ZipFileSystem create(Path path, WritableFileSystem fs) {
+    if (fs == null) {
+      throw new IllegalArgumentException("WritableFileSystem cannot be null");
+    }
+    ZipFileSystem zfs = new ZipFileSystem(false, true, path, fs);
+    zfs.dirty = true;
+    return zfs;
+  }
+
+  private void loadFromArchive(ZipArchive archive) {
+    archiveComment = archive.comment;
+    ZipEntry[] list = archive.entries();
+    for (ulong i = 0ul; i < list.length; i++) {
+      ZipEntry e = list[i];
+      string key = "/" + (ends_with(e.name, "/") ? slice_bytes(e.name, 0ul, e.name.length - 1ul) : e.name);
+      ensureAncestorDirs(key, e.modifiedAt);
+      if (e.isDirectory) {
+        nodes.put(key, new ZipFsNode(true, new ubyte[0], e.modifiedAt, e.comment, ZipCompressionMethod.STORED));
+      } else {
+        ubyte[] content = archive.readEntry(e.name);
+        nodes.put(key, new ZipFsNode(false, content, e.modifiedAt, e.comment, e.method));
+      }
+    }
+    dirty = false;
+  }
+
+  private void ensureAncestorDirs(string key, SystemTime ts) {
+    string parent = parentKeyOf(key);
+    if (parent == "/" || nodes.containsKey(parent)) {
+      return;
+    }
+    string[] segs = Path(parent).parts();
+    StringBuilder cur = new StringBuilder();
+    for (ulong i = 0ul; i < segs.length; i++) {
+      cur.append('/');
+      cur.append(segs[i]);
+      string k = cur.toString();
+      if (!nodes.containsKey(k)) {
+        nodes.put(k, new ZipFsNode(true, new ubyte[0], ts, "", ZipCompressionMethod.STORED));
+      }
+    }
+  }
+
+  private void ensureOpen() {
+    if (closed) {
+      throw new IOException("ZipFileSystem is closed");
+    }
+  }
+
+  private void ensureWritable() {
+    ensureOpen();
+    if (readOnly) {
+      throw new IOException("ZipFileSystem is read-only");
+    }
+  }
+
+  private string canonicalKey(Path p) {
+    string raw = p.toPosixString();
+    if (raw.length == 0ul || raw == "." || raw == "/") {
+      return "/";
+    }
+    string anchored = raw.buffer[0] == 47u8 ? raw : "/\{raw}";
+    string[] segs = Path(anchored).parts();
+    ArrayList<string> stack = new ArrayList<string>();
+    for (ulong i = 0ul; i < segs.length; i++) {
+      string s = segs[i];
+      if (s == "." || s.length == 0ul) continue;
+      if (s == "..") {
+        if (!stack.isEmpty()) stack.removeLast();
+      } else {
+        stack.add(s);
+      }
+    }
+    if (stack.isEmpty()) return "/";
+    StringBuilder sb = new StringBuilder();
+    for (ulong i = 0ul; i < stack.size(); i++) {
+      sb.append('/');
+      sb.append(stack[i]);
+    }
+    return sb.toString();
+  }
+
+  private string parentKeyOf(string key) {
+    if (key == "/") return "/";
+    ulong? idx = last_index_of(key, '/');
+    if (idx == null || idx! == 0ul) return "/";
+    return slice_bytes(key, 0ul, idx!);
+  }
+
+  private string baseNameOf(string key) {
+    if (key == "/") return "";
+    ulong? idx = last_index_of(key, '/');
+    if (idx == null) return key;
+    return slice_bytes(key, idx! + 1ul, key.length);
+  }
+
+  internal synchronized void commitBytes(string key, ubyte[] incoming, boolean appendMode) {
+    ensureWritable();
+    SystemTime now = SystemTime.now();
+    Maybe<ZipFsNode> existing = nodes.tryGet(key);
+    if (existing.isPresent) {
+      ZipFsNode n = existing.unwrap();
+      if (n.isDir) {
+        throw new IOException("Cannot write file data to directory: \{key}");
+      }
+      if (appendMode && n.data.length > 0ul) {
+        ubyte[] combined = new ubyte[n.data.length + incoming.length];
+        mem.copy((void*) combined.buffer, (const void*) n.data.buffer, n.data.length);
+        if (incoming.length > 0ul) {
+          mem.copy((void*) (combined.buffer + n.data.length), (const void*) incoming.buffer, incoming.length);
+        }
+        n.data = combined;
+      } else {
+        ubyte[] snap = new ubyte[incoming.length];
+        if (incoming.length > 0ul) {
+          mem.copy((void*) snap.buffer, (const void*) incoming.buffer, incoming.length);
+        }
+        n.data = snap;
+      }
+      n.modifiedAt = now;
+    } else {
+      ubyte[] snap = new ubyte[incoming.length];
+      if (incoming.length > 0ul) {
+        mem.copy((void*) snap.buffer, (const void*) incoming.buffer, incoming.length);
+      }
+      ZipCompressionMethod m = compLevel == CompressionLevel.NONE
+        ? ZipCompressionMethod.STORED
+        : ZipCompressionMethod.DEFLATE;
+      nodes.put(key, new ZipFsNode(false, snap, now, "", m));
+    }
+    dirty = true;
+  }
+
+  @Override
+  public synchronized boolean exists(Path path) {
+    ensureOpen();
+    return nodes.containsKey(canonicalKey(path));
+  }
+
+  @Override
+  public synchronized FileStat stat(Path path) {
+    ensureOpen();
+    string key = canonicalKey(path);
+    Maybe<ZipFsNode> found = nodes.tryGet(key);
+    if (!found.isPresent) {
+      throw new IOException("Path does not exist in ZipFileSystem: \{path}");
+    }
+    ZipFsNode n = found.unwrap();
+    return FileStat(
+      n.isDir ? FileType.DIRECTORY : FileType.FILE,
+      n.isDir ? 0ul : n.data.length,
+      n.modifiedAt,
+      n.modifiedAt,
+      n.modifiedAt,
+      readOnly
+    );
+  }
+
+  @Override
+  public synchronized DirEntry[] list(Path dir) {
+    ensureOpen();
+    string key = canonicalKey(dir);
+    Maybe<ZipFsNode> found = nodes.tryGet(key);
+    if (!found.isPresent || !found.unwrap().isDir) {
+      throw new IOException("Directory does not exist in ZipFileSystem: \{dir}");
+    }
+    ArrayList<DirEntry> out = new ArrayList<DirEntry>();
+    string[] keys = nodes.keys();
+    for (ulong i = 0ul; i < keys.length; i++) {
+      string k = keys[i];
+      if (k == "/") continue;
+      if (parentKeyOf(k) == key) {
+        ZipFsNode n = nodes.get(k);
+        out.add(DirEntry(Path(k), baseNameOf(k), n.isDir ? FileType.DIRECTORY : FileType.FILE));
+      }
+    }
+    return out.toArray();
+  }
+
+  @Override
+  public synchronized InputStream openRead(Path path) {
+    ensureOpen();
+    string key = canonicalKey(path);
+    Maybe<ZipFsNode> found = nodes.tryGet(key);
+    if (!found.isPresent) {
+      throw new IOException("File not found in ZipFileSystem: \{path}");
+    }
+    ZipFsNode n = found.unwrap();
+    if (n.isDir) {
+      throw new IOException("Cannot open directory for reading: \{path}");
+    }
+    ubyte[] snap = new ubyte[n.data.length];
+    if (n.data.length > 0ul) {
+      mem.copy((void*) snap.buffer, (const void*) n.data.buffer, n.data.length);
+    }
+    return new ByteArrayInputStream(snap);
+  }
+
+  @Override
+  public synchronized OutputStream openWrite(Path path, FileOpenMode mode) {
+    ensureWritable();
+    string key = canonicalKey(path);
+    if (key == "/") {
+      throw new IOException("Cannot open root directory for writing");
+    }
+    string pKey = parentKeyOf(key);
+    Maybe<ZipFsNode> par = nodes.tryGet(pKey);
+    if (!par.isPresent || !par.unwrap().isDir) {
+      throw new IOException("Parent directory does not exist in ZipFileSystem: \{pKey}");
+    }
+    Maybe<ZipFsNode> existing = nodes.tryGet(key);
+    if (existing.isPresent) {
+      if (existing.unwrap().isDir) {
+        throw new IOException("Cannot write to directory: \{path}");
+      }
+      if (mode == FileOpenMode.CREATE_NEW) {
+        throw new IOException("File already exists in ZipFileSystem: \{path}");
+      }
+      if (mode == FileOpenMode.TRUNCATE) {
+        existing.unwrap().data = new ubyte[0];
+        existing.unwrap().modifiedAt = SystemTime.now();
+        dirty = true;
+      }
+    } else {
+      ZipCompressionMethod m = compLevel == CompressionLevel.NONE
+        ? ZipCompressionMethod.STORED
+        : ZipCompressionMethod.DEFLATE;
+      nodes.put(key, new ZipFsNode(false, new ubyte[0], SystemTime.now(), "", m));
+      dirty = true;
+    }
+    return new ZipFileOutputStream(this, key, mode == FileOpenMode.APPEND);
+  }
+
+  @Override
+  public synchronized void mkdir(Path dir) {
+    ensureWritable();
+    string key = canonicalKey(dir);
+    if (nodes.containsKey(key)) {
+      throw new IOException("Path already exists in ZipFileSystem: \{dir}");
+    }
+    string pKey = parentKeyOf(key);
+    Maybe<ZipFsNode> par = nodes.tryGet(pKey);
+    if (!par.isPresent || !par.unwrap().isDir) {
+      throw new IOException("Parent directory does not exist in ZipFileSystem: \{pKey}");
+    }
+    nodes.put(key, new ZipFsNode(true, new ubyte[0], SystemTime.now(), "", ZipCompressionMethod.STORED));
+    dirty = true;
+  }
+
+  @Override
+  public synchronized void mkdirAll(Path dir) {
+    ensureWritable();
+    string key = canonicalKey(dir);
+    if (key == "/") return;
+    Maybe<ZipFsNode> existing = nodes.tryGet(key);
+    if (existing.isPresent) {
+      if (existing.unwrap().isDir) return;
+      throw new IOException("Path exists and is not a directory: \{dir}");
+    }
+    string[] segs = Path(key).parts();
+    StringBuilder cur = new StringBuilder();
+    SystemTime now = SystemTime.now();
+    for (ulong i = 0ul; i < segs.length; i++) {
+      cur.append('/');
+      cur.append(segs[i]);
+      string k = cur.toString();
+      Maybe<ZipFsNode> e = nodes.tryGet(k);
+      if (e.isPresent) {
+        if (!e.unwrap().isDir) {
+          throw new IOException("Ancestor path is not a directory: \{k}");
+        }
+      } else {
+        nodes.put(k, new ZipFsNode(true, new ubyte[0], now, "", ZipCompressionMethod.STORED));
+        dirty = true;
+      }
+    }
+  }
+
+  @Override
+  public synchronized void delete(Path path) {
+    ensureWritable();
+    string key = canonicalKey(path);
+    if (key == "/") {
+      throw new IOException("Cannot delete root directory of ZipFileSystem");
+    }
+    Maybe<ZipFsNode> found = nodes.tryGet(key);
+    if (!found.isPresent) {
+      throw new IOException("Path does not exist in ZipFileSystem: \{path}");
+    }
+    if (found.unwrap().isDir) {
+      string[] keys = nodes.keys();
+      for (ulong i = 0ul; i < keys.length; i++) {
+        if (keys[i] != "/" && parentKeyOf(keys[i]) == key) {
+          throw new IOException("Directory is not empty: \{path}");
+        }
+      }
+    }
+    nodes.remove(key);
+    dirty = true;
+  }
+
+  @Override
+  public synchronized void rename(Path from, Path to) {
+    ensureWritable();
+    string srcKey = canonicalKey(from);
+    string dstKey = canonicalKey(to);
+    if (srcKey == "/" || dstKey == "/") {
+      throw new IOException("Cannot rename root directory");
+    }
+    if (srcKey == dstKey) return;
+    Maybe<ZipFsNode> src = nodes.tryGet(srcKey);
+    if (!src.isPresent) {
+      throw new IOException("Source path does not exist: \{from}");
+    }
+    string dstParent = parentKeyOf(dstKey);
+    Maybe<ZipFsNode> par = nodes.tryGet(dstParent);
+    if (!par.isPresent || !par.unwrap().isDir) {
+      throw new IOException("Destination parent directory does not exist: \{dstParent}");
+    }
+
+    if (!src.unwrap().isDir) {
+      nodes.remove(srcKey);
+      nodes.put(dstKey, src.unwrap());
+      dirty = true;
+      return;
+    }
+
+    string prefix = "\{srcKey}/";
+    string[] keys = nodes.keys();
+    ArrayList<string> toMove = new ArrayList<string>();
+    for (ulong i = 0ul; i < keys.length; i++) {
+      string k = keys[i];
+      if (k == srcKey || starts_with(k, prefix)) {
+        toMove.add(k);
+      }
+    }
+    ArrayList<ZipFsNode> movedNodes = new ArrayList<ZipFsNode>();
+    for (ulong i = 0ul; i < toMove.size(); i++) {
+      movedNodes.add(nodes.get(toMove[i]));
+      nodes.remove(toMove[i]);
+    }
+    for (ulong i = 0ul; i < toMove.size(); i++) {
+      string oldK = toMove[i];
+      string newK = oldK == srcKey ? dstKey : "\{dstKey}\{slice_bytes(oldK, srcKey.length, oldK.length)}";
+      nodes.put(newK, movedNodes[i]);
+    }
+    dirty = true;
+  }
+
+  /** Builds a `ZipArchive` snapshot of the current filesystem state. */
+  public synchronized ZipArchive toArchive() {
+    ensureOpen();
+    ZipArchive archive = ZipArchive.create();
+    archive.comment = archiveComment;
+    string[] keys = nodes.keys();
+    // Emit directories first, then files (deterministic cleanly structured ZIP)
+    for (ulong i = 0ul; i < keys.length; i++) {
+      string k = keys[i];
+      if (k == "/") continue;
+      ZipFsNode n = nodes.get(k);
+      if (n.isDir) {
+        string entryName = slice_bytes(k, 1ul, k.length);
+        archive.addDirectory(entryName, n.modifiedAt, n.comment);
+      }
+    }
+    for (ulong i = 0ul; i < keys.length; i++) {
+      string k = keys[i];
+      if (k == "/") continue;
+      ZipFsNode n = nodes.get(k);
+      if (!n.isDir) {
+        string entryName = slice_bytes(k, 1ul, k.length);
+        archive.addEntry(entryName, n.data, n.method, compLevel, n.modifiedAt, n.comment);
+      }
+    }
+    return archive;
+  }
+
+  /** Serializes the current filesystem state into ZIP archive bytes. */
+  public synchronized ubyte[] toBytes() {
+    return toArchive().toBytes();
+  }
+
+  /** Saves the modified ZIP back to its backing path (if opened/created with one). */
+  public synchronized void save() {
+    ensureWritable();
+    if (!hasBackingPath || backingFs == null) {
+      throw new IOException("In-memory ZipFileSystem has no backing path; use save(Path) or toBytes()");
+    }
+    backingFs.writeAllBytes(backingPath, toBytes());
+    dirty = false;
+  }
+
+  /** Saves the current ZIP state to `path` on `os_fs`. */
+  public synchronized void save(Path path) {
+    save(path, os_fs);
+  }
+
+  /** Saves the current ZIP state to `path` on `fs`. */
+  public synchronized void save(Path path, WritableFileSystem fs) {
+    ensureOpen();
+    if (fs == null) {
+      throw new IllegalArgumentException("WritableFileSystem cannot be null");
+    }
+    fs.writeAllBytes(path, toBytes());
+    if (hasBackingPath && backingFs === fs && backingPath.toPosixString() == path.toPosixString()) {
+      dirty = false;
+    }
+  }
+
+  /**
+   * Closes this `ZipFileSystem`. If mounted writable with a backing path and
+   * modified (`isDirty`), automatically flushes changes via `save()` first.
+   */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    try {
+      if (!readOnly && dirty && hasBackingPath && backingFs != null) {
+        backingFs.writeAllBytes(backingPath, toBytes());
+        dirty = false;
+      }
+    } finally {
+      closed = true;
+    }
+  }
+}

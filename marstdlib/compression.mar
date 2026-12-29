@@ -1,5 +1,5 @@
 /**module
- * Pure-Mar data compression and integrity checksum library.
+ * Pure-Mar data compression, streaming codecs, archive, and integrity checksum library.
  *
  * Provides standard, dependency-free implementations of:
  * - Checksums: IEEE 802.3 **CRC-32** (`Crc32`, `crc32`, `crc32_combine`) and
@@ -9,12 +9,19 @@
  *   stored/fixed/dynamic block selection, and decompression size guards;
  * - **Zlib** (RFC 1950): `zlib_compress` and `zlib_decompress`;
  * - **Gzip** (RFC 1952): `gzip_compress`, `gzip_decompress`, `gzip_read_header`,
- *   `GzipHeader`, and concatenated multi-member archives.
+ *   `GzipHeader`, and concatenated multi-member archives;
+ * - **`mario` Streams**: `DeflateOutputStream`, `DeflateInputStream`,
+ *   `ZlibOutputStream`, `ZlibInputStream`, `GzipOutputStream`, `GzipInputStream`;
+ * - **ZIP Archives & Virtual Filesystem**: `ZipCompressionMethod`, `ZipEntry`,
+ *   `ZipArchive`, and `ZipFileSystem` (implementing `mario.WritableFileSystem`).
  *
  * @since 0.1.6
  */
 
+import collections;
 import mario;
 import mem;
+import strings;
+import time;
 
 import child compression.*;

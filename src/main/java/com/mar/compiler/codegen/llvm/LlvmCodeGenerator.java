@@ -218,7 +218,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     boolean isDefinedInThisModule(CompositeSemanticType type) {
         return type.ownerModule().equals(model.moduleId())
                 || locallyEmittedSpecializedTypes.contains(type)
-                || type.isBuiltin();
+                || (type.isBuiltin() && !type.isGenericSpecialization());
     }
 
     boolean isLinkonceType(CompositeSemanticType owner) {
@@ -6064,11 +6064,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(target);
         if (ownerOpt.isPresent()) {
-            if (ownerOpt.get().isBuiltin()) {
-                requireBuiltinType(ownerOpt.get());
+            CompositeSemanticType owner = ownerOpt.get();
+            if (owner.isBuiltin() && !owner.isGenericSpecialization()) {
+                requireBuiltinType(owner);
                 return;
             }
-            if (isDefinedInThisModule(ownerOpt.get())) {
+            if (isDefinedInThisModule(owner)) {
                 return;
             }
             declareFunctionSignature(target);
@@ -6091,7 +6092,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean isConstructor,
             boolean isStatic
     ) {
-        if (owner.isBuiltin()) {
+        if (owner.isBuiltin() && !owner.isGenericSpecialization()) {
             requireBuiltinType(owner);
             return;
         }
