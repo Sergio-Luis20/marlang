@@ -1,0 +1,108 @@
+/**module
+ * Operating system metadata, host queries, and current process control for Mar.
+ *
+ * Provides platform identification (`OS_NAME`, `OS_FAMILY`, `ARCH_NAME`,
+ * `is_windows`, `is_unix`, `is_linux`, `is_macos`), host/process info (`pid`,
+ * `available_processors`, `hostname`, `username`, `executable_path`,
+ * `home_dir`, `temp_dir`, `cwd`, `chdir`), and process termination (`exit`,
+ * `abort`).
+ *
+ * @since 0.1.5
+ */
+import child os.*;
+import mario;
+import env;
+
+/** Returns `true` when compiled for Windows. */
+@Inline(InlineMode.ALWAYS)
+public boolean is_windows() {
+  return OS_FAMILY == "windows";
+}
+
+/** Returns `true` when compiled for a Unix-family OS (Linux, macOS). */
+@Inline(InlineMode.ALWAYS)
+public boolean is_unix() {
+  return OS_FAMILY == "unix";
+}
+
+/** Returns `true` when compiled for Linux. */
+@Inline(InlineMode.ALWAYS)
+public boolean is_linux() {
+  return OS_NAME == "linux";
+}
+
+/** Returns `true` when compiled for macOS. */
+@Inline(InlineMode.ALWAYS)
+public boolean is_macos() {
+  return OS_NAME == "macos";
+}
+
+/** Returns the current process identifier (PID). */
+@Inline
+public uint pid() {
+  return native_os_pid();
+}
+
+/** Returns the number of logical CPU cores available to the process (at least `1`). */
+@Inline
+public uint available_processors() {
+  return native_os_available_processors();
+}
+
+/** Returns the machine's host name. */
+public string hostname() {
+  return native_os_hostname();
+}
+
+/** Returns the current OS user's login name (or `"unknown"` if unavailable). */
+public string username() {
+  return native_os_username();
+}
+
+/** Returns the current working directory of this process. */
+@Inline
+public Path cwd() {
+  return Path.cwd();
+}
+
+/**
+ * Changes the current working directory of this process to `dir`.
+ *
+ * @throws IOException If the directory does not exist or cannot be entered.
+ */
+@Inline
+public void chdir(Path dir) {
+  Path.setCwd(dir);
+}
+
+/** Changes the current working directory of this process to `dir`. */
+@Inline
+public void chdir(string dir) {
+  chdir(Path.of(dir));
+}
+
+/** Returns the full filesystem `Path` to the currently running executable. */
+public Path executable_path() {
+  return Path.of(native_os_executable_path());
+}
+
+/** Returns the current user's home directory, or `null` if it cannot be determined. */
+public Path? home_dir() {
+  return native_os_home_dir();
+}
+
+/** Returns the operating system's temporary directory. */
+@Inline
+public Path temp_dir() {
+  return Path.tempDir();
+}
+
+/** Terminates the current process immediately with exit status `code`. */
+public void exit(int code) {
+  native_os_exit(code);
+}
+
+/** Abnormally terminates the current process (`abort()`). */
+public void abort() {
+  native_os_abort();
+}

@@ -1,0 +1,188 @@
+import parent process;
+
+/**
+ * Captured result of a completed child process produced by `Command.output()`
+ * or `capture(...)`.
+ *
+ * @see Command
+ * @since 0.1.5
+ */
+public class ProcessOutput {
+  private int code;
+  private ubyte[] outBytes;
+  private ubyte[] errBytes;
+
+  public ProcessOutput(int exitCode, ubyte[] stdoutBytes, ubyte[] stderrBytes) {
+    this.code = exitCode;
+    this.outBytes = stdoutBytes;
+    this.errBytes = stderrBytes;
+  }
+
+  /** Process exit status code (`0` conventionally indicates success). */
+  public int exitCode => code;
+  /** Whether `exitCode == 0`. */
+  public boolean succeeded => code == 0;
+  /** Raw bytes captured from the child's `stdout`. */
+  public ubyte[] stdoutBytes => outBytes;
+  /** Raw bytes captured from the child's `stderr`. */
+  public ubyte[] stderrBytes => errBytes;
+
+  /** Decodes captured `stdout` bytes as UTF-8 text. */
+  public string stdoutText() {
+    return Charset.UTF_8.decode(outBytes);
+  }
+
+  /** Decodes captured `stdout` bytes using `charset`. */
+  public string stdoutText(Charset charset) {
+    return charset.decode(outBytes);
+  }
+
+  /** Decodes captured `stderr` bytes as UTF-8 text. */
+  public string stderrText() {
+    return Charset.UTF_8.decode(errBytes);
+  }
+
+  /** Decodes captured `stderr` bytes using `charset`. */
+  public string stderrText(Charset charset) {
+    return charset.decode(errBytes);
+  }
+
+  @Override
+  public string toString() {
+    return "ProcessOutput(exitCode=\{code}, stdout=\{outBytes.length}B, stderr=\{errBytes.length}B)";
+  }
+}
+
+/**
+ * Live handle to a spawned operating-system child process.
+ *
+ * Implements `Closeable` so `try (Process p = cmd.spawn()) { ... }` cleanly
+ * closes any piped `mario` streams and releases OS process handles.
+ *
+ * @see Command
+ * @see Stdio
+ * @since 0.1.5
+ */
+public class Process implements Closeable {
+  private long osHandle;
+  private uint procId;
+  private OutputStream stdinStream;
+  private InputStream stdoutStream;
+  private InputStream stderrStream;
+  private boolean hasExited;
+  private int cachedExitCode;
+  private boolean closed;
+
+  internal Process(NativeProcessHandle h) {
+    this.osHandle = h.handleValue;
+    this.procId = h.pid;
+    this.stdinStream = h.stdinFd >= 0 ? new OutputStream(h.stdinFd) : null;
+    this.stdoutStream = h.stdoutFd >= 0 ? new InputStream(h.stdoutFd) : null;
+    this.stderrStream = h.stderrFd >= 0 ? new InputStream(h.stderrFd) : null;
+    this.hasExited = false;
+    this.cachedExitCode = 0;
+    this.closed = false;
+  }
+
+  /** Operating-system process identifier (PID) of the child. */
+  public uint pid => procId;
+
+  /** Pipe connected to the child's `stdin`, or `null` if `stdin` was not configured as `Stdio.piped()`. */
+  public OutputStream stdin => stdinStream;
+
+  /** Pipe connected to the child's `stdout`, or `null` if `stdout` was not configured as `Stdio.piped()`. */
+  public InputStream stdout => stdoutStream;
+
+  /** Pipe connected to the child's `stderr`, or `null` if `stderr` was not configured as `Stdio.piped()`. */
+  public InputStream stderr => stderrStream;
+
+  /** Polls without blocking; returns the exit code if the child has exited, or `null` if still running. */
+  public synchronized int? tryWait() {
+    if (hasExited) {
+      return cachedExitCode;
+    }
+    if (closed || osHandle == 0l) {
+      return null;
+    }
+    int? code = native_process_wait(osHandle, 0l);
+    if (code != null) {
+      hasExited = true;
+      cachedExitCode = code!;
+    }
+    return code;
+  }
+
+  /** Returns `true` if the child process is still running. */
+  public synchronized boolean isAlive() {
+    return tryWait() == null && !closed;
+  }
+
+  /** Blocks until the child process exits and returns its exit code. */
+  public synchronized int waitFor() {
+    if (hasExited) {
+      return cachedExitCode;
+    }
+    if (closed || osHandle == 0l) {
+      throw new IllegalStateException("Cannot wait on a closed Process handle.");
+    }
+    int? code = native_process_wait(osHandle, -1l);
+    hasExited = true;
+    cachedExitCode = code != null ? code! : -1;
+    return cachedExitCode;
+  }
+
+  /**
+   * Waits up to `timeout` for the child process to exit; returns the exit code
+   * if it exited in time, or `null` if the timeout elapsed while still running.
+   *
+   * @throws IllegalArgumentException If `timeout` is negative.
+   */
+  public synchronized int? waitFor(Duration timeout) {
+    if (timeout.isNegative) {
+      throw new IllegalArgumentException("waitFor timeout cannot be negative.");
+    }
+    if (hasExited) {
+      return cachedExitCode;
+    }
+    if (closed || osHandle == 0l) {
+      throw new IllegalStateException("Cannot wait on a closed Process handle.");
+    }
+    long ms = timeout.toMillis();
+    int? code = native_process_wait(osHandle, ms);
+    if (code != null) {
+      hasExited = true;
+      cachedExitCode = code!;
+    }
+    return code;
+  }
+
+  /** Forcefully terminates the child process (`TerminateProcess` / `SIGKILL`). */
+  public synchronized void kill() {
+    if (hasExited || closed || osHandle == 0l) {
+      return;
+    }
+    native_process_kill(osHandle);
+  }
+
+  /** Closes any open piped streams and releases the OS process handle. */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    if (stdinStream != null && !stdinStream.isClosed) {
+      stdinStream.close();
+    }
+    if (stdoutStream != null && !stdoutStream.isClosed) {
+      stdoutStream.close();
+    }
+    if (stderrStream != null && !stderrStream.isClosed) {
+      stderrStream.close();
+    }
+    if (osHandle != 0l) {
+      native_process_close_handle(osHandle);
+      osHandle = 0l;
+    }
+    closed = true;
+  }
+}

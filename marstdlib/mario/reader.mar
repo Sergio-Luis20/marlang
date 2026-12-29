@@ -56,7 +56,7 @@ public abstract class Reader implements Closeable {
       if (ch == null) {
         break;
       }
-      ptr[offset + total] = ch!!;
+      ptr[offset + total] = ch!;
       total++;
     }
     return total;
@@ -90,7 +90,7 @@ public abstract class Reader implements Closeable {
       return null;
     }
     ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(64ul);
-    char c = first!!;
+    char c = first!;
     while (true) {
       if (c == '\n' || c == '\r') {
         return lineBuf.toString();
@@ -100,7 +100,7 @@ public abstract class Reader implements Closeable {
       if (next == null) {
         return lineBuf.toString();
       }
-      c = next!!;
+      c = next!;
     }
   }
 
@@ -221,7 +221,7 @@ public class InputStreamReader extends Reader {
   public synchronized char? read() {
     ensureOpen();
     if (pushedChar != null) {
-      char c = pushedChar!!;
+      char c = pushedChar!;
       pushedChar = null;
       return c;
     }
@@ -236,14 +236,14 @@ public class InputStreamReader extends Reader {
       return null;
     }
     ByteArrayOutputStream lineBuf = new ByteArrayOutputStream(64ul);
-    char c = first!!;
+    char c = first!;
     while (true) {
       if (c == '\n') {
         return lineBuf.toString();
       }
       if (c == '\r') {
         char? next = read();
-        if (next != null && next!! != '\n') {
+        if (next != null && next! != '\n') {
           pushedChar = next;
         }
         return lineBuf.toString();
@@ -253,7 +253,7 @@ public class InputStreamReader extends Reader {
       if (nextCh == null) {
         return lineBuf.toString();
       }
-      c = nextCh!!;
+      c = nextCh!;
     }
   }
 
@@ -438,7 +438,7 @@ public class BufferedReader extends Reader {
  * @see InputStreamReader
  * @see Charset
  * @see FileInputStream
- * @see File
+ * @see Path
  * @since 0.1.2
  */
 public class FileReader extends InputStreamReader {
@@ -459,15 +459,14 @@ public class FileReader extends InputStreamReader {
     super(new BufferedInputStream(new FileInputStream(path)), charset);
   }
 
-  /** Opens the given `File` for UTF-8 text reading. */
-  public FileReader(File file) {
-    this(file, Charset.UTF_8);
+  /** Opens the file at `path` for UTF-8 text reading. */
+  public FileReader(Path path) {
+    this(path, Charset.UTF_8);
   }
 
-  /** Opens the given `File` for text reading using the specified `Charset`. */
-  public FileReader(File file, Charset charset) {
-    not_null(file, "file");
-    this(file.path, charset);
+  /** Opens the file at `path` for text reading using the specified `Charset`. */
+  public FileReader(Path path, Charset charset) {
+    this(path.raw, charset);
   }
 }
 

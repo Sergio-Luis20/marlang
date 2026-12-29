@@ -1,0 +1,215 @@
+import mario;
+import env;
+import os;
+import strings;
+import collections;
+import testing;
+
+void test_path_lexical() {
+  Path p = Path.of("src", "core", "main.mar");
+  assert_equals("main.mar", p.fileName());
+  assert_equals("main", p.stem());
+  assert_equals("mar", p.extension());
+  assert_true(p.isRelative);
+  assert_false(p.isAbsolute);
+
+  Path? par = p.parent();
+  assert_true(par != null);
+  assert_equals("core", par!.fileName());
+
+  Path renamed = p.withExtension("obj");
+  assert_equals("main.obj", renamed.fileName());
+  assert_equals("obj", renamed.extension());
+
+  Path noExt = p.withExtension("");
+  assert_equals("main", noExt.fileName());
+  assert_equals("", noExt.extension());
+
+  Path dotfile = Path.of(".gitignore");
+  assert_equals(".gitignore", dotfile.stem());
+  assert_equals("", dotfile.extension());
+
+  Path messy = Path.of("a/./b/../c//d.txt");
+  Path norm = messy.normalize();
+  assert_equals("a/c/d.txt", norm.toPosixString());
+
+  Path base = Path.of("a/b");
+  Path child = Path.of("a/b/c/d.txt");
+  assert_true(child.startsWith(base));
+  assert_true(child.endsWith(Path.of("c/d.txt")));
+  assert_equals("c/d.txt", child.relativeTo(base).toPosixString());
+
+  Path sibling = Path.of("a/x/y.txt");
+  assert_equals("../x/y.txt", sibling.relativeTo(base).toPosixString());
+}
+
+void test_memory_filesystem() {
+  MemoryFileSystem mfs = new MemoryFileSystem();
+  WritableFileSystem wfs = mfs;
+  FileSystem rfs = mfs;
+
+  Path dir = Path.of("/project/src");
+  wfs.mkdirAll(dir);
+  assert_true(rfs.exists(dir));
+  assert_true(rfs.isDir(dir));
+  assert_false(rfs.isFile(dir));
+
+  Path file = dir.join("hello.txt");
+  wfs.writeAllText(file, "Hello Mar!");
+  assert_true(rfs.exists(file));
+  assert_true(rfs.isFile(file));
+  assert_equals("Hello Mar!", rfs.readAllText(file));
+  assert_equals(10ul, rfs.stat(file).size);
+
+  // Append via OutputStream
+  try (OutputStream out = wfs.openWrite(file, FileOpenMode.APPEND)) {
+    out.write(" More.");
+  }
+  assert_equals("Hello Mar! More.", rfs.readAllText(file));
+
+  // Copy & rename
+  Path copyPath = dir.join("copy.txt");
+  wfs.copy(file, copyPath, false);
+  assert_equals("Hello Mar! More.", rfs.readAllText(copyPath));
+  assert_throws<IOException>(() -> { wfs.copy(file, copyPath, false); });
+
+  Path moved = dir.join("moved.txt");
+  wfs.rename(copyPath, moved);
+  assert_false(rfs.exists(copyPath));
+  assert_true(rfs.exists(moved));
+
+  // Directory listing & walk
+  DirEntry[] direct = rfs.list(dir);
+  assert_equals(2ul, direct.length);
+  DirEntry[] walked = rfs.walk(Path.of("/project"));
+  assert_equals(3ul, walked.length); // src + hello.txt + moved.txt
+
+  // Recursive delete
+  wfs.deleteAll(Path.of("/project"));
+  assert_false(rfs.exists(Path.of("/project")));
+}
+
+void test_os_filesystem_and_streams() {
+  Path tmp = Path.createTempDir("mar_test_fs_");
+  try {
+    assert_true(tmp.exists());
+    assert_true(tmp.isDir());
+
+    Path sub = tmp.join("nested").join("dir");
+    sub.mkdirAll();
+    assert_true(sub.isDir());
+
+    Path f = sub.join("sample.txt");
+    f.writeAllText("Line 1\nLine 2\n");
+    assert_true(f.exists());
+    assert_true(f.isFile());
+    assert_equals("Line 1\nLine 2\n", f.readAllText());
+    assert_equals(14ul, f.size());
+
+    FileStat st = f.stat();
+    assert_true(st.isFile);
+    assert_equals(14ul, st.size);
+    assert_true(st.modifiedAt.epochSeconds > 1704067200l);
+
+    // FileWriter / FileReader / FileInputStream / FileOutputStream taking Path directly
+    try (FileWriter fw = f.openWriter(FileOpenMode.APPEND)) {
+      fw.write("Line 3\n");
+    }
+    try (BufferedReader br = f.openReader()) {
+      string? l1 = br.readLine();
+      string? l2 = br.readLine();
+      string? l3 = br.readLine();
+      assert_true(l1 != null && l2 != null && l3 != null);
+      assert_equals("Line 1", l1!);
+      assert_equals("Line 2", l2!);
+      assert_equals("Line 3", l3!);
+    }
+
+    // Copy & rename
+    Path fCopy = sub.join("copy.txt");
+    f.copyTo(fCopy, false);
+    assert_equals(f.readAllText(), fCopy.readAllText());
+
+    Path fMoved = sub.join("renamed.txt");
+    fCopy.renameTo(fMoved);
+    assert_false(fCopy.exists());
+    assert_true(fMoved.exists());
+
+    // List & walk
+    DirEntry[] entries = sub.list();
+    assert_equals(2ul, entries.length);
+    DirEntry[] allEntries = tmp.walk();
+    assert_equals(4ul, allEntries.length); // nested, nested/dir, sample.txt, renamed.txt
+
+    // Polymorphic OsFileSystem check
+    FileSystem poly = os_fs;
+    assert_true(poly.isFile(fMoved));
+    assert_equals(f.readAllText(), poly.readAllText(fMoved));
+  } finally {
+    tmp.deleteAll();
+  }
+  assert_false(tmp.exists());
+}
+
+void test_env_and_os() {
+  // Env set / get / is_set / expand / all / remove
+  string key = "MAR_TEST_ENV_VAR_98765";
+  remove(key);
+  assert_false(is_set(key));
+  assert_true(get(key) == null);
+  assert_equals("fallback", get_or(key, "fallback"));
+
+  set(key, "mar_value_42");
+  assert_true(is_set(key));
+  assert_equals("mar_value_42", get(key)!);
+  assert_equals("prefix/mar_value_42/${MAR_TEST_ENV_VAR_98765}", expand("prefix/$MAR_TEST_ENV_VAR_98765/$${MAR_TEST_ENV_VAR_98765}"));
+  assert_equals("A=mar_value_42", expand("A=${MAR_TEST_ENV_VAR_98765}"));
+
+  HashMap<string, string> envMap = all();
+  assert_true(envMap.size() > 0ul);
+  assert_true(envMap.containsKey(key));
+  assert_equals("mar_value_42", envMap.get(key));
+
+  remove(key);
+  assert_false(is_set(key));
+
+  Path[] paths = path_entries();
+  assert_true(paths.length > 0ul);
+
+  // OS metadata & queries
+  assert_true(is_windows() || is_unix());
+  assert_true(OS_NAME.length > 0ul);
+  assert_true(ARCH_NAME.length > 0ul);
+  assert_true(pid() > 0u32);
+  assert_true(available_processors() >= 1u32);
+  assert_true(hostname().length > 0ul);
+  assert_true(username().length > 0ul);
+
+  Path exe = executable_path();
+  assert_true(exe.exists());
+  assert_true(exe.isFile());
+
+  Path? home = home_dir();
+  assert_true(home != null && home!.isDir());
+
+  // cwd / chdir round-trip
+  Path origCwd = cwd();
+  Path tmp = Path.createTempDir("mar_test_chdir_");
+  try {
+    chdir(tmp);
+    Path cur = cwd();
+    assert_equals(tmp.realPath().toPosixString(), cur.realPath().toPosixString());
+  } finally {
+    chdir(origCwd);
+    tmp.deleteAll();
+  }
+}
+
+int main() {
+  test_path_lexical();
+  test_memory_filesystem();
+  test_os_filesystem_and_streams();
+  test_env_and_os();
+  stdout.println("ALL os/env/fs tests passed! OS=\{OS_NAME}/\{ARCH_NAME} CPUs=\{available_processors()} PID=\{pid()}");
+  return 0;
+}

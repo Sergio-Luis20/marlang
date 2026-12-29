@@ -1047,15 +1047,32 @@ public class ParserTest {
             }
 
             @Test
-            @DisplayName("Parse null assertion expression (!!)")
+            @DisplayName("Parse postfix null assertion (!), chained unwrap (!!), and prefix double logical NOT (!!flag)")
             void parseNullAssertion() throws Exception {
-                Expression expr = parseExpr("value!!");
+                Expression expr = parseExpr("value!");
                 assertInstanceOf(NullAssertionExpression.class, expr);
                 NullAssertionExpression assertion = (NullAssertionExpression) expr;
-                assertEquals("!!", assertion.operator().lexeme());
+                assertEquals("!", assertion.operator().lexeme());
 
                 assertInstanceOf(IdentifierExpression.class, assertion.expression());
                 assertEquals("value", ((IdentifierExpression) assertion.expression()).token().lexeme());
+
+                // Chained postfix unwrap on nested optionals (value!!) -> (value!)!
+                Expression chained = parseExpr("value!!");
+                assertInstanceOf(NullAssertionExpression.class, chained);
+                NullAssertionExpression outer = (NullAssertionExpression) chained;
+                assertEquals("!", outer.operator().lexeme());
+                assertInstanceOf(NullAssertionExpression.class, outer.expression());
+
+                // Double prefix logical NOT (!!flag) -> !(!flag)
+                Expression dblNot = parseExpr("!!flag");
+                assertInstanceOf(UnaryExpression.class, dblNot);
+                UnaryExpression u1 = (UnaryExpression) dblNot;
+                assertEquals("!", u1.operator().lexeme());
+                assertInstanceOf(UnaryExpression.class, u1.operand());
+                UnaryExpression u2 = (UnaryExpression) u1.operand();
+                assertEquals("!", u2.operator().lexeme());
+                assertInstanceOf(IdentifierExpression.class, u2.operand());
             }
 
         }

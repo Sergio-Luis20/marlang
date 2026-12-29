@@ -1,0 +1,257 @@
+import random;
+import collections;
+import mario;
+import math;
+import testing;
+
+void test_determinism_and_jump() {
+  XoshiroRandom r1 = new XoshiroRandom(42ul);
+  XoshiroRandom r2 = new XoshiroRandom(42ul);
+
+  // Known reference sequence for Xoshiro256** seeded with SplitMix64(42)
+  assert_equals(0x15780B2E0C2EC716ul, r1.randULong());
+  assert_equals(0x15780B2E0C2EC716ul, r2.randULong());
+  assert_equals(r1.randULong(), r2.randULong());
+  assert_equals(r1.randInt(), r2.randInt());
+  assert_equals(r1.randDouble(), r2.randDouble());
+
+  // Clone produces identical future stream
+  XoshiroRandom cloned = r1.clone();
+  for (int i = 0; i < 16; i++) {
+    assert_equals(r1.randULong(), cloned.randULong());
+  }
+
+  // Split / jump produces distinct stream
+  XoshiroRandom forked = r1.split();
+  assert_not_equals(r1.randULong(), forked.randULong());
+
+  // Reseed restores initial sequence
+  r1.reseed(42ul);
+  assert_equals(0x15780B2E0C2EC716ul, r1.randULong());
+}
+
+void test_all_primitives_and_bounds() {
+  Random r = new XoshiroRandom(12345ul);
+
+  // Boolean & chance
+  int trueCount = 0;
+  for (int i = 0; i < 1000; i++) {
+    if (r.randBoolean()) trueCount++;
+  }
+  assert_true(trueCount > 400 && trueCount < 600);
+  assert_false(r.randChance(0.0));
+  assert_true(r.randChance(1.0));
+  assert_throws<IllegalArgumentException>(() -> { boolean b = r.randChance(-0.1); });
+  assert_throws<IllegalArgumentException>(() -> { boolean b = r.randChance(1.1); });
+  assert_throws<IllegalArgumentException>(() -> { boolean b = r.randChance(double.NAN); });
+
+  // Bounded integers across ALL 10 integer types
+  for (int i = 0; i < 200; i++) {
+    byte b1 = r.randByte((byte) 10);
+    assert_true(b1 >= (byte) 0 && b1 < (byte) 10);
+    byte b2 = r.randByte((byte) -50, (byte) 50);
+    assert_true(b2 >= (byte) -50 && b2 < (byte) 50);
+
+    ubyte ub1 = r.randUByte(20u8);
+    assert_true(ub1 < 20u8);
+    ubyte ub2 = r.randUByte(100u8, 200u8);
+    assert_true(ub2 >= 100u8 && ub2 < 200u8);
+
+    short s1 = r.randShort((short) 1000);
+    assert_true(s1 >= (short) 0 && s1 < (short) 1000);
+    short s2 = r.randShort((short) -500, (short) 500);
+    assert_true(s2 >= (short) -500 && s2 < (short) 500);
+
+    ushort us1 = r.randUShort(500u16);
+    assert_true(us1 < 500u16);
+    ushort us2 = r.randUShort(1000u16, 2000u16);
+    assert_true(us2 >= 1000u16 && us2 < 2000u16);
+
+    int i1 = r.randInt(100);
+    assert_true(i1 >= 0 && i1 < 100);
+    int i2 = r.randInt(-50, 50);
+    assert_true(i2 >= -50 && i2 < 50);
+
+    uint ui1 = r.randUInt(100u32);
+    assert_true(ui1 < 100u32);
+    uint ui2 = r.randUInt(50u32, 150u32);
+    assert_true(ui2 >= 50u32 && ui2 < 150u32);
+
+    long l1 = r.randLong(1000l);
+    assert_true(l1 >= 0l && l1 < 1000l);
+    long l2 = r.randLong(long.MIN_VALUE, long.MAX_VALUE);
+    assert_true(l2 >= long.MIN_VALUE && l2 < long.MAX_VALUE);
+
+    ulong ul1 = r.randULong(77ul);
+    assert_true(ul1 < 77ul);
+    ulong ul2 = r.randULong(1000ul, 2000ul);
+    assert_true(ul2 >= 1000ul && ul2 < 2000ul);
+
+    cent c1 = r.randCent(1000c);
+    assert_true(c1 >= 0c && c1 < 1000c);
+    cent c2 = r.randCent(-500c, 500c);
+    assert_true(c2 >= -500c && c2 < 500c);
+
+    ucent uc1 = r.randUCent(1000u128);
+    assert_true(uc1 < 1000u128);
+    ucent uc2 = r.randUCent(500u128, 1500u128);
+    assert_true(uc2 >= 500u128 && uc2 < 1500u128);
+  }
+
+  // Bounded floats across ALL 4 IEEE 754 precisions
+  for (int i = 0; i < 200; i++) {
+    half h = r.randHalf();
+    assert_true(h >= 0.0h && h < 1.0h);
+    half hb = r.randHalf(-5.0h, 5.0h);
+    assert_true(hb >= -5.0h && hb < 5.0h);
+
+    float f = r.randFloat();
+    assert_true(f >= 0.0f && f < 1.0f);
+    float fb = r.randFloat(-10.0f, 10.0f);
+    assert_true(fb >= -10.0f && fb < 10.0f);
+
+    double d = r.randDouble();
+    assert_true(d >= 0.0 && d < 1.0);
+    double db = r.randDouble(-100.0, 100.0);
+    assert_true(db >= -100.0 && db < 100.0);
+
+    decimal m = r.randDecimal();
+    assert_true(m >= 0.0m && m < 1.0m);
+    decimal mb = r.randDecimal(-10.0m, 10.0m);
+    assert_true(mb >= -10.0m && mb < 10.0m);
+  }
+
+  // Invalid bounds throw IllegalArgumentException
+  assert_throws<IllegalArgumentException>(() -> { int x = r.randInt(0); });
+  assert_throws<IllegalArgumentException>(() -> { int x = r.randInt(5, 5); });
+  assert_throws<IllegalArgumentException>(() -> { ulong x = r.randULong(0ul); });
+  assert_throws<IllegalArgumentException>(() -> { double x = r.randDouble(1.0, 1.0); });
+  assert_throws<IllegalArgumentException>(() -> { double x = r.randDouble(double.POS_INF); });
+}
+
+void test_distributions() {
+  XoshiroRandom r = new XoshiroRandom(777ul);
+  int samples = 20000;
+  double sum = 0.0;
+  double sumSq = 0.0;
+  for (int i = 0; i < samples; i++) {
+    double v = r.randNormal(10.0, 2.0);
+    sum += v;
+    sumSq += v * v;
+  }
+  double mean = sum / (double) samples;
+  double variance = (sumSq / (double) samples) - mean * mean;
+  // Expected mean ~= 10.0, variance ~= 4.0
+  assert_approx(10.0, mean, 0.1);
+  assert_approx(4.0, variance, 0.25);
+
+  double expSum = 0.0;
+  for (int i = 0; i < samples; i++) {
+    double e = r.randExponential(0.5); // mean = 1 / 0.5 = 2.0
+    assert_true(e >= 0.0);
+    expSum += e;
+  }
+  assert_approx(2.0, expSum / (double) samples, 0.1);
+}
+
+void test_bytes_shuffle_and_choose() {
+  XoshiroRandom r = new XoshiroRandom(999ul);
+
+  // fillBytes on ubyte[], byte[], Slice<ubyte>, ArrayList<ubyte>, ArrayList<byte>
+  ubyte[] ubuf = r.randBytes(37ul);
+  assert_equals(37ul, ubuf.length);
+  ulong nonZero = 0ul;
+  for (ulong i = 0ul; i < ubuf.length; i++) {
+    if (ubuf[i] != 0u8) nonZero++;
+  }
+  assert_true(nonZero > 10ul);
+
+  byte[] sbuf = new byte[19];
+  r.fillBytes(sbuf);
+  Slice<ubyte> uslice = ubuf[5..20];
+  r.fillBytes(uslice);
+
+  ArrayList<byte> bList = new ArrayList<byte>();
+  for (int i = 0; i < 16; i++) bList.add((byte) 0);
+  r.fillBytes(bList);
+  int nonZeroList = 0;
+  for (ulong i = 0ul; i < bList.size(); i++) {
+    if (bList[i] != (byte) 0) nonZeroList++;
+  }
+  assert_true(nonZeroList > 4);
+
+  // shuffle & choose on native T[]
+  int[] deck = new int[52];
+  for (int i = 0; i < 52; i++) deck[i] = i;
+  r.shuffle(deck);
+  int sum = 0;
+  int moved = 0;
+  for (int i = 0; i < 52; i++) {
+    sum += deck[i];
+    if (deck[i] != i) moved++;
+  }
+  assert_equals(52 * 51 / 2, sum);
+  assert_true(moved > 30);
+
+  int pickedArr = r.choose(deck);
+  assert_true(pickedArr >= 0 && pickedArr < 52);
+
+  // shuffle & choose on ArrayList<int> (via WritableIndexable<ulong, T> & Indexable<ulong, T>)
+  ArrayList<int> list = new ArrayList<int>();
+  for (int i = 0; i < 20; i++) list.add(i);
+  r.shuffle(list);
+  int listSum = 0;
+  for (ulong i = 0ul; i < list.size(); i++) {
+    listSum += list[i];
+  }
+  assert_equals(20 * 19 / 2, listSum);
+  int pickedList = r.choose(list);
+  assert_true(pickedList >= 0 && pickedList < 20);
+
+  // Empty choose throws IllegalArgumentException
+  ArrayList<int> emptyList = new ArrayList<int>();
+  assert_throws<IllegalArgumentException>(() -> { int x = r.choose(emptyList); });
+}
+
+void test_sync_global_and_secure() {
+  // Global thread-safe rng (SyncRandom assignable to Random)
+  Random asIface = rng;
+  ulong a = rng.randULong();
+  ulong b = asIface.randULong();
+  assert_not_equals(a, b);
+  int roll = rng.randInt(1, 7);
+  assert_true(roll >= 1 && roll <= 6);
+
+  // Deterministic SyncRandom
+  SyncRandom s1 = new SyncRandom(2026ul);
+  SyncRandom s2 = new SyncRandom(2026ul);
+  assert_equals(s1.randULong(), s2.randULong());
+
+  // Cryptographic SecureRandom backed by OS CSPRNG
+  SecureRandom sec = new SecureRandom();
+  ulong c1 = sec.randULong();
+  ulong c2 = sec.randULong();
+  assert_not_equals(c1, c2);
+
+  ubyte[] token = sec.randBytes(32ul);
+  ulong nonZero = 0ul;
+  for (ulong i = 0ul; i < token.length; i++) {
+    if (token[i] != 0u8) nonZero++;
+  }
+  assert_true(nonZero > 10ul);
+
+  byte[] signedToken = new byte[24];
+  sec.fillBytes(signedToken);
+  double secNorm = sec.randNormal();
+  assert_true(double.isFinite(secNorm));
+}
+
+int main() {
+  test_determinism_and_jump();
+  test_all_primitives_and_bounds();
+  test_distributions();
+  test_bytes_shuffle_and_choose();
+  test_sync_global_and_secure();
+  stdout.println("ALL random tests passed! Sample global rng int(1..100): \{rng.randInt(1, 101)}");
+  return 0;
+}

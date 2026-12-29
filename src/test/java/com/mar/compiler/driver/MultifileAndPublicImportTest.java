@@ -698,4 +698,68 @@ class MultifileAndPublicImportTest {
                 () -> "Expected LSP issues mapped to helper.mar, got keys: " + analysis.issuesByFile().keySet()
         );
     }
+
+    @Test
+    @DisplayName("E2E: Stack traces in multifile modules and specialized cross-module generics report exact child file names")
+    void multifileStackTraceReportsPhysicalChildFiles(@TempDir Path tempDir) throws Exception {
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+        Path src = tempDir.resolve("src");
+
+        writeMar(src, "bag.mar", """
+            import child bag.*;
+            """);
+        writeMar(src, "bag/holder.mar", """
+            import parent bag;
+
+            public class Holder<T> {
+                public T failGet() {
+                    throw new IllegalStateException("boom from generic child");
+                }
+            }
+            """);
+        writeMar(src, "svc.mar", """
+            import child svc.*;
+            import bag;
+            """);
+        writeMar(src, "svc/worker.mar", """
+            import parent svc;
+
+            public void triggerGenericFailure() {
+                Holder<int> h = new Holder<int>();
+                h.failGet();
+            }
+            """);
+        Path app = writeMar(src, "app.mar", """
+            import svc;
+
+            int main() {
+                try {
+                    triggerGenericFailure();
+                    return 1;
+                } catch (IllegalStateException e) {
+                    StackTraceElement[] frames = e.getStackTrace();
+                    boolean sawHolder = false;
+                    boolean sawWorker = false;
+                    boolean sawApp = false;
+                    for (ulong i = 0ul; i < frames.length; i++) {
+                        if (frames[i].fileName == "bag/holder.mar") sawHolder = true;
+                        if (frames[i].fileName == "svc/worker.mar") sawWorker = true;
+                        if (frames[i].fileName == "app.mar") sawApp = true;
+                    }
+                    if (!sawHolder) return 10;
+                    if (!sawWorker) return 11;
+                    if (!sawApp) return 12;
+                    return 0;
+                }
+            }
+            """);
+
+        Path exe = tempDir.resolve("multifile_trace_e2e");
+        MarProjectCompiler.CompilationResult res = compiler.buildExecutable(
+                app, src, exe, LlvmNativeBackend.OptLevel.O0
+        );
+        assertTrue(res.succeeded(), () -> "Build failed: " + res.errors());
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode(), run.output());
+    }
 }

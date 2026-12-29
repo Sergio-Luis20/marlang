@@ -1,7 +1,10 @@
 package com.mar.compiler.semantic.model;
 
+import com.mar.compiler.Position;
+import com.mar.compiler.Token;
 import com.mar.compiler.ast.ASTNode;
 import com.mar.compiler.ast.Expression;
+import com.mar.compiler.ast.Statement;
 import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.DeferStatement;
@@ -20,6 +23,7 @@ import com.mar.compiler.semantic.pass.GenericInstantiator;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
 
+import java.lang.reflect.RecordComponent;
 import java.util.*;
 
 public final class SemanticModel {
@@ -326,6 +330,10 @@ public final class SemanticModel {
     private final Deque<SemanticModel> templateContextStack = new ArrayDeque<>();
     private final Map<Symbol, ModuleId> externalSymbolModules = new IdentityHashMap<>();
     private final Map<String, SemanticModel> importedModuleAliases = new LinkedHashMap<>();
+    private final Map<ModuleId, SemanticModel> referencedModelsById = new HashMap<>();
+    private final Map<String, List<Statement>> sourceFileStatements = new LinkedHashMap<>();
+    private Map<Position, String> sourceFileByPosIdentity;
+    private Map<Position, String> sourceFileByPosValue;
     private final Map<String, List<VariableSymbol>> explicitImportedVariables = new LinkedHashMap<>();
     private final Map<String, List<FunctionSymbol>> explicitImportedFunctions = new LinkedHashMap<>();
     private final Map<String, List<TypeSymbol>> explicitImportedTypes = new LinkedHashMap<>();
@@ -349,6 +357,7 @@ public final class SemanticModel {
     private final List<String> dependencyInitFunctions = new ArrayList<>();
 
     private FunctionSymbol mainFunction;
+    private boolean mainFullArgs;
     private String moduleInitFunctionName;
     private boolean entryModule = true;
 
@@ -825,6 +834,14 @@ public final class SemanticModel {
 
     public Optional<FunctionSymbol> getMainFunction() {
         return Optional.ofNullable(mainFunction);
+    }
+
+    public void setMainFullArgs(boolean mainFullArgs) {
+        this.mainFullArgs = mainFullArgs;
+    }
+
+    public boolean isMainFullArgs() {
+        return mainFullArgs;
     }
 
     public boolean isEntryModule() {
@@ -1333,6 +1350,121 @@ public final class SemanticModel {
 
     public void registerImportedModuleAlias(String qualifier, SemanticModel target) {
         importedModuleAliases.put(qualifier, target);
+        registerReferencedModel(target);
+    }
+
+    public void registerReferencedModel(SemanticModel target) {
+        if (target == null || target == this) {
+            return;
+        }
+        referencedModelsById.putIfAbsent(target.moduleId(), target);
+        for (var entry : target.referencedModelsById.entrySet()) {
+            if (!entry.getKey().equals(this.moduleId)) {
+                referencedModelsById.putIfAbsent(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    public void registerSourceFileStatements(String displayFileName, List<Statement> stmts) {
+        if (displayFileName == null || displayFileName.isEmpty() || stmts == null || stmts.isEmpty()) {
+            return;
+        }
+        sourceFileStatements.put(displayFileName, stmts);
+        sourceFileByPosIdentity = null;
+        sourceFileByPosValue = null;
+    }
+
+    public Optional<String> resolveSourceFileName(Position pos) {
+        if (pos == null || sourceFileStatements.isEmpty()) {
+            return Optional.empty();
+        }
+        if (sourceFileByPosIdentity == null) {
+            Map<Position, String> idMap = new IdentityHashMap<>();
+            Map<Position, String> valMap = new HashMap<>();
+            for (var entry : sourceFileStatements.entrySet()) {
+                collectSourcePositions(
+                        entry.getValue(),
+                        entry.getKey(),
+                        idMap,
+                        valMap,
+                        Collections.newSetFromMap(new IdentityHashMap<>())
+                );
+            }
+            sourceFileByPosIdentity = idMap;
+            sourceFileByPosValue = valMap;
+        }
+        String byId = sourceFileByPosIdentity.get(pos);
+        if (byId != null) {
+            return Optional.of(byId);
+        }
+        return Optional.ofNullable(sourceFileByPosValue.get(pos));
+    }
+
+    public Optional<String> resolveSourceFileName(ModuleId originModule, Position pos) {
+        if (pos == null) {
+            return Optional.empty();
+        }
+        if (originModule == null || originModule.equals(this.moduleId)) {
+            return resolveSourceFileName(pos);
+        }
+        if (originModule.equals(BuiltinTypes.CORE_MODULE_ID)) {
+            return BuiltinTypes.resolveSourceFileName(pos);
+        }
+        SemanticModel ref = referencedModelsById.get(originModule);
+        if (ref != null) {
+            return ref.resolveSourceFileName(pos);
+        }
+        return Optional.empty();
+    }
+
+    private static void collectSourcePositions(
+            Object node,
+            String fileName,
+            Map<Position, String> idOut,
+            Map<Position, String> valOut,
+            Set<Object> visited
+    ) {
+        if (node == null || !visited.add(node)) {
+            return;
+        }
+        if (node instanceof Position pos) {
+            idOut.putIfAbsent(pos, fileName);
+            valOut.putIfAbsent(pos, fileName);
+            return;
+        }
+        if (node instanceof Token tok) {
+            if (tok.pos() != null) {
+                idOut.putIfAbsent(tok.pos(), fileName);
+                valOut.putIfAbsent(tok.pos(), fileName);
+            }
+            return;
+        }
+        if (node instanceof Iterable<?> it) {
+            for (Object child : it) {
+                collectSourcePositions(child, fileName, idOut, valOut, visited);
+            }
+            return;
+        }
+        if (node instanceof ASTNode ast) {
+            Position p = ast.pos();
+            if (p != null) {
+                idOut.putIfAbsent(p, fileName);
+                valOut.putIfAbsent(p, fileName);
+            }
+        }
+        Class<?> cls = node.getClass();
+        if (cls.isRecord()) {
+            for (RecordComponent rc : cls.getRecordComponents()) {
+                try {
+                    Object val = rc.getAccessor().invoke(node);
+                    if (val instanceof ASTNode || val instanceof Token || val instanceof Position
+                            || val instanceof Iterable<?> || (val != null && val.getClass().isRecord())) {
+                        collectSourcePositions(val, fileName, idOut, valOut, visited);
+                    }
+                } catch (ReflectiveOperationException ignored) {
+                }
+            }
+        }
     }
 
     public Optional<SemanticModel> getImportedModuleAlias(String qualifier) {

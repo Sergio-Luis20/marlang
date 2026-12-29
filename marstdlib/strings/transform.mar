@@ -176,7 +176,7 @@ string substring_before(string s, string separator) {
   if (idx == null) {
     return s;
   }
-  return slice_bytes(s, 0ul, idx!!);
+  return slice_bytes(s, 0ul, idx!);
 }
 
 /**
@@ -194,7 +194,7 @@ string substring_after(string s, string separator) {
   if (idx == null) {
     return "";
   }
-  return slice_bytes(s, idx!! + separator.length, s.length);
+  return slice_bytes(s, idx! + separator.length, s.length);
 }
 
 /**
@@ -209,7 +209,7 @@ string substring_before_last(string s, string separator) {
   if (idx == null) {
     return s;
   }
-  return slice_bytes(s, 0ul, idx!!);
+  return slice_bytes(s, 0ul, idx!);
 }
 
 /**
@@ -224,7 +224,7 @@ string substring_after_last(string s, string separator) {
   if (idx == null) {
     return "";
   }
-  return slice_bytes(s, idx!! + separator.length, s.length);
+  return slice_bytes(s, idx! + separator.length, s.length);
 }
 
 /**
@@ -236,12 +236,12 @@ string? substring_between(string s, string open, string close) {
   if (start == null) {
     return null;
   }
-  ulong contentStart = start!! + open.length;
+  ulong contentStart = start! + open.length;
   ulong? end = index_of(s, close, contentStart);
   if (end == null) {
     return null;
   }
-  return slice_bytes(s, contentStart, end!!);
+  return slice_bytes(s, contentStart, end!);
 }
 
 /**
@@ -267,13 +267,13 @@ string[] substrings_between(string s, string open, string close) {
     if (start == null) {
       break;
     }
-    ulong contentStart = start!! + open.length;
+    ulong contentStart = start! + open.length;
     ulong? end = index_of(s, close, contentStart);
     if (end == null) {
       break;
     }
     count++;
-    pos = end!! + close.length;
+    pos = end! + close.length;
   }
   if (count == 0) {
     return new string[0];
@@ -284,9 +284,9 @@ string[] substrings_between(string s, string open, string close) {
   pos = 0;
   ulong idx = 0;
   while (idx < count) {
-    ulong start = index_of(s, open, pos)!!;
+    ulong start = index_of(s, open, pos)!;
     ulong contentStart = start + open.length;
-    ulong end = index_of(s, close, contentStart)!!;
+    ulong end = index_of(s, close, contentStart)!;
     results[idx] = slice_bytes(s, contentStart, end);
     pos = end + close.length;
     idx++;
@@ -700,7 +700,7 @@ string replace(string s, string target, string replacement, ulong maxReplacement
   }
   StringBuilder sb = new StringBuilder(s.length);
   ulong pos = 0;
-  ulong matchIdx = first!!;
+  ulong matchIdx = first!;
   ulong replaced = 0;
   while (true) {
     sb.appendBytes(s.buffer, pos, matchIdx - pos);
@@ -714,7 +714,7 @@ string replace(string s, string target, string replacement, ulong maxReplacement
     if (next == null) {
       break;
     }
-    matchIdx = next!!;
+    matchIdx = next!;
   }
   sb.appendBytes(s.buffer, pos, s.length - pos);
   return sb.toString();
@@ -753,7 +753,7 @@ string replace_ignore_case_ascii(string s, string target, string replacement) {
   }
   StringBuilder sb = new StringBuilder(s.length);
   ulong pos = 0;
-  ulong matchIdx = first!!;
+  ulong matchIdx = first!;
   while (true) {
     sb.appendBytes(s.buffer, pos, matchIdx - pos);
     sb.append(replacement);
@@ -762,7 +762,7 @@ string replace_ignore_case_ascii(string s, string target, string replacement) {
     if (next == null) {
       break;
     }
-    matchIdx = next!!;
+    matchIdx = next!;
   }
   sb.appendBytes(s.buffer, pos, s.length - pos);
   return sb.toString();
@@ -1089,7 +1089,7 @@ string[] split(string s, string delimiter, ulong maxParts) {
   ulong pos = 0;
   ulong idx = 0;
   while (idx < splits) {
-    ulong found = index_of(s, delimiter, pos)!!;
+    ulong found = index_of(s, delimiter, pos)!;
     parts[idx] = slice_bytes(s, pos, found);
     pos = found + delimiter.length;
     idx++;

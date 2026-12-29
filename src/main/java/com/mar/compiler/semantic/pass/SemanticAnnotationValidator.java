@@ -178,6 +178,19 @@ final class SemanticAnnotationValidator {
                 }
                 return true;
             }
+            case "FullArgs" -> {
+                if (target != AnnotationTarget.FUNCTION) {
+                    model.diagnostics().error(
+                            "E2052",
+                            use.pos(),
+                            "'@FullArgs' can only be applied to the entry-point function 'main(string[] args)'."
+                    );
+                }
+                if (!use.arguments().isEmpty()) {
+                    model.diagnostics().error("E2056", use.pos(), "'@FullArgs' does not accept any arguments.");
+                }
+                return true;
+            }
             default -> {
                 return false;
             }

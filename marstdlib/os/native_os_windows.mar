@@ -1,0 +1,109 @@
+@file:Platform(os = "windows")
+import parent os;
+
+// ==================== Win32 OS Bindings (kernel32 + UCRT) ====================
+
+private struct WinSystemInfo {
+  public uint dwOemId;
+  public uint dwPageSize;
+  public void* lpMinimumApplicationAddress;
+  public void* lpMaximumApplicationAddress;
+  public ulong dwActiveProcessorMask;
+  public uint dwNumberOfProcessors;
+  public uint dwProcessorType;
+  public uint dwAllocationGranularity;
+  public ushort wProcessorLevel;
+  public ushort wProcessorRevision;
+}
+
+private extern uint GetCurrentProcessId();
+private extern void GetSystemInfo(WinSystemInfo* lpSystemInfo);
+private extern int GetComputerNameA(byte* lpBuffer, uint* nSize);
+private extern uint GetModuleFileNameA(void* hModule, byte* lpFilename, uint nSize);
+private extern int fflush(void* stream);
+private extern void _exit(int status);
+private extern int raise(int sig);
+
+private const int WIN_SIGABRT = 22;
+
+@Actual const string OS_NAME   = "windows";
+@Actual const string OS_FAMILY = "windows";
+
+@Platform(arch = "x86_64")
+@Actual const string ARCH_NAME = "x86_64";
+
+@Platform(arch = "aarch64")
+@Actual const string ARCH_NAME = "aarch64";
+
+@Actual internal uint native_os_pid() {
+  return GetCurrentProcessId();
+}
+
+@Actual internal uint native_os_available_processors() {
+  WinSystemInfo info;
+  GetSystemInfo(&info);
+  return info.dwNumberOfProcessors > 0u32 ? info.dwNumberOfProcessors : 1u32;
+}
+
+@Actual internal string native_os_hostname() {
+  byte[256] buf;
+  uint sz = 256u32;
+  if (GetComputerNameA(&buf[0], &sz) != 0 && sz > 0u32) {
+    return string.fromBytes(&buf[0], (ulong) sz);
+  }
+  string? cn = get("COMPUTERNAME");
+  return cn != null ? cn! : "localhost";
+}
+
+@Actual internal string native_os_username() {
+  string? u = get("USERNAME");
+  if (u != null && u!.length > 0ul) {
+    return u!;
+  }
+  return "unknown";
+}
+
+@Actual internal string native_os_executable_path() {
+  byte[1024] buf;
+  uint n = GetModuleFileNameA(null, &buf[0], 1024u32);
+  if (n == 0u32) {
+    throw new IOException("Failed to query current executable path");
+  }
+  if (n < 1024u32) {
+    return string.fromBytes(&buf[0], (ulong) n);
+  }
+  byte[] dyn = new byte[4096];
+  uint n2 = GetModuleFileNameA(null, &dyn[0], 4096u32);
+  if (n2 == 0u32) {
+    throw new IOException("Failed to query current executable path");
+  }
+  return string.fromBytes(&dyn[0], (ulong) n2);
+}
+
+@Actual internal Path? native_os_home_dir() {
+  string? prof = get("USERPROFILE");
+  if (prof != null && prof!.length > 0ul) {
+    return Path.of(prof!);
+  }
+  string? drive = get("HOMEDRIVE");
+  string? hpath = get("HOMEPATH");
+  if (drive != null && hpath != null && (drive!.length + hpath!.length) > 0ul) {
+    return Path.of("\{drive!}\{hpath!}");
+  }
+  string? home = get("HOME");
+  if (home != null && home!.length > 0ul) {
+    return Path.of(home!);
+  }
+  return null;
+}
+
+@Actual internal void native_os_exit(int code) {
+  fflush(null);
+  _exit(code);
+}
+
+@Actual internal void native_os_abort() {
+  fflush(null);
+  raise(WIN_SIGABRT);
+  _exit(3);
+}

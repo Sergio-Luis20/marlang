@@ -49,7 +49,7 @@ class SecureRandom implements Random {
 
   @Override
   public synchronized void fillBytes(ubyte[] dest) {
-    if (dest.length == 0) {
+    if (dest.length == 0ul) {
       return;
     }
     if (!native_fill_entropy(&dest[0], dest.length)) {
@@ -59,7 +59,7 @@ class SecureRandom implements Random {
 
   @Override
   public synchronized void fillBytes(Slice<ubyte> dest) {
-    if (dest.length == 0) {
+    if (dest.length == 0ul) {
       return;
     }
     if (!native_fill_entropy(&dest[0], dest.length)) {
@@ -69,7 +69,7 @@ class SecureRandom implements Random {
 
   @Override
   public synchronized void fillBytes(byte[] dest) {
-    if (dest.length == 0) {
+    if (dest.length == 0ul) {
       return;
     }
     if (!native_fill_entropy((ubyte*) &dest[0], dest.length)) {
@@ -79,7 +79,7 @@ class SecureRandom implements Random {
 
   @Override
   public synchronized void fillBytes(Slice<byte> dest) {
-    if (dest.length == 0) {
+    if (dest.length == 0ul) {
       return;
     }
     if (!native_fill_entropy((ubyte*) &dest[0], dest.length)) {

@@ -1,0 +1,669 @@
+import parent mario;
+
+// ==================== Internal Path Lexical Helpers ====================
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_path_sep_byte(ubyte b) {
+  return b == 47u8 || b == 92u8; // '/' or '\\'
+}
+
+@Inline(InlineMode.ALWAYS)
+private boolean is_ascii_letter_byte(ubyte b) {
+  return (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8);
+}
+
+private ulong path_prefix_len(string s) {
+  ulong len = s.length;
+  const ubyte* buf = (const ubyte*) s.buffer;
+  // Windows drive prefix: "C:\" or "C:/" or "C:"
+  if (len >= 2ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8) {
+    if (len >= 3ul && is_path_sep_byte(buf[2])) {
+      return 3ul;
+    }
+    return 2ul;
+  }
+  // UNC path: "\\server\share" or "//server/share"
+  if (len >= 2ul && is_path_sep_byte(buf[0]) && is_path_sep_byte(buf[1])) {
+    ulong i = 2ul;
+    while (i < len && !is_path_sep_byte(buf[i])) i++;
+    if (i < len) i++;
+    while (i < len && !is_path_sep_byte(buf[i])) i++;
+    if (i < len) i++;
+    return i;
+  }
+  // POSIX root: "/"
+  if (len >= 1ul && is_path_sep_byte(buf[0])) {
+    return 1ul;
+  }
+  return 0ul;
+}
+
+private ulong trim_trailing_seps_len(string s, ulong prefLen) {
+  ulong end = s.length;
+  const ubyte* buf = (const ubyte*) s.buffer;
+  while (end > prefLen && is_path_sep_byte(buf[end - 1ul])) {
+    end--;
+  }
+  return end;
+}
+
+private ulong temp_name_counter = 0ul;
+
+/**
+ * Unified cross-platform filesystem path and file/directory handle.
+ *
+ * `Path` is a lightweight value type (`struct`) that combines lexical path
+ * manipulation (`join`, `parent`, `fileName`, `stem`, `extension`, `normalize`,
+ * `relativeTo`), OS filesystem operations (`exists`, `stat`, `mkdir`, `list`,
+ * `walk`, `renameTo`, `copyTo`, `delete`, `deleteAll`), and direct file I/O
+ * shortcuts (`openRead`, `openWrite`, `readAllBytes`, `readAllText`,
+ * `writeAllBytes`, `writeAllText`) — avoiding the redundant `File` vs. `Path`
+ * split.
+ *
+ * For virtual or pluggable filesystems (such as `MemoryFileSystem` or archive
+ * filesystems), see `FileSystem` and `WritableFileSystem`.
+ *
+ * @see FileSystem
+ * @see WritableFileSystem
+ * @see OsFileSystem
+ * @see MemoryFileSystem
+ * @since 0.1.5
+ */
+public struct Path implements Comparable<Path> {
+  private string value;
+
+  /** Creates an empty `Path` (`""`). */
+  @Inline(InlineMode.ALWAYS)
+  public Path() {
+    this.value = "";
+  }
+
+  /** Creates a `Path` wrapping `rawPath`. */
+  @Inline(InlineMode.ALWAYS)
+  public Path(string rawPath) {
+    this.value = rawPath;
+  }
+
+  /** Creates a `Path` from `rawPath`. */
+  @Inline(InlineMode.ALWAYS)
+  public static Path of(string rawPath) {
+    return Path(rawPath);
+  }
+
+  /** Creates a `Path` by joining `first` with one or more `more` segments. */
+  public static Path of(string first, string... more) {
+    Path p = Path(first);
+    for (ulong i = 0ul; i < more.length; i++) {
+      p = p.join(more[i]);
+    }
+    return p;
+  }
+
+  /** Returns the process's current working directory. */
+  public static Path cwd() {
+    return Path(native_cwd());
+  }
+
+  /**
+   * Changes the process's current working directory to `dir`.
+   *
+   * @throws IOException If `dir` is empty, does not exist, or cannot be entered.
+   */
+  public static void setCwd(Path dir) {
+    if (dir.isEmpty) {
+      throw new IOException("Cannot change working directory to empty path");
+    }
+    string cdir = dir.value.toCReady();
+    if (native_chdir(cdir.cString()) != 0) {
+      throw new IOException("Failed to change working directory to: \{dir}");
+    }
+  }
+
+  /** Returns the operating system's temporary directory. */
+  public static Path tempDir() {
+    return Path(native_temp_dir());
+  }
+
+  /**
+   * Creates a unique temporary directory under `Path.tempDir()` starting with `prefix`.
+   *
+   * @throws IOException If creating the directory fails.
+   */
+  public static Path createTempDir(string prefix) {
+    Path base = tempDir();
+    long ts = SystemTime.now().toEpochMicros();
+    for (ulong attempt = 0ul; attempt < 256ul; attempt++) {
+      temp_name_counter++;
+      string name = "\{prefix}\{ts}_\{temp_name_counter}";
+      Path candidate = base.join(name);
+      string cc = candidate.value.toCReady();
+      if (native_mkdir(cc.cString()) == 0) {
+        return candidate;
+      }
+    }
+    throw new IOException("Failed to create temporary directory with prefix: \{prefix}");
+  }
+
+  /**
+   * Creates a unique empty temporary file under `Path.tempDir()` with `prefix` and `suffix`.
+   *
+   * @throws IOException If creating the file fails.
+   */
+  public static Path createTempFile(string prefix, string suffix) {
+    Path base = tempDir();
+    long ts = SystemTime.now().toEpochMicros();
+    for (ulong attempt = 0ul; attempt < 256ul; attempt++) {
+      temp_name_counter++;
+      string name = "\{prefix}\{ts}_\{temp_name_counter}\{suffix}";
+      Path candidate = base.join(name);
+      string cc = candidate.value.toCReady();
+      int fd = native_open(
+          cc.cString(),
+          NATIVE_O_WRONLY | NATIVE_O_CREAT | NATIVE_O_EXCL | NATIVE_O_BINARY,
+          NATIVE_S_IREAD | NATIVE_S_IWRITE
+      );
+      if (fd >= 0) {
+        native_close(fd);
+        return candidate;
+      }
+    }
+    throw new IOException("Failed to create temporary file with prefix: \{prefix}");
+  }
+
+  // ==================== Basic Properties ====================
+
+  /** Raw underlying path string. */
+  public string raw => value;
+
+  /** Whether this path is empty (`""`). */
+  public boolean isEmpty => value.length == 0ul;
+
+  /**
+   * Whether this path is absolute (starts with `/`, a drive root like `C:\` or
+   * `C:/`, or a UNC prefix `\\server\share`).
+   */
+  public boolean isAbsolute {
+    get {
+      ulong len = value.length;
+      if (len == 0ul) return false;
+      const ubyte* buf = (const ubyte*) value.buffer;
+      if (is_path_sep_byte(buf[0])) return true;
+      if (len >= 3ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8 && is_path_sep_byte(buf[2])) {
+        return true;
+      }
+      return false;
+    }
+  }
+
+  /** Whether this path is relative (`!isAbsolute`). */
+  public boolean isRelative => !isAbsolute;
+
+  // ==================== Lexical Path Operations ====================
+
+  /**
+   * Joins `other` onto this path. If `other` is absolute, returns `other` directly.
+   */
+  public Path join(Path other) {
+    if (other.isEmpty) return *this;
+    if (isEmpty || other.isAbsolute) return other;
+    const ubyte* buf = (const ubyte*) value.buffer;
+    ubyte last = buf[value.length - 1ul];
+    StringBuilder sb = new StringBuilder(value.length + other.value.length + 1ul);
+    sb.append(value);
+    if (!is_path_sep_byte(last) && last != 58u8) {
+      sb.append(PATH_SEPARATOR);
+    }
+    sb.append(other.value);
+    return Path(sb.toString());
+  }
+
+  /** Joins `segment` onto this path. */
+  @Inline
+  public Path join(string segment) {
+    return join(Path(segment));
+  }
+
+  /** Returns the final path component (file or directory name), or `""` for root/empty paths. */
+  public string fileName() {
+    if (isEmpty) return "";
+    ulong pref = path_prefix_len(value);
+    ulong end = trim_trailing_seps_len(value, pref);
+    if (end <= pref) return "";
+    const ubyte* buf = (const ubyte*) value.buffer;
+    ulong i = end;
+    while (i > pref && !is_path_sep_byte(buf[i - 1ul])) {
+      i--;
+    }
+    return slice_bytes(value, i, end);
+  }
+
+  /**
+   * Returns the parent directory path, or `null` if this path is empty, root,
+   * or has no parent component.
+   */
+  public Path? parent() {
+    if (isEmpty) return null;
+    ulong pref = path_prefix_len(value);
+    ulong end = trim_trailing_seps_len(value, pref);
+    if (end <= pref) return null;
+    const ubyte* buf = (const ubyte*) value.buffer;
+    ulong i = end;
+    while (i > pref && !is_path_sep_byte(buf[i - 1ul])) {
+      i--;
+    }
+    if (i == 0ul) return null;
+    ulong pEnd = i;
+    while (pEnd > pref && is_path_sep_byte(buf[pEnd - 1ul])) {
+      pEnd--;
+    }
+    if (pEnd == 0ul) return null;
+    return Path(slice_bytes(value, 0ul, pEnd));
+  }
+
+  /**
+   * Returns the file extension without the leading dot (e.g. `"mar"` for
+   * `"main.mar"`), or `""` for files without an extension or dotfiles like `".gitignore"`.
+   */
+  public string extension() {
+    string name = fileName();
+    if (name.length == 0ul) return "";
+    const ubyte* buf = (const ubyte*) name.buffer;
+    ulong i = name.length;
+    while (i > 0ul) {
+      i--;
+      if (buf[i] == 46u8) { // '.'
+        if (i == 0ul || i + 1ul == name.length) return "";
+        return slice_bytes(name, i + 1ul, name.length);
+      }
+    }
+    return "";
+  }
+
+  /**
+   * Returns the file name without its final extension (e.g. `"main"` for
+   * `"main.mar"`, `".gitignore"` for `".gitignore"`).
+   */
+  public string stem() {
+    string name = fileName();
+    if (name.length == 0ul) return "";
+    const ubyte* buf = (const ubyte*) name.buffer;
+    ulong i = name.length;
+    while (i > 0ul) {
+      i--;
+      if (buf[i] == 46u8) {
+        if (i == 0ul) return name;
+        return slice_bytes(name, 0ul, i);
+      }
+    }
+    return name;
+  }
+
+  /** Returns a copy of this path with its file name replaced by `newName`. */
+  public Path withFileName(string newName) {
+    Path? p = parent();
+    if (p == null) {
+      return Path(newName);
+    }
+    return p!.join(newName);
+  }
+
+  /**
+   * Returns a copy of this path with its extension replaced by `newExt`
+   * (accepts with or without leading `.`; empty string removes the extension).
+   */
+  public Path withExtension(string newExt) {
+    string st = stem();
+    if (st.length == 0ul) return *this;
+    string ext = newExt;
+    if (ext.length > 0ul && ((const ubyte*) ext.buffer)[0] == 46u8) {
+      ext = slice_bytes(ext, 1ul, ext.length);
+    }
+    string updated = ext.length == 0ul ? st : "\{st}.\{ext}";
+    return withFileName(updated);
+  }
+
+  /** Splits the non-prefix components of this path into an array of segments. */
+  public string[] parts() {
+    ArrayList<string> segs = new ArrayList<string>();
+    ulong pref = path_prefix_len(value);
+    ulong len = value.length;
+    const ubyte* buf = (const ubyte*) value.buffer;
+    ulong i = pref;
+    while (i < len) {
+      while (i < len && is_path_sep_byte(buf[i])) i++;
+      ulong start = i;
+      while (i < len && !is_path_sep_byte(buf[i])) i++;
+      if (i > start) {
+        segs.add(slice_bytes(value, start, i));
+      }
+    }
+    return segs.toArray();
+  }
+
+  /**
+   * Lexically normalizes this path by collapsing redundant separators, removing
+   * `.` segments, and resolving `..` segments where possible.
+   */
+  public Path normalize() {
+    if (isEmpty) return Path(".");
+    ulong prefLen = path_prefix_len(value);
+    string pref = prefLen > 0ul ? slice_bytes(value, 0ul, prefLen) : "";
+    // Normalize separator in prefix to native separator
+    if (pref.length > 0ul) {
+      pref = replace_char(pref, PATH_SEPARATOR == '\\' ? '/' : '\\', PATH_SEPARATOR);
+    }
+    boolean abs = isAbsolute;
+    string[] rawSegs = parts();
+    ArrayList<string> stack = new ArrayList<string>();
+
+    for (ulong i = 0ul; i < rawSegs.length; i++) {
+      string seg = rawSegs[i];
+      if (seg == "." || seg.length == 0ul) {
+        continue;
+      }
+      if (seg == "..") {
+        if (!stack.isEmpty() && stack.last() != "..") {
+          stack.removeLast();
+        } else if (!abs) {
+          stack.add("..");
+        }
+      } else {
+        stack.add(seg);
+      }
+    }
+
+    StringBuilder sb = new StringBuilder(value.length + 4ul);
+    sb.append(pref);
+    for (ulong i = 0ul; i < stack.size(); i++) {
+      if (i > 0ul) {
+        sb.append(PATH_SEPARATOR);
+      }
+      sb.append(stack[i]);
+    }
+    string res = sb.toString();
+    if (res.length == 0ul) {
+      return Path(".");
+    }
+    return Path(res);
+  }
+
+  /** Converts this path to an absolute normalized path using `Path.cwd()` if relative. */
+  public Path toAbsolute() {
+    if (isAbsolute) {
+      return normalize();
+    }
+    return Path.cwd().join(*this).normalize();
+  }
+
+  /** Resolves the canonical filesystem path via the OS (`GetFullPathNameA` / `realpath`). */
+  public Path realPath() {
+    if (isEmpty) {
+      throw new IOException("Cannot resolve realPath of empty path");
+    }
+    string cpath = value.toCReady();
+    return Path(native_real_path(cpath.cString()));
+  }
+
+  /**
+   * Returns a path relative to `base` when both paths share the same prefix.
+   *
+   * @throws IllegalArgumentException If the paths have incompatible roots/prefixes.
+   */
+  public Path relativeTo(Path base) {
+    Path a = normalize();
+    Path b = base.normalize();
+    ulong pa = path_prefix_len(a.value);
+    ulong pb = path_prefix_len(b.value);
+    string prefA = pa > 0ul ? slice_bytes(a.value, 0ul, pa) : "";
+    string prefB = pb > 0ul ? slice_bytes(b.value, 0ul, pb) : "";
+    if (!equals_ignore_case_ascii(prefA, prefB)) {
+      throw new IllegalArgumentException("Cannot compute relative path between different roots: '\{a}' and '\{b}'");
+    }
+    string[] segA = a.parts();
+    string[] segB = b.parts();
+    ulong common = 0ul;
+    while (common < segA.length && common < segB.length && segA[common] == segB[common]) {
+      common++;
+    }
+    ArrayList<string> out = new ArrayList<string>();
+    for (ulong i = common; i < segB.length; i++) {
+      out.add("..");
+    }
+    for (ulong i = common; i < segA.length; i++) {
+      out.add(segA[i]);
+    }
+    if (out.isEmpty()) {
+      return Path(".");
+    }
+    StringBuilder sb = new StringBuilder();
+    for (ulong i = 0ul; i < out.size(); i++) {
+      if (i > 0ul) sb.append(PATH_SEPARATOR);
+      sb.append(out[i]);
+    }
+    return Path(sb.toString());
+  }
+
+  /** Returns `true` if this normalized path starts with all segments of `prefix`. */
+  public boolean startsWith(Path prefix) {
+    Path a = normalize();
+    Path b = prefix.normalize();
+    ulong pa = path_prefix_len(a.value);
+    ulong pb = path_prefix_len(b.value);
+    string prefA = pa > 0ul ? slice_bytes(a.value, 0ul, pa) : "";
+    string prefB = pb > 0ul ? slice_bytes(b.value, 0ul, pb) : "";
+    if (!equals_ignore_case_ascii(prefA, prefB)) return false;
+    string[] segA = a.parts();
+    string[] segB = b.parts();
+    if (segB.length > segA.length) return false;
+    for (ulong i = 0ul; i < segB.length; i++) {
+      if (segA[i] != segB[i]) return false;
+    }
+    return true;
+  }
+
+  /** Returns `true` if this normalized path ends with all segments of `suffix`. */
+  public boolean endsWith(Path suffix) {
+    Path a = normalize();
+    Path b = suffix.normalize();
+    string[] segA = a.parts();
+    string[] segB = b.parts();
+    if (segB.length > segA.length) return false;
+    ulong offset = segA.length - segB.length;
+    for (ulong i = 0ul; i < segB.length; i++) {
+      if (segA[offset + i] != segB[i]) return false;
+    }
+    return true;
+  }
+
+  /** Returns this path formatted with forward slashes (`'/'`). */
+  public string toPosixString() {
+    return replace_char(value, '\\', '/');
+  }
+
+  /** Returns this path formatted with the host platform's native separator (`PATH_SEPARATOR`). */
+  public string toNativeString() {
+    return replace_char(value, PATH_SEPARATOR == '\\' ? '/' : '\\', PATH_SEPARATOR);
+  }
+
+  // ==================== Host OS Filesystem Operations ====================
+
+  /** Returns `true` if an entry exists at this path on the host filesystem. */
+  public boolean exists() {
+    return os_fs.exists(*this);
+  }
+
+  /** Returns `true` if this path exists and refers to a regular file. */
+  public boolean isFile() {
+    return os_fs.isFile(*this);
+  }
+
+  /** Returns `true` if this path exists and refers to a directory. */
+  public boolean isDir() {
+    return os_fs.isDir(*this);
+  }
+
+  /** Returns `true` if this path exists and refers to a symbolic link / reparse point. */
+  public boolean isSymlink() {
+    return os_fs.isSymlink(*this);
+  }
+
+  /** Returns filesystem metadata (`FileStat`) for this path, following symlinks. */
+  public FileStat stat() {
+    return os_fs.stat(*this);
+  }
+
+  /** Returns filesystem metadata (`FileStat`) for this path without following symlinks. */
+  public FileStat lstat() {
+    return os_fs.lstat(*this);
+  }
+
+  /** Returns the size in bytes of the file at this path. */
+  public ulong size() {
+    return os_fs.stat(*this).size;
+  }
+
+  /** Creates a single directory at this path. */
+  public void mkdir() {
+    os_fs.mkdir(*this);
+  }
+
+  /** Creates this directory and any missing parent directories (no-op if already a directory). */
+  public void mkdirAll() {
+    os_fs.mkdirAll(*this);
+  }
+
+  /** Deletes the file or empty directory at this path. */
+  public void delete() {
+    os_fs.delete(*this);
+  }
+
+  /** Recursively deletes this file or directory tree (no-op if it does not exist). */
+  public void deleteAll() {
+    os_fs.deleteAll(*this);
+  }
+
+  /** Renames or moves this entry to `destination`. */
+  public void renameTo(Path destination) {
+    os_fs.rename(*this, destination);
+  }
+
+  /** Copies this file to `destination`, overwriting if `overwrite` is `true`. */
+  public void copyTo(Path destination, boolean overwrite) {
+    os_fs.copy(*this, destination, overwrite);
+  }
+
+  /** Copies this file to `destination`, overwriting any existing file. */
+  @Inline
+  public void copyTo(Path destination) {
+    os_fs.copy(*this, destination, true);
+  }
+
+  /** Lists direct children of the directory at this path. */
+  public DirEntry[] list() {
+    return os_fs.list(*this);
+  }
+
+  /** Recursively walks all entries under the directory at this path. */
+  public DirEntry[] walk() {
+    return os_fs.walk(*this);
+  }
+
+  // ==================== Direct File I/O Shortcuts ====================
+
+  /** Opens a `FileInputStream` for binary reading. */
+  public FileInputStream openRead() {
+    return new FileInputStream(*this);
+  }
+
+  /** Opens a `FileOutputStream` in `TRUNCATE` mode. */
+  public FileOutputStream openWrite() {
+    return new FileOutputStream(*this, FileOpenMode.TRUNCATE);
+  }
+
+  /** Opens a `FileOutputStream` with the specified `FileOpenMode`. */
+  public FileOutputStream openWrite(FileOpenMode mode) {
+    return new FileOutputStream(*this, mode);
+  }
+
+  /** Opens a `FileOutputStream` in `APPEND` mode. */
+  public FileOutputStream openAppend() {
+    return new FileOutputStream(*this, FileOpenMode.APPEND);
+  }
+
+  /** Opens a `BufferedReader` decoding UTF-8 text from this file. */
+  public BufferedReader openReader() {
+    return new BufferedReader(new FileReader(*this));
+  }
+
+  /** Opens a `BufferedReader` decoding text from this file with `charset`. */
+  public BufferedReader openReader(Charset charset) {
+    return new BufferedReader(new FileReader(*this, charset));
+  }
+
+  /** Opens a `FileWriter` writing UTF-8 text (truncating existing contents). */
+  public FileWriter openWriter() {
+    return new FileWriter(*this);
+  }
+
+  /** Opens a `FileWriter` writing UTF-8 text with `mode`. */
+  public FileWriter openWriter(FileOpenMode mode) {
+    return new FileWriter(*this, mode);
+  }
+
+  /** Opens a `FileWriter` writing text with `charset`. */
+  public FileWriter openWriter(Charset charset) {
+    return new FileWriter(*this, charset);
+  }
+
+  /** Opens a `FileWriter` writing text with `mode` and `charset`. */
+  public FileWriter openWriter(FileOpenMode mode, Charset charset) {
+    return new FileWriter(*this, mode, charset);
+  }
+
+  /** Reads the entire file into a `ubyte[]`. */
+  public ubyte[] readAllBytes() {
+    return os_fs.readAllBytes(*this);
+  }
+
+  /** Writes `data` to this file, replacing any existing contents. */
+  public void writeAllBytes(ubyte[] data) {
+    os_fs.writeAllBytes(*this, data);
+  }
+
+  /** Writes `data` slice to this file, replacing any existing contents. */
+  public void writeAllBytes(Slice<ubyte> data) {
+    os_fs.writeAllBytes(*this, data);
+  }
+
+  /** Reads the entire file as UTF-8 text. */
+  public string readAllText() {
+    return os_fs.readAllText(*this);
+  }
+
+  /** Reads the entire file decoded with `charset`. */
+  public string readAllText(Charset charset) {
+    return os_fs.readAllText(*this, charset);
+  }
+
+  /** Writes `text` encoded as UTF-8 to this file, replacing any existing contents. */
+  public void writeAllText(string text) {
+    os_fs.writeAllText(*this, text);
+  }
+
+  /** Writes `text` encoded with `charset` to this file, replacing any existing contents. */
+  public void writeAllText(string text, Charset charset) {
+    os_fs.writeAllText(*this, text, charset);
+  }
+
+  @Override
+  @Inline(InlineMode.ALWAYS)
+  public int compareTo(Path other) {
+    return compare(value, other.value);
+  }
+
+  @Override
+  @Inline(InlineMode.ALWAYS)
+  public string toString() {
+    return value;
+  }
+}

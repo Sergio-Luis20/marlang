@@ -404,7 +404,7 @@ class ArrayList<T> implements List<T>, Cloneable {
     if (idx == null) {
       return false;
     }
-    removeAt(idx!!);
+    removeAt(idx!);
     return true;
   }
 

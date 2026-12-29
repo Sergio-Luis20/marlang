@@ -819,11 +819,33 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         runtime.declareStrlen();
 
+        boolean fullArgs = model.isMainFullArgs();
         String argc64 = fn.nextTemp("argc64");
-        String buf = fn.nextTemp("args.buf");
         String idxAddr = fn.emitEntryAlloca("i64", "idx");
         fn.emit(argc64 + " = sext i32 %argc to i64");
-        fn.emit(buf + " = alloca " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", i64 " + argc64);
+
+        String effCount;
+        String allocCount;
+        if (fullArgs) {
+            String hasAny = fn.nextTemp("args.has");
+            effCount = fn.nextTemp("args.cnt");
+            allocCount = fn.nextTemp("args.alloc");
+            fn.emit(hasAny + " = icmp sgt i64 " + argc64 + ", 0");
+            fn.emit(effCount + " = select i1 " + hasAny + ", i64 " + argc64 + ", i64 0");
+            fn.emit(allocCount + " = select i1 " + hasAny + ", i64 " + effCount + ", i64 1");
+        } else {
+            String hasUser = fn.nextTemp("args.has");
+            String argcMinus1 = fn.nextTemp("argc.m1");
+            effCount = fn.nextTemp("args.cnt");
+            allocCount = fn.nextTemp("args.alloc");
+            fn.emit(hasUser + " = icmp sgt i64 " + argc64 + ", 1");
+            fn.emit(argcMinus1 + " = sub i64 " + argc64 + ", 1");
+            fn.emit(effCount + " = select i1 " + hasUser + ", i64 " + argcMinus1 + ", i64 0");
+            fn.emit(allocCount + " = select i1 " + hasUser + ", i64 " + effCount + ", i64 1");
+        }
+
+        String buf = fn.nextTemp("args.buf");
+        fn.emit(buf + " = alloca " + LlvmTypeMapper.SLICE_LLVM_TYPE + ", i64 " + allocCount);
         fn.emit("store i64 0, ptr " + idxAddr);
 
         String condLabel = fn.nextLabel("args.cond");
@@ -835,16 +857,21 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         String iVal = fn.nextTemp("i");
         String cmp = fn.nextTemp("cmp");
         fn.emit(iVal + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp slt i64 " + iVal + ", " + argc64);
+        fn.emit(cmp + " = icmp slt i64 " + iVal + ", " + effCount);
         fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLabel + ", label %" + doneLabel);
 
         fn.startBlock(bodyLabel);
+        String argvIdx = iVal;
+        if (!fullArgs) {
+            argvIdx = fn.nextTemp("argv.idx");
+            fn.emit(argvIdx + " = add i64 " + iVal + ", 1");
+        }
         String argvElemPtr = fn.nextTemp("argv.elem.ptr");
         String cstr = fn.nextTemp("cstr");
         String len = fn.nextTemp("len");
         String dstPtr = fn.nextTemp("args.dst");
         String nextI = fn.nextTemp("i.next");
-        fn.emit(argvElemPtr + " = getelementptr ptr, ptr %argv, i64 " + iVal);
+        fn.emit(argvElemPtr + " = getelementptr ptr, ptr %argv, i64 " + argvIdx);
         fn.emit(cstr + " = load ptr, ptr " + argvElemPtr);
         fn.emit(len + " = call i64 @strlen(ptr " + cstr + ")");
         String packedStr = LlvmRuntimeEmitter.packSlice(fn, cstr, len, "str");
@@ -855,7 +882,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emitTerminator("br label %" + condLabel);
 
         fn.startBlock(doneLabel);
-        String argsSlice = LlvmRuntimeEmitter.packSlice(fn, buf, argc64, "args.slice");
+        String argsSlice = LlvmRuntimeEmitter.packSlice(fn, buf, effCount, "args.slice");
         if (returnsInt) {
             String res = fn.nextTemp("ret");
             fn.emit(res + " = call i32 @" + mangled + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + argsSlice + ")");
@@ -2445,7 +2472,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         fn.emitTerminator("br i1 " + isNull + ", label %" + trapLbl + ", label %" + okLbl);
 
         fn.startBlock(trapLbl);
-        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Null assertion '!!' failed on null value", fn);
+        runtime.emitThrowBuiltin(BuiltinTypes.NULL_POINTER_EXCEPTION, "Null assertion '!' failed on null value", fn);
 
         fn.startBlock(okLbl);
         if (val.semanticType() instanceof OptionalSemanticType(SemanticType inner)) {
@@ -5662,9 +5689,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         StringGlobal fnStr = module.internString(fnDisplayName != null ? fnDisplayName : "<unknown>");
         String modName = effectiveMod.qualifiedName();
         StringGlobal modStr = module.internString(modName != null ? modName : "");
+        String resolvedFileName = model.resolveSourceFileName(effectiveMod, pos).orElse(null);
+        if (resolvedFileName == null && effectiveMod.sourceFile() != null && effectiveMod.sourceFile().getFileName() != null) {
+            resolvedFileName = effectiveMod.sourceFile().getFileName().toString();
+        }
         String filePtrOperand = "null";
-        if (effectiveMod.sourceFile() != null && effectiveMod.sourceFile().getFileName() != null) {
-            StringGlobal fileStr = module.internString(effectiveMod.sourceFile().getFileName().toString());
+        if (resolvedFileName != null && !resolvedFileName.isEmpty()) {
+            StringGlobal fileStr = module.internString(resolvedFileName);
             filePtrOperand = fileStr.globalName();
         }
         int initialLine = (pos != null && pos.row() > 0) ? pos.row() : 0;

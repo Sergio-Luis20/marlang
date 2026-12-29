@@ -297,14 +297,17 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                             <code>Closeable</code>, <code>Cloneable</code>, <code>Comparable&lt;T&gt;</code>, <code>Comparator&lt;T&gt;</code>,
                             ISP indexing/slicing protocols, numeric bounds
                             (<code>Number</code>..<code>FloatingPoint</code>), functional SAM interfaces, <code>Maybe&lt;T&gt;</code>,
-                            <code>TextSink</code>, and compiler annotations (including <code>@Inline(InlineMode)</code>).
+                            <code>TextSink</code>, and compiler annotations (including <code>@Inline(InlineMode)</code> and <code>@FullArgs</code>).
                         </td>
                     </tr>
                     <tr>
                         <td><code>mario</code></td>
-                        <td>Cross-platform I/O via <code>@Expect</code>/<code>@Actual</code> (Windows &amp; POSIX):
+                        <td>Cross-platform I/O &amp; filesystem via <code>@Expect</code>/<code>@Actual</code> (Windows &amp; POSIX):
                             <code>stdin</code>/<code>stdout</code>/<code>stderr</code>, buffered and memory streams,
-                            filesystem APIs, pluggable <code>Charset</code> codecs, and text readers/writers.
+                            unified <code>struct Path</code> (lexical manipulation, OS filesystem ops, and direct file I/O),
+                            <code>FileType</code>/<code>FileStat</code>/<code>DirEntry</code>, pluggable virtual filesystems
+                            (<code>FileSystem</code>, <code>WritableFileSystem</code>, <code>OsFileSystem</code> / <code>os_fs</code>,
+                            <code>MemoryFileSystem</code>), <code>Charset</code> codecs, and text readers/writers.
                         </td>
                     </tr>
                     <tr>
@@ -381,13 +384,44 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                             global <code>rng</code> instance.
                         </td>
                     </tr>
+                    <tr>
+                        <td><code>env</code></td>
+                        <td>Cross-platform process environment inspection and mutation (<code>get</code>,
+                            <code>get_or</code>, <code>is_set</code>, <code>set</code>, <code>remove</code>,
+                            <code>all</code>), <code>PATH</code> splitting (<code>path_entries</code>), and
+                            <code>$VAR</code>/<code>${VAR}</code> expansion (<code>expand</code>) via Win32 &amp; POSIX backends.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>os</code></td>
+                        <td>Platform metadata (<code>OS_NAME</code>, <code>OS_FAMILY</code>, <code>ARCH_NAME</code>,
+                            <code>is_windows</code>/<code>is_unix</code>/<code>is_linux</code>/<code>is_macos</code>),
+                            host &amp; process queries (<code>pid</code>, <code>available_processors</code>,
+                            <code>hostname</code>, <code>username</code>, <code>cwd</code>, <code>chdir</code>,
+                            <code>executable_path</code>, <code>home_dir</code>, <code>temp_dir</code>),
+                            and termination (<code>exit</code>, <code>abort</code>).
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>process</code></td>
+                        <td>Child process spawning and control: fluent <code>Command</code> builder
+                            (<code>arg</code>/<code>args</code>, <code>workingDir</code>,
+                            <code>env</code>/<code>envs</code>/<code>removeEnv</code>/<code>clearEnv</code>,
+                            <code>stdin</code>/<code>stdout</code>/<code>stderr</code> via <code>Stdio</code>,
+                            <code>mergeStderr</code>, <code>stdinText</code>/<code>stdinBytes</code>),
+                            live <code>Process</code> handles integrated with <code>mario</code> streams
+                            (<code>waitFor</code>, <code>waitFor(Duration)</code>, <code>tryWait</code>,
+                            <code>isAlive</code>, <code>kill</code>), deadlock-free <code>ProcessOutput</code>
+                            capture, and <code>exec</code>/<code>capture</code> helpers.
+                        </td>
+                    </tr>
                     </tbody>
                 </table>
             </div>
             <h2 id="roadmap">Roadmap</h2>
             <ol>
                 <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash;
-                    <code>os</code>/<code>env</code>/<code>path</code>, <code>process</code>,
+                    <code>compression</code> (CRC-32, Adler-32, Deflate/Gzip/Zlib, ZIP &amp; <code>ZipFileSystem</code>),
                     <code>bytes</code> &amp; SIMD/vectorization primitives (building on <code>mem</code>), collection
                     algorithms &amp; immutable/synchronized views, <code>collections.concurrent</code>, and OS/virtual
                     threads.

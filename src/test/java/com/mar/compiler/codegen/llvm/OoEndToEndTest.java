@@ -407,7 +407,7 @@ class OoEndToEndTest {
                     // Safe nav, coalescing, non-null assertion, raw pointer 1-level auto-deref
                     Node nextViaSafe = head?.next;
                     Node nullNext = nul?.next;
-                    Node picked = (nullNext ?? head)!!;
+                    Node picked = (nullNext ?? head)!;
                     Node* rawPtr = &picked;
                     int viaPtr = rawPtr.id;
 

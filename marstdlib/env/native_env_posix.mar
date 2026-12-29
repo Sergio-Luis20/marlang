@@ -1,0 +1,49 @@
+@file:Platform(osFamily = "unix")
+import parent env;
+
+// ==================== POSIX Environment Bindings (Linux / macOS) ====================
+
+private extern const byte* getenv(const byte* name);
+private extern int setenv(const byte* name, const byte* value, int overwrite);
+private extern int unsetenv(const byte* name);
+private extern byte** environ;
+
+@Actual internal string? native_env_get(string name) {
+  string cname = name.toCReady();
+  const byte* p = getenv(cname.cString());
+  if (p == null) {
+    return null;
+  }
+  return string.fromCString(p);
+}
+
+@Actual internal boolean native_env_set(string name, string value) {
+  string cname = name.toCReady();
+  string cval = value.toCReady();
+  return setenv(cname.cString(), cval.cString(), 1) == 0;
+}
+
+@Actual internal boolean native_env_unset(string name) {
+  string cname = name.toCReady();
+  return unsetenv(cname.cString()) == 0;
+}
+
+@Actual internal HashMap<string, string> native_env_all() {
+  HashMap<string, string> map = new HashMap<string, string>();
+  byte** envp = environ;
+  if (envp == null) {
+    return map;
+  }
+  ulong i = 0ul;
+  while (envp[i] != null) {
+    string entry = string.fromCString(envp[i]);
+    ulong? eq = index_of(entry, '=');
+    if (eq != null && eq! > 0ul) {
+      string k = slice_bytes(entry, 0ul, eq!);
+      string v = slice_bytes(entry, eq! + 1ul, entry.length);
+      map.put(k, v);
+    }
+    i++;
+  }
+  return map;
+}

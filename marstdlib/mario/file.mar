@@ -1,66 +1,63 @@
 import parent mario;
 
 /**
- * Controls how a file is opened for writing by `FileOutputStream`.
+ * Controls how a `FileOutputStream` or `FileWriter` creates, truncates, or
+ * appends to a target file.
  *
- * @see FileOutputStream
- * @since 0.1.2
+ * @since 0.1.0
  */
 public enum FileOpenMode {
-  /** Creates the file if it does not exist, or truncates it to zero bytes if it does. */
+  /** Create if missing, or truncate existing contents to 0 bytes (default). */
   TRUNCATE,
-  /** Creates the file if it does not exist, and appends all writes to the end of the file. */
+  /** Create if missing, and append all writes to the end of the file. */
   APPEND,
-  /** Creates a new file and fails with `IOException` if the file already exists. */
+  /** Create a brand-new file; fail with `IOException` if it already exists. */
   CREATE_NEW
 }
 
 /**
- * Origin reference point for `seek(...)` operations on file streams.
+ * Reference anchor for `FileInputStream.seek(offset, origin)`.
  *
- * @since 0.1.2
+ * @since 0.1.0
  */
 public enum SeekOrigin {
-  /** Offset relative to the beginning of the file. */
+  /** Seek relative to the start of the file (`SEEK_SET`). */
   START,
-  /** Offset relative to the current cursor position. */
+  /** Seek relative to the current cursor position (`SEEK_CUR`). */
   CURRENT,
-  /** Offset relative to the end of the file. */
+  /** Seek relative to the end of the file (`SEEK_END`). */
   END
 }
 
 /**
- * Binary input stream that reads from a file on the filesystem.
+ * Seekable binary input stream reading from an operating-system file.
  *
  * @see InputStream
- * @see File
- * @since 0.1.2
+ * @see Path
+ * @see FileReader
+ * @since 0.1.0
  */
 public class FileInputStream extends InputStream {
   private string filePath;
 
-  /** Path used to open this file stream. */
+  /** Filesystem path used to open this stream. */
   public string path => filePath;
 
-  @Override
+  /** Remaining unread bytes from the current position to EOF. */
   public ulong available {
     get {
       ensureOpen();
-      ulong len = length();
-      ulong cur = position();
-      return len > cur ? len - cur : 0ul;
+      long len = native_file_length(fd);
+      long pos = native_seek(fd, 0, NATIVE_SEEK_CUR);
+      if (len < 0 || pos < 0 || pos >= len) {
+        return 0;
+      }
+      return (ulong) (len - pos);
     }
-  }
-
-  private static string requirePath(File file) {
-    if (file == null) {
-      throw new IllegalArgumentException("File cannot be null");
-    }
-    return file.path;
   }
 
   private static int openForRead(string path) {
-    if (path.length == 0) {
+    if (path.length == 0ul) {
       throw new IllegalArgumentException("File path cannot be empty");
     }
     string cpath = path.toCReady();
@@ -71,108 +68,73 @@ public class FileInputStream extends InputStream {
     return fd;
   }
 
-  /**
-   * Opens an existing file for binary reading.
-   *
-   * @param path Filesystem path of the file to open.
-   * @throws IllegalArgumentException If `path` is empty.
-   * @throws IOException If the file cannot be opened.
-   */
+  /** Opens an existing file at `path` for binary reading. */
   public FileInputStream(string path) {
-    super(openForRead(path), true);
+    int opened = openForRead(path);
     this.filePath = path;
+    super(opened, true);
   }
 
-  /**
-   * Opens the given `File` for binary reading.
-   *
-   * @param file File handle to open.
-   * @throws IllegalArgumentException If `file` is `null` or its path is empty.
-   * @throws IOException If the file cannot be opened.
-   */
-  public FileInputStream(File file) {
-    this(requirePath(file));
+  /** Opens an existing file at `path` for binary reading. */
+  public FileInputStream(Path path) {
+    this(path.raw);
   }
 
-  /**
-   * Returns the total length of the underlying file in bytes.
-   *
-   * @return File size in bytes.
-   * @throws IOException If the stream is closed or querying the size fails.
-   */
+  /** Returns the total size of the file in bytes. */
   public synchronized ulong length() {
     ensureOpen();
     long len = native_file_length(fd);
     if (len < 0) {
-      throw new IOException("Failed to determine file length for: \{filePath}");
+      throw new IOException("Failed to query file length: \{filePath}");
     }
     return (ulong) len;
   }
 
-  /**
-   * Moves the file read cursor to a new position.
-   *
-   * @param offset Byte offset relative to `origin`.
-   * @param origin Reference point (`SeekOrigin.START`, `CURRENT`, or `END`).
-   * @return New absolute byte position from the start of the file.
-   * @throws IOException If the stream is closed or seeking fails.
-   */
+  /** Repositions the read cursor relative to `origin` and returns the new byte offset. */
   public synchronized ulong seek(long offset, SeekOrigin origin) {
     ensureOpen();
     int nativeOrigin = NATIVE_SEEK_SET;
     switch (origin) {
-      case SeekOrigin.START -> nativeOrigin = NATIVE_SEEK_SET;
-      case SeekOrigin.CURRENT -> nativeOrigin = NATIVE_SEEK_CUR;
-      case SeekOrigin.END -> nativeOrigin = NATIVE_SEEK_END;
+      case START:   nativeOrigin = NATIVE_SEEK_SET; break;
+      case CURRENT: nativeOrigin = NATIVE_SEEK_CUR; break;
+      case END:     nativeOrigin = NATIVE_SEEK_END; break;
     }
     long pos = native_seek(fd, offset, nativeOrigin);
     if (pos < 0) {
-      throw new IOException("Seek failed on file: \{filePath}");
+      throw new IOException("Failed to seek in file: \{filePath}");
     }
     return (ulong) pos;
   }
 
-  /**
-   * Returns the current cursor offset from the beginning of the file.
-   *
-   * @return Current byte offset.
-   * @throws IOException If the stream is closed or querying the position fails.
-   */
+  /** Returns the current byte cursor position in the file. */
   public synchronized ulong position() {
     return seek(0, SeekOrigin.CURRENT);
   }
 }
 
 /**
- * Binary output stream that writes to a file on the filesystem.
+ * Binary output stream writing to an operating-system file.
  *
  * @see OutputStream
- * @see FileOpenMode
- * @see File
- * @since 0.1.2
+ * @see Path
+ * @see FileWriter
+ * @since 0.1.0
  */
 public class FileOutputStream extends OutputStream {
   private string filePath;
 
-  /** Path used to open this file stream. */
+  /** Filesystem path used to open this stream. */
   public string path => filePath;
 
-  private static string requirePath(File file) {
-    if (file == null) {
-      throw new IllegalArgumentException("File cannot be null");
-    }
-    return file.path;
-  }
-
   private static int openForWrite(string path, FileOpenMode mode) {
-    if (path.length == 0) {
+    if (path.length == 0ul) {
       throw new IllegalArgumentException("File path cannot be empty");
     }
-    int flags = NATIVE_O_WRONLY | NATIVE_O_BINARY;
+    int flags = NATIVE_O_WRONLY | NATIVE_O_CREAT | NATIVE_O_BINARY;
     switch (mode) {
-      case FileOpenMode.TRUNCATE -> flags |= NATIVE_O_CREAT | NATIVE_O_TRUNC;
-      case FileOpenMode.APPEND -> flags |= NATIVE_O_CREAT | NATIVE_O_APPEND;
-      case FileOpenMode.CREATE_NEW -> flags |= NATIVE_O_CREAT | NATIVE_O_EXCL;
+      case TRUNCATE:   flags = flags | NATIVE_O_TRUNC; break;
+      case APPEND:     flags = flags | NATIVE_O_APPEND; break;
+      case CREATE_NEW: flags = flags | NATIVE_O_EXCL; break;
     }
     string cpath = path.toCReady();
     int fd = native_open(cpath.cString(), flags, NATIVE_S_IREAD | NATIVE_S_IWRITE);
@@ -182,294 +144,34 @@ public class FileOutputStream extends OutputStream {
     return fd;
   }
 
-  /**
-   * Opens or creates a file for writing, truncating any existing contents.
-   *
-   * @param path Filesystem path of the file to open.
-   * @throws IllegalArgumentException If `path` is empty.
-   * @throws IOException If the file cannot be opened or created.
-   */
+  /** Opens or creates a file at `path` for binary writing (truncating any existing contents). */
   public FileOutputStream(string path) {
     this(path, FileOpenMode.TRUNCATE);
   }
 
-  /**
-   * Opens or creates a file for writing using the specified `FileOpenMode`.
-   *
-   * @param path Filesystem path of the file to open.
-   * @param mode File creation/truncation/append behavior.
-   * @throws IllegalArgumentException If `path` is empty.
-   * @throws IOException If the file cannot be opened or created.
-   */
+  /** Opens or creates a file at `path` for binary writing using the given `FileOpenMode`. */
   public FileOutputStream(string path, FileOpenMode mode) {
-    super(openForWrite(path, mode), true);
+    int opened = openForWrite(path, mode);
     this.filePath = path;
+    super(opened, true);
   }
 
-  /**
-   * Opens or creates the given `File` for writing, truncating any existing contents.
-   *
-   * @param file File handle to open.
-   * @throws IllegalArgumentException If `file` is `null` or its path is empty.
-   * @throws IOException If the file cannot be opened or created.
-   */
-  public FileOutputStream(File file) {
-    this(file, FileOpenMode.TRUNCATE);
+  /** Opens or creates a file at `path` for binary writing (truncating any existing contents). */
+  public FileOutputStream(Path path) {
+    this(path.raw, FileOpenMode.TRUNCATE);
   }
 
-  /**
-   * Opens or creates the given `File` for writing using the specified `FileOpenMode`.
-   *
-   * @param file File handle to open.
-   * @param mode File creation/truncation/append behavior.
-   * @throws IllegalArgumentException If `file` is `null` or its path is empty.
-   * @throws IOException If the file cannot be opened or created.
-   */
-  public FileOutputStream(File file, FileOpenMode mode) {
-    this(requirePath(file), mode);
+  /** Opens or creates a file at `path` for binary writing using the given `FileOpenMode`. */
+  public FileOutputStream(Path path, FileOpenMode mode) {
+    this(path.raw, mode);
   }
 
-  /**
-   * Flushes operating system file buffers for this descriptor to storage.
-   *
-   * @throws IOException If the stream is closed or committing fails.
-   */
+  /** Flushes OS kernel buffers for this file (`_commit` / `fsync`). */
   @Override
   public synchronized void flush() {
     ensureOpen();
     if (native_commit(fd) < 0) {
-      throw new IOException("Failed to flush file to disk: \{filePath}");
+      throw new IOException("Failed to flush file: \{filePath}");
     }
-  }
-}
-
-/**
- * Represents a filesystem path and provides both instance and static
- * convenience operations for reading, writing, querying, and deleting files.
- *
- * @see FileInputStream
- * @see FileOutputStream
- * @since 0.1.2
- */
-public class File {
-  private string filePath;
-
-  /** Filesystem path represented by this `File`. */
-  public string path => filePath;
-
-  /**
-   * Creates a `File` handle for the given path.
-   *
-   * @param path Filesystem path (must not be empty).
-   * @throws IllegalArgumentException If `path` is empty.
-   */
-  public File(string path) {
-    if (path.length == 0) {
-      throw new IllegalArgumentException("File path cannot be empty");
-    }
-    this.filePath = path;
-  }
-
-  /** Checks whether this file currently exists on the filesystem. */
-  public boolean exists() {
-    return File.exists(filePath);
-  }
-
-  /** Returns the size of this file in bytes. */
-  public ulong size() {
-    return File.size(filePath);
-  }
-
-  /** Opens a `FileInputStream` for reading this file. */
-  public FileInputStream openRead() {
-    return new FileInputStream(this);
-  }
-
-  /** Opens a `FileOutputStream` for writing this file (truncating existing contents). */
-  public FileOutputStream openWrite() {
-    return new FileOutputStream(this, FileOpenMode.TRUNCATE);
-  }
-
-  /** Opens a `FileOutputStream` for writing this file using the specified mode. */
-  public FileOutputStream openWrite(FileOpenMode mode) {
-    return new FileOutputStream(this, mode);
-  }
-
-  /** Opens a `FileOutputStream` for appending to this file. */
-  public FileOutputStream openAppend() {
-    return new FileOutputStream(this, FileOpenMode.APPEND);
-  }
-
-  /** Opens a `BufferedReader` for UTF-8 text reading of this file. */
-  public BufferedReader openReader() {
-    return new BufferedReader(new FileReader(this));
-  }
-
-  /** Opens a `BufferedReader` for text reading of this file using `charset`. */
-  public BufferedReader openReader(Charset charset) {
-    return new BufferedReader(new FileReader(this, charset));
-  }
-
-  /** Opens a `FileWriter` for UTF-8 text writing (truncating existing contents). */
-  public FileWriter openWriter() {
-    return new FileWriter(this, FileOpenMode.TRUNCATE);
-  }
-
-  /** Opens a `FileWriter` for UTF-8 text writing using the specified `FileOpenMode`. */
-  public FileWriter openWriter(FileOpenMode mode) {
-    return new FileWriter(this, mode);
-  }
-
-  /** Opens a `FileWriter` for text writing using the specified `Charset`. */
-  public FileWriter openWriter(Charset charset) {
-    return new FileWriter(this, FileOpenMode.TRUNCATE, charset);
-  }
-
-  /** Opens a `FileWriter` for text writing using the specified `FileOpenMode` and `Charset`. */
-  public FileWriter openWriter(FileOpenMode mode, Charset charset) {
-    return new FileWriter(this, mode, charset);
-  }
-
-  /** Deletes this file from the filesystem. */
-  public void delete() {
-    File.delete(filePath);
-  }
-
-  /** Reads all bytes from this file into a `ubyte[]`. */
-  public ubyte[] readAllBytes() {
-    return File.readAllBytes(filePath);
-  }
-
-  /** Writes all bytes from `data` to this file, replacing any existing contents. */
-  public void writeAllBytes(ubyte[] data) {
-    File.writeAllBytes(filePath, data);
-  }
-
-  /** Writes all bytes from a slice view to this file without copying. */
-  public void writeAllBytes(Slice<ubyte> data) {
-    File.writeAllBytes(filePath, data);
-  }
-
-  /** Reads this UTF-8 text file into a `string`. */
-  public string readAllText() {
-    return File.readAllText(filePath);
-  }
-
-  /** Reads this text file decoded with `charset` into a `string`. */
-  public string readAllText(Charset charset) {
-    return File.readAllText(filePath, charset);
-  }
-
-  /** Writes a UTF-8 string to this file, replacing any existing contents. */
-  public void writeAllText(string text) {
-    File.writeAllText(filePath, text);
-  }
-
-  /** Writes `text` encoded with `charset` to this file, replacing any existing contents. */
-  public void writeAllText(string text, Charset charset) {
-    File.writeAllText(filePath, text, charset);
-  }
-
-  public string toString() {
-    return filePath;
-  }
-
-  // ==================== Static Convenience Methods ====================
-
-  /** Checks whether a file or directory exists at the given path. */
-  public static boolean exists(string path) {
-    if (path.length == 0) {
-      return false;
-    }
-    string cpath = path.toCReady();
-    return native_exists(cpath.cString());
-  }
-
-  /** Deletes the file at the given path. */
-  public static void delete(string path) {
-    if (path.length == 0) {
-      throw new IllegalArgumentException("File path cannot be empty");
-    }
-    string cpath = path.toCReady();
-    if (native_unlink(cpath.cString()) < 0) {
-      throw new IOException("Failed to delete file: \{path}");
-    }
-  }
-
-  /** Returns the size in bytes of the file at the given path. */
-  public static ulong size(string path) {
-    try (FileInputStream fis = new FileInputStream(path)) {
-      return fis.length();
-    }
-  }
-
-  /** Reads the entire contents of a file into a `ubyte[]`. */
-  public static ubyte[] readAllBytes(string path) {
-    try (FileInputStream fis = new FileInputStream(path)) {
-      ulong len = fis.length();
-      if (len == 0) {
-        return new ubyte[0];
-      }
-      ubyte[] data = new ubyte[len];
-      ulong total = 0;
-      while (total < len) {
-        ulong n = fis.read((byte*) data.buffer, total, len - total);
-        if (n == 0) {
-          break;
-        }
-        total += n;
-      }
-      if (total == len) {
-        return data;
-      }
-      ubyte[] trimmed = new ubyte[total];
-      for (ulong i = 0; i < total; i++) {
-        trimmed[i] = data[i];
-      }
-      return trimmed;
-    }
-  }
-
-  /** Writes all bytes from `data` to a file, creating or truncating it. */
-  public static void writeAllBytes(string path, ubyte[] data) {
-    try (FileOutputStream fos = new FileOutputStream(path, FileOpenMode.TRUNCATE)) {
-      fos.write(data);
-    }
-  }
-
-  /** Writes all bytes from a slice view to a file without copying, creating or truncating it. */
-  public static void writeAllBytes(string path, Slice<ubyte> data) {
-    try (FileOutputStream fos = new FileOutputStream(path, FileOpenMode.TRUNCATE)) {
-      fos.write(data);
-    }
-  }
-
-  /** Reads an entire UTF-8 text file into a `string`. */
-  public static string readAllText(string path) {
-    return readAllText(path, Charset.UTF_8);
-  }
-
-  /** Reads an entire text file decoded with `charset` into a `string`. */
-  public static string readAllText(string path, Charset charset) {
-    not_null(charset, "charset");
-    ubyte[] raw = readAllBytes(path);
-    return charset.decode(raw);
-  }
-
-  /** Writes a UTF-8 string to a file, creating or truncating it. */
-  public static void writeAllText(string path, string text) {
-    writeAllText(path, text, Charset.UTF_8);
-  }
-
-  /** Writes `text` encoded with `charset` to a file, creating or truncating it. */
-  public static void writeAllText(string path, string text, Charset charset) {
-    not_null(charset, "charset");
-    if (charset.isUtf8) {
-      try (FileOutputStream fos = new FileOutputStream(path, FileOpenMode.TRUNCATE)) {
-        fos.write(text);
-      }
-      return;
-    }
-    writeAllBytes(path, charset.encode(text));
   }
 }

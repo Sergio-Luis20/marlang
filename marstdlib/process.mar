@@ -1,0 +1,43 @@
+/**module
+ * Child process spawning, I/O redirection, environment control, and output
+ * capture for Mar.
+ *
+ * Provides `Command` (fluent process builder supporting arguments, working
+ * directory, custom environment variables, and `stdin`/`stdout`/`stderr`
+ * redirection via `Stdio`), `Process` (live child handle with `mario` streams,
+ * `waitFor`, timeouts, and `kill`), `ProcessOutput`, and convenience helpers
+ * `exec` / `capture`.
+ *
+ * @since 0.1.5
+ */
+import child process.*;
+import mario;
+import os;
+import env;
+import time;
+import collections;
+import strings;
+
+/**
+ * Convenience helper that executes `program` with `args`, inheriting standard
+ * I/O, and returns its exit code.
+ */
+public int exec(string program, string... args) {
+  Command cmd = new Command(program);
+  for (ulong i = 0ul; i < args.length; i++) {
+    cmd.arg(args[i]);
+  }
+  return cmd.run();
+}
+
+/**
+ * Convenience helper that executes `program` with `args`, capturing both
+ * `stdout` and `stderr`, and returns a `ProcessOutput`.
+ */
+public ProcessOutput capture(string program, string... args) {
+  Command cmd = new Command(program);
+  for (ulong i = 0ul; i < args.length; i++) {
+    cmd.arg(args[i]);
+  }
+  return cmd.output();
+}

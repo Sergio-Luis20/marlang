@@ -375,7 +375,7 @@ class OoAndAnnotationSemanticTest {
                         weak Person wp = p;
                         Person* rawPtr = &p;
                         var same = rawPtr.self();
-                        Person checked = (nul ?? p)!!;
+                        Person checked = (nul ?? p)!;
                         Person safeSelf = nul?.self();
                         Greeter g = p;
                         object o = p;

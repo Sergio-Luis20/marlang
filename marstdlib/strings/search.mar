@@ -149,7 +149,7 @@ ulong? ordinal_index_of(string s, string needle, ulong ordinal) {
     if (found == ordinal) {
       return idx;
     }
-    pos = idx!! + needle.length;
+    pos = idx! + needle.length;
   }
   return null;
 }
@@ -310,7 +310,7 @@ ulong? index_of_any_string(string s, string... needles) {
   for (ulong i = 0; i < needles.length; i++) {
     ulong? found = index_of(s, needles[i], 0ul);
     if (found != null) {
-      if (best == null || found!! < best!!) {
+      if (best == null || found! < best!) {
         best = found;
       }
     }
@@ -390,7 +390,7 @@ ulong count_matches(string s, string needle) {
       break;
     }
     count++;
-    pos = found!! + needle.length;
+    pos = found! + needle.length;
   }
   return count;
 }
@@ -444,7 +444,7 @@ string difference(string a, string b) {
   if (idx == null) {
     return "";
   }
-  return slice_bytes(b, idx!!, b.length);
+  return slice_bytes(b, idx!, b.length);
 }
 
 /**
@@ -455,7 +455,7 @@ string common_prefix(string a, string b) {
   if (diff == null) {
     return a;
   }
-  return slice_bytes(a, 0ul, diff!!);
+  return slice_bytes(a, 0ul, diff!);
 }
 
 /**

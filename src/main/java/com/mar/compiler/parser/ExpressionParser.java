@@ -458,7 +458,7 @@ public class ExpressionParser {
                 List<Expression> arguments = parseArgumentList();
                 Token paren = tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after arguments.");
                 expr = new CallExpression(expr, arguments, paren);
-            } else if (tokens.check(TokenType.DOUBLE_BANG)) {
+            } else if (tokens.check(TokenType.BANG)) {
                 Token operator = tokens.advance();
                 expr = new NullAssertionExpression(expr, operator);
             } else if (tokens.match(TokenType.OPEN_BRACKET)) {

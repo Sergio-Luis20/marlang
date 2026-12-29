@@ -3000,8 +3000,17 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2030", namePos, "Top-level function '" + name + "' cannot be 'synchronized'; use a 'synchronized (lockObj) { ... }' block.");
         }
 
+        Optional<AnnotationUse> fullArgsAnno = findAnnotation(fn.annotations(), "FullArgs");
+
         WildcardDesugarer.Result desugared = WildcardDesugarer.desugar(fn);
         if (!desugared.allTypeParameters().isEmpty()) {
+            if (fullArgsAnno.isPresent()) {
+                model.diagnostics().error(
+                        "E2052",
+                        fullArgsAnno.get().pos(),
+                        "'@FullArgs' can only be applied to the entry-point function 'main(string[] args)'."
+                );
+            }
             validateTypeParameterDeclarations(desugared.allTypeParameters(), name);
             if (isExtern) {
                 model.diagnostics().error("E1018", namePos, "Extern function '" + name + "' cannot be generic.");
@@ -3130,7 +3139,24 @@ public final class DeclarationCollector {
                 );
             } else {
                 model.setMainFunction(symbol);
+                if (fullArgsAnno.isPresent()) {
+                    if (signature.parameterTypes().isEmpty()) {
+                        model.diagnostics().error(
+                                "E2052",
+                                fullArgsAnno.get().pos(),
+                                "'@FullArgs' can only be applied to 'main(string[] args)' (main() takes no arguments)."
+                        );
+                    } else {
+                        model.setMainFullArgs(true);
+                    }
+                }
             }
+        } else if (fullArgsAnno.isPresent()) {
+            model.diagnostics().error(
+                    "E2052",
+                    fullArgsAnno.get().pos(),
+                    "'@FullArgs' can only be applied to the entry-point function 'main(string[] args)'."
+            );
         }
 
         if (!isActual && !model.moduleScope().declareFunction(symbol)) {

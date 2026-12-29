@@ -294,7 +294,7 @@ final class SemanticMemberResolver {
                 }
                 model.diagnostics().error("E3065", expr.identifier().pos(),
                         "Cannot directly access member '" + mName + "' on optional type '" + baseType.displayName()
-                                + "'; use '?.' or unwrap with '!!' / '??'.");
+                                + "'; use '?.' or unwrap with '!' / '??'.");
                 return ErrorType.INSTANCE;
             }
             baseType = inner;

@@ -1,0 +1,19 @@
+import parent os;
+
+// ==================== Cross-Platform OS Contract ====================
+
+/** Target operating system name (`"windows"`, `"linux"`, or `"macos"`). */
+@Expect const string OS_NAME;
+/** Target operating system family (`"windows"` or `"unix"`). */
+@Expect const string OS_FAMILY;
+/** Target CPU architecture (`"x86_64"` or `"aarch64"`). */
+@Expect const string ARCH_NAME;
+
+@Expect internal uint native_os_pid();
+@Expect internal uint native_os_available_processors();
+@Expect internal string native_os_hostname();
+@Expect internal string native_os_username();
+@Expect internal string native_os_executable_path();
+@Expect internal Path? native_os_home_dir();
+@Expect internal void native_os_exit(int code);
+@Expect internal void native_os_abort();

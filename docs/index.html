@@ -71,15 +71,16 @@
                 <strong>Project Status: Stage 0 Compiler (v0.1.5-alpha)</strong>
                 The core language, ARC runtime, pure-IR IEEE 754 <code>half</code>/<code>decimal</code> &amp;
                 128-bit integer runtime, conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
-                <code>@Expect</code>/<code>@Actual</code>), <code>@Inline(InlineMode)</code>, flexible constructor
-                prologues, native doc comments, LLVM native backend, editor-agnostic LSP server, and foundational
-                <code>marstdlib</code> modules (<code>core</code>, <code>mario</code>, <code>strings</code>,
-                <code>validation</code>, <code>testing</code>, <code>collections</code>, <code>mem</code>,
-                <code>math</code>, <code>time</code>, and <code>random</code>) are implemented and passing end-to-end
+                <code>@Expect</code>/<code>@Actual</code>), <code>@Inline(InlineMode)</code>, <code>@FullArgs</code>,
+                flexible constructor prologues, native doc comments, LLVM native backend, editor-agnostic LSP server,
+                and foundational <code>marstdlib</code> modules (<code>core</code>, <code>mario</code>,
+                <code>strings</code>, <code>validation</code>, <code>testing</code>, <code>collections</code>,
+                <code>mem</code>, <code>math</code>, <code>time</code>, <code>random</code>, <code>env</code>,
+                <code>os</code>, and <code>process</code>) are implemented and passing end-to-end
                 tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler, backed by an incremental on-disk build cache
-                and warm LSP compilation. Next milestones: <code>os</code>/<code>env</code>/<code>path</code>,
-                <code>process</code>, <code>bytes</code>/SIMD primitives, <code>collections.concurrent</code> &amp;
-                OS/virtual threads, and Stage 1 self-hosting in Mar.
+                and warm LSP compilation. Next milestones: <code>compression</code> (Deflate/Gzip/Zlib/ZIP +
+                <code>ZipFileSystem</code>), <code>net</code>, <code>bytes</code>/SIMD primitives,
+                <code>collections.concurrent</code> &amp; OS/virtual threads, and Stage 1 self-hosting in Mar.
             </div>
 
             <h2 id="quick-tour">Quick Tour</h2>

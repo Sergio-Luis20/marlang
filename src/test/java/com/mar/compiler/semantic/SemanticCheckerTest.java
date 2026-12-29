@@ -476,6 +476,28 @@ class SemanticCheckerTest {
         }
 
         @Test
+        @DisplayName("@FullArgs is accepted only on main(string[] args) without arguments")
+        void fullArgsAnnotationValidation() throws Exception {
+            SemanticModel okInt = analyze("@FullArgs int main(string[] args) { return 0; }");
+            assertNoErrors(okInt);
+            assertTrue(okInt.isMainFullArgs());
+
+            SemanticModel okVoid = analyze("@FullArgs void main(string[] args) { }");
+            assertNoErrors(okVoid);
+            assertTrue(okVoid.isMainFullArgs());
+
+            SemanticModel defaultMain = analyze("int main(string[] args) { return 0; }");
+            assertNoErrors(defaultMain);
+            assertFalse(defaultMain.isMainFullArgs());
+
+            assertHasError(analyze("@FullArgs int main() { return 0; }"), "E2052");
+            assertHasError(analyze("@FullArgs void helper(string[] args) { }"), "E2052");
+            assertHasError(analyze("@FullArgs <T> void gen(T x) { }"), "E2052");
+            assertHasError(analyze("class C { @FullArgs void main(string[] args) { } }"), "E2052");
+            assertHasError(analyze("@FullArgs(1) int main(string[] args) { return 0; }"), "E2056");
+        }
+
+        @Test
         @DisplayName("'family' and 'protected' are rejected on top-level functions and variables (E2001), while 'public', 'internal' and 'private' are allowed and 'package' is a normal identifier")
         void moduleVisibilityRules() throws Exception {
             assertNoErrors(analyze("public void f() { }"));
@@ -1020,7 +1042,7 @@ class SemanticCheckerTest {
         }
 
         @Test
-        @DisplayName("Nullability rules: pointers, ARC refs, and function pointers are nullable for ==, ??, ??=, ?., !!")
+        @DisplayName("Nullability rules: pointers, ARC refs, and function pointers are nullable for ==, ??, ??=, ?., !")
         void nullabilityAndCoalescing() throws Exception {
             assertNoErrors(analyze("""
                     void f() {
@@ -1028,11 +1050,11 @@ class SemanticCheckerTest {
                         int* b = null;
                         int* c = a ?? b;
                         a ??= b;
-                        int* d = c!!;
+                        int* d = c!;
                         int(int) fn = null;
                         boolean isNull = fn == null;
                         int(int) fn2 = fn ?? fn;
-                        int(int) fn3 = fn2!!;
+                        int(int) fn3 = fn2!;
                     }
                     """));
 
@@ -1041,9 +1063,9 @@ class SemanticCheckerTest {
             assertHasError(analyze("void f() { int* a = null; byte* b = null; var c = a ?? b; }"), "E3029");
             assertHasError(analyze("void f() { int x = 1; x ??= 2; }"), "E3033");
             assertHasError(analyze("void f() { int* a = null; byte* b = null; a ??= b; }"), "E3032");
-            assertHasError(analyze("void f() { int x = 1; var y = x!!; }"), "E3069");
-            assertHasError(analyze("void f() { string s = \"a\"; var t = s!!; }"), "E3069");
-            assertHasWarning(analyze("void f() { var z = null!!; }"), "W3002");
+            assertHasError(analyze("void f() { int x = 1; var y = x!; }"), "E3069");
+            assertHasError(analyze("void f() { string s = \"a\"; var t = s!; }"), "E3069");
+            assertHasWarning(analyze("void f() { var z = null!; }"), "W3002");
         }
 
         @Test

@@ -3212,12 +3212,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             model.diagnostics().error(
                     "E3069",
                     expr.operator().pos(),
-                    "Null assertion '!!' requires a nullable type (got '" + innerType.displayName() + "')."
+                    "Null assertion '!' requires a nullable type (got '" + innerType.displayName() + "')."
             );
             return ErrorType.INSTANCE;
         }
         if (innerType == NullType.INSTANCE) {
-            model.diagnostics().warning("W3002", expr.operator().pos(), "Null assertion '!!' on literal 'null' will always fail at runtime.");
+            model.diagnostics().warning("W3002", expr.operator().pos(), "Null assertion '!' on literal 'null' will always fail at runtime.");
         }
         if (innerType instanceof OptionalSemanticType(SemanticType unwrapped)) {
             return unwrapped;

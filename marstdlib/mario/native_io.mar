@@ -1,6 +1,13 @@
 import parent mario;
 
-// ==================== Cross-Platform Native I/O Contract ====================
+// ==================== Cross-Platform Native I/O & Filesystem Contract ====================
+
+/** Platform native path separator (`'\\'` on Windows, `'/'` on Unix). */
+@Expect const char PATH_SEPARATOR;
+/** Platform path list separator used in `PATH` (`';'` on Windows, `':'` on Unix). */
+@Expect const char PATH_LIST_SEPARATOR;
+/** Platform standard line separator (`"\r\n"` on Windows, `"\n"` on Unix). */
+@Expect const string LINE_SEPARATOR;
 
 @Expect internal const int NATIVE_O_RDONLY;
 @Expect internal const int NATIVE_O_WRONLY;
@@ -18,6 +25,32 @@ import parent mario;
 @Expect internal const int NATIVE_SEEK_CUR;
 @Expect internal const int NATIVE_SEEK_END;
 
+internal struct NativeStatResult {
+  public boolean ok;
+  public ubyte fileType; // 0=FILE, 1=DIRECTORY, 2=SYMLINK, 3=OTHER
+  public ulong size;
+  public long modifiedSecs;
+  public int modifiedNanos;
+  public long createdSecs;
+  public int createdNanos;
+  public long accessedSecs;
+  public int accessedNanos;
+  public boolean readOnly;
+
+  public NativeStatResult() {
+    this.ok = false;
+    this.fileType = 3u8;
+    this.size = 0ul;
+    this.modifiedSecs = 0l;
+    this.modifiedNanos = 0;
+    this.createdSecs = 0l;
+    this.createdNanos = 0;
+    this.accessedSecs = 0l;
+    this.accessedNanos = 0;
+    this.readOnly = false;
+  }
+}
+
 @Expect internal int native_read(int fd, void* buffer, uint count);
 @Expect internal int native_write(int fd, const void* buffer, uint count);
 @Expect internal int native_close(int fd);
@@ -27,3 +60,14 @@ import parent mario;
 @Expect internal int native_commit(int fd);
 @Expect internal int native_unlink(const byte* path);
 @Expect internal boolean native_exists(const byte* path);
+
+@Expect internal NativeStatResult native_stat(const byte* path, boolean followSymlinks);
+@Expect internal int native_mkdir(const byte* path);
+@Expect internal int native_rmdir(const byte* path);
+@Expect internal int native_rename(const byte* oldPath, const byte* newPath);
+@Expect internal int native_copy_file(const byte* srcPath, const byte* dstPath, boolean overwrite);
+@Expect internal DirEntry[] native_list_dir(string dirPath);
+@Expect internal string native_cwd();
+@Expect internal int native_chdir(const byte* path);
+@Expect internal string native_real_path(const byte* path);
+@Expect internal string native_temp_dir();

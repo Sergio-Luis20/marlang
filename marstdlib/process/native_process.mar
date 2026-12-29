@@ -1,0 +1,75 @@
+import parent process;
+
+// ==================== Cross-Platform Native Process Contract ====================
+
+internal struct NativeSpawnConfig {
+  public string program;
+  public string[] args;
+  public string workingDir;
+  public boolean customEnv;
+  public string[] envKeys;
+  public string[] envValues;
+  public Stdio stdinCfg;
+  public Stdio stdoutCfg;
+  public Stdio stderrCfg;
+  public boolean mergeStderr;
+
+  public NativeSpawnConfig(
+      string program,
+      string[] args,
+      string workingDir,
+      boolean customEnv,
+      string[] envKeys,
+      string[] envValues,
+      Stdio stdinCfg,
+      Stdio stdoutCfg,
+      Stdio stderrCfg,
+      boolean mergeStderr
+  ) {
+    this.program = program;
+    this.args = args;
+    this.workingDir = workingDir;
+    this.customEnv = customEnv;
+    this.envKeys = envKeys;
+    this.envValues = envValues;
+    this.stdinCfg = stdinCfg;
+    this.stdoutCfg = stdoutCfg;
+    this.stderrCfg = stderrCfg;
+    this.mergeStderr = mergeStderr;
+  }
+}
+
+internal struct NativeProcessHandle {
+  public long handleValue;
+  public uint pid;
+  public int stdinFd;
+  public int stdoutFd;
+  public int stderrFd;
+
+  public NativeProcessHandle() {
+    this.handleValue = 0l;
+    this.pid = 0u32;
+    this.stdinFd = -1;
+    this.stdoutFd = -1;
+    this.stderrFd = -1;
+  }
+
+  public NativeProcessHandle(long handleValue, uint pid, int stdinFd, int stdoutFd, int stderrFd) {
+    this.handleValue = handleValue;
+    this.pid = pid;
+    this.stdinFd = stdinFd;
+    this.stdoutFd = stdoutFd;
+    this.stderrFd = stderrFd;
+  }
+}
+
+@Expect internal NativeProcessHandle native_process_spawn(NativeSpawnConfig cfg);
+@Expect internal int? native_process_wait(long handleValue, long timeoutMillis); // <0 = infinite, 0 = poll
+@Expect internal boolean native_process_kill(long handleValue);
+@Expect internal void native_process_close_handle(long handleValue);
+@Expect internal void native_process_drain_pipes(
+    int stdoutFd,
+    int stderrFd,
+    ByteArrayOutputStream outBuf,
+    ByteArrayOutputStream errBuf
+);

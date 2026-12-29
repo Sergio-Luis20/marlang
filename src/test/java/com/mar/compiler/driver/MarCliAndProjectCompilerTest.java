@@ -420,19 +420,19 @@ class MarCliAndProjectCompilerTest {
             assertEquals(0, runVoid.exitCode());
             assertEquals("void-ok\n", normalizeNewlines(runVoid.output()));
 
-            // int main(string[] args)
+            // int main(string[] args) - default effective args (without argv[0])
             Path argsMain = writeFile(tempDir, "args_main.mar", """
                     extern int printf(byte* fmt, object... args);
                     int main(string[] args) {
-                        printf(c"%d|%s|%s\\n", args.intLength(), args[1].cString(), args[2].cString());
+                        printf(c"%d|%s|%s\\n", args.intLength(), args[0].cString(), args[1].cString());
                         return args.intLength() + 10;
                     }
                     """);
             var rArgs = compiler.buildExecutable(argsMain, tempDir, tempDir.resolve("args_exe"), LlvmNativeBackend.OptLevel.O0);
             assertTrue(rArgs.succeeded(), () -> "Errors: " + rArgs.errors());
             var runArgs = clang.runExecutable(rArgs.outputExecutable(), "alpha", "beta");
-            assertEquals(13, runArgs.exitCode());
-            assertEquals("3|alpha|beta\n", normalizeNewlines(runArgs.output()));
+            assertEquals(12, runArgs.exitCode());
+            assertEquals("2|alpha|beta\n", normalizeNewlines(runArgs.output()));
         }
     }
 
@@ -580,7 +580,7 @@ class MarCliAndProjectCompilerTest {
                     extern int printf(byte* fmt, object... args);
                     void show(string[] args) {
                         printf(c"count=%d", args.intLength());
-                        for (int i = 1; i < args.intLength(); i++) {
+                        for (int i = 0; i < args.intLength(); i++) {
                             printf(c"|%s", args[i].cString());
                         }
                         printf(c"\\n");
@@ -601,7 +601,7 @@ class MarCliAndProjectCompilerTest {
             );
             assertEquals(42, run.exitCode(), () -> "stderr: " + run.stderr());
             assertEquals("", run.stderr());
-            assertEquals("count=6|-o|--src|-O0|--unknown|hello\n", run.stdout());
+            assertEquals("count=5|-o|--src|-O0|--unknown|hello\n", run.stdout());
         }
 
         @Test

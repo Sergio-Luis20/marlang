@@ -1,0 +1,109 @@
+@file:Platform(osFamily = "unix")
+import parent os;
+
+// ==================== POSIX OS Bindings (Linux / macOS) ====================
+
+private extern int getpid();
+private extern long sysconf(int name);
+private extern int gethostname(byte* name, ulong len);
+private extern int fflush(void* stream);
+private extern void _exit(int status);
+private extern int raise(int sig);
+
+private const int POSIX_SIGABRT = 6;
+
+@Platform(os = "linux")
+private extern long readlink(const byte* pathname, byte* buf, ulong bufsiz);
+
+@Platform(os = "macos")
+private extern int _NSGetExecutablePath(byte* buf, uint* bufsize);
+
+@Platform(os = "linux")
+@Actual const string OS_NAME = "linux";
+
+@Platform(os = "macos")
+@Actual const string OS_NAME = "macos";
+
+@Actual const string OS_FAMILY = "unix";
+
+@Platform(arch = "x86_64")
+@Actual const string ARCH_NAME = "x86_64";
+
+@Platform(arch = "aarch64")
+@Actual const string ARCH_NAME = "aarch64";
+
+@Platform(os = "linux")
+private const int POSIX_SC_NPROCESSORS_ONLN = 84;
+
+@Platform(os = "macos")
+private const int POSIX_SC_NPROCESSORS_ONLN = 58;
+
+@Actual internal uint native_os_pid() {
+  int p = getpid();
+  return p > 0 ? (uint) p : 0u32;
+}
+
+@Actual internal uint native_os_available_processors() {
+  long n = sysconf(POSIX_SC_NPROCESSORS_ONLN);
+  return n > 0l ? (uint) n : 1u32;
+}
+
+@Actual internal string native_os_hostname() {
+  byte[256] buf;
+  if (gethostname(&buf[0], 255ul) == 0) {
+    buf[255] = (byte) 0;
+    return string.fromCString(&buf[0]);
+  }
+  return "localhost";
+}
+
+@Actual internal string native_os_username() {
+  string? u = get("USER");
+  if (u != null && u!.length > 0ul) {
+    return u!;
+  }
+  string? l = get("LOGNAME");
+  if (l != null && l!.length > 0ul) {
+    return l!;
+  }
+  return "unknown";
+}
+
+@Platform(os = "linux")
+@Actual internal string native_os_executable_path() {
+  byte[4096] buf;
+  long n = readlink(c"/proc/self/exe", &buf[0], 4095ul);
+  if (n <= 0l) {
+    throw new IOException("Failed to resolve /proc/self/exe");
+  }
+  return string.fromBytes(&buf[0], (ulong) n);
+}
+
+@Platform(os = "macos")
+@Actual internal string native_os_executable_path() {
+  byte[4096] buf;
+  uint sz = 4096u32;
+  if (_NSGetExecutablePath(&buf[0], &sz) != 0) {
+    throw new IOException("Failed to query macOS executable path");
+  }
+  return string.fromCString(&buf[0]);
+}
+
+@Actual internal Path? native_os_home_dir() {
+  string? h = get("HOME");
+  if (h != null && h!.length > 0ul) {
+    return Path.of(h!);
+  }
+  return null;
+}
+
+@Actual internal void native_os_exit(int code) {
+  fflush(null);
+  _exit(code);
+}
+
+@Actual internal void native_os_abort() {
+  fflush(null);
+  raise(POSIX_SIGABRT);
+  _exit(134);
+}

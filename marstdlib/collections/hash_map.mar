@@ -199,6 +199,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
   public HashMap(ulong expectedEntries) {
     ulong cap = capacityForEntries(expectedEntries);
     this.hashes = new ulong[cap];
+    for (ulong i = 0ul; i < cap; i++) {
+      this.hashes[i] = 0ul;
+    }
     this.keySlots = new K[cap];
     this.valSlots = new V[cap];
     this.count = 0ul;
@@ -235,6 +238,9 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     V[] oldVals = valSlots;
 
     hashes = new ulong[newCap];
+    for (ulong i = 0ul; i < newCap; i++) {
+      hashes[i] = 0ul;
+    }
     keySlots = new K[newCap];
     valSlots = new V[newCap];
     count = 0ul;
@@ -359,7 +365,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     if (slot == null) {
       throw new NoSuchElementException("Key not found in HashMap: \{key}");
     }
-    return valSlots[slot!!];
+    return valSlots[slot!];
   }
 
   /** Associates `value` with `key`, overwriting any existing value. */
@@ -374,13 +380,13 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     if (slot == null) {
       return Maybe<V>();
     }
-    return Maybe<V>(valSlots[slot!!]);
+    return Maybe<V>(valSlots[slot!]);
   }
 
   @Override
   public V getOrDefault(K key, V fallback) {
     ulong? slot = findSlot(key);
-    return slot == null ? fallback : valSlots[slot!!];
+    return slot == null ? fallback : valSlots[slot!];
   }
 
   @Override
@@ -389,7 +395,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     if (count >= threshold) {
       ulong? existingSlot = findSlot(key);
       if (existingSlot != null) {
-        ulong s = existingSlot!!;
+        ulong s = existingSlot!;
         V oldVal = valSlots[s];
         valSlots[s] = value;
         return Maybe<V>(oldVal);
@@ -474,7 +480,7 @@ class HashMap<K, V> implements Map<K, V>, Cloneable {
     if (slotOpt == null) {
       return Maybe<V>();
     }
-    ulong slot = slotOpt!!;
+    ulong slot = slotOpt!;
     V removedVal = valSlots[slot];
     removeSlotAt(slot);
     return Maybe<V>(removedVal);

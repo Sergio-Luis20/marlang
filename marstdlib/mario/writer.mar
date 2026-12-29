@@ -492,7 +492,7 @@ public class BufferedWriter extends Writer {
  * @see OutputStreamWriter
  * @see Charset
  * @see FileOutputStream
- * @see File
+ * @see Path
  * @since 0.1.2
  */
 public class FileWriter extends OutputStreamWriter {
@@ -523,25 +523,24 @@ public class FileWriter extends OutputStreamWriter {
     super(new BufferedOutputStream(new FileOutputStream(path, mode)), charset);
   }
 
-  /** Opens or creates the given `File` for UTF-8 writing, truncating any existing contents. */
-  public FileWriter(File file) {
-    this(file, FileOpenMode.TRUNCATE, Charset.UTF_8);
+  /** Opens or creates the file at `path` for UTF-8 writing, truncating any existing contents. */
+  public FileWriter(Path path) {
+    this(path, FileOpenMode.TRUNCATE, Charset.UTF_8);
   }
 
-  /** Opens or creates the given `File` for UTF-8 writing using the specified `FileOpenMode`. */
-  public FileWriter(File file, FileOpenMode mode) {
-    this(file, mode, Charset.UTF_8);
+  /** Opens or creates the file at `path` for UTF-8 writing using the specified `FileOpenMode`. */
+  public FileWriter(Path path, FileOpenMode mode) {
+    this(path, mode, Charset.UTF_8);
   }
 
-  /** Opens or creates the given `File` for writing using the specified `Charset`. */
-  public FileWriter(File file, Charset charset) {
-    this(file, FileOpenMode.TRUNCATE, charset);
+  /** Opens or creates the file at `path` for writing using the specified `Charset`. */
+  public FileWriter(Path path, Charset charset) {
+    this(path, FileOpenMode.TRUNCATE, charset);
   }
 
-  /** Opens or creates the given `File` for writing using the specified `FileOpenMode` and `Charset`. */
-  public FileWriter(File file, FileOpenMode mode, Charset charset) {
-    not_null(file, "file");
-    this(file.path, mode, charset);
+  /** Opens or creates the file at `path` for writing using the specified `FileOpenMode` and `Charset`. */
+  public FileWriter(Path path, FileOpenMode mode, Charset charset) {
+    this(path.raw, mode, charset);
   }
 }
 

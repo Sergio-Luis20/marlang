@@ -238,3 +238,18 @@ enum InlineMode : ubyte {
 annotation Inline {
   InlineMode value = InlineMode.HINT;
 }
+
+/**
+ * Instructs the compiler to pass the full OS argument vector (including the
+ * executable invocation name at `args[0]`) to the entry-point function
+ * `main(string[] args)`.
+ *
+ * Without `@FullArgs`, `main(string[] args)` receives only effective user
+ * arguments (omitting `argv[0]`).
+ *
+ * @since 0.1.5
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.FUNCTION })
+annotation FullArgs {
+}

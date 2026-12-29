@@ -190,6 +190,7 @@ public final class ImportBinder {
     }
 
     private void bindWholeModuleSymbols(SemanticModel target, boolean reExport) {
+        consumer.registerReferencedModel(target);
         ModuleId consumerMod = consumer.moduleId();
 
         for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
@@ -265,6 +266,7 @@ public final class ImportBinder {
             Position pos,
             boolean reExport
     ) {
+        consumer.registerReferencedModel(target);
         ModuleId consumerMod = consumer.moduleId();
         boolean foundAny = false;
         boolean boundAny = false;

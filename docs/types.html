@@ -239,7 +239,7 @@ void demo(int[] data) {
     int? idx = findIndex(data, 42);
     int resolved = idx ?? -1;      // Null coalescing
     idx ??= 0;                     // Coalescing assignment
-    int forced = idx!!;            // Non-null assertion (throws NullPointerException if null)
+    int forced = idx!;             // Non-null assertion (throws NullPointerException if null)
 }</code></pre>
             </div>
             <p>Safe member navigation <code>obj?.field</code> propagates absence cleanly, yielding a nullable reference

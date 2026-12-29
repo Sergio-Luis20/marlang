@@ -413,20 +413,13 @@ public class Lexer implements AutoCloseable {
             }
             case '!' -> {
                 advance();
-                return switch (peek()) {
-                    case '!' -> {
-                        advance();
-                        yield new Token(TokenType.DOUBLE_BANG, pos);
+                if (match('=')) {
+                    if (match('=')) {
+                        return new Token(TokenType.STRICT_DIFF, pos);
                     }
-                    case '=' -> {
-                        advance();
-                        if (match('=')) {
-                            yield new Token(TokenType.STRICT_DIFF, pos);
-                        }
-                        yield new Token(TokenType.DIFF, pos);
-                    }
-                    default -> new Token(TokenType.BANG, pos);
-                };
+                    return new Token(TokenType.DIFF, pos);
+                }
+                return new Token(TokenType.BANG, pos);
             }
             case '?' -> {
                 advance();

@@ -43,10 +43,10 @@ import java.util.stream.Stream;
 public final class BuildCache {
 
     public static final String ENV_CACHE_DIR = "MAR_CACHE_DIR";
-    private static final String OBJECT_CACHE_SCHEMA = "mar-obj-v1";
-    private static final String EXECUTABLE_CACHE_SCHEMA = "mar-exe-v1";
-    private static final String IR_CACHE_SCHEMA = "mar-ir-v1";
-    private static final String MANIFEST_CACHE_SCHEMA = "mar-manifest-v1";
+    private static final String OBJECT_CACHE_SCHEMA = "mar-obj-v2";
+    private static final String EXECUTABLE_CACHE_SCHEMA = "mar-exe-v2";
+    private static final String IR_CACHE_SCHEMA = "mar-ir-v2";
+    private static final String MANIFEST_CACHE_SCHEMA = "mar-manifest-v2";
     private static final int DEFAULT_MAX_CACHED_EXECUTABLES = 64;
     private static final int DEFAULT_MAX_CACHED_MANIFESTS = 128;
 

@@ -326,7 +326,7 @@ class ExceptionsAndDefaultMethodsTest {
 
                     try {
                         Animal a = null;
-                        Animal b = a!!;
+                        Animal b = a!;
                     } catch (NullPointerException e) {
                         caughtMask |= 1;
                     }

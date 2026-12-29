@@ -1,0 +1,273 @@
+import parent process;
+
+/**
+ * Fluent builder for configuring and launching child processes.
+ *
+ * Supports program arguments, custom working directory, environment variable
+ * overrides/removals/clearing, `stdin`/`stdout`/`stderr` redirection via
+ * `Stdio`, merging `stderr` into `stdout`, feeding piped stdin payloads,
+ * spawning live `Process` handles (`spawn()`), running to completion (`run()`),
+ * and deadlock-free output capture (`output()`).
+ *
+ * @see Process
+ * @see ProcessOutput
+ * @see Stdio
+ * @since 0.1.5
+ */
+public class Command {
+  private string prog;
+  private ArrayList<string> argList;
+  private string workDir;
+  private boolean clearEnvironment;
+  private HashMap<string, string> envOverrides;
+  private HashSet<string> envRemovals;
+  private Stdio inCfg;
+  private Stdio outCfg;
+  private Stdio errCfg;
+  private boolean mergeErr;
+  private boolean hasStdinPayload;
+  private ubyte[] stdinPayload;
+
+  /** Creates a new `Command` targeting `program` (resolved via `PATH` if not a path). */
+  public Command(string program) {
+    if (program.length == 0ul) {
+      throw new IllegalArgumentException("Program name cannot be empty.");
+    }
+    this.prog = program;
+    this.argList = new ArrayList<string>();
+    this.workDir = "";
+    this.clearEnvironment = false;
+    this.envOverrides = new HashMap<string, string>();
+    this.envRemovals = new HashSet<string>();
+    this.inCfg = Stdio.inherit();
+    this.outCfg = Stdio.inherit();
+    this.errCfg = Stdio.inherit();
+    this.mergeErr = false;
+    this.hasStdinPayload = false;
+    this.stdinPayload = new ubyte[0];
+  }
+
+  /** Creates a new `Command` targeting the executable at `program`. */
+  public Command(Path program) {
+    this(program.raw);
+  }
+
+  /** Program name or path configured for this command. */
+  public string program => prog;
+
+  // ==================== Arguments ====================
+
+  /** Appends a single command-line argument. */
+  public Command arg(string value) {
+    argList.add(value);
+    return this;
+  }
+
+  /** Appends zero or more command-line arguments. */
+  public Command args(string... values) {
+    for (ulong i = 0ul; i < values.length; i++) {
+      argList.add(values[i]);
+    }
+    return this;
+  }
+
+  /** Appends all elements of `values` as command-line arguments. */
+  public Command args(string[] values) {
+    for (ulong i = 0ul; i < values.length; i++) {
+      argList.add(values[i]);
+    }
+    return this;
+  }
+
+  /** Appends all elements of `values` slice as command-line arguments. */
+  public Command args(Slice<string> values) {
+    for (ulong i = 0ul; i < values.length; i++) {
+      argList.add(values[i]);
+    }
+    return this;
+  }
+
+  /** Appends all strings yielded by `values` as command-line arguments. */
+  public Command args(ReadOnlyIterable<string> values) {
+    if (values == null) {
+      throw new NullPointerException("values cannot be null.");
+    }
+    values.forEach((string s) -> { argList.add(s); });
+    return this;
+  }
+
+  // ==================== Working Directory ====================
+
+  /** Sets the child process's initial working directory. */
+  public Command workingDir(Path dir) {
+    if (dir.isEmpty) {
+      throw new IllegalArgumentException("Working directory cannot be empty.");
+    }
+    this.workDir = dir.raw;
+    return this;
+  }
+
+  /** Sets the child process's initial working directory. */
+  public Command workingDir(string dir) {
+    return workingDir(Path.of(dir));
+  }
+
+  // ==================== Environment Variables ====================
+
+  /** Sets or overrides environment variable `key` to `value` for the child process. */
+  public Command env(string key, string value) {
+    if (key.length == 0ul || contains(key, '=')) {
+      throw new IllegalArgumentException("Invalid environment variable name: '\{key}'");
+    }
+    envRemovals.remove(key);
+    envOverrides.put(key, value);
+    return this;
+  }
+
+  /** Applies all entries from `variables` as environment overrides for the child process. */
+  public Command envs(ReadOnlyMap<string, string> variables) {
+    if (variables == null) {
+      throw new NullPointerException("variables cannot be null.");
+    }
+    variables.forEachEntry((string k, string v) -> { env(k, v); });
+    return this;
+  }
+
+  /** Removes environment variable `key` from the child process's environment. */
+  public Command removeEnv(string key) {
+    if (key.length == 0ul) {
+      throw new IllegalArgumentException("Environment variable name cannot be empty.");
+    }
+    envOverrides.remove(key);
+    envRemovals.add(key);
+    return this;
+  }
+
+  /** Clears all inherited environment variables for the child process. */
+  public Command clearEnv() {
+    clearEnvironment = true;
+    envOverrides.clear();
+    envRemovals.clear();
+    return this;
+  }
+
+  // ==================== Standard I/O Redirection ====================
+
+  /** Configures how the child's `stdin` stream is connected. */
+  public Command stdin(Stdio cfg) {
+    this.inCfg = cfg;
+    return this;
+  }
+
+  /** Configures how the child's `stdout` stream is connected. */
+  public Command stdout(Stdio cfg) {
+    this.outCfg = cfg;
+    return this;
+  }
+
+  /** Configures how the child's `stderr` stream is connected. */
+  public Command stderr(Stdio cfg) {
+    this.errCfg = cfg;
+    return this;
+  }
+
+  /** When `true`, redirects the child's `stderr` to the same target as `stdout`. */
+  public Command mergeStderr(boolean merge) {
+    this.mergeErr = merge;
+    return this;
+  }
+
+  /** Supplies raw bytes to be written to the child's `stdin` during `output()`. */
+  public Command stdinBytes(ubyte[] data) {
+    this.hasStdinPayload = true;
+    this.stdinPayload = data;
+    return this;
+  }
+
+  /** Supplies UTF-8 text to be written to the child's `stdin` during `output()`. */
+  public Command stdinText(string text) {
+    return stdinBytes(Charset.UTF_8.encode(text));
+  }
+
+  // ==================== Execution ====================
+
+  private NativeSpawnConfig buildSpawnConfig(Stdio effIn, Stdio effOut, Stdio effErr) {
+    boolean customEnv = clearEnvironment || !envOverrides.isEmpty() || !envRemovals.isEmpty();
+    string[] envKeys = new string[0];
+    string[] envValues = new string[0];
+
+    if (customEnv) {
+      HashMap<string, string> merged = clearEnvironment ? new HashMap<string, string>() : all();
+      if (!envRemovals.isEmpty()) {
+        envRemovals.forEach((string k) -> { merged.remove(k); });
+      }
+      if (!envOverrides.isEmpty()) {
+        envOverrides.forEachEntry((string k, string v) -> { merged.put(k, v); });
+      }
+      ulong count = merged.size();
+      envKeys = new string[count];
+      envValues = new string[count];
+      MapEntry<string, string>[] entries = merged.entries();
+      for (ulong i = 0ul; i < entries.length; i++) {
+        envKeys[i] = entries[i].key;
+        envValues[i] = entries[i].value;
+      }
+    }
+
+    return NativeSpawnConfig(
+        prog,
+        argList.toArray(),
+        workDir,
+        customEnv,
+        envKeys,
+        envValues,
+        effIn,
+        effOut,
+        effErr,
+        mergeErr
+    );
+  }
+
+  /** Spawns the child process and returns a live `Process` handle. */
+  public Process spawn() {
+    NativeSpawnConfig cfg = buildSpawnConfig(inCfg, outCfg, errCfg);
+    return new Process(native_process_spawn(cfg));
+  }
+
+  /** Spawns the child process, waits for completion, closes the handle, and returns its exit code. */
+  public int run() {
+    try (Process p = spawn()) {
+      return p.waitFor();
+    }
+  }
+
+  /**
+   * Spawns the child process with piped `stdout` and `stderr` (and piped `stdin`
+   * if `stdinBytes`/`stdinText` was provided), drains both output pipes without
+   * deadlocking, waits for exit, and returns a `ProcessOutput`.
+   */
+  public ProcessOutput output() {
+    Stdio effIn = hasStdinPayload ? Stdio.piped() : inCfg;
+    Stdio effOut = Stdio.piped();
+    Stdio effErr = mergeErr ? Stdio.inherit() : Stdio.piped();
+
+    NativeSpawnConfig cfg = buildSpawnConfig(effIn, effOut, effErr);
+    try (Process p = new Process(native_process_spawn(cfg))) {
+      if (hasStdinPayload && p.stdin != null) {
+        if (stdinPayload.length > 0ul) {
+          p.stdin.write(stdinPayload);
+        }
+        p.stdin.close();
+      }
+
+      ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+      ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+      int outFd = p.stdout != null ? p.stdout.fileDescriptor : -1;
+      int errFd = p.stderr != null ? p.stderr.fileDescriptor : -1;
+      native_process_drain_pipes(outFd, errFd, outBuf, errBuf);
+
+      int exitCode = p.waitFor();
+      return new ProcessOutput(exitCode, outBuf.toByteArray(), errBuf.toByteArray());
+    }
+  }
+}

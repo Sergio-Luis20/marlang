@@ -73,7 +73,7 @@ class UnsafeAndBoundsCheckingTest {
     }
 
     @Test
-    @DisplayName("E2E: Default bounds checking on T[], Slice<T>, and T[N] throws IndexOutOfBoundsException; !! stays checked in unsafe")
+    @DisplayName("E2E: Default bounds checking on T[], Slice<T>, and T[N] throws IndexOutOfBoundsException; ! stays checked in unsafe")
     void defaultBoundsCheckingAndSafeInsideUnsafe(@TempDir Path tempDir) throws Exception {
         String source = """
                 extern long __mar_arc_live_count();
@@ -123,11 +123,11 @@ class UnsafeAndBoundsCheckingTest {
                             }
                             if (restored != 1) yield -1;
 
-                            // 5. Explicit '!!' MUST remain checked even inside unsafe!
+                            // 5. Explicit '!' MUST remain checked even inside unsafe!
                             Box nil = null;
                             int npeCaught = 0;
                             try {
-                                Box nonNil = nil!!;
+                                Box nonNil = nil!;
                             } catch (NullPointerException e) {
                                 npeCaught = 1;
                             }

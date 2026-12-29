@@ -1,15 +1,27 @@
 /**module
- * Standard I/O module for Mar.
+ * Standard I/O and filesystem module for Mar.
  *
  * Provides standard streams (`stdin`, `stdout`, `stderr`), buffered and
- * in-memory streams, filesystem access, pluggable character encodings
- * (`Charset`), and text readers/writers.
+ * in-memory streams, pluggable character encodings (`Charset`), text
+ * readers/writers, unified cross-platform `Path` (replacing separate file/path
+ * types), filesystem metadata (`FileType`, `FileStat`, `DirEntry`), and
+ * pluggable virtual filesystems (`FileSystem`, `WritableFileSystem`,
+ * `OsFileSystem`, `MemoryFileSystem`).
  *
  * @since 0.1.0
  */
 import child mario.*;
 import validation;
+import strings;
+import collections;
+import time;
 
+/** Standard input stream (file descriptor 0). */
 InputStream stdin = new InputStream(0, false);
+/** Standard output stream (file descriptor 1). */
 OutputStream stdout = new OutputStream(1, false);
+/** Standard error stream (file descriptor 2). */
 OutputStream stderr = new OutputStream(2, false);
+
+/** Default host operating system filesystem instance. */
+const OsFileSystem os_fs = new OsFileSystem();

@@ -497,7 +497,7 @@ class ArraySliceRefinementTest {
                 {
                     Slice<int>? result = makeSlice();
                     if (result == null) return 1;
-                    Slice<int> s = result!!;
+                    Slice<int> s = result!;
                     if (s.length != 4) return 2;
                     if (s[0] != 10 || s[1] != 99) return 3;
                     if (s[2] != 30 || s[3] != 40) return 4;
@@ -609,7 +609,7 @@ class ArraySliceRefinementTest {
                 {
                     Slice<int>? result = copyExternalBuffer();
                     if (result == null) return 1;
-                    Slice<int> s = result!!;
+                    Slice<int> s = result!;
                     if (s.length != 2) return 2;
                     if (s[0] != 20 || s[1] != 42) return 3;
 

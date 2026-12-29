@@ -1,0 +1,127 @@
+import process;
+import mario;
+import os;
+import env;
+import time;
+import strings;
+import testing;
+
+Command shell_cmd(string script) {
+  if (is_windows()) {
+    return new Command("cmd").args("/c", script);
+  }
+  return new Command("/bin/sh").args("-c", script);
+}
+
+void test_capture_stdout_stderr_and_exit_code() {
+  ProcessOutput ok = shell_cmd("echo hello-mar").output();
+  assert_true(ok.succeeded);
+  assert_equals(0, ok.exitCode);
+  assert_equals("hello-mar", trim(ok.stdoutText()));
+
+  // Non-zero exit code
+  ProcessOutput failRes = is_windows()
+      ? shell_cmd("exit /b 42").output()
+      : shell_cmd("exit 42").output();
+  assert_false(failRes.succeeded);
+  assert_equals(42, failRes.exitCode);
+
+  // Simultaneous stdout + stderr capture
+  string dualScript = is_windows()
+      ? "echo OUT_LINE & echo ERR_LINE 1>&2"
+      : "echo OUT_LINE; echo ERR_LINE >&2";
+  ProcessOutput dual = shell_cmd(dualScript).output();
+  assert_true(dual.succeeded);
+  assert_true(contains(dual.stdoutText(), "OUT_LINE"));
+  assert_true(contains(dual.stderrText(), "ERR_LINE"));
+
+  // mergeStderr(true) redirects stderr into stdout
+  ProcessOutput merged = shell_cmd(dualScript).mergeStderr(true).output();
+  assert_true(merged.succeeded);
+  assert_true(contains(merged.stdoutText(), "OUT_LINE"));
+  assert_true(contains(merged.stdoutText(), "ERR_LINE"));
+  assert_equals(0ul, merged.stderrBytes.length);
+}
+
+void test_custom_env_and_working_dir() {
+  string envScript = is_windows()
+      ? "echo %MAR_CHILD_GREETING%"
+      : "printf '%s' \"$MAR_CHILD_GREETING\"";
+  ProcessOutput res = shell_cmd(envScript)
+      .env("MAR_CHILD_GREETING", "salve_mar_2026")
+      .output();
+  assert_true(res.succeeded);
+  assert_equals("salve_mar_2026", trim(res.stdoutText()));
+
+  // Working directory redirection
+  Path tmp = Path.createTempDir("mar_proc_cwd_");
+  try {
+    string pwdScript = is_windows() ? "cd" : "pwd";
+    ProcessOutput cwdOut = shell_cmd(pwdScript).workingDir(tmp).output();
+    assert_true(cwdOut.succeeded);
+    assert_equals(
+        tmp.realPath().toPosixString(),
+        Path.of(trim(cwdOut.stdoutText())).realPath().toPosixString()
+    );
+  } finally {
+    tmp.deleteAll();
+  }
+}
+
+void test_stdin_pipe_and_file_redirection() {
+  // Stdin piping via Command.stdinText()
+  string filterScript = is_windows() ? "findstr MAR_OK" : "grep MAR_OK";
+  ProcessOutput filtered = shell_cmd(filterScript)
+      .stdinText("skip me\nMAR_OK line\nanother skip\n")
+      .output();
+  assert_true(filtered.succeeded);
+  assert_equals("MAR_OK line", trim(filtered.stdoutText()));
+
+  // File stdout redirection via Stdio.toFile & Stdio.appendFile
+  Path tmp = Path.createTempDir("mar_proc_stdio_");
+  try {
+    Path outFile = tmp.join("out.txt");
+    int code1 = shell_cmd("echo first_line").stdout(Stdio.toFile(outFile)).run();
+    assert_equals(0, code1);
+    int code2 = shell_cmd("echo second_line").stdout(Stdio.appendFile(outFile)).run();
+    assert_equals(0, code2);
+    string content = outFile.readAllText();
+    assert_true(contains(content, "first_line"));
+    assert_true(contains(content, "second_line"));
+
+    // Stdio.discard() runs cleanly without writing to console
+    int code3 = shell_cmd("echo discarded").stdout(Stdio.discard()).stderr(Stdio.discard()).run();
+    assert_equals(0, code3);
+  } finally {
+    tmp.deleteAll();
+  }
+}
+
+void test_spawn_timeout_and_kill() {
+  // Spawn a process that sleeps ~5 seconds, verify waitFor(timeout) returns null, then kill() it
+  Command sleeper = is_windows()
+      ? new Command("ping").args("-n", "6", "127.0.0.1").stdout(Stdio.discard()).stderr(Stdio.discard())
+      : new Command("sleep").arg("5");
+
+  try (Process p = sleeper.spawn()) {
+    assert_true(p.pid > 0u32);
+    assert_true(p.isAlive());
+    int? early = p.waitFor(Duration.ofMillis(80l));
+    assert_true(early == null);
+    assert_true(p.isAlive());
+
+    p.kill();
+    int? afterKill = p.waitFor(Duration.ofSeconds(3l));
+    assert_true(afterKill != null);
+    assert_false(p.isAlive());
+  }
+}
+
+int main() {
+  test_capture_stdout_stderr_and_exit_code();
+  test_custom_env_and_working_dir();
+  test_stdin_pipe_and_file_redirection();
+  test_spawn_timeout_and_kill();
+  stdout.println("ALL process tests passed!");
+  return 0;
+}

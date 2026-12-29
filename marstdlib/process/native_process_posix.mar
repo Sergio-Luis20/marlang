@@ -1,0 +1,298 @@
+@file:Platform(osFamily = "unix")
+import parent process;
+
+// ==================== POSIX Process & Pipe Bindings (Linux / macOS) ====================
+
+private struct PosixPollFd {
+  public int fd;
+  public short events;
+  public short revents;
+}
+
+private extern int pipe(int* pipefd);
+private extern int fork();
+private extern int dup2(int oldfd, int newfd);
+private extern int close(int fd);
+private extern int open(const byte* pathname, int flags, uint mode);
+private extern int chdir(const byte* path);
+private extern int execvp(const byte* file, byte** argv);
+private extern void _exit(int status);
+private extern int waitpid(int pid, int* status, int options);
+private extern int kill(int pid, int sig);
+private extern int usleep(uint usec);
+private extern long read(int fd, void* buf, ulong count);
+private extern int poll(PosixPollFd* fds, ulong nfds, int timeout);
+private extern int setenv(const byte* name, const byte* value, int overwrite);
+private extern byte** environ;
+
+private const int POSIX_WNOHANG  = 1;
+private const int POSIX_SIGKILL  = 9;
+private const short POSIX_POLLIN = (short) 1;
+private const int POSIX_O_RDONLY = 0x0000;
+private const int POSIX_O_WRONLY = 0x0001;
+
+@Platform(os = "linux")
+private const int POSIX_O_CREAT  = 0x0040;
+@Platform(os = "linux")
+private const int POSIX_O_TRUNC  = 0x0200;
+@Platform(os = "linux")
+private const int POSIX_O_APPEND = 0x0400;
+
+@Platform(os = "macos")
+private const int POSIX_O_APPEND = 0x0008;
+@Platform(os = "macos")
+private const int POSIX_O_CREAT  = 0x0200;
+@Platform(os = "macos")
+private const int POSIX_O_TRUNC  = 0x0400;
+
+private int open_posix_stdio_file(Stdio s, boolean isInput) {
+  if (s.kind == StdioKind.DISCARD) {
+    return open(c"/dev/null", isInput ? POSIX_O_RDONLY : POSIX_O_WRONLY, 0u32);
+  }
+  string cp = s.filePath.toCReady();
+  if (s.kind == StdioKind.FILE_READ) {
+    return open(cp.cString(), POSIX_O_RDONLY, 0u32);
+  }
+  if (s.kind == StdioKind.FILE_APPEND) {
+    return open(cp.cString(), POSIX_O_WRONLY | POSIX_O_CREAT | POSIX_O_APPEND, 0x1A4u32);
+  }
+  return open(cp.cString(), POSIX_O_WRONLY | POSIX_O_CREAT | POSIX_O_TRUNC, 0x1A4u32);
+}
+
+private int decode_posix_status(int status) {
+  int sig = status & 0x7F;
+  if (sig == 0) {
+    return (status >> 8) & 0xFF;
+  }
+  return 128 + sig;
+}
+
+@Actual internal NativeProcessHandle native_process_spawn(NativeSpawnConfig cfg) {
+  int[2] inPipe  = { -1, -1 };
+  int[2] outPipe = { -1, -1 };
+  int[2] errPipe = { -1, -1 };
+
+  if (cfg.stdinCfg.kind == StdioKind.PIPED && pipe(&inPipe[0]) != 0) {
+    throw new IOException("Failed to create stdin pipe for process: \{cfg.program}");
+  }
+  if (cfg.stdoutCfg.kind == StdioKind.PIPED && pipe(&outPipe[0]) != 0) {
+    if (inPipe[0] >= 0) { close(inPipe[0]); close(inPipe[1]); }
+    throw new IOException("Failed to create stdout pipe for process: \{cfg.program}");
+  }
+  if (!cfg.mergeStderr && cfg.stderrCfg.kind == StdioKind.PIPED && pipe(&errPipe[0]) != 0) {
+    if (inPipe[0] >= 0) { close(inPipe[0]); close(inPipe[1]); }
+    if (outPipe[0] >= 0) { close(outPipe[0]); close(outPipe[1]); }
+    throw new IOException("Failed to create stderr pipe for process: \{cfg.program}");
+  }
+
+  // Prepare C argv strings in parent before fork() so child allocates nothing
+  string progC = cfg.program.toCReady();
+  string[] argReady = new string[cfg.args.length];
+  byte*[] argv = new byte*[cfg.args.length + 2ul];
+  argv[0] = (byte*) progC.cString();
+  for (ulong i = 0ul; i < cfg.args.length; i++) {
+    argReady[i] = cfg.args[i].toCReady();
+    argv[i + 1ul] = (byte*) argReady[i].cString();
+  }
+  argv[cfg.args.length + 1ul] = null;
+
+  string cwdC = cfg.workingDir.length > 0ul ? cfg.workingDir.toCReady() : "";
+  string[] envKReady = new string[cfg.customEnv ? cfg.envKeys.length : 0ul];
+  string[] envVReady = new string[cfg.customEnv ? cfg.envValues.length : 0ul];
+  if (cfg.customEnv) {
+    for (ulong i = 0ul; i < cfg.envKeys.length; i++) {
+      envKReady[i] = cfg.envKeys[i].toCReady();
+      envVReady[i] = cfg.envValues[i].toCReady();
+    }
+  }
+
+  int pid = fork();
+  if (pid < 0) {
+    if (inPipe[0] >= 0) { close(inPipe[0]); close(inPipe[1]); }
+    if (outPipe[0] >= 0) { close(outPipe[0]); close(outPipe[1]); }
+    if (errPipe[0] >= 0) { close(errPipe[0]); close(errPipe[1]); }
+    throw new IOException("fork() failed while spawning process: \{cfg.program}");
+  }
+
+  if (pid == 0) {
+    // Child process
+    if (cfg.workingDir.length > 0ul) {
+      if (chdir(cwdC.cString()) != 0) {
+        _exit(126);
+      }
+    }
+
+    if (cfg.stdinCfg.kind == StdioKind.PIPED) {
+      dup2(inPipe[0], 0);
+      close(inPipe[0]);
+      close(inPipe[1]);
+    } else if (cfg.stdinCfg.kind != StdioKind.INHERIT) {
+      int fd = open_posix_stdio_file(cfg.stdinCfg, true);
+      if (fd < 0) _exit(126);
+      dup2(fd, 0);
+      close(fd);
+    }
+
+    if (cfg.stdoutCfg.kind == StdioKind.PIPED) {
+      dup2(outPipe[1], 1);
+      close(outPipe[0]);
+      close(outPipe[1]);
+    } else if (cfg.stdoutCfg.kind != StdioKind.INHERIT) {
+      int fd = open_posix_stdio_file(cfg.stdoutCfg, false);
+      if (fd < 0) _exit(126);
+      dup2(fd, 1);
+      close(fd);
+    }
+
+    if (cfg.mergeStderr) {
+      dup2(1, 2);
+    } else if (cfg.stderrCfg.kind == StdioKind.PIPED) {
+      dup2(errPipe[1], 2);
+      close(errPipe[0]);
+      close(errPipe[1]);
+    } else if (cfg.stderrCfg.kind != StdioKind.INHERIT) {
+      int fd = open_posix_stdio_file(cfg.stderrCfg, false);
+      if (fd < 0) _exit(126);
+      dup2(fd, 2);
+      close(fd);
+    }
+
+    if (cfg.customEnv) {
+      if (environ != null) {
+        environ[0] = null;
+      }
+      for (ulong i = 0ul; i < envKReady.length; i++) {
+        setenv(envKReady[i].cString(), envVReady[i].cString(), 1);
+      }
+    }
+
+    execvp(progC.cString(), &argv[0]);
+    _exit(127);
+  }
+
+  // Parent process
+  int stdinFd = -1;
+  int stdoutFd = -1;
+  int stderrFd = -1;
+  if (inPipe[0] >= 0) {
+    close(inPipe[0]);
+    stdinFd = inPipe[1];
+  }
+  if (outPipe[0] >= 0) {
+    close(outPipe[1]);
+    stdoutFd = outPipe[0];
+  }
+  if (errPipe[0] >= 0) {
+    close(errPipe[1]);
+    stderrFd = errPipe[0];
+  }
+
+  return NativeProcessHandle((long) pid, (uint) pid, stdinFd, stdoutFd, stderrFd);
+}
+
+@Actual internal int? native_process_wait(long handleValue, long timeoutMillis) {
+  if (handleValue <= 0l) {
+    return null;
+  }
+  int pid = (int) handleValue;
+  int status = 0;
+
+  if (timeoutMillis < 0l) {
+    int r = waitpid(pid, &status, 0);
+    if (r < 0) {
+      throw new IOException("waitpid() failed for process \{pid}");
+    }
+    return decode_posix_status(status);
+  }
+
+  if (timeoutMillis == 0l) {
+    int r = waitpid(pid, &status, POSIX_WNOHANG);
+    if (r == 0) return null;
+    if (r < 0) throw new IOException("waitpid() failed for process \{pid}");
+    return decode_posix_status(status);
+  }
+
+  Instant deadline = Instant.now().plus(Duration.ofMillis(timeoutMillis));
+  while (true) {
+    int r = waitpid(pid, &status, POSIX_WNOHANG);
+    if (r > 0) {
+      return decode_posix_status(status);
+    }
+    if (r < 0) {
+      throw new IOException("waitpid() failed for process \{pid}");
+    }
+    if (deadline.hasElapsed()) {
+      return null;
+    }
+    usleep(2000u32);
+  }
+}
+
+@Actual internal boolean native_process_kill(long handleValue) {
+  if (handleValue <= 0l) {
+    return false;
+  }
+  return kill((int) handleValue, POSIX_SIGKILL) == 0;
+}
+
+@Actual internal void native_process_close_handle(long handleValue) {
+  // POSIX pids do not hold a separate OS handle beyond waitpid() reaping
+}
+
+@Actual internal void native_process_drain_pipes(
+    int stdoutFd,
+    int stderrFd,
+    ByteArrayOutputStream outBuf,
+    ByteArrayOutputStream errBuf
+) {
+  boolean outOpen = stdoutFd >= 0;
+  boolean errOpen = stderrFd >= 0;
+  byte[4096] tmp;
+
+  while (outOpen || errOpen) {
+    PosixPollFd[2] pfds;
+    ulong count = 0ul;
+    int outIdx = -1;
+    int errIdx = -1;
+
+    if (outOpen) {
+      outIdx = (int) count;
+      pfds[count].fd = stdoutFd;
+      pfds[count].events = POSIX_POLLIN;
+      pfds[count].revents = (short) 0;
+      count++;
+    }
+    if (errOpen) {
+      errIdx = (int) count;
+      pfds[count].fd = stderrFd;
+      pfds[count].events = POSIX_POLLIN;
+      pfds[count].revents = (short) 0;
+      count++;
+    }
+
+    int ready = poll(&pfds[0], count, 50);
+    if (ready < 0) {
+      break;
+    }
+    if (ready == 0) {
+      continue;
+    }
+
+    if (outIdx >= 0 && pfds[(ulong) outIdx].revents != (short) 0) {
+      long n = read(stdoutFd, (void*) &tmp[0], 4096ul);
+      if (n > 0l) {
+        outBuf.write(&tmp[0], 0ul, (ulong) n);
+      } else {
+        outOpen = false;
+      }
+    }
+    if (errIdx >= 0 && pfds[(ulong) errIdx].revents != (short) 0) {
+      long n = read(stderrFd, (void*) &tmp[0], 4096ul);
+      if (n > 0l) {
+        errBuf.write(&tmp[0], 0ul, (ulong) n);
+      } else {
+        errOpen = false;
+      }
+    }
+  }
+}

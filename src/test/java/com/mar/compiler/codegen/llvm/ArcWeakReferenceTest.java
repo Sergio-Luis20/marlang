@@ -99,7 +99,7 @@ class ArcWeakReferenceTest {
 
                         int npeCaught = 0;
                         try {
-                            Box boom = w!!;
+                            Box boom = w!;
                         } catch (NullPointerException e) {
                             npeCaught = 1;
                         }

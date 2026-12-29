@@ -401,7 +401,7 @@ public abstract class Charset {
       if (b == null) {
         break;
       }
-      buf[readLen] = b!!;
+      buf[readLen] = b!;
       readLen++;
     }
     if (readLen == 0) {
@@ -519,9 +519,9 @@ internal class Utf8Charset extends Charset {
     if (b == null) {
       return false;
     }
-    uint u = (uint) b!!;
+    uint u = (uint) b!;
     if ((u & 0xC0u) != 0x80u) {
-      src.unreadByte(b!!);
+      src.unreadByte(b!);
       return false;
     }
     *outBits = u & 0x3Fu;
@@ -534,7 +534,7 @@ internal class Utf8Charset extends Charset {
     if (b0 == null) {
       return null;
     }
-    uint u0 = (uint) b0!!;
+    uint u0 = (uint) b0!;
     if ((u0 & 0x80u) == 0u) {
       return (char) u0;
     }
@@ -633,7 +633,7 @@ internal class UsAsciiCharset extends Charset {
     if (b == null) {
       return null;
     }
-    uint u = (uint) b!!;
+    uint u = (uint) b!;
     return u <= 0x7Fu ? (char) u : REPLACEMENT_CHAR;
   }
 }
@@ -670,7 +670,7 @@ internal class Iso88591Charset extends Charset {
     if (b == null) {
       return null;
     }
-    return (char) ((uint) b!!);
+    return (char) ((uint) b!);
   }
 }
 
@@ -785,7 +785,7 @@ internal class Windows1252Charset extends Charset {
     if (b == null) {
       return null;
     }
-    ubyte v = b!!;
+    ubyte v = b!;
     if (v >= 0x80ub && v <= 0x9Fub) {
       return (char) decodeC1(v);
     }
@@ -873,7 +873,7 @@ internal class Utf16Charset extends Charset {
     if (b1 == null) {
       return REPLACEMENT_CHAR;
     }
-    uint u0 = readUnit(b0!!, b1!!);
+    uint u0 = readUnit(b0!, b1!);
     if (u0 >= 0xD800u && u0 <= 0xDBFFu) {
       ubyte? b2 = src.readByte();
       if (b2 == null) {
@@ -881,16 +881,16 @@ internal class Utf16Charset extends Charset {
       }
       ubyte? b3 = src.readByte();
       if (b3 == null) {
-        src.unreadByte(b2!!);
+        src.unreadByte(b2!);
         return REPLACEMENT_CHAR;
       }
-      uint u1 = readUnit(b2!!, b3!!);
+      uint u1 = readUnit(b2!, b3!);
       if (u1 >= 0xDC00u && u1 <= 0xDFFFu) {
         uint cp = 0x10000u + (((u0 - 0xD800u) << 10) | (u1 - 0xDC00u));
         return (char) cp;
       }
-      src.unreadByte(b3!!);
-      src.unreadByte(b2!!);
+      src.unreadByte(b3!);
+      src.unreadByte(b2!);
       return REPLACEMENT_CHAR;
     }
     if (u0 >= 0xDC00u && u0 <= 0xDFFFu) {

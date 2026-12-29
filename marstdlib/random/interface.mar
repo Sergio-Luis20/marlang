@@ -549,10 +549,10 @@ interface Random {
 
   /** Fills `dest` with random unsigned bytes. */
   default void fillBytes(ubyte[] dest) {
-    ulong len = dest.length;
-    if (len == 0) {
+    if (dest.length == 0ul) {
       return;
     }
+    ulong len = dest.length;
     ulong i = 0ul;
     while (i + 8ul <= len) {
       ulong v = randULong();
@@ -604,10 +604,10 @@ interface Random {
 
   /** Fills `dest` with random signed bytes. */
   default void fillBytes(byte[] dest) {
-    ulong len = dest.length;
-    if (len == 0) {
+    if (dest.length == 0ul) {
       return;
     }
+    ulong len = dest.length;
     ulong i = 0ul;
     while (i + 8ul <= len) {
       ulong v = randULong();

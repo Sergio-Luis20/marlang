@@ -124,6 +124,10 @@ public final class BuiltinTypes {
                     );
                     List<Statement> stmts = parser.parseStatements(t -> !t.isAtEnd());
                     coreModel.registerAstDocComments(parser.getDocCommentsByNode());
+                    String coreDisplayFile = resourcePath.startsWith("/marstdlib/")
+                            ? resourcePath.substring("/marstdlib/".length())
+                            : resourcePath;
+                    coreModel.registerSourceFileStatements(coreDisplayFile, stmts);
                     for (Statement stmt : stmts) {
                         if (!(stmt instanceof ImportDeclarationStatement imp && imp.isStructural())) {
                             mergedStatements.add(stmt);
@@ -615,5 +619,9 @@ public final class BuiltinTypes {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Unable to construct synthetic Position for built-in types", e);
         }
+    }
+
+    public static Optional<String> resolveSourceFileName(Position pos) {
+        return CORE_MODEL.resolveSourceFileName(pos);
     }
 }

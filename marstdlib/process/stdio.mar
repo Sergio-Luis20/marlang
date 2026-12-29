@@ -1,0 +1,110 @@
+import parent process;
+
+/**
+ * Standard stream redirection mode for child processes.
+ *
+ * @since 0.1.5
+ */
+public enum StdioKind : ubyte {
+  /** Inherit the parent process's standard stream. */
+  INHERIT = 0,
+  /** Connect the child stream to a pipe exposed on `Process`. */
+  PIPED = 1,
+  /** Redirect the child stream to the OS null device (`NUL` / `/dev/null`). */
+  DISCARD = 2,
+  /** Redirect child `stdin` to read from a file. */
+  FILE_READ = 3,
+  /** Redirect child `stdout`/`stderr` to create/truncate a file. */
+  FILE_WRITE = 4,
+  /** Redirect child `stdout`/`stderr` to append to a file. */
+  FILE_APPEND = 5
+}
+
+/**
+ * Configuration describing how a child process's `stdin`, `stdout`, or `stderr`
+ * should be connected.
+ *
+ * @see Command
+ * @since 0.1.5
+ */
+public struct Stdio {
+  private StdioKind k;
+  private string targetPath;
+
+  /** Creates a default `Stdio.inherit()` configuration. */
+  @Inline(InlineMode.ALWAYS)
+  public Stdio() {
+    this.k = StdioKind.INHERIT;
+    this.targetPath = "";
+  }
+
+  private Stdio(StdioKind k, string targetPath) {
+    this.k = k;
+    this.targetPath = targetPath;
+  }
+
+  /** Inherits the corresponding standard stream from the parent process. */
+  @Inline(InlineMode.ALWAYS)
+  public static Stdio inherit() {
+    return Stdio(StdioKind.INHERIT, "");
+  }
+
+  /** Connects the stream to a pipe accessible via `Process.stdin` / `stdout` / `stderr`. */
+  @Inline(InlineMode.ALWAYS)
+  public static Stdio piped() {
+    return Stdio(StdioKind.PIPED, "");
+  }
+
+  /** Discards output / supplies immediate EOF (`NUL` on Windows, `/dev/null` on Unix). */
+  @Inline(InlineMode.ALWAYS)
+  public static Stdio discard() {
+    return Stdio(StdioKind.DISCARD, "");
+  }
+
+  /** Connects child `stdin` to read from `path`. */
+  public static Stdio fromFile(Path path) {
+    if (path.isEmpty) {
+      throw new IllegalArgumentException("Stdio file path cannot be empty.");
+    }
+    return Stdio(StdioKind.FILE_READ, path.raw);
+  }
+
+  /** Connects child `stdin` to read from `path`. */
+  @Inline
+  public static Stdio fromFile(string path) {
+    return fromFile(Path.of(path));
+  }
+
+  /** Connects child `stdout`/`stderr` to write to `path` (creating or truncating it). */
+  public static Stdio toFile(Path path) {
+    if (path.isEmpty) {
+      throw new IllegalArgumentException("Stdio file path cannot be empty.");
+    }
+    return Stdio(StdioKind.FILE_WRITE, path.raw);
+  }
+
+  /** Connects child `stdout`/`stderr` to write to `path` (creating or truncating it). */
+  @Inline
+  public static Stdio toFile(string path) {
+    return toFile(Path.of(path));
+  }
+
+  /** Connects child `stdout`/`stderr` to append to `path`. */
+  public static Stdio appendFile(Path path) {
+    if (path.isEmpty) {
+      throw new IllegalArgumentException("Stdio file path cannot be empty.");
+    }
+    return Stdio(StdioKind.FILE_APPEND, path.raw);
+  }
+
+  /** Connects child `stdout`/`stderr` to append to `path`. */
+  @Inline
+  public static Stdio appendFile(string path) {
+    return appendFile(Path.of(path));
+  }
+
+  /** Redirection kind. */
+  public StdioKind kind => k;
+  /** Target file path when `kind` is `FILE_READ`, `FILE_WRITE`, or `FILE_APPEND`. */
+  public string filePath => targetPath;
+}

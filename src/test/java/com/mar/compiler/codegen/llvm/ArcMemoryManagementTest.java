@@ -380,4 +380,70 @@ class ArcMemoryManagementTest {
         ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "arc_dummy_alloc_ex");
         assertEquals(0, res.exitCode(), res.output());
     }
+
+    @Test
+    @DisplayName("E2E: Repeated string.toCReady() on heap-allocated strings preserves refcount (no UAF, zero ARC leaks)")
+    void stringToCReadyPreservesHeapRefcountAndLeaksZero(@TempDir Path tempDir) throws Exception {
+        String source = """
+                extern long __mar_arc_live_count();
+
+                struct PathBox {
+                    private string raw;
+                    public PathBox(string s) {
+                        this.raw = s;
+                    }
+                    public string value => raw;
+                }
+
+                interface Ops {
+                    boolean check(PathBox p);
+                    void finish(PathBox p);
+                    default void runAll(PathBox p) {
+                        if (!check(p)) return;
+                        finish(p);
+                    }
+                }
+
+                class Impl implements Ops {
+                    @Override
+                    public boolean check(PathBox p) {
+                        string c1 = p.value.toCReady();
+                        string c2 = p.value.toCReady();
+                        return c1 == c2 && c1.length == p.value.length;
+                    }
+
+                    @Override
+                    public void finish(PathBox p) {
+                        string c3 = p.value.toCReady();
+                        if (c3 != "dir/sub/file_42") {
+                            throw new IllegalStateException("Corrupted heap string after toCReady");
+                        }
+                    }
+                }
+
+                int exercise() {
+                    int n = 42;
+                    PathBox p = PathBox("dir/sub/file_\\{n}");
+                    Ops ops = new Impl();
+                    for (int i = 0; i < 10; i++) {
+                        ops.runAll(p);
+                    }
+                    if (p.value != "dir/sub/file_42") {
+                        return 1;
+                    }
+                    return 0;
+                }
+
+                int main() {
+                    long before = __mar_arc_live_count();
+                    int rc = exercise();
+                    if (rc != 0) return rc;
+                    long after = __mar_arc_live_count();
+                    if (after != before) return 99;
+                    return 0;
+                }
+                """;
+        ClangDriver.ProcessResult res = compileAndRun(source, tempDir, "arc_to_c_ready_uaf");
+        assertEquals(0, res.exitCode(), res.output());
+    }
 }

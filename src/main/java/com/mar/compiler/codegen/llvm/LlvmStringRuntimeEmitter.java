@@ -122,6 +122,7 @@ final class LlvmStringRuntimeEmitter {
         fn.emitTerminator("br i1 " + isZero + ", label %" + okLbl + ", label %" + copyLbl);
 
         fn.startBlock(okLbl);
+        fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + ptr + ")");
         fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %s");
 
         fn.startBlock(copyLbl);

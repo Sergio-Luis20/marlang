@@ -819,7 +819,7 @@ PostfixOp
     | '<' [ TypeArgList ] '>' '(' [ ArgumentList ] ')' (* explicit generic or diamond '<>' call *)
     | '<' TypeArgList '>' '.' IDENTIFIER             (* static member access on generic type *)
     | '(' [ ArgumentList ] ')'                       (* call *)
-    | '!!'                                           (* non-null assertion *)
+    | '!'                                            (* non-null assertion *)
     | '[' Expression ']'                             (* indexing: T[], Slice<T>, T[N], T*, or Indexable/WritableIndexable *)
     | '[' [ Expression ] '..' [ Expression ] ']'     (* slicing: T[]/Slice<T>/T[N] -> Slice<T>, T* -> T[], or Sliceable/WritableSliceable *)
     | '++'

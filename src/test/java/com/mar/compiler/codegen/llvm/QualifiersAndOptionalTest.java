@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * - Granular type qualifiers: {@code const T*}, {@code T* const}, {@code const T* const},
  *   {@code &c -> const T*}, {@code const T[]}, {@code Slice<const T>}, {@code weak User[]}, {@code weak User[N]};
  * - Native stack optional {@code T?} (restricted to non-nullable value types):
- *   boxing/unboxing, {@code == null}/{@code != null}/{@code ==}, {@code ??}, {@code ??=}, {@code !!},
+ *   boxing/unboxing, {@code == null}/{@code != null}/{@code ==}, {@code ??}, {@code ??=}, {@code !},
  *   {@code ?.} producing {@code T?} ({@code u?.age}, {@code sp?.length}, {@code optPt?.x}),
  *   ARC-managed {@code string?}/{@code int[]?} with zero leaks, and {@code x is int ? 1 : 2} disambiguation.
  */
@@ -140,7 +140,7 @@ class QualifiersAndOptionalTest {
     }
 
     @Test
-    @DisplayName("E2E: Native stack optional T? (primitives, structs, strings, safe navigation ?., ??, ??=, !!, zero ARC leaks)")
+    @DisplayName("E2E: Native stack optional T? (primitives, structs, strings, safe navigation ?., ??, ??=, !, zero ARC leaks)")
     void stackOptionalEndToEnd(@TempDir Path tempDir) throws Exception {
         String source = """
                 extern long __mar_arc_live_count();
@@ -184,12 +184,12 @@ class QualifiersAndOptionalTest {
                         if (a == b) return 3;
                         if ((a ?? 99) != 99) return 4;
                         if ((b ?? 99) != 42) return 5;
-                        if (b!! != 42) return 6;
+                        if (b! != 42) return 6;
 
                         a ??= 15;
-                        if (a == null || a!! != 15) return 7;
+                        if (a == null || a! != 15) return 7;
                         a ??= 999;
-                        if (a!! != 15) return 8;
+                        if (a! != 15) return 8;
 
                         int? f1 = findPositive(10);
                         int? f2 = findPositive(-3);
@@ -225,7 +225,7 @@ class QualifiersAndOptionalTest {
                         int npe = 0;
                         try {
                             int? empty = null;
-                            int boom = empty!!;
+                            int boom = empty!;
                         } catch (NullPointerException e) {
                             npe = 1;
                         }
@@ -325,15 +325,15 @@ class QualifiersAndOptionalTest {
                     int? a = identity<int>(answer);
                     int? b = identity<int>(missing);
 
-                    if (a == null || a!! != 42) return 5;
+                    if (a == null || a! != 42) return 5;
                     if (b != null) return 6;
 
                     missing ??= 21;
                     missing ??= 99;
-                    if (missing!! != 21) return 7;
+                    if (missing! != 21) return 7;
 
                     long? widened = (long?) answer;
-                    if (widened == null || widened!! != 42L) return 8;
+                    if (widened == null || widened! != 42L) return 8;
 
                     long? emptyWide = (long?) b;
                     if (emptyWide != null) return 9;
@@ -374,7 +374,7 @@ class QualifiersAndOptionalTest {
                         observers[0] = owner;
 
                         int? id = observers[0]?.id;
-                        if (id == null || id!! != 42) return 1;
+                        if (id == null || id! != 42) return 1;
                     }
 
                     if (observers[0] != null) return 2;
@@ -415,7 +415,9 @@ class QualifiersAndOptionalTest {
 
                     original = null;
                     if (original != null) return 1;
-                    if (copy == null || copy!! != "value-42") return 2;
+                    if (copy == null || copy! != "value-42") return 2;
+                    boolean flag = true;
+                    if (!(!!flag)) return 3;
 
                     string fallback = original ?? "fallback";
                     if (fallback != "fallback") return 3;

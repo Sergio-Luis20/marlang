@@ -58,7 +58,7 @@ public enum TokenType {
 
     PLUS("+"), DASH("-"), STAR("*"), SLASH("/"), PERCENT("%"),
     AMPERSAND("&"), BAR("|"),
-    BANG("!"), DOUBLE_BANG("!!"),
+    BANG("!"),
     QUESTION("?"), DOUBLE_QUESTION("??"), QUESTION_DOT("?."),
     EQ("=="), DIFF("!="), LT("<"), GT(">"), LE("<="), GE(">="),
     STRICT_EQ("==="), STRICT_DIFF("!=="),

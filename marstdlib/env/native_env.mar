@@ -1,0 +1,8 @@
+import parent env;
+
+// ==================== Cross-Platform Environment Contract ====================
+
+@Expect internal string? native_env_get(string name);
+@Expect internal boolean native_env_set(string name, string value);
+@Expect internal boolean native_env_unset(string name);
+@Expect internal HashMap<string, string> native_env_all();

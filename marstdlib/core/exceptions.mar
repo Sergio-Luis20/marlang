@@ -124,7 +124,7 @@ class Exception extends Throwable {
 }
 
 /**
- * Thrown when dereferencing, asserting (`!!`), or calling a method on `null`.
+ * Thrown when dereferencing, asserting (`!`), or calling a method on `null`.
  *
  * @since 0.1.0
  */

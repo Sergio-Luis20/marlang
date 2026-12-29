@@ -367,7 +367,7 @@
             "title": "Standard Library (marstdlib)",
             "page": "Modules & Tooling",
             "url": "modules.html#marstdlib",
-            "desc": "Implicit core prelude (@Inline/InlineMode, TextSink), mario I/O, strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math (exact, 24 trig/hyperbolic), time (Duration, Instant, Stopwatch, SystemTime, Date, LocalTime, DateTime, UtcOffset, OffsetDateTime, format/parse), and random (Random, XoshiroRandom, SyncRandom, SecureRandom, global rng)."
+            "desc": "Implicit core prelude (@Inline/InlineMode, @FullArgs, TextSink), mario I/O (Path, FileSystem, WritableFileSystem, OsFileSystem, MemoryFileSystem), strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math, time, random, env, os, and process (Command, Stdio, Process, ProcessOutput)."
         },
     ];
 
@@ -540,7 +540,9 @@
     "InlineMode","TextSink","FrexpResult","SinCosResult",
     "Duration","Instant","Stopwatch","SystemTime","DayOfWeek","Month",
     "Date","LocalTime","DateTime","UtcOffset","OffsetDateTime",
-    "Random","XoshiroRandom","SyncRandom","SecureRandom"
+    "Random","XoshiroRandom","SyncRandom","SecureRandom",
+    "Path","FileType","FileStat","DirEntry","FileSystem","WritableFileSystem","OsFileSystem","MemoryFileSystem",
+    "StdioKind","Stdio","Command","Process","ProcessOutput"
   ]);
 
     const MAR_TOKEN_RE = new RegExp(

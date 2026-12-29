@@ -107,22 +107,50 @@ class LlvmCodeGeneratorTest {
     }
 
     @Test
-    @DisplayName("int main(string[] args) receives command-line arguments as a Mar string slice")
+    @DisplayName("int main(string[] args) receives effective arguments by default (without argv[0]), and @FullArgs includes argv[0]")
     void mainWithArgs(@TempDir Path tempDir) throws Exception {
-        ClangDriver.ProcessResult run = compileAndRun("""
+        ClangDriver.ProcessResult runDefault = compileAndRun("""
                 extern int printf(byte* fmt, object... args);
 
                 int main(string[] args) {
                     printf(c"count=%llu first=%s second=%s\\n",
                            args.length,
-                           args[1].cString(),
-                           args[2].cString());
+                           args[0].cString(),
+                           args[1].cString());
                     return 7;
                 }
-                """, tempDir, "main_args", "alpha", "beta");
+                """, tempDir, "main_args_default", "alpha", "beta");
 
-        assertEquals(7, run.exitCode());
-        assertEquals("count=3 first=alpha second=beta\n", normalizeNewlines(run.output()));
+        assertEquals(7, runDefault.exitCode());
+        assertEquals("count=2 first=alpha second=beta\n", normalizeNewlines(runDefault.output()));
+
+        ClangDriver.ProcessResult runEmpty = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                int main(string[] args) {
+                    printf(c"count=%llu\\n", args.length);
+                    return 0;
+                }
+                """, tempDir, "main_args_empty");
+        assertEquals(0, runEmpty.exitCode());
+        assertEquals("count=0\n", normalizeNewlines(runEmpty.output()));
+
+        ClangDriver.ProcessResult runFull = compileAndRun("""
+                extern int printf(byte* fmt, object... args);
+
+                @FullArgs
+                int main(string[] args) {
+                    printf(c"count=%llu has0=%d first=%s second=%s\\n",
+                           args.length,
+                           args[0].length > 0ul ? 1 : 0,
+                           args[1].cString(),
+                           args[2].cString());
+                    return 9;
+                }
+                """, tempDir, "main_args_full", "alpha", "beta");
+
+        assertEquals(9, runFull.exitCode());
+        assertEquals("count=3 has0=1 first=alpha second=beta\n", normalizeNewlines(runFull.output()));
     }
 
     @Test

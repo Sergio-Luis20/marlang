@@ -589,7 +589,8 @@ public final class MarProjectCompiler {
         Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
         Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
         for (Path file : topoOrder) {
-            ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
+            Path ownerRoot = ownerRootFor(file, absRoot, stdlibRoot);
+            ModuleId moduleId = ModuleId.fromRelativePath(ownerRoot, file);
             List<Statement> stmts = logicalModuleStatements.getOrDefault(file, List.of());
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
@@ -603,6 +604,11 @@ public final class MarProjectCompiler {
             perFileByModuleId.put(moduleId, perFile);
 
             SemanticModel model = new SemanticModel(layout, moduleId);
+            if (!parts.isEmpty()) {
+                for (var entry : perFile.entrySet()) {
+                    model.registerSourceFileStatements(formatTraceFileName(ownerRoot, entry.getKey()), entry.getValue());
+                }
+            }
             attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, issuesByFile);
             new ImportBinder(model, resolver).bind(stmts);
             new DeclarationCollector(model).collect(stmts);
@@ -777,7 +783,8 @@ public final class MarProjectCompiler {
         Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
         Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
         for (Path file : topoOrder) {
-            ModuleId moduleId = ModuleId.fromRelativePath(ownerRootFor(file, absRoot, stdlibRoot), file);
+            Path ownerRoot = ownerRootFor(file, absRoot, stdlibRoot);
+            ModuleId moduleId = ModuleId.fromRelativePath(ownerRoot, file);
             List<Statement> stmts = logicalModuleStatements.get(file);
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
             Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
@@ -791,6 +798,11 @@ public final class MarProjectCompiler {
             perFileByModuleId.put(moduleId, perFile);
 
             SemanticModel model = new SemanticModel(layout, moduleId);
+            if (!parts.isEmpty()) {
+                for (var entry : perFile.entrySet()) {
+                    model.registerSourceFileStatements(formatTraceFileName(ownerRoot, entry.getKey()), entry.getValue());
+                }
+            }
             attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, ignoredIssues);
 
             new ImportBinder(model, resolver).bind(stmts);
@@ -1681,6 +1693,19 @@ public final class MarProjectCompiler {
                 }
             }
         }
+    }
+
+    private static String formatTraceFileName(Path ownerRoot, Path filePath) {
+        if (ownerRoot != null && filePath != null) {
+            Path normRoot = ownerRoot.toAbsolutePath().normalize();
+            Path normFile = filePath.toAbsolutePath().normalize();
+            if (normFile.startsWith(normRoot)) {
+                return normRoot.relativize(normFile).toString().replace('\\', '/');
+            }
+        }
+        return filePath != null && filePath.getFileName() != null
+                ? filePath.getFileName().toString()
+                : "";
     }
 
     private static Path resolveDiagnosticFileForModule(
