@@ -23,6 +23,7 @@ import com.mar.compiler.ast.concrete.type.SimpleType;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
 import com.mar.compiler.driver.BuildCache;
 import com.mar.compiler.driver.MarProjectCompiler;
+import com.mar.compiler.driver.StdlibResolver;
 import com.mar.compiler.driver.MarProjectCompiler.AnalyzedModule;
 import com.mar.compiler.driver.MarProjectCompiler.BuildOptions;
 import com.mar.compiler.driver.MarProjectCompiler.CompilationResult;
@@ -1224,40 +1225,56 @@ public final class MarWorkspaceService {
 
     private List<Map<String, Object>> completeImportPath(Path file, String typedPath) {
         Path root = effectiveSourceRoot(file);
-        if (root == null || !Files.isDirectory(root)) {
-            return List.of();
-        }
         int lastDot = typedPath.lastIndexOf('.');
         String dirPart = lastDot >= 0 ? typedPath.substring(0, lastDot) : "";
         String itemPrefix = lastDot >= 0 ? typedPath.substring(lastDot + 1) : typedPath;
 
-        Path searchDir = root;
+        Map<String, Map<String, Object>> items = new LinkedHashMap<>();
+        if (root != null && Files.isDirectory(root)) {
+            collectImportCompletions(root, dirPart, itemPrefix, "package", "module", items);
+        }
+        try {
+            StdlibResolver.resolve(compiler.explicitStdlibRoot(), root).ifPresent(stdlibRoot ->
+                    collectImportCompletions(stdlibRoot, dirPart, itemPrefix, "stdlib package", "stdlib module", items)
+            );
+        } catch (StdlibResolver.InvalidStdlibException ignored) {
+        }
+        return new ArrayList<>(items.values());
+    }
+
+    private static void collectImportCompletions(
+            Path baseRoot,
+            String dirPart,
+            String itemPrefix,
+            String pkgDetail,
+            String modDetail,
+            Map<String, Map<String, Object>> items
+    ) {
+        Path searchDir = baseRoot;
         if (!dirPart.isEmpty()) {
             for (String seg : dirPart.split("\\.")) {
                 searchDir = searchDir.resolve(seg);
             }
         }
-
-        Map<String, Map<String, Object>> items = new LinkedHashMap<>();
-        if (Files.isDirectory(searchDir)) {
-            try (Stream<Path> stream = Files.list(searchDir)) {
-                stream.sorted().forEach(p -> {
-                    String fn = p.getFileName().toString();
-                    if (Files.isDirectory(p) && !fn.startsWith(".")) {
-                        if (fn.startsWith(itemPrefix)) {
-                            items.putIfAbsent(fn, makeCompletionItem(fn, 9, "package")); // Module = 9
-                        }
-                    } else if (Files.isRegularFile(p) && fn.endsWith(".mar")) {
-                        String modName = fn.substring(0, fn.length() - 4);
-                        if (modName.startsWith(itemPrefix)) {
-                            items.putIfAbsent(modName, makeCompletionItem(modName, 9, "module"));
-                        }
-                    }
-                });
-            } catch (IOException ignored) {
-            }
+        if (!Files.isDirectory(searchDir)) {
+            return;
         }
-        return new ArrayList<>(items.values());
+        try (Stream<Path> stream = Files.list(searchDir)) {
+            stream.sorted().forEach(p -> {
+                String fn = p.getFileName().toString();
+                if (Files.isDirectory(p) && !fn.startsWith(".")) {
+                    if (fn.startsWith(itemPrefix)) {
+                        items.putIfAbsent(fn, makeCompletionItem(fn, 9, pkgDetail)); // Module = 9
+                    }
+                } else if (Files.isRegularFile(p) && fn.endsWith(".mar")) {
+                    String modName = fn.substring(0, fn.length() - 4);
+                    if (modName.startsWith(itemPrefix)) {
+                        items.putIfAbsent(modName, makeCompletionItem(modName, 9, modDetail));
+                    }
+                }
+            });
+        } catch (IOException ignored) {
+        }
     }
 
     private List<Map<String, Object>> completeMembersOf(

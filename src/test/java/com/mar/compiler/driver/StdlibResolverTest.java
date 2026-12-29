@@ -4,6 +4,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
@@ -12,17 +13,23 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class StdlibResolverTest {
 
+    private static Path createStdlib(Path parent) throws IOException {
+        Path dir = Files.createDirectories(parent.resolve("marstdlib"));
+        Files.writeString(dir.resolve(StdlibResolver.STDLIB_MARKER_FILE), "// core marker\n");
+        return dir;
+    }
+
     @Test
-    @DisplayName("Strict precedence: --stdlib > MAR_STDLIB > <compilationDir>/marstdlib > <user.dir>/marstdlib > <jarDir>/marstdlib")
+    @DisplayName("Strict precedence: --stdlib > MAR_STDLIB > compilationDir > user.dir > jarDir")
     void resolvesInStrictPrecedenceOrder(@TempDir Path tempDir) throws Exception {
         Path cliDir = Files.createDirectories(tempDir.resolve("cli_std"));
         Path envDir = Files.createDirectories(tempDir.resolve("env_std"));
         Path compRoot = Files.createDirectories(tempDir.resolve("comp"));
-        Path compStd = Files.createDirectories(compRoot.resolve("marstdlib"));
+        Path compStd = createStdlib(compRoot);
         Path userDir = Files.createDirectories(tempDir.resolve("cwd"));
-        Path cwdStd = Files.createDirectories(userDir.resolve("marstdlib"));
+        Path cwdStd = createStdlib(userDir);
         Path jarDir = Files.createDirectories(tempDir.resolve("jar"));
-        Path jarStd = Files.createDirectories(jarDir.resolve("marstdlib"));
+        Path jarStd = createStdlib(jarDir);
 
         // 1. --stdlib wins over everything
         assertEquals(
@@ -65,6 +72,51 @@ class StdlibResolverTest {
     }
 
     @Test
+    @DisplayName("Auto-discovery walks up ancestor directories from compilationDir, user.dir, and compilerJarDir")
+    void walksUpAncestorsAndValidatesMarker(@TempDir Path tempDir) throws Exception {
+        // Repo layout: repo/marstdlib/core.mar, repo/tests/stdlib/, repo/target/classes/
+        Path repo = Files.createDirectories(tempDir.resolve("repo"));
+        Path repoStd = createStdlib(repo);
+        Path testsSubdir = Files.createDirectories(repo.resolve("tests/stdlib"));
+        Path targetClasses = Files.createDirectories(repo.resolve("target/classes"));
+        Path outside = Files.createDirectories(tempDir.resolve("unrelated/app"));
+
+        // 1. Opening repo/tests/stdlib finds repo/marstdlib via compilationDir ancestor climb
+        assertEquals(
+                Optional.of(repoStd.toAbsolutePath().normalize()),
+                StdlibResolver.resolve(null, testsSubdir, _ -> null, outside::toString, Optional::empty)
+        );
+
+        // 2. Running from repo/tests/stdlib with an external compilationDir finds repo/marstdlib via user.dir ancestor climb
+        assertEquals(
+                Optional.of(repoStd.toAbsolutePath().normalize()),
+                StdlibResolver.resolve(null, outside, _ -> null, testsSubdir::toString, Optional::empty)
+        );
+
+        // 3. Running from an unrelated project finds repo/marstdlib via compilerJarDir (repo/target/classes -> repo/marstdlib)
+        assertEquals(
+                Optional.of(repoStd.toAbsolutePath().normalize()),
+                StdlibResolver.resolve(null, outside, _ -> null, outside::toString, () -> Optional.of(targetClasses))
+        );
+
+        // 4. Installed layout: <install>/bin -> <install>/lib/marstdlib
+        Path installRoot = Files.createDirectories(tempDir.resolve("install"));
+        Path installBin = Files.createDirectories(installRoot.resolve("bin"));
+        Path installLibStd = createStdlib(Files.createDirectories(installRoot.resolve("lib")));
+        assertEquals(
+                Optional.of(installLibStd.toAbsolutePath().normalize()),
+                StdlibResolver.resolve(null, outside, _ -> null, outside::toString, () -> Optional.of(installBin))
+        );
+
+        // 5. Decoy empty 'marstdlib' directory without core.mar is ignored in favor of real ancestor stdlib
+        Files.createDirectories(testsSubdir.resolve("marstdlib"));
+        assertEquals(
+                Optional.of(repoStd.toAbsolutePath().normalize()),
+                StdlibResolver.resolve(null, testsSubdir, _ -> null, outside::toString, Optional::empty)
+        );
+    }
+
+    @Test
     @DisplayName("Fail-fast when --stdlib points to a nonexistent path or regular file")
     void failsFastOnInvalidCliStdlib(@TempDir Path tempDir) throws Exception {
         Path missing = tempDir.resolve("does_not_exist");
@@ -83,7 +135,7 @@ class StdlibResolverTest {
     @Test
     @DisplayName("Fail-fast when MAR_STDLIB is set to an invalid directory instead of falling back")
     void failsFastOnInvalidEnvStdlib(@TempDir Path tempDir) throws Exception {
-        Files.createDirectories(tempDir.resolve("marstdlib"));
+        createStdlib(tempDir);
         Path missingEnv = tempDir.resolve("bad_env_stdlib");
         assertThrows(
                 StdlibResolver.InvalidStdlibException.class,

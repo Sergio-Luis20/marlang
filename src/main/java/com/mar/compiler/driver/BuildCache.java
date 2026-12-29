@@ -43,10 +43,10 @@ import java.util.stream.Stream;
 public final class BuildCache {
 
     public static final String ENV_CACHE_DIR = "MAR_CACHE_DIR";
-    private static final String OBJECT_CACHE_SCHEMA = "mar-obj-v2";
-    private static final String EXECUTABLE_CACHE_SCHEMA = "mar-exe-v2";
-    private static final String IR_CACHE_SCHEMA = "mar-ir-v2";
-    private static final String MANIFEST_CACHE_SCHEMA = "mar-manifest-v2";
+    private static final String OBJECT_CACHE_SCHEMA = "mar-obj-v3";
+    private static final String EXECUTABLE_CACHE_SCHEMA = "mar-exe-v3";
+    private static final String IR_CACHE_SCHEMA = "mar-ir-v3";
+    private static final String MANIFEST_CACHE_SCHEMA = "mar-manifest-v3";
     private static final int DEFAULT_MAX_CACHED_EXECUTABLES = 64;
     private static final int DEFAULT_MAX_CACHED_MANIFESTS = 128;
 
@@ -137,14 +137,32 @@ public final class BuildCache {
                     return sha256Hex("jar|" + p + "|" + size + "|" + mtime).substring(0, 24);
                 }
                 if (Files.isDirectory(p)) {
-                    Path cls = p.resolve("com/mar/compiler/driver/BuildCache.class");
-                    long mtime = Files.isRegularFile(cls) ? Files.getLastModifiedTime(cls).toMillis() : 0L;
-                    return sha256Hex("dir|" + p + "|" + mtime).substring(0, 24);
+                    return computeDirectoryFingerprint(p);
                 }
             }
         } catch (Exception ignored) {
         }
         return "dev";
+    }
+
+    public static String computeDirectoryFingerprint(Path dir) throws IOException {
+        Path normDir = dir.toAbsolutePath().normalize();
+        MessageDigest md = newSha256();
+        md.update(("dir|" + normDir + "\n").getBytes(StandardCharsets.UTF_8));
+        List<Path> regularFiles;
+        try (Stream<Path> walk = Files.walk(normDir)) {
+            regularFiles = walk
+                    .filter(Files::isRegularFile)
+                    .sorted(Comparator.comparing(f -> normDir.relativize(f).toString().replace('\\', '/')))
+                    .toList();
+        }
+        for (Path f : regularFiles) {
+            String rel = normDir.relativize(f).toString().replace('\\', '/');
+            long size = Files.size(f);
+            long mtime = Files.getLastModifiedTime(f).toMillis();
+            md.update((rel + "|" + size + "|" + mtime + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        return toHex(md.digest()).substring(0, 24);
     }
 
     public static String sha256Hex(String content) {
@@ -555,6 +573,66 @@ public final class BuildCache {
                 return finalTarget;
             }
             throw e;
+        }
+    }
+
+
+    /**
+     * Deletes all cached artifacts under {@code cacheRoot} (and {@code cacheRoot} itself when empty)
+     * in a best-effort, symlink-safe manner. If {@code cacheRoot} lives inside a {@code .mar} parent
+     * directory that becomes empty after cleanup, that empty {@code .mar} directory is also removed
+     * without touching any sibling user files.
+     *
+     * <p>Locked files (e.g., an executable currently running on Windows) are skipped silently.
+     */
+    public static void clearCacheDirectoryBestEffort(Path cacheRoot) {
+        if (cacheRoot == null) {
+            return;
+        }
+        Path norm = cacheRoot.toAbsolutePath().normalize();
+        // Safety guard: never wipe a filesystem root or the user's home directory itself
+        if (norm.getParent() == null) {
+            return;
+        }
+        String userHome = System.getProperty("user.home");
+        if (userHome != null && !userHome.isBlank()) {
+            Path homePath = Paths.get(userHome).toAbsolutePath().normalize();
+            if (norm.equals(homePath)) {
+                return;
+            }
+        }
+        if (Files.isSymbolicLink(norm) || !Files.isDirectory(norm)) {
+            return;
+        }
+        try (Stream<Path> walk = Files.walk(norm)) {
+            List<Path> paths = walk
+                    .sorted(Comparator.reverseOrder())
+                    .toList();
+            for (Path p : paths) {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // Best-effort: skip files/directories currently locked by another process
+                }
+            }
+        } catch (IOException ignored) {
+        }
+
+        // Remove parent ".mar" directory only if it is now completely empty
+        Path parent = norm.getParent();
+        if (parent != null && parent.getFileName() != null && ".mar".equals(parent.getFileName().toString())) {
+            try {
+                if (Files.isDirectory(parent) && !Files.isSymbolicLink(parent)) {
+                    boolean empty;
+                    try (Stream<Path> entries = Files.list(parent)) {
+                        empty = entries.findAny().isEmpty();
+                    }
+                    if (empty) {
+                        Files.deleteIfExists(parent);
+                    }
+                }
+            } catch (IOException ignored) {
+            }
         }
     }
 

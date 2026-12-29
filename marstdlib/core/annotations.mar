@@ -253,3 +253,26 @@ annotation Inline {
 @Target({ ElementType.FUNCTION })
 annotation FullArgs {
 }
+
+/**
+ * Opts a file, type, or member into runtime metadata exposure and non-`const`
+ * access for the future `metacode` reflection module.
+ *
+ * `const` fields remain strictly immutable even when annotated with
+ * `@OpenForMetacode`.
+ *
+ * @since 0.1.5
+ */
+@Retention(RetentionPolicy.RUNTIME)
+@Target({
+  ElementType.FILE,
+  ElementType.TYPE,
+  ElementType.FIELD,
+  ElementType.PROPERTY,
+  ElementType.CONSTRUCTOR,
+  ElementType.METHOD,
+  ElementType.FUNCTION,
+  ElementType.GLOBAL_VARIABLE
+})
+annotation OpenForMetacode {
+}

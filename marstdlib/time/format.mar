@@ -525,6 +525,52 @@ string format(OffsetDateTime odt, string pattern) {
   return format_core(odt.date, odt.time, odt.offset, true, true, true, pattern);
 }
 
+private boolean is_pattern_numeric_token(ubyte ch) {
+  return ch == 121u8 || ch == 77u8 || ch == 100u8 || ch == 72u8
+      || ch == 109u8 || ch == 115u8 || ch == 83u8 || ch == 110u8;
+}
+
+private string read_ascii_word(ParseCursor* c, string label) {
+  ulong start = c.pos;
+  const ubyte* buf = c.buf;
+  while (c.pos < c.len) {
+    ubyte b = buf[c.pos];
+    if ((b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)) {
+      c.pos++;
+    } else {
+      break;
+    }
+  }
+  if (c.pos == start) {
+    throw new IllegalArgumentException("Expected \{label} at offset \{start}");
+  }
+  return string.fromBytes((const byte*) (buf + start), c.pos - start);
+}
+
+private int parse_month_name(ParseCursor* c, boolean fullName) {
+  string word = read_ascii_word(c, fullName ? "month name" : "abbreviated month name");
+  for (int m = 1; m <= 12; m++) {
+    Month mon = Month.of(m);
+    string expected = fullName ? mon.name() : mon.shortName();
+    if (equals_ignore_case_ascii(word, expected)) {
+      return m;
+    }
+  }
+  throw new IllegalArgumentException("Invalid month name '\{word}'");
+}
+
+private DayOfWeek parse_day_of_week_name(ParseCursor* c, boolean fullName) {
+  string word = read_ascii_word(c, fullName ? "day-of-week name" : "abbreviated day-of-week name");
+  for (int d = 1; d <= 7; d++) {
+    DayOfWeek dow = DayOfWeek.of(d);
+    string expected = fullName ? dow.name() : dow.shortName();
+    if (equals_ignore_case_ascii(word, expected)) {
+      return dow;
+    }
+  }
+  throw new IllegalArgumentException("Invalid day-of-week name '\{word}'");
+}
+
 private OffsetDateTime parse_pattern_core(string text, string pattern, boolean needDate, boolean needTime, boolean needOffset) {
   ParseCursor c = ParseCursor(text);
   const ubyte* p = (const ubyte*) pattern.buffer;
@@ -539,6 +585,7 @@ private OffsetDateTime parse_pattern_core(string text, string pattern, boolean n
   int second = 0;
   int nano = 0;
   UtcOffset off = UtcOffset.UTC;
+  DayOfWeek? parsedDow = null;
 
   while (i < plen) {
     ubyte ch = p[i];
@@ -578,15 +625,33 @@ private OffsetDateTime parse_pattern_core(string text, string pattern, boolean n
           year = 2000 + c.readFixedDigits(2, "2-digit year");
         } else {
           boolean negY = false;
+          boolean hadSign = false;
           if (!c.eof() && (c.peek() == 45u8 || c.peek() == 43u8)) {
             negY = c.peek() == 45u8;
+            hadSign = true;
             c.pos++;
           }
-          int yv = to_int_exact(c.readDigitsRange(run, 9, "year"));
+          boolean adjacentNumeric = i < plen && is_pattern_numeric_token(p[i]);
+          int yv;
+          if (!hadSign && adjacentNumeric) {
+            yv = c.readFixedDigits(run, "year");
+          } else {
+            yv = to_int_exact(c.readDigitsRange(run, 9, "year"));
+          }
           year = negY ? -yv : yv;
         }
       } else if (ch == 77u8) { // 'M'
-        month = run == 1 ? (int) c.readDigitsRange(1, 2, "month") : c.readFixedDigits(2, "month");
+        if (run == 1) {
+          month = (int) c.readDigitsRange(1, 2, "month");
+        } else if (run == 2) {
+          month = c.readFixedDigits(2, "month");
+        } else if (run == 3) {
+          month = parse_month_name(&c, false);
+        } else {
+          month = parse_month_name(&c, true);
+        }
+      } else if (ch == 69u8) { // 'E'
+        parsedDow = parse_day_of_week_name(&c, run >= 4);
       } else if (ch == 100u8) { // 'd'
         day = run == 1 ? (int) c.readDigitsRange(1, 2, "day") : c.readFixedDigits(2, "day");
       } else if (ch == 72u8) { // 'H'
@@ -618,6 +683,11 @@ private OffsetDateTime parse_pattern_core(string text, string pattern, boolean n
     throw new IllegalArgumentException("Unexpected trailing characters in '\{text}' for pattern '\{pattern}'");
   }
   Date d = needDate ? Date.of(year, month, day) : Date();
+  if (needDate && parsedDow != null && d.dayOfWeek != parsedDow!) {
+    throw new IllegalArgumentException(
+        "Day of week '\{parsedDow!.name()}' does not match date \{d} (\{d.dayOfWeek.name()})"
+    );
+  }
   LocalTime t = needTime ? LocalTime.of(hour, minute, second, nano) : LocalTime.MIDNIGHT;
   UtcOffset o = needOffset ? off : UtcOffset.UTC;
   return OffsetDateTime.of(d, t, o);

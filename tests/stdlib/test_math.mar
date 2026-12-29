@@ -1,0 +1,79 @@
+import math;
+import mario;
+import testing;
+
+void test_basic_and_exact() {
+  assert_equals(42, abs(-42));
+  assert_equals(3, min<int>(3, 9));
+  assert_equals(9, max<int>(3, 9));
+  assert_approx(2.5, min(2.5, 7.5), 1e-12);
+  assert_approx(7.5, max(2.5, 7.5), 1e-12);
+  assert_equals(5, clamp(10, 0, 5));
+  assert_equals(6, gcd(54, 24));
+  assert_equals(216, lcm(54, 24));
+  assert_equals(1024l, ipow(2l, 10u32));
+  assert_equals(-2, floor_div(-3, 2));
+  assert_equals(1, floor_mod(-3, 2));
+  assert_true(is_power_of_two(64ul));
+  assert_false(is_power_of_two(65ul));
+  assert_equals(128ul, next_power_of_two(65ul));
+
+  assert_approx(3.0, floor(3.9), 1e-12);
+  assert_approx(4.0, ceil(3.1), 1e-12);
+  assert_approx(5.0, lerp(0.0, 10.0, 0.5), 1e-12);
+
+  // Overflow-checked exact arithmetic
+  assert_equals(30, add_exact(10, 20));
+  assert_equals(-10, sub_exact(10, 20));
+  assert_equals(200, mul_exact(10, 20));
+  assert_throws<ArithmeticException>(() -> { add_exact(int.MAX_VALUE, 1); });
+  assert_throws<ArithmeticException>(() -> { sub_exact(int.MIN_VALUE, 1); });
+  assert_throws<ArithmeticException>(() -> { mul_exact(int.MAX_VALUE, 2); });
+  assert_throws<ArithmeticException>(() -> { neg_exact(int.MIN_VALUE); });
+  assert_throws<ArithmeticException>(() -> { to_int_exact(long.MAX_VALUE); });
+}
+
+void test_bits_exp_trig_hyperbolic() {
+  ulong bits = to_bits(-0.0);
+  assert_true(signbit(-0.0));
+  assert_true(is_neg_zero(-0.0));
+  assert_equals(bits, to_bits(from_bits_double(bits)));
+  assert_approx(-5.0, copysign(5.0, -1.0), 1e-12);
+  assert_approx(8.0, ldexp(1.0, 3), 1e-12);
+  assert_true(is_nan(double.NAN));
+  assert_true(is_infinite(double.POS_INF));
+  assert_true(is_finite(42.0));
+
+  assert_approx(3.0, sqrt(9.0), 1e-12);
+  assert_approx(3.0, cbrt(27.0), 1e-12);
+  assert_approx(5.0, hypot(3.0, 4.0), 1e-12);
+  assert_approx(E, exp(1.0), 1e-12);
+  assert_approx(1.0, ln(E), 1e-12);
+  assert_approx(10.0, log2(1024.0), 1e-12);
+  assert_approx(3.0, log10(1000.0), 1e-12);
+  assert_approx(81.0, pow(3.0, 4.0), 1e-12);
+
+  assert_approx(0.0, sin(0.0), 1e-12);
+  assert_approx(1.0, cos(0.0), 1e-12);
+  assert_approx(1.0, sin(HALF_PI), 1e-12);
+  assert_approx(0.0, cos(HALF_PI), 1e-12);
+  assert_approx(1.0, tan(QUARTER_PI), 1e-12);
+  assert_approx(HALF_PI, asin(1.0), 1e-12);
+  assert_approx(0.0, acos(1.0), 1e-12);
+  assert_approx(QUARTER_PI, atan(1.0), 1e-12);
+  assert_approx(QUARTER_PI, atan2(1.0, 1.0), 1e-12);
+
+  assert_approx(0.0, sinh(0.0), 1e-12);
+  assert_approx(1.0, cosh(0.0), 1e-12);
+  assert_approx(0.0, tanh(0.0), 1e-12);
+  assert_approx(1.0, asinh(sinh(1.0)), 1e-10);
+  assert_approx(1.0, acosh(cosh(1.0)), 1e-10);
+  assert_approx(0.5, atanh(tanh(0.5)), 1e-10);
+}
+
+int main() {
+  test_basic_and_exact();
+  test_bits_exp_trig_hyperbolic();
+  stdout.println("ALL math tests passed!");
+  return 0;
+}

@@ -9,6 +9,7 @@ import com.mar.compiler.lsp.MarWorkspaceService.TargetLocation;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Editor-agnostic Language Server Protocol (LSP) v1 server for the Mar language.
@@ -18,12 +19,29 @@ public final class MarLspServer {
 
     private final LspTransport transport;
     private final MarWorkspaceService workspace;
+    private final Runnable onShutdownOrExit;
+    private final AtomicBoolean cleanupExecuted = new AtomicBoolean(false);
     private boolean shutdownRequested = false;
     private boolean exited = false;
 
     public MarLspServer(LspTransport transport, MarWorkspaceService workspace) {
+        this(transport, workspace, null);
+    }
+
+    public MarLspServer(LspTransport transport, MarWorkspaceService workspace, Runnable onShutdownOrExit) {
         this.transport = Objects.requireNonNull(transport, "transport cannot be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace cannot be null");
+        this.onShutdownOrExit = onShutdownOrExit;
+    }
+
+    private void runCleanupOnce() {
+        if (onShutdownOrExit != null && cleanupExecuted.compareAndSet(false, true)) {
+            try {
+                onShutdownOrExit.run();
+            } catch (Exception ignored) {
+                // Best-effort cleanup must never break LSP shutdown
+            }
+        }
     }
 
     /**
@@ -32,14 +50,18 @@ public final class MarLspServer {
      * @return process exit code ({@code 0} after proper {@code shutdown} -> {@code exit}, {@code 1} otherwise).
      */
     public int run() throws IOException {
-        while (!exited && !Thread.currentThread().isInterrupted()) {
-            String raw = transport.readMessage();
-            if (raw == null) {
-                break;
+        try {
+            while (!exited && !Thread.currentThread().isInterrupted()) {
+                String raw = transport.readMessage();
+                if (raw == null) {
+                    break;
+                }
+                handleRawMessage(raw);
             }
-            handleRawMessage(raw);
+            return shutdownRequested ? 0 : 0;
+        } finally {
+            runCleanupOnce();
         }
-        return shutdownRequested ? 0 : 0;
     }
 
     private void handleRawMessage(String raw) throws IOException {
@@ -68,6 +90,7 @@ public final class MarLspServer {
                 }
                 case "shutdown" -> {
                     shutdownRequested = true;
+                    runCleanupOnce();
                     sendResult(id, null);
                 }
                 case "exit" -> exited = true;

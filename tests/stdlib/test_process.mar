@@ -117,11 +117,64 @@ void test_spawn_timeout_and_kill() {
   }
 }
 
+
+void test_concurrent_large_stdin_stdout_and_edge_cases() {
+  // #1a: Large payload (> 128 KiB, well above OS 4-64 KiB pipe buffers) echoed back
+  // through stdin -> stdout simultaneously without deadlocking!
+  StringBuilder bigSb = new StringBuilder(140000ul);
+  for (int i = 0; i < 4000; i++) {
+    bigSb.append("MAR_LINE_0123456789_ABCDEFGHIJKLMNO\n");
+  }
+  string bigInput = bigSb.toString();
+  string echoAll = is_windows() ? "findstr ." : "cat";
+  ProcessOutput bigOut = shell_cmd(echoAll).stdinText(bigInput).output();
+  assert_true(bigOut.succeeded);
+  assert_true(bigOut.stdoutBytes.length >= 120000ul);
+
+  // #1b: stdin(Stdio.piped()).output() without stdinBytes/stdinText must close stdin (EOF), not hang!
+  string eofScript = is_windows() ? "more" : "cat";
+  ProcessOutput eofOut = shell_cmd(eofScript).stdin(Stdio.piped()).output();
+  assert_true(eofOut.succeeded);
+  assert_equals("", trim(eofOut.stdoutText()));
+
+  // #3: Unicode working directory & Unicode stdout file redirection
+  Path tmp = Path.createTempDir("mar_proc_uni_");
+  try {
+    Path udir = tmp.join("pasta_ação_日本語");
+    udir.mkdirAll();
+    Path uout = udir.join("saída_東京.txt");
+    int rc = shell_cmd("echo unicode-ok").workingDir(udir).stdout(Stdio.toFile(uout)).run();
+    assert_equals(0, rc);
+    assert_equals("unicode-ok", trim(uout.readAllText()));
+  } finally {
+    tmp.deleteAll();
+  }
+
+  // #7 & #8: Sub-millisecond positive timeout & killAndWait() + idempotent close()
+  Command sleeper = is_windows()
+      ? new Command("ping").args("-n", "6", "127.0.0.1").stdout(Stdio.discard()).stderr(Stdio.discard())
+      : new Command("sleep").arg("5");
+  Process p = sleeper.spawn();
+  try {
+    int? subMs = p.waitFor(Duration.ofNanos(1l));
+    assert_true(subMs == null);
+    int? halfMs = p.waitFor(Duration.ofMicros(500l));
+    assert_true(halfMs == null);
+    int killCode = p.killAndWait();
+    assert_false(p.isAlive());
+    assert_equals(killCode, p.waitFor());
+  } finally {
+    p.close();
+    p.close(); // idempotent
+  }
+}
+
 int main() {
   test_capture_stdout_stderr_and_exit_code();
   test_custom_env_and_working_dir();
   test_stdin_pipe_and_file_redirection();
   test_spawn_timeout_and_kill();
+  test_concurrent_large_stdin_stdout_and_edge_cases();
   stdout.println("ALL process tests passed!");
   return 0;
 }

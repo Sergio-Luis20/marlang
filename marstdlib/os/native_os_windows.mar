@@ -1,7 +1,7 @@
 @file:Platform(os = "windows")
 import parent os;
 
-// ==================== Win32 OS Bindings (kernel32 + UCRT) ====================
+// ==================== Win32 Wide (*W) OS Bindings (kernel32 + UCRT) ====================
 
 private struct WinSystemInfo {
   public uint dwOemId;
@@ -18,8 +18,8 @@ private struct WinSystemInfo {
 
 private extern uint GetCurrentProcessId();
 private extern void GetSystemInfo(WinSystemInfo* lpSystemInfo);
-private extern int GetComputerNameA(byte* lpBuffer, uint* nSize);
-private extern uint GetModuleFileNameA(void* hModule, byte* lpFilename, uint nSize);
+private extern int GetComputerNameW(ushort* lpBuffer, uint* nSize);
+private extern uint GetModuleFileNameW(void* hModule, ushort* lpFilename, uint nSize);
 private extern int fflush(void* stream);
 private extern void _exit(int status);
 private extern int raise(int sig);
@@ -46,10 +46,10 @@ private const int WIN_SIGABRT = 22;
 }
 
 @Actual internal string native_os_hostname() {
-  byte[256] buf;
+  ushort[256] buf;
   uint sz = 256u32;
-  if (GetComputerNameA(&buf[0], &sz) != 0 && sz > 0u32) {
-    return string.fromBytes(&buf[0], (ulong) sz);
+  if (GetComputerNameW(&buf[0], &sz) != 0 && sz > 0u32) {
+    return win_utf16_to_utf8(&buf[0], (ulong) sz);
   }
   string? cn = get("COMPUTERNAME");
   return cn != null ? cn! : "localhost";
@@ -64,20 +64,20 @@ private const int WIN_SIGABRT = 22;
 }
 
 @Actual internal string native_os_executable_path() {
-  byte[1024] buf;
-  uint n = GetModuleFileNameA(null, &buf[0], 1024u32);
+  ushort[1024] buf;
+  uint n = GetModuleFileNameW(null, &buf[0], 1024u32);
   if (n == 0u32) {
     throw new IOException("Failed to query current executable path");
   }
   if (n < 1024u32) {
-    return string.fromBytes(&buf[0], (ulong) n);
+    return win_utf16_to_utf8(&buf[0], (ulong) n);
   }
-  byte[] dyn = new byte[4096];
-  uint n2 = GetModuleFileNameA(null, &dyn[0], 4096u32);
+  ushort[] dyn = new ushort[4096];
+  uint n2 = GetModuleFileNameW(null, &dyn[0], 4096u32);
   if (n2 == 0u32) {
     throw new IOException("Failed to query current executable path");
   }
-  return string.fromBytes(&dyn[0], (ulong) n2);
+  return win_utf16_to_utf8(&dyn[0], (ulong) n2);
 }
 
 @Actual internal Path? native_os_home_dir() {

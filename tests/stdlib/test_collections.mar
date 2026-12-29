@@ -1,0 +1,139 @@
+import collections;
+import mario;
+import testing;
+
+void test_array_list_and_deque() {
+  ArrayList<int> list = new ArrayList<int>();
+  for (int i = 0; i < 20; i++) {
+    list.add(i * 2);
+  }
+  assert_equals(20ul, list.size());
+  assert_equals(0, list.first());
+  assert_equals(38, list.last());
+  assert_equals(10, list[5]);
+  list[5] = 999;
+  assert_equals(999, list.get(5ul));
+  assert_equals(5ul, list.indexOf(999)!);
+  assert_true(list.remove(999));
+  assert_equals(19ul, list.size());
+
+  // Fail-fast iterator check
+  assert_throws<ConcurrentModificationException>(() -> {
+    Iterator<int> it = list.iterator();
+    if (it.hasNext()) {
+      it.next();
+      list.add(1234);
+      it.next();
+    }
+  });
+
+  ArrayDeque<string> dq = new ArrayDeque<string>();
+  dq.addLast("b");
+  dq.addFirst("a");
+  dq.addLast("c");
+  assert_equals(3ul, dq.size());
+  assert_equals("a", dq.removeFirst());
+  assert_equals("c", dq.removeLast());
+  assert_equals("b", dq.poll().unwrap());
+  assert_true(dq.isEmpty());
+}
+
+void test_hash_map_and_set() {
+  // Stress growth & rehashing (also validates zeroed `hashes` array regression!)
+  HashMap<string, int> map = new HashMap<string, int>();
+  for (int i = 0; i < 64; i++) {
+    map.put("key_\{i}", i * 10);
+  }
+  assert_equals(64ul, map.size());
+  string[] ks = map.keys();
+  assert_equals(64ul, ks.length);
+  int[] vs = map.values();
+  assert_equals(64ul, vs.length);
+  MapEntry<string, int>[] ents = map.entries();
+  assert_equals(64ul, ents.length);
+
+  for (int i = 0; i < 64; i++) {
+    assert_true(map.containsKey("key_\{i}"));
+    assert_equals(i * 10, map.get("key_\{i}"));
+  }
+
+  for (int i = 0; i < 32; i++) {
+    Maybe<int> old = map.remove("key_\{i}");
+    assert_true(old.isPresent);
+    assert_equals(i * 10, old.unwrap());
+  }
+  assert_equals(32ul, map.size());
+  assert_equals(32ul, map.keys().length);
+
+  HashMap<string, int> cloned = map.clone();
+  assert_equals(32ul, cloned.size());
+  assert_equals(630, cloned.get("key_63"));
+
+  HashSet<int> a = new HashSet<int>();
+  a.add(1); a.add(2); a.add(3);
+  HashSet<int> b = new HashSet<int>();
+  b.add(3); b.add(4); b.add(5);
+  assert_equals(5ul, a.unite(b).size());
+  assert_equals(1ul, a.intersect(b).size());
+  assert_true(a.intersect(b).contains(3));
+  assert_equals(2ul, a.difference(b).size());
+}
+
+struct OrderedInt implements Comparable<OrderedInt> {
+  public int value;
+
+  public OrderedInt() {
+    this.value = 0;
+  }
+
+  public OrderedInt(int value) {
+    this.value = value;
+  }
+
+  @Override
+  public int compareTo(OrderedInt other) {
+    if (value < other.value) return -1;
+    if (value > other.value) return 1;
+    return 0;
+  }
+}
+
+void test_tree_map_and_set() {
+  TreeMap<OrderedInt, string> tm = new TreeMap<OrderedInt, string>();
+  tm.put(OrderedInt(30), "thirty");
+  tm.put(OrderedInt(10), "ten");
+  tm.put(OrderedInt(20), "twenty");
+  tm.put(OrderedInt(40), "forty");
+
+  assert_equals(10, tm.firstKey().value);
+  assert_equals(40, tm.lastKey().value);
+  assert_equals(20, tm.floorKey(OrderedInt(25)).unwrap().value);
+  assert_equals(30, tm.ceilingKey(OrderedInt(25)).unwrap().value);
+  assert_equals(10, tm.lowerKey(OrderedInt(20)).unwrap().value);
+  assert_equals(30, tm.higherKey(OrderedInt(20)).unwrap().value);
+
+  OrderedInt[] ordered = tm.keys();
+  assert_equals(4ul, ordered.length);
+  assert_equals(10, ordered[0].value);
+  assert_equals(20, ordered[1].value);
+  assert_equals(30, ordered[2].value);
+  assert_equals(40, ordered[3].value);
+
+  TreeSet<OrderedInt> ts = new TreeSet<OrderedInt>();
+  ts.add(OrderedInt(5));
+  ts.add(OrderedInt(1));
+  ts.add(OrderedInt(9));
+  ts.add(OrderedInt(3));
+  assert_equals(1, ts.first().value);
+  assert_equals(9, ts.last().value);
+  assert_equals(3, ts.floor(OrderedInt(4)).unwrap().value);
+  assert_equals(5, ts.ceiling(OrderedInt(4)).unwrap().value);
+}
+
+int main() {
+  test_array_list_and_deque();
+  test_hash_map_and_set();
+  test_tree_map_and_set();
+  stdout.println("ALL collections tests passed!");
+  return 0;
+}

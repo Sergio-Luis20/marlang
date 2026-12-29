@@ -1,0 +1,66 @@
+import mem;
+import mario;
+import testing;
+
+void test_alloc_and_buffer_ops() {
+  // malloc / calloc / realloc / free
+  ubyte* raw = (ubyte*) malloc(16ul);
+  assert_true(raw != null);
+  fill((void*) raw, 0xABu8, 16ul);
+  for (ulong i = 0ul; i < 16ul; i++) {
+    assert_equals(0xABu8, raw[i]);
+  }
+
+  ubyte* zeroed = (ubyte*) calloc(16ul, 1ul);
+  assert_true(zeroed != null);
+  for (ulong i = 0ul; i < 16ul; i++) {
+    assert_equals(0u8, zeroed[i]);
+  }
+  assert_true(compare((const void*) raw, (const void*) zeroed, 16ul) != 0);
+
+  copy((void*) zeroed, (const void*) raw, 16ul);
+  assert_equals(0, compare((const void*) raw, (const void*) zeroed, 16ul));
+
+  // realloc preserves prefix
+  ubyte* grown = (ubyte*) realloc((void*) raw, 32ul);
+  assert_true(grown != null);
+  for (ulong i = 0ul; i < 16ul; i++) {
+    assert_equals(0xABu8, grown[i]);
+  }
+
+  // Overlapping move forward and backward
+  for (ulong i = 0ul; i < 16ul; i++) {
+    grown[i] = (ubyte) i;
+  }
+  move((void*) (grown + 4ul), (const void*) grown, 10ul);
+  for (ulong i = 0ul; i < 10ul; i++) {
+    assert_equals((ubyte) i, grown[4ul + i]);
+  }
+  move((void*) grown, (const void*) (grown + 4ul), 10ul);
+  for (ulong i = 0ul; i < 10ul; i++) {
+    assert_equals((ubyte) i, grown[i]);
+  }
+
+  // Zero-size allocations return null deterministically
+  assert_true(malloc(0ul) == null);
+  assert_true(try_malloc(0ul) == null);
+
+  free((void*) grown);
+  free((void*) zeroed);
+
+  // Typed generic alloc<T> and alloc_zeroed<T>
+  int* ints = alloc_zeroed<int>(8ul);
+  assert_true(ints != null);
+  for (ulong i = 0ul; i < 8ul; i++) {
+    assert_equals(0, ints[i]);
+    ints[i] = (int) (i * 10ul);
+  }
+  assert_equals(70, ints[7]);
+  free((void*) ints);
+}
+
+int main() {
+  test_alloc_and_buffer_ops();
+  stdout.println("ALL mem tests passed!");
+  return 0;
+}

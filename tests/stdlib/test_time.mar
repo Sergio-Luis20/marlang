@@ -214,12 +214,45 @@ void test_format_and_parse() {
   assert_throws<IllegalArgumentException>(() -> { Duration x = parse_duration_iso("1H"); });
 }
 
+
+void test_adjacent_year_and_month_weekday_parsing() {
+  // #5: Adjacent numeric year fields must respect token width (yyyyMMdd / ddMMyyyy)
+  Date compact = parse_date("20261228", "yyyyMMdd");
+  assert_equals(Date.of(2026, 12, 28), compact);
+  assert_equals("20261228", format(compact, "yyyyMMdd"));
+
+  Date rev = parse_date("28122026", "ddMMyyyy");
+  assert_equals(Date.of(2026, 12, 28), rev);
+
+  // Delimited negative/expanded years still work
+  Date negD = parse_date("-0044-03-15", "yyyy-MM-dd");
+  assert_equals(Date.of(-44, 3, 15), negD);
+
+  // #9: Round-trip formatting and parsing with MMM, MMMM, EEE, EEEE
+  Date d = Date.of(2026, 12, 29); // Tuesday
+  string sShort = format(d, "EEE, dd MMM yyyy");
+  assert_equals("Tue, 29 Dec 2026", sShort);
+  assert_equals(d, parse_date(sShort, "EEE, dd MMM yyyy"));
+
+  string sFull = format(d, "EEEE dd MMMM yyyy");
+  assert_equals("TUESDAY 29 DECEMBER 2026", sFull);
+  assert_equals(d, parse_date(sFull, "EEEE dd MMMM yyyy"));
+  // Case-insensitive month/day names
+  assert_equals(d, parse_date("tuesday 29 december 2026", "EEEE dd MMMM yyyy"));
+
+  // Mismatched weekday against the date must throw IllegalArgumentException
+  assert_throws<IllegalArgumentException>(() -> {
+    parse_date("Mon, 29 Dec 2026", "EEE, dd MMM yyyy");
+  });
+}
+
 int main() {
   test_duration();
   test_instant_and_stopwatch();
   test_calendar_and_dates();
   test_system_time_and_offsets();
   test_format_and_parse();
+  test_adjacent_year_and_month_weekday_parsing();
   stdout.println("ALL time tests passed! Local now: \{OffsetDateTime.nowLocal()}");
   return 0;
 }

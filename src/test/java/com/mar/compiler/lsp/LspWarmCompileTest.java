@@ -312,6 +312,110 @@ class LspWarmCompileTest {
         }
     }
 
+
+    @Test
+    @DisplayName("BuildCache.clearCacheDirectoryBestEffort wipes cached artifacts and empty .mar parent while preserving sibling files")
+    void clearCacheDirectoryRemovesArtifactsAndPreservesSiblingFiles(@TempDir Path tempDir) throws Exception {
+        Path dotMar = tempDir.resolve(".mar");
+        Path cacheDir = dotMar.resolve("cache");
+        BuildCache cache = BuildCache.open(cacheDir).orElseThrow();
+        Files.writeString(cache.objDir().resolve("a.obj"), "obj-bytes");
+        Files.writeString(cache.exeDir().resolve("app.exe"), "exe-bytes");
+        Files.writeString(cache.irDir().resolve("m.ll"), "ir-text");
+        Files.writeString(cache.manifestDir().resolve("m.manifest"), "manifest");
+
+        // Case 1: With a sibling file in .mar/, cache/ is removed but .mar/config.toml stays untouched
+        Path siblingConfig = dotMar.resolve("config.toml");
+        Files.writeString(siblingConfig, "keep = true\n");
+
+        BuildCache.clearCacheDirectoryBestEffort(cacheDir);
+        assertFalse(Files.exists(cacheDir), "cache directory must be deleted");
+        assertTrue(Files.isRegularFile(siblingConfig), "sibling files in .mar/ must be preserved");
+
+        // Case 2: Without sibling files, empty .mar/ parent is also cleaned up
+        Files.delete(siblingConfig);
+        BuildCache.open(cacheDir).orElseThrow();
+        Files.writeString(cacheDir.resolve("obj").resolve("b.obj"), "obj-bytes");
+
+        BuildCache.clearCacheDirectoryBestEffort(cacheDir);
+        assertFalse(Files.exists(cacheDir), "cache directory must be deleted");
+        assertFalse(Files.exists(dotMar), "empty .mar parent directory should also be removed");
+    }
+
+    @Test
+    @DisplayName("MarLspServer cleans cache directory on LSP shutdown and on abrupt EOF")
+    void lspServerCleansCacheOnShutdownAndAbruptEof(@TempDir Path tempDir) throws Exception {
+        Path src = tempDir.resolve("src");
+        Files.createDirectories(src);
+
+        // 1. Standard LSP shutdown -> exit triggers cleanup before shutdown response returns
+        Path cache1 = tempDir.resolve("home1").resolve(".mar").resolve("cache");
+        BuildCache.open(cache1).orElseThrow();
+        Files.writeString(cache1.resolve("obj").resolve("cached.obj"), "data");
+
+        NioSocketLspTransport serverT1;
+        NioSocketLspTransport clientT1;
+        try (NioSocketLspTransport.Listener listener = new NioSocketLspTransport.Listener(0)) {
+            int port = listener.boundPort();
+            ExecutorService acceptExec = Executors.newSingleThreadExecutor();
+            try {
+                Future<NioSocketLspTransport> accepted = acceptExec.submit(listener::accept);
+                clientT1 = NioSocketLspTransport.connect("127.0.0.1", port);
+                serverT1 = accepted.get(5, TimeUnit.SECONDS);
+            } finally {
+                acceptExec.shutdownNow();
+            }
+        }
+        MarWorkspaceService ws1 = new MarWorkspaceService(
+                new MarProjectCompiler(TargetLayout.DEFAULT_64BIT, new LlvmNativeBackend(), new ClangDriver()),
+                src
+        );
+        MarLspServer server1 = new MarLspServer(serverT1, ws1, () -> BuildCache.clearCacheDirectoryBestEffort(cache1));
+        ExecutorService exec1 = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> fut1 = exec1.submit(server1::run);
+            clientT1.writeMessage(JsonCodec.stringify(JsonCodec.obj("jsonrpc", "2.0", "id", 1, "method", "shutdown")));
+            readResponseById(clientT1, 1);
+            assertFalse(Files.exists(cache1), "Cache must already be cleaned when shutdown response arrives");
+            clientT1.writeMessage(JsonCodec.stringify(JsonCodec.obj("jsonrpc", "2.0", "method", "exit")));
+            assertEquals(0, fut1.get(5, TimeUnit.SECONDS));
+        } finally {
+            clientT1.close();
+            serverT1.close();
+            exec1.shutdownNow();
+        }
+
+        // 2. Abrupt transport EOF (client disconnects without shutdown/exit) also cleans cache
+        Path cache2 = tempDir.resolve("home2").resolve(".mar").resolve("cache");
+        BuildCache.open(cache2).orElseThrow();
+        Files.writeString(cache2.resolve("exe").resolve("prog.exe"), "bin");
+
+        NioSocketLspTransport serverT2;
+        NioSocketLspTransport clientT2;
+        try (NioSocketLspTransport.Listener listener = new NioSocketLspTransport.Listener(0)) {
+            int port = listener.boundPort();
+            ExecutorService acceptExec = Executors.newSingleThreadExecutor();
+            try {
+                Future<NioSocketLspTransport> accepted = acceptExec.submit(listener::accept);
+                clientT2 = NioSocketLspTransport.connect("127.0.0.1", port);
+                serverT2 = accepted.get(5, TimeUnit.SECONDS);
+            } finally {
+                acceptExec.shutdownNow();
+            }
+        }
+        MarLspServer server2 = new MarLspServer(serverT2, ws1, () -> BuildCache.clearCacheDirectoryBestEffort(cache2));
+        ExecutorService exec2 = Executors.newSingleThreadExecutor();
+        try {
+            Future<Integer> fut2 = exec2.submit(server2::run);
+            clientT2.close(); // Abrupt EOF
+            assertEquals(0, fut2.get(5, TimeUnit.SECONDS));
+            assertFalse(Files.exists(cache2), "Cache must be cleaned on abrupt transport EOF");
+        } finally {
+            serverT2.close();
+            exec2.shutdownNow();
+        }
+    }
+
     private static Map<String, Object> readResponseById(LspTransport client, int expectedId) throws Exception {
         for (int i = 0; i < 30; i++) {
             String raw = client.readMessage();

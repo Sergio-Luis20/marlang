@@ -326,16 +326,14 @@ public class OsFileSystem implements WritableFileSystem {
   @Override
   public boolean exists(Path path) {
     if (path.isEmpty) return false;
-    string cp = path.raw.toCReady();
-    return native_exists(cp.cString());
+    return native_exists(path.raw);
   }
 
   private FileStat statInternal(Path path, boolean follow) {
     if (path.isEmpty) {
       throw new IOException("Cannot stat empty path");
     }
-    string cp = path.raw.toCReady();
-    NativeStatResult r = native_stat(cp.cString(), follow);
+    NativeStatResult r = native_stat(path.raw, follow);
     if (!r.ok) {
       throw new IOException("Path does not exist or cannot be inspected: \{path}");
     }
@@ -379,8 +377,7 @@ public class OsFileSystem implements WritableFileSystem {
     if (dir.isEmpty) {
       throw new IOException("Cannot create directory with empty path");
     }
-    string cp = dir.raw.toCReady();
-    if (native_mkdir(cp.cString()) != 0) {
+    if (native_mkdir(dir.raw) != 0) {
       throw new IOException("Failed to create directory: \{dir}");
     }
   }
@@ -401,8 +398,7 @@ public class OsFileSystem implements WritableFileSystem {
     if (par != null && par!.raw != norm.raw) {
       mkdirAll(par!);
     }
-    string cp = norm.raw.toCReady();
-    if (native_mkdir(cp.cString()) != 0) {
+    if (native_mkdir(norm.raw) != 0) {
       if (isDir(norm)) {
         return;
       }
@@ -415,17 +411,16 @@ public class OsFileSystem implements WritableFileSystem {
     if (path.isEmpty) {
       throw new IOException("Cannot delete empty path");
     }
-    string cp = path.raw.toCReady();
-    NativeStatResult st = native_stat(cp.cString(), false);
+    NativeStatResult st = native_stat(path.raw, false);
     if (!st.ok) {
       throw new IOException("Cannot delete non-existent path: \{path}");
     }
     if (st.fileType == 1u8) {
-      if (native_rmdir(cp.cString()) != 0) {
+      if (native_rmdir(path.raw) != 0) {
         throw new IOException("Failed to remove directory: \{path}");
       }
     } else {
-      if (native_unlink(cp.cString()) != 0) {
+      if (native_unlink(path.raw) != 0) {
         throw new IOException("Failed to delete file: \{path}");
       }
     }
@@ -436,9 +431,7 @@ public class OsFileSystem implements WritableFileSystem {
     if (from.isEmpty || to.isEmpty) {
       throw new IOException("Source and destination paths cannot be empty");
     }
-    string cf = from.raw.toCReady();
-    string ct = to.raw.toCReady();
-    if (native_rename(cf.cString(), ct.cString()) != 0) {
+    if (native_rename(from.raw, to.raw) != 0) {
       throw new IOException("Failed to rename '\{from}' to '\{to}'");
     }
   }
@@ -448,9 +441,7 @@ public class OsFileSystem implements WritableFileSystem {
     if (src.isEmpty || dst.isEmpty) {
       throw new IOException("Source and destination paths cannot be empty");
     }
-    string cs = src.raw.toCReady();
-    string cd = dst.raw.toCReady();
-    if (native_copy_file(cs.cString(), cd.cString(), overwrite) != 0) {
+    if (native_copy_file(src.raw, dst.raw, overwrite) != 0) {
       throw new IOException("Failed to copy '\{src}' to '\{dst}'");
     }
   }

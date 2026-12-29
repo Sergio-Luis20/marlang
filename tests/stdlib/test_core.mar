@@ -1,0 +1,76 @@
+import mario;
+import testing;
+
+class DummyResource implements Closeable {
+  public boolean closed;
+  public DummyResource() {
+    this.closed = false;
+  }
+  @Override
+  public void close() {
+    this.closed = true;
+  }
+}
+
+void test_maybe() {
+  Maybe<int> m = some(42);
+  assert_true(m.isPresent);
+  assert_false(m.isEmpty);
+  assert_equals(42, m.unwrap());
+  assert_equals(42, m.expect("should exist"));
+  assert_equals(42, m.orElse(0));
+
+  Maybe<int> doubled = m.map<int>((int x) -> x * 2);
+  assert_equals(84, doubled.unwrap());
+
+  Maybe<int> filteredOk = doubled.filter((int x) -> x > 50);
+  assert_true(filteredOk.isPresent);
+  Maybe<int> filteredOut = doubled.filter((int x) -> x > 100);
+  assert_true(filteredOut.isEmpty);
+
+  Maybe<string> flat = m.flatMap<string>((int x) -> some("v=\{x}"));
+  assert_equals("v=42", flat.unwrap());
+
+  Maybe<int> empty = Maybe<int>.none();
+  assert_true(empty.isEmpty);
+  assert_false(empty.isPresent);
+  assert_equals(99, empty.orElse(99));
+  assert_equals(77, empty.orElseGet(() -> 77));
+  assert_throws<NoSuchElementException>(() -> { empty.unwrap(); });
+  assert_throws<NoSuchElementException>(() -> { empty.expect("custom"); });
+
+  // Maybe<T> works for nullable reference types too
+  Maybe<DummyResource> noneRef = Maybe<DummyResource>.none();
+  assert_true(noneRef.isEmpty);
+  DummyResource res = new DummyResource();
+  Maybe<DummyResource> someRef = some(res);
+  assert_true(someRef.isPresent);
+  assert_same(res, someRef.unwrap());
+}
+
+void test_closeable_and_exceptions() {
+  DummyResource res = new DummyResource();
+  assert_false(res.closed);
+  try (DummyResource r = res) {
+    assert_false(r.closed);
+  }
+  assert_true(res.closed);
+
+  // Throwable cause, suppressed, and stack trace
+  IllegalArgumentException root = new IllegalArgumentException("root cause");
+  IllegalStateException wrap = new IllegalStateException("outer", root);
+  wrap.addSuppressed(new UnsupportedOperationException("sup"));
+  assert_equals("outer", wrap.message);
+  assert_same(root, wrap.cause);
+  assert_equals(1ul, wrap.getSuppressed().length);
+  StackTraceElement[] frames = wrap.getStackTrace();
+  assert_true(frames.length > 0ul);
+  assert_true(wrap.formatStackTrace().length > 0ul);
+}
+
+int main() {
+  test_maybe();
+  test_closeable_and_exceptions();
+  stdout.println("ALL core tests passed!");
+  return 0;
+}

@@ -1,19 +1,17 @@
 @file:Platform(os = "windows")
 import parent process;
 
-// ==================== Win32 Process & Pipe Bindings (kernel32 + UCRT) ====================
-
 private struct WinSecurityAttributes {
   public uint nLength;
   public void* lpSecurityDescriptor;
   public int bInheritHandle;
 }
 
-private struct WinStartupInfoA {
+private struct WinStartupInfoW {
   public uint cb;
-  public byte* lpReserved;
-  public byte* lpDesktop;
-  public byte* lpTitle;
+  public ushort* lpReserved;
+  public ushort* lpDesktop;
+  public ushort* lpTitle;
   public uint dwX;
   public uint dwY;
   public uint dwXSize;
@@ -37,27 +35,41 @@ private struct WinProcessInformation {
   public uint dwThreadId;
 }
 
+private struct WinStdinWriterCtx {
+  public int stdinFd;
+  public const ubyte* data;
+  public ulong length;
+}
+
 private extern int CreatePipe(void** hReadPipe, void** hWritePipe, WinSecurityAttributes* lpPipeAttributes, uint nSize);
 private extern int SetHandleInformation(void* hObject, uint dwMask, uint dwFlags);
-private extern int CreateProcessA(
-    const byte* lpApplicationName,
-    byte* lpCommandLine,
+private extern int CreateProcessW(
+    const ushort* lpApplicationName,
+    ushort* lpCommandLine,
     void* lpProcessAttributes,
     void* lpThreadAttributes,
     int bInheritHandles,
     uint dwCreationFlags,
     void* lpEnvironment,
-    const byte* lpCurrentDirectory,
-    WinStartupInfoA* lpStartupInfo,
+    const ushort* lpCurrentDirectory,
+    WinStartupInfoW* lpStartupInfo,
     WinProcessInformation* lpProcessInformation
+);
+private extern void* CreateThread(
+    void* lpThreadAttributes,
+    ulong dwStackSize,
+    uint(void*) lpStartAddress,
+    void* lpParameter,
+    uint dwCreationFlags,
+    uint* lpThreadId
 );
 private extern uint WaitForSingleObject(void* hHandle, uint dwMilliseconds);
 private extern int GetExitCodeProcess(void* hProcess, uint* lpExitCode);
 private extern int TerminateProcess(void* hProcess, uint uExitCode);
 private extern int CloseHandle(void* hObject);
 private extern void* GetStdHandle(uint nStdHandle);
-private extern void* CreateFileA(
-    const byte* lpFileName,
+private extern void* CreateFileW(
+    const ushort* lpFileName,
     uint dwDesiredAccess,
     uint dwShareMode,
     WinSecurityAttributes* lpSecurityAttributes,
@@ -77,25 +89,28 @@ private extern void Sleep(uint dwMilliseconds);
 private extern int _open_osfhandle(long osfhandle, int flags);
 private extern long _get_osfhandle(int fd);
 private extern int _read(int fd, void* buffer, uint count);
+private extern int _write(int fd, const void* buffer, uint count);
+private extern int _close(int fd);
 
-private const uint WIN_HANDLE_FLAG_INHERIT  = 0x00000001u32;
-private const uint WIN_STARTF_USESTDHANDLES = 0x00000100u32;
-private const uint WIN_STD_INPUT_HANDLE     = 0xFFFFFFF6u32; // (DWORD)-10
-private const uint WIN_STD_OUTPUT_HANDLE    = 0xFFFFFFF5u32; // (DWORD)-11
-private const uint WIN_STD_ERROR_HANDLE     = 0xFFFFFFF4u32; // (DWORD)-12
-private const uint WIN_WAIT_OBJECT_0        = 0u32;
-private const uint WIN_WAIT_TIMEOUT         = 258u32;
-private const uint WIN_INFINITE             = 0xFFFFFFFFu32;
-private const uint WIN_GENERIC_READ         = 0x80000000u32;
-private const uint WIN_GENERIC_WRITE        = 0x40000000u32;
-private const uint WIN_FILE_APPEND_DATA     = 0x00000004u32;
-private const uint WIN_FILE_SHARE_RW        = 0x00000003u32;
-private const uint WIN_OPEN_EXISTING        = 3u32;
-private const uint WIN_CREATE_ALWAYS        = 2u32;
-private const uint WIN_OPEN_ALWAYS          = 4u32;
-private const uint WIN_FILE_ATTR_NORMAL     = 0x00000080u32;
-private const int  WIN_O_BINARY             = 0x8000;
-private const int  WIN_O_RDONLY             = 0x0000;
+private const uint WIN_HANDLE_FLAG_INHERIT        = 0x00000001u32;
+private const uint WIN_STARTF_USESTDHANDLES       = 0x00000100u32;
+private const uint WIN_CREATE_UNICODE_ENVIRONMENT = 0x00000400u32;
+private const uint WIN_STD_INPUT_HANDLE           = 0xFFFFFFF6u32;
+private const uint WIN_STD_OUTPUT_HANDLE          = 0xFFFFFFF5u32;
+private const uint WIN_STD_ERROR_HANDLE           = 0xFFFFFFF4u32;
+private const uint WIN_WAIT_OBJECT_0              = 0u32;
+private const uint WIN_WAIT_TIMEOUT               = 258u32;
+private const uint WIN_INFINITE                   = 0xFFFFFFFFu32;
+private const uint WIN_GENERIC_READ               = 0x80000000u32;
+private const uint WIN_GENERIC_WRITE              = 0x40000000u32;
+private const uint WIN_FILE_APPEND_DATA           = 0x00000004u32;
+private const uint WIN_FILE_SHARE_RW              = 0x00000003u32;
+private const uint WIN_OPEN_EXISTING              = 3u32;
+private const uint WIN_CREATE_ALWAYS              = 2u32;
+private const uint WIN_OPEN_ALWAYS                = 4u32;
+private const uint WIN_FILE_ATTR_NORMAL           = 0x00000080u32;
+private const int  WIN_O_BINARY                   = 0x8000;
+private const int  WIN_O_RDONLY                   = 0x0000;
 
 private void append_win_quoted_arg(StringBuilder sb, string arg) {
   ulong len = arg.length;
@@ -128,7 +143,7 @@ private void append_win_quoted_arg(StringBuilder sb, string arg) {
         sb.append('\\');
       }
       backslashes = 0ul;
-      sb.append((char) b);
+      sb.appendBytes(buf, i, 1ul);
     }
   }
   for (ulong k = 0ul; k < backslashes * 2ul; k++) {
@@ -137,54 +152,40 @@ private void append_win_quoted_arg(StringBuilder sb, string arg) {
   sb.append('"');
 }
 
-private ubyte[] build_win_cmdline(string program, string[] args) {
+private ushort[] build_win_cmdline_w(string program, string[] args) {
   StringBuilder sb = new StringBuilder(program.length + 32ul);
   append_win_quoted_arg(sb, program);
   for (ulong i = 0ul; i < args.length; i++) {
     sb.append(' ');
     append_win_quoted_arg(sb, args[i]);
   }
-  string line = sb.toString();
-  ubyte[] out = new ubyte[line.length + 1ul];
-  const ubyte* src = (const ubyte*) line.buffer;
-  for (ulong i = 0ul; i < line.length; i++) {
-    out[i] = src[i];
-  }
-  out[line.length] = 0u8;
-  return out;
+  return win_utf8_to_utf16z(sb.toString());
 }
 
-private ubyte[] build_win_env_block(string[] keys, string[] values) {
-  ulong total = 1ul; // final terminating NUL
+private ushort[] build_win_env_block_w(string[] keys, string[] values) {
+  ArrayList<ushort[]> encoded = new ArrayList<ushort[]>(keys.length);
+  ulong totalUnits = 1ul;
   for (ulong i = 0ul; i < keys.length; i++) {
-    total += keys[i].length + 1ul + values[i].length + 1ul;
+    string pair = "\{keys[i]}=\{values[i]}";
+    ushort[] wpair = win_utf8_to_utf16z(pair);
+    encoded.add(wpair);
+    totalUnits += wpair.length;
   }
-  if (total < 2ul) {
-    total = 2ul;
+  if (totalUnits < 2ul) {
+    totalUnits = 2ul;
   }
-  ubyte[] block = new ubyte[total];
+  ushort[] block = new ushort[totalUnits];
   ulong pos = 0ul;
-  for (ulong i = 0ul; i < keys.length; i++) {
-    string k = keys[i];
-    string v = values[i];
-    const ubyte* kb = (const ubyte*) k.buffer;
-    const ubyte* vb = (const ubyte*) v.buffer;
-    for (ulong j = 0ul; j < k.length; j++) {
-      block[pos] = kb[j];
+  for (ulong i = 0ul; i < encoded.size(); i++) {
+    ushort[] wpair = encoded[i];
+    for (ulong j = 0ul; j < wpair.length; j++) {
+      block[pos] = wpair[j];
       pos++;
     }
-    block[pos] = 61u8; // '='
-    pos++;
-    for (ulong j = 0ul; j < v.length; j++) {
-      block[pos] = vb[j];
-      pos++;
-    }
-    block[pos] = 0u8;
-    pos++;
   }
-  block[pos] = 0u8;
-  if (pos + 1ul < total) {
-    block[pos + 1ul] = 0u8;
+  block[pos] = 0u16;
+  if (pos + 1ul < totalUnits) {
+    block[pos + 1ul] = 0u16;
   }
   return block;
 }
@@ -192,14 +193,15 @@ private ubyte[] build_win_env_block(string[] keys, string[] values) {
 private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttributes* sa) {
   void* invalid = (void*) (-1l);
   if (s.kind == StdioKind.DISCARD) {
+    ushort[] wnul = win_utf8_to_utf16z("NUL");
     uint access = isInput ? WIN_GENERIC_READ : WIN_GENERIC_WRITE;
-    void* h = CreateFileA(c"NUL", access, WIN_FILE_SHARE_RW, sa, WIN_OPEN_EXISTING, WIN_FILE_ATTR_NORMAL, null);
+    void* h = CreateFileW(&wnul[0], access, WIN_FILE_SHARE_RW, sa, WIN_OPEN_EXISTING, WIN_FILE_ATTR_NORMAL, null);
     if (h == invalid || h == null) {
       throw new IOException("Failed to open NUL device for child stdio redirection");
     }
     return h;
   }
-  string cp = s.filePath.toCReady();
+  ushort[] wpath = win_utf8_to_utf16z(s.filePath);
   uint access = WIN_GENERIC_READ;
   uint disp = WIN_OPEN_EXISTING;
   if (s.kind == StdioKind.FILE_WRITE) {
@@ -209,7 +211,7 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
     access = WIN_FILE_APPEND_DATA;
     disp = WIN_OPEN_ALWAYS;
   }
-  void* h = CreateFileA(cp.cString(), access, WIN_FILE_SHARE_RW, sa, disp, WIN_FILE_ATTR_NORMAL, null);
+  void* h = CreateFileW(&wpath[0], access, WIN_FILE_SHARE_RW, sa, disp, WIN_FILE_ATTR_NORMAL, null);
   if (h == invalid || h == null) {
     throw new IOException("Failed to open stdio redirect file: \{s.filePath}");
   }
@@ -239,7 +241,6 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
   void* parentErrRead = null;
 
   if (customHandles) {
-    // 1. Stdin
     if (cfg.stdinCfg.kind == StdioKind.INHERIT) {
       childIn = GetStdHandle(WIN_STD_INPUT_HANDLE);
     } else if (cfg.stdinCfg.kind == StdioKind.PIPED) {
@@ -257,7 +258,6 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
       closeChildIn = true;
     }
 
-    // 2. Stdout
     if (cfg.stdoutCfg.kind == StdioKind.INHERIT) {
       childOut = GetStdHandle(WIN_STD_OUTPUT_HANDLE);
     } else if (cfg.stdoutCfg.kind == StdioKind.PIPED) {
@@ -277,7 +277,6 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
       closeChildOut = true;
     }
 
-    // 3. Stderr
     if (cfg.mergeStderr) {
       childErr = childOut;
     } else if (cfg.stderrCfg.kind == StdioKind.INHERIT) {
@@ -302,8 +301,8 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
     }
   }
 
-  WinStartupInfoA si;
-  si.cb = (uint) sizeof(WinStartupInfoA);
+  WinStartupInfoW si;
+  si.cb = (uint) sizeof(WinStartupInfoW);
   si.lpReserved = null;
   si.lpDesktop = null;
   si.lpTitle = null;
@@ -328,26 +327,26 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
   pi.dwProcessId = 0u32;
   pi.dwThreadId = 0u32;
 
-  ubyte[] cmdBuf = build_win_cmdline(cfg.program, cfg.args);
-  ubyte[] envBuf = cfg.customEnv ? build_win_env_block(cfg.envKeys, cfg.envValues) : new ubyte[0];
+  ushort[] cmdBuf = build_win_cmdline_w(cfg.program, cfg.args);
+  ushort[] envBuf = cfg.customEnv ? build_win_env_block_w(cfg.envKeys, cfg.envValues) : new ushort[0];
   void* envPtr = cfg.customEnv ? (void*) &envBuf[0] : null;
-  string cwdReady = cfg.workingDir.length > 0ul ? cfg.workingDir.toCReady() : "";
-  const byte* cwdPtr = cfg.workingDir.length > 0ul ? cwdReady.cString() : null;
+  uint creationFlags = cfg.customEnv ? WIN_CREATE_UNICODE_ENVIRONMENT : 0u32;
+  ushort[] cwdBuf = cfg.workingDir.length > 0ul ? win_utf8_to_utf16z(cfg.workingDir) : new ushort[0];
+  const ushort* cwdPtr = cfg.workingDir.length > 0ul ? &cwdBuf[0] : null;
 
-  int ok = CreateProcessA(
+  int ok = CreateProcessW(
       null,
-      (byte*) &cmdBuf[0],
+      &cmdBuf[0],
       null,
       null,
       customHandles ? 1 : 0,
-      0u32,
+      creationFlags,
       envPtr,
       cwdPtr,
       &si,
       &pi
   );
 
-  // Close child-side handles in parent regardless of success
   if (closeChildIn && childIn != null) CloseHandle(childIn);
   if (closeChildOut && childOut != null) CloseHandle(childOut);
   if (closeChildErr && childErr != null) CloseHandle(childErr);
@@ -391,8 +390,8 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
   uint waitMs;
   if (timeoutMillis < 0l) {
     waitMs = WIN_INFINITE;
-  } else if (timeoutMillis > 0x7FFFFFFFl) {
-    waitMs = 0x7FFFFFFFu32;
+  } else if (timeoutMillis > 0x7FFFFFFEl) {
+    waitMs = 0x7FFFFFFEu32;
   } else {
     waitMs = (uint) timeoutMillis;
   }
@@ -423,28 +422,76 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
   }
 }
 
-@Actual internal void native_process_drain_pipes(
+private uint win_stdin_writer_thread(void* rawCtx) {
+  WinStdinWriterCtx* ctx = (WinStdinWriterCtx*) rawCtx;
+  ulong off = 0ul;
+  ulong total = ctx.length;
+  const ubyte* ptr = ctx.data;
+  while (off < total) {
+    ulong rem = total - off;
+    uint chunk = rem > 32768ul ? 32768u32 : (uint) rem;
+    int written = _write(ctx.stdinFd, (const void*) (ptr + off), chunk);
+    if (written <= 0) {
+      break;
+    }
+    off += (ulong) written;
+  }
+  _close(ctx.stdinFd);
+  return 0u32;
+}
+
+@Actual internal void native_process_communicate(
+    int stdinFd,
+    Slice<ubyte> stdinData,
     int stdoutFd,
     int stderrFd,
     ByteArrayOutputStream outBuf,
     ByteArrayOutputStream errBuf
 ) {
+  WinStdinWriterCtx writerCtx;
+  writerCtx.stdinFd = stdinFd;
+  writerCtx.data = stdinData.length > 0ul ? &stdinData[0] : null;
+  writerCtx.length = stdinData.length;
+  void* writerThread = null;
+
+  if (stdinFd >= 0) {
+    if (stdinData.length == 0ul) {
+      _close(stdinFd);
+    } else {
+      writerThread = CreateThread(null, 0ul, win_stdin_writer_thread, (void*) &writerCtx, 0u32, null);
+      if (writerThread == null) {
+        _close(stdinFd);
+        throw new IOException("Failed to create stdin writer thread for child process");
+      }
+    }
+  }
+
   boolean outOpen = stdoutFd >= 0;
   boolean errOpen = stderrFd >= 0;
   void* hOut = outOpen ? (void*) _get_osfhandle(stdoutFd) : null;
   void* hErr = errOpen ? (void*) _get_osfhandle(stderrFd) : null;
-  byte[4096] tmp;
+  byte[8192] tmp;
 
-  while (outOpen || errOpen) {
-    boolean progress = false;
+  try {
+    while (outOpen || errOpen) {
+      boolean progress = false;
 
-    if (outOpen) {
-      uint avail = 0u32;
-      int peekOk = PeekNamedPipe(hOut, null, 0u32, null, &avail, null);
-      if (peekOk != 0) {
-        if (avail > 0u32) {
-          uint toRead = avail > 4096u32 ? 4096u32 : avail;
-          int n = _read(stdoutFd, (void*) &tmp[0], toRead);
+      if (outOpen) {
+        uint avail = 0u32;
+        int peekOk = PeekNamedPipe(hOut, null, 0u32, null, &avail, null);
+        if (peekOk != 0) {
+          if (avail > 0u32) {
+            uint toRead = avail > 8192u32 ? 8192u32 : avail;
+            int n = _read(stdoutFd, (void*) &tmp[0], toRead);
+            if (n > 0) {
+              outBuf.write(&tmp[0], 0ul, (ulong) n);
+              progress = true;
+            } else {
+              outOpen = false;
+            }
+          }
+        } else {
+          int n = _read(stdoutFd, (void*) &tmp[0], 8192u32);
           if (n > 0) {
             outBuf.write(&tmp[0], 0ul, (ulong) n);
             progress = true;
@@ -452,24 +499,24 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
             outOpen = false;
           }
         }
-      } else {
-        int n = _read(stdoutFd, (void*) &tmp[0], 4096u32);
-        if (n > 0) {
-          outBuf.write(&tmp[0], 0ul, (ulong) n);
-          progress = true;
-        } else {
-          outOpen = false;
-        }
       }
-    }
 
-    if (errOpen) {
-      uint avail = 0u32;
-      int peekOk = PeekNamedPipe(hErr, null, 0u32, null, &avail, null);
-      if (peekOk != 0) {
-        if (avail > 0u32) {
-          uint toRead = avail > 4096u32 ? 4096u32 : avail;
-          int n = _read(stderrFd, (void*) &tmp[0], toRead);
+      if (errOpen) {
+        uint avail = 0u32;
+        int peekOk = PeekNamedPipe(hErr, null, 0u32, null, &avail, null);
+        if (peekOk != 0) {
+          if (avail > 0u32) {
+            uint toRead = avail > 8192u32 ? 8192u32 : avail;
+            int n = _read(stderrFd, (void*) &tmp[0], toRead);
+            if (n > 0) {
+              errBuf.write(&tmp[0], 0ul, (ulong) n);
+              progress = true;
+            } else {
+              errOpen = false;
+            }
+          }
+        } else {
+          int n = _read(stderrFd, (void*) &tmp[0], 8192u32);
           if (n > 0) {
             errBuf.write(&tmp[0], 0ul, (ulong) n);
             progress = true;
@@ -477,19 +524,16 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
             errOpen = false;
           }
         }
-      } else {
-        int n = _read(stderrFd, (void*) &tmp[0], 4096u32);
-        if (n > 0) {
-          errBuf.write(&tmp[0], 0ul, (ulong) n);
-          progress = true;
-        } else {
-          errOpen = false;
-        }
+      }
+
+      if (!progress && (outOpen || errOpen)) {
+        Sleep(1u32);
       }
     }
-
-    if (!progress && (outOpen || errOpen)) {
-      Sleep(1u32);
+  } finally {
+    if (writerThread != null) {
+      WaitForSingleObject(writerThread, WIN_INFINITE);
+      CloseHandle(writerThread);
     }
   }
 }

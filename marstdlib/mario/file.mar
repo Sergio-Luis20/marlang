@@ -60,8 +60,7 @@ public class FileInputStream extends InputStream {
     if (path.length == 0ul) {
       throw new IllegalArgumentException("File path cannot be empty");
     }
-    string cpath = path.toCReady();
-    int fd = native_open(cpath.cString(), NATIVE_O_RDONLY | NATIVE_O_BINARY, 0);
+    int fd = native_open(path, NATIVE_O_RDONLY | NATIVE_O_BINARY, 0);
     if (fd < 0) {
       throw new IOException("Failed to open file for reading: \{path}");
     }
@@ -136,8 +135,7 @@ public class FileOutputStream extends OutputStream {
       case APPEND:     flags = flags | NATIVE_O_APPEND; break;
       case CREATE_NEW: flags = flags | NATIVE_O_EXCL; break;
     }
-    string cpath = path.toCReady();
-    int fd = native_open(cpath.cString(), flags, NATIVE_S_IREAD | NATIVE_S_IWRITE);
+    int fd = native_open(path, flags, NATIVE_S_IREAD | NATIVE_S_IWRITE);
     if (fd < 0) {
       throw new IOException("Failed to open file for writing: \{path}");
     }

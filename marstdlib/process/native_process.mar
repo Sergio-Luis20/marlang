@@ -1,7 +1,5 @@
 import parent process;
 
-// ==================== Cross-Platform Native Process Contract ====================
-
 internal struct NativeSpawnConfig {
   public string program;
   public string[] args;
@@ -64,10 +62,12 @@ internal struct NativeProcessHandle {
 }
 
 @Expect internal NativeProcessHandle native_process_spawn(NativeSpawnConfig cfg);
-@Expect internal int? native_process_wait(long handleValue, long timeoutMillis); // <0 = infinite, 0 = poll
+@Expect internal int? native_process_wait(long handleValue, long timeoutMillis);
 @Expect internal boolean native_process_kill(long handleValue);
 @Expect internal void native_process_close_handle(long handleValue);
-@Expect internal void native_process_drain_pipes(
+@Expect internal void native_process_communicate(
+    int stdinFd,
+    Slice<ubyte> stdinData,
     int stdoutFd,
     int stderrFd,
     ByteArrayOutputStream outBuf,

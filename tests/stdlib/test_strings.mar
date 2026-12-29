@@ -1,0 +1,63 @@
+import strings;
+import mario;
+import testing;
+
+void test_inspect_and_search() {
+  assert_true(is_empty(""));
+  assert_false(is_empty("a"));
+  assert_true(is_blank("   \t\r\n"));
+  assert_false(is_blank("  x "));
+  assert_true(is_ascii("Hello 123!"));
+  assert_false(is_ascii("Olá"));
+  assert_true(is_numeric_ascii("0123456789"));
+  assert_true(is_hex_ascii("deadBEEF09"));
+
+  assert_true(starts_with("marlang", "mar"));
+  assert_true(ends_with("marlang", "lang"));
+  assert_true(equals_ignore_case_ascii("MarLang", "marlang"));
+  assert_equals(0, compare("abc", "abc"));
+  assert_true(compare("abc", "abd") < 0);
+
+  assert_equals(4ul, index_of("one two two", "two")!);
+  assert_equals(8ul, last_index_of("one two two", "two")!);
+  assert_true(index_of("abc", "xyz") == null);
+  assert_true(contains("marstdlib", "std"));
+  assert_equals(3ul, count_matches("ababa_ab", "ab"));
+  assert_equals("pre_", common_prefix("pre_one", "pre_two", "pre_three"));
+  assert_equals("_end", common_suffix("a_end", "bb_end"));
+}
+
+void test_transform_and_builder() {
+  assert_equals("hello", trim("  \t hello \r\n "));
+  assert_equals("HELLO", to_upper_ascii("HeLLo"));
+  assert_equals("hello", to_lower_ascii("HeLLo"));
+  assert_equals("a-b-c", replace("a::b::c", "::", "-"));
+  assert_equals("dcba", reverse("abcd"));
+  assert_equals("00042", pad_start("42", 5ul, '0'));
+  assert_equals("42   ", pad_end("42", 5ul, ' '));
+  assert_equals("world", substring_between("hello [world]!", "[", "]")!);
+
+  string[] parts = split("alpha,beta,gamma", ",");
+  assert_equals(3ul, parts.length);
+  assert_equals("alpha", parts[0]);
+  assert_equals("beta", parts[1]);
+  assert_equals("gamma", parts[2]);
+  assert_equals("alpha | beta | gamma", join(parts, " | "));
+
+  // UTF-8 StringBuilder operations
+  StringBuilder sb = new StringBuilder();
+  sb.append("Mar").append(' ').append("🚀").append(" café");
+  assert_equals("Mar 🚀 café", sb.toString());
+  sb.insert(0ul, "[");
+  sb.append("]");
+  assert_equals("[Mar 🚀 café]", sb.toString());
+  sb.clear();
+  assert_equals("", sb.toString());
+}
+
+int main() {
+  test_inspect_and_search();
+  test_transform_and_builder();
+  stdout.println("ALL strings tests passed!");
+  return 0;
+}

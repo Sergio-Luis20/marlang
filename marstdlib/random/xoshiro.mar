@@ -167,12 +167,13 @@ class XoshiroRandom implements Random, Cloneable {
   }
 
   /**
-   * Returns a cloned independent stream by cloning the current state and
-   * advancing the clone by `2^128` steps via `jump()`.
+   * Forks an independent stream from the current state and advances this parent
+   * generator by `2^128` steps via `jump()` so parent, child, and repeated
+   * calls to `split()` never overlap.
    */
   public XoshiroRandom split() {
     XoshiroRandom child = new XoshiroRandom(s0, s1, s2, s3);
-    child.jump();
+    jump();
     return child;
   }
 
@@ -248,9 +249,14 @@ class SyncRandom implements Random {
     inner.fillBytes(dest);
   }
 
-  /** Forks an independent non-synchronized `XoshiroRandom` stream advanced by `2^128` steps. */
+  /**
+   * Forks an independent non-synchronized `XoshiroRandom` stream from the
+   * current state and advances this parent generator by `2^128` steps via
+   * `jump()` so parent, child, and repeated splits never overlap.
+   */
   public synchronized XoshiroRandom split() {
+    XoshiroRandom child = inner.clone();
     inner.jump();
-    return inner.clone();
+    return child;
   }
 }

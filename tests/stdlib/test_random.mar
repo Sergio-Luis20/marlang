@@ -246,12 +246,44 @@ void test_sync_global_and_secure() {
   assert_true(double.isFinite(secNorm));
 }
 
+
+void test_split_independence_regression() {
+  // #2: SyncRandom.split() must NOT produce identical streams to parent, and
+  // consecutive split() calls must produce distinct streams!
+  SyncRandom sParent = new SyncRandom(20261229ul);
+  XoshiroRandom sChild1 = sParent.split();
+  XoshiroRandom sChild2 = sParent.split();
+
+  boolean parentDiffChild1 = false;
+  boolean parentDiffChild2 = false;
+  boolean child1DiffChild2 = false;
+  for (int i = 0; i < 8; i++) {
+    ulong p = sParent.randULong();
+    ulong c1 = sChild1.randULong();
+    ulong c2 = sChild2.randULong();
+    if (p != c1) parentDiffChild1 = true;
+    if (p != c2) parentDiffChild2 = true;
+    if (c1 != c2) child1DiffChild2 = true;
+  }
+  assert_true(parentDiffChild1, "SyncRandom.split() child1 must differ from parent");
+  assert_true(parentDiffChild2, "SyncRandom.split() child2 must differ from parent");
+  assert_true(child1DiffChild2, "Consecutive SyncRandom.split() streams must differ");
+
+  // XoshiroRandom.split() must follow the exact same contract
+  XoshiroRandom xParent = new XoshiroRandom(20261229ul);
+  XoshiroRandom xChild1 = xParent.split();
+  XoshiroRandom xChild2 = xParent.split();
+  assert_true(xParent.randULong() != xChild1.randULong());
+  assert_true(xChild1.randULong() != xChild2.randULong());
+}
+
 int main() {
   test_determinism_and_jump();
   test_all_primitives_and_bounds();
   test_distributions();
   test_bytes_shuffle_and_choose();
   test_sync_global_and_secure();
+  test_split_independence_regression();
   stdout.println("ALL random tests passed! Sample global rng int(1..100): \{rng.randInt(1, 101)}");
   return 0;
 }

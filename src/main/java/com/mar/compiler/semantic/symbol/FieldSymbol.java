@@ -20,6 +20,7 @@ public final class FieldSymbol implements Symbol {
     private final boolean isStatic;
     private int fieldIndex = -1;
     private long byteOffset = -1;
+    private CompositeSemanticType exactConcreteType;
 
     public FieldSymbol(
             String name,
@@ -77,6 +78,14 @@ public final class FieldSymbol implements Symbol {
 
     public long byteOffset() {
         return byteOffset;
+    }
+
+    public CompositeSemanticType exactConcreteType() {
+        return exactConcreteType;
+    }
+
+    public void setExactConcreteType(CompositeSemanticType exactConcreteType) {
+        this.exactConcreteType = exactConcreteType;
     }
 
     public void setLayout(int fieldIndex, long byteOffset) {

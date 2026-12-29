@@ -4,7 +4,7 @@ import parent mario;
 
 @Inline(InlineMode.ALWAYS)
 private boolean is_path_sep_byte(ubyte b) {
-  return b == 47u8 || b == 92u8; // '/' or '\\'
+  return b == 47u8 || (NATIVE_IS_WINDOWS && b == 92u8);
 }
 
 @Inline(InlineMode.ALWAYS)
@@ -15,23 +15,22 @@ private boolean is_ascii_letter_byte(ubyte b) {
 private ulong path_prefix_len(string s) {
   ulong len = s.length;
   const ubyte* buf = (const ubyte*) s.buffer;
-  // Windows drive prefix: "C:\" or "C:/" or "C:"
-  if (len >= 2ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8) {
-    if (len >= 3ul && is_path_sep_byte(buf[2])) {
-      return 3ul;
+  if (NATIVE_IS_WINDOWS) {
+    if (len >= 2ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8) {
+      if (len >= 3ul && is_path_sep_byte(buf[2])) {
+        return 3ul;
+      }
+      return 2ul;
     }
-    return 2ul;
+    if (len >= 2ul && is_path_sep_byte(buf[0]) && is_path_sep_byte(buf[1])) {
+      ulong i = 2ul;
+      while (i < len && !is_path_sep_byte(buf[i])) i++;
+      if (i < len) i++;
+      while (i < len && !is_path_sep_byte(buf[i])) i++;
+      if (i < len) i++;
+      return i;
+    }
   }
-  // UNC path: "\\server\share" or "//server/share"
-  if (len >= 2ul && is_path_sep_byte(buf[0]) && is_path_sep_byte(buf[1])) {
-    ulong i = 2ul;
-    while (i < len && !is_path_sep_byte(buf[i])) i++;
-    if (i < len) i++;
-    while (i < len && !is_path_sep_byte(buf[i])) i++;
-    if (i < len) i++;
-    return i;
-  }
-  // POSIX root: "/"
   if (len >= 1ul && is_path_sep_byte(buf[0])) {
     return 1ul;
   }
@@ -113,8 +112,7 @@ public struct Path implements Comparable<Path> {
     if (dir.isEmpty) {
       throw new IOException("Cannot change working directory to empty path");
     }
-    string cdir = dir.value.toCReady();
-    if (native_chdir(cdir.cString()) != 0) {
+    if (native_chdir(dir.value) != 0) {
       throw new IOException("Failed to change working directory to: \{dir}");
     }
   }
@@ -136,8 +134,7 @@ public struct Path implements Comparable<Path> {
       temp_name_counter++;
       string name = "\{prefix}\{ts}_\{temp_name_counter}";
       Path candidate = base.join(name);
-      string cc = candidate.value.toCReady();
-      if (native_mkdir(cc.cString()) == 0) {
+      if (native_mkdir(candidate.value) == 0) {
         return candidate;
       }
     }
@@ -156,9 +153,8 @@ public struct Path implements Comparable<Path> {
       temp_name_counter++;
       string name = "\{prefix}\{ts}_\{temp_name_counter}\{suffix}";
       Path candidate = base.join(name);
-      string cc = candidate.value.toCReady();
       int fd = native_open(
-          cc.cString(),
+          candidate.value,
           NATIVE_O_WRONLY | NATIVE_O_CREAT | NATIVE_O_EXCL | NATIVE_O_BINARY,
           NATIVE_S_IREAD | NATIVE_S_IWRITE
       );
@@ -188,7 +184,7 @@ public struct Path implements Comparable<Path> {
       if (len == 0ul) return false;
       const ubyte* buf = (const ubyte*) value.buffer;
       if (is_path_sep_byte(buf[0])) return true;
-      if (len >= 3ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8 && is_path_sep_byte(buf[2])) {
+      if (NATIVE_IS_WINDOWS && len >= 3ul && is_ascii_letter_byte(buf[0]) && buf[1] == 58u8 && is_path_sep_byte(buf[2])) {
         return true;
       }
       return false;
@@ -210,7 +206,7 @@ public struct Path implements Comparable<Path> {
     ubyte last = buf[value.length - 1ul];
     StringBuilder sb = new StringBuilder(value.length + other.value.length + 1ul);
     sb.append(value);
-    if (!is_path_sep_byte(last) && last != 58u8) {
+    if (!is_path_sep_byte(last) && !(NATIVE_IS_WINDOWS && last == 58u8)) {
       sb.append(PATH_SEPARATOR);
     }
     sb.append(other.value);
@@ -400,8 +396,7 @@ public struct Path implements Comparable<Path> {
     if (isEmpty) {
       throw new IOException("Cannot resolve realPath of empty path");
     }
-    string cpath = value.toCReady();
-    return Path(native_real_path(cpath.cString()));
+    return Path(native_real_path(value));
   }
 
   /**
@@ -475,14 +470,14 @@ public struct Path implements Comparable<Path> {
     return true;
   }
 
-  /** Returns this path formatted with forward slashes (`'/'`). */
+  /** Returns this path formatted with forward slashes (`'/'`); on Unix preserves literal backslashes. */
   public string toPosixString() {
-    return replace_char(value, '\\', '/');
+    return NATIVE_IS_WINDOWS ? replace_char(value, '\\', '/') : value;
   }
 
   /** Returns this path formatted with the host platform's native separator (`PATH_SEPARATOR`). */
   public string toNativeString() {
-    return replace_char(value, PATH_SEPARATOR == '\\' ? '/' : '\\', PATH_SEPARATOR);
+    return NATIVE_IS_WINDOWS ? replace_char(value, '/', '\\') : value;
   }
 
   // ==================== Host OS Filesystem Operations ====================

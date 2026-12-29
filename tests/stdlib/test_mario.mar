@@ -1,0 +1,84 @@
+import mario;
+import testing;
+
+void test_memory_and_buffered_streams() {
+  ByteArrayOutputStream baos = new ByteArrayOutputStream();
+  try (BufferedOutputStream bos = new BufferedOutputStream(baos, 8ul)) {
+    bos.write("Hello ");
+    bos.write("Buffered ");
+    bos.write("Mario!");
+    bos.flush();
+  }
+  assert_equals("Hello Buffered Mario!", baos.toString());
+
+  ubyte[] raw = baos.toByteArray();
+  try (BufferedInputStream bis = new BufferedInputStream(new ByteArrayInputStream(raw), 4ul)) {
+    ubyte[] readBack = bis.readAllBytes();
+    assert_equals(raw.length, readBack.length);
+    assert_equals("Hello Buffered Mario!", Charset.UTF_8.decode(readBack));
+  }
+}
+
+void test_charsets_and_text_readers_writers() {
+  string sample = "Ação 日本語 🚀";
+  ubyte[] u8 = Charset.UTF_8.encode(sample);
+  assert_equals(sample, Charset.UTF_8.decode(u8));
+
+  ubyte[] u16le = Charset.UTF_16LE.encode(sample);
+  assert_equals(sample, Charset.UTF_16LE.decode(u16le));
+
+  ubyte[] u16be = Charset.UTF_16BE.encode(sample);
+  assert_equals(sample, Charset.UTF_16BE.decode(u16be));
+
+  string latin = "Café Olá";
+  assert_equals(latin, Charset.ISO_8859_1.decode(Charset.ISO_8859_1.encode(latin)));
+  assert_equals(latin, Charset.WINDOWS_1252.decode(Charset.WINDOWS_1252.encode(latin)));
+  assert_equals("ASCII", Charset.US_ASCII.decode(Charset.US_ASCII.encode("ASCII")));
+
+  StringWriter sw = new StringWriter();
+  sw.println("line1");
+  sw.println("line2");
+  assert_equals("line1\nline2\n", sw.toString());
+
+  try (BufferedReader br = new BufferedReader(new StringReader("a\r\nb\nc"))) {
+    assert_equals("a", br.readLine()!);
+    assert_equals("b", br.readLine()!);
+    assert_equals("c", br.readLine()!);
+    assert_true(br.readLine() == null);
+  }
+}
+
+void test_file_seek_and_open_modes() {
+  Path tmp = Path.createTempDir("mar_mario_test_");
+  try {
+    Path f = tmp.join("data.bin");
+    try (FileOutputStream fos = new FileOutputStream(f, FileOpenMode.CREATE_NEW)) {
+      fos.write("0123456789");
+      fos.flush();
+    }
+    // CREATE_NEW must fail if file already exists
+    assert_throws<IOException>(() -> {
+      FileOutputStream dup = new FileOutputStream(f, FileOpenMode.CREATE_NEW);
+      dup.close();
+    });
+
+    try (FileInputStream fis = new FileInputStream(f)) {
+      assert_equals(10ul, fis.length());
+      assert_equals(4ul, fis.seek(4l, SeekOrigin.START));
+      assert_equals(4ul, fis.position());
+      assert_equals(6ul, fis.available);
+      ubyte[] tail = fis.readAllBytes();
+      assert_equals("456789", Charset.UTF_8.decode(tail));
+    }
+  } finally {
+    tmp.deleteAll();
+  }
+}
+
+int main() {
+  test_memory_and_buffered_streams();
+  test_charsets_and_text_readers_writers();
+  test_file_seek_and_open_modes();
+  stdout.println("ALL mario tests passed!");
+  return 0;
+}

@@ -2,6 +2,7 @@ package com.mar.compiler;
 
 import com.mar.compiler.codegen.llvm.ClangDriver;
 import com.mar.compiler.codegen.llvm.LlvmNativeBackend;
+import com.mar.compiler.driver.BuildCache;
 import com.mar.compiler.driver.MarProjectCompiler;
 import com.mar.compiler.lsp.LspTransport;
 import com.mar.compiler.lsp.MarLspServer;
@@ -17,6 +18,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class Main {
 
@@ -258,6 +260,8 @@ public final class Main {
 		Integer socketPort = null;
 		Path sourceRoot = null;
 		Path stdlibDir = null;
+		Path cacheDir = null;
+		boolean cleanCacheOnExit = true;
 		for (int i = 1; i < args.length; i++) {
 			String arg = args[i];
 			switch (arg) {
@@ -288,11 +292,37 @@ public final class Main {
 					}
 					stdlibDir = Path.of(args[++i]);
 				}
+				case "--cache-dir" -> {
+					if (i + 1 >= args.length) {
+						System.err.println("Missing directory after --cache-dir");
+						return 1;
+					}
+					cacheDir = Path.of(args[++i]);
+				}
+				case "--keep-cache" -> cleanCacheOnExit = false;
 				default -> {
 					System.err.println("Unknown lsp option: " + arg);
 					return 1;
 				}
 			}
+		}
+
+		Path effectiveCacheDir = BuildCache.resolveCacheRoot(
+				cacheDir,
+				System.getenv(BuildCache.ENV_CACHE_DIR),
+				System.getProperty("user.home")
+		);
+		AtomicBoolean cleaned = new AtomicBoolean(false);
+		Runnable cleanupCache = cleanCacheOnExit
+				? () -> {
+					if (cleaned.compareAndSet(false, true)) {
+						BuildCache.clearCacheDirectoryBestEffort(effectiveCacheDir);
+					}
+				}
+				: null;
+		Thread shutdownHook = cleanupCache != null ? new Thread(cleanupCache, "mar-lsp-cache-cleanup") : null;
+		if (shutdownHook != null) {
+			Runtime.getRuntime().addShutdownHook(shutdownHook);
 		}
 
 		MarWorkspaceService workspace = new MarWorkspaceService(
@@ -307,17 +337,28 @@ public final class Main {
 						if (transport == null) {
 							return 0;
 						}
-						return new MarLspServer(transport, workspace).run();
+						return new MarLspServer(transport, workspace, cleanupCache).run();
 					}
 				}
 			} else {
 				try (LspTransport transport = new StdioLspTransport()) {
-					return new MarLspServer(transport, workspace).run();
+					return new MarLspServer(transport, workspace, cleanupCache).run();
 				}
 			}
 		} catch (Exception e) {
 			System.err.println("LSP server failed: " + e.getMessage());
 			return 1;
+		} finally {
+			if (cleanupCache != null) {
+				cleanupCache.run();
+			}
+			if (shutdownHook != null) {
+				try {
+					Runtime.getRuntime().removeShutdownHook(shutdownHook);
+				} catch (IllegalStateException ignored) {
+					// JVM shutdown already in progress
+				}
+			}
 		}
 	}
 
@@ -327,7 +368,7 @@ public final class Main {
                   mar build <file.mar> [-o <output>] [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--target <triple>] [--no-cache] [--verify-ir] [--no-lld] [--timings]
                   mar run   <file.mar> [-O0|-O1|-O2|-O3] [--src <dir>] [--stdlib <dir>] [--no-cache] [--verify-ir] [--no-lld] [--timings] [-- <args...>]
                   mar ir    <file.mar> [--src <dir>] [--stdlib <dir>] [--target <triple>]
-                  mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>]
+                  mar lsp   [--stdio | --socket <port>] [--src <dir>] [--stdlib <dir>] [--keep-cache] [--cache-dir <dir>]
 
                 Defaults:
                   run   uses -O0 (fast dev compile) with on-disk .obj/.exe cache

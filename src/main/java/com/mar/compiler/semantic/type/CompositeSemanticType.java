@@ -167,6 +167,7 @@ public final class CompositeSemanticType implements SemanticType {
     private CompositeSemanticType superClass;
     private final List<CompositeSemanticType> interfaces = new ArrayList<>();
     private final List<CompositeSemanticType> permittedSubtypes = new ArrayList<>();
+    private boolean hasKnownSubclasses;
 
     private final List<FieldSymbol> instanceFields = new ArrayList<>();
     private final List<FieldSymbol> staticFields = new ArrayList<>();
@@ -272,6 +273,27 @@ public final class CompositeSemanticType implements SemanticType {
 
     public boolean isSealed() {
         return modifiers.contains(TokenType.KW_SEALED);
+    }
+
+    public boolean hasKnownSubclasses() {
+        return hasKnownSubclasses;
+    }
+
+    public void markHasKnownSubclasses() {
+        this.hasKnownSubclasses = true;
+    }
+
+    /**
+     * Returns {@code true} when this type is a concrete {@code sealed} leaf class that cannot
+     * be subclassed in this module (no declared subclasses or {@code permits}) or any other module.
+     */
+    public boolean isEffectivelyFinalClass() {
+        return isClass()
+                && !isAbstract()
+                && isSealed()
+                && permittedSubtypes.isEmpty()
+                && !hasKnownSubclasses
+                && (genericTemplate == null || !genericTemplate.hasKnownSubclasses());
     }
 
     public boolean isNonSealed() {

@@ -9,6 +9,8 @@ import parent mario;
 /** Platform standard line separator (`"\r\n"` on Windows, `"\n"` on Unix). */
 @Expect const string LINE_SEPARATOR;
 
+@Expect internal const boolean NATIVE_IS_WINDOWS;
+
 @Expect internal const int NATIVE_O_RDONLY;
 @Expect internal const int NATIVE_O_WRONLY;
 @Expect internal const int NATIVE_O_RDWR;
@@ -54,20 +56,20 @@ internal struct NativeStatResult {
 @Expect internal int native_read(int fd, void* buffer, uint count);
 @Expect internal int native_write(int fd, const void* buffer, uint count);
 @Expect internal int native_close(int fd);
-@Expect internal int native_open(const byte* path, int oflag, int pmode);
+@Expect internal int native_open(string path, int oflag, int pmode);
 @Expect internal long native_seek(int fd, long offset, int origin);
 @Expect internal long native_file_length(int fd);
 @Expect internal int native_commit(int fd);
-@Expect internal int native_unlink(const byte* path);
-@Expect internal boolean native_exists(const byte* path);
+@Expect internal int native_unlink(string path);
+@Expect internal boolean native_exists(string path);
 
-@Expect internal NativeStatResult native_stat(const byte* path, boolean followSymlinks);
-@Expect internal int native_mkdir(const byte* path);
-@Expect internal int native_rmdir(const byte* path);
-@Expect internal int native_rename(const byte* oldPath, const byte* newPath);
-@Expect internal int native_copy_file(const byte* srcPath, const byte* dstPath, boolean overwrite);
+@Expect internal NativeStatResult native_stat(string path, boolean followSymlinks);
+@Expect internal int native_mkdir(string path);
+@Expect internal int native_rmdir(string path);
+@Expect internal int native_rename(string oldPath, string newPath);
+@Expect internal int native_copy_file(string srcPath, string dstPath, boolean overwrite);
 @Expect internal DirEntry[] native_list_dir(string dirPath);
 @Expect internal string native_cwd();
-@Expect internal int native_chdir(const byte* path);
-@Expect internal string native_real_path(const byte* path);
+@Expect internal int native_chdir(string path);
+@Expect internal string native_real_path(string path);
 @Expect internal string native_temp_dir();

@@ -17,6 +17,7 @@ import com.mar.compiler.semantic.model.ModuleId;
 import com.mar.compiler.semantic.model.PlatformFilter;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.DeclarationCollector;
+import com.mar.compiler.semantic.pass.DevirtualizationAnalyzer;
 import com.mar.compiler.semantic.pass.FlowValidator;
 import com.mar.compiler.semantic.pass.ImportBinder;
 import com.mar.compiler.semantic.pass.SemanticAnalyzer;
@@ -614,6 +615,9 @@ public final class MarProjectCompiler {
             new DeclarationCollector(model).collect(stmts);
             new SemanticAnalyzer(model).analyze(stmts);
             new FlowValidator(model).validate(stmts);
+            if (!model.hasErrors()) {
+                new DevirtualizationAnalyzer(model).analyze(stmts);
+            }
 
             modelsByPath.put(file, model);
             analyzedModules.add(new AnalyzedModule(moduleId, file, parts, perFile, stmts, model));
@@ -809,6 +813,9 @@ public final class MarProjectCompiler {
             new DeclarationCollector(model).collect(stmts);
             new SemanticAnalyzer(model).analyze(stmts);
             new FlowValidator(model).validate(stmts);
+            if (!model.hasErrors()) {
+                new DevirtualizationAnalyzer(model).analyze(stmts);
+            }
 
             modelsByPath.put(file, model);
             if (model.hasErrors()) {

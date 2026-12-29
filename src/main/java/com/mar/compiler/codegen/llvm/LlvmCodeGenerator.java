@@ -16,6 +16,7 @@ import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import com.mar.compiler.semantic.model.*;
+import com.mar.compiler.semantic.pass.DevirtualizationAnalyzer;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
 import java.math.BigInteger;
@@ -1997,7 +1998,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
                 return emitSafeNullGuard(obj, exprType(expr), "safe.prop", fn, () -> {
                     LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
-                    PropertyReceiver recv = receiverFromEvaluatedObject(recvOwner, uObj, member.autoDereferenced(), fn);
+                    CompositeSemanticType exactClass = resolveDevirtualizedClass(expr.object(), member.autoDereferenced(), ctx);
+                    PropertyReceiver recv = receiverFromEvaluatedObject(recvOwner, exactClass, uObj, member.autoDereferenced(), fn);
                     return emitPropertyGetWithReceiver(prop, recv, fn);
                 });
             }
@@ -2150,36 +2152,38 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         return emitInstanceMethodCall(declOwner, target, ctx.thisPtr, args, call, fn);
                     }
 
-                    // 2b. Interface receiver -> despacho via itable
+                    // 2b. Interface receiver -> despacho via itable (ou chamada direta desvirtualizada)
                     if (recvOwner != null && recvOwner.isInterface()) {
+                        CompositeSemanticType exactClass = resolveDevirtualizedClass(mem.object(), member.autoDereferenced(), ctx);
                         if (mem.safe()) {
                             LlvmValue obj = eval(mem.object(), ctx);
                             return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
                                 LlvmValue ifaceVal = member.autoDereferenced()
                                         ? loadSlot(obj.operand(), recvOwner, "iface.deref", fn)
                                         : obj;
-                                return emitInterfaceMethodCall(recvOwner, target, ifaceVal, evalArgs(call.arguments(), ctx), call, fn);
+                                return emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, ifaceVal, evalArgs(call.arguments(), ctx), call, fn);
                             });
                         }
                         LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
                         List<LlvmValue> args = evalArgs(call.arguments(), ctx);
                         return emitNullableRefMethodCall(ifaceVal, target, fn,
-                                () -> emitInterfaceMethodCall(recvOwner, target, ifaceVal, args, call, fn));
+                                () -> emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, ifaceVal, args, call, fn));
                     }
 
-                    // 2c. Class receiver -> despacho virtual via vtable (ou direto se private)
+                    // 2c. Class receiver -> despacho virtual via vtable (ou direto se private / desvirtualizado)
                     if (recvOwner != null && recvOwner.isClass()) {
+                        CompositeSemanticType exactClass = resolveDevirtualizedClass(mem.object(), member.autoDereferenced(), ctx);
                         if (mem.safe()) {
                             LlvmValue obj = eval(mem.object(), ctx);
                             return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
                                 String clsPtr = member.autoDereferenced() ? loadPtr(obj.operand(), fn) : obj.operand();
-                                return emitClassMethodCall(recvOwner, target, clsPtr, evalArgsForSignature(call.arguments(), target.signature(), ctx), call, fn);
+                                return emitClassOrDevirtualizedCall(recvOwner, exactClass, target, clsPtr, evalArgsForSignature(call.arguments(), target.signature(), ctx), call, fn);
                             });
                         }
                         String clsPtr = emitClassReceiverPtr(mem.object(), member.autoDereferenced(), ctx);
                         List<LlvmValue> args = evalArgsForSignature(call.arguments(), target.signature(), ctx);
                         return emitNullableRefMethodCall(new LlvmValue("ptr", clsPtr, recvOwner), target, fn,
-                                () -> emitClassMethodCall(recvOwner, target, clsPtr, args, call, fn));
+                                () -> emitClassOrDevirtualizedCall(recvOwner, exactClass, target, clsPtr, args, call, fn));
                     }
 
                     // 2d. Struct / Union / Enum receiver
@@ -3738,6 +3742,104 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return emitCallInstruction(mangled, target.signature().returnType(), finalArgs, "idcall", fn);
     }
 
+    private CompositeSemanticType resolveDevirtualizedClass(
+            Expression receiverExpr,
+            boolean autoDeref,
+            CodegenContext ctx
+    ) {
+        if (autoDeref || receiverExpr == null) {
+            return null;
+        }
+        CompositeSemanticType exact = DevirtualizationAnalyzer.resolveExactClass(model, receiverExpr, ctx.currentType);
+        return canDirectlyReferenceType(exact) ? exact : null;
+    }
+
+    private boolean canDirectlyReferenceType(CompositeSemanticType type) {
+        if (type == null || type.isAbstract()) {
+            return false;
+        }
+        if (type.modifiers().contains(TokenType.KW_PRIVATE)
+                && type.ownerModule() != null
+                && !type.ownerModule().equals(model.moduleId())) {
+            return false;
+        }
+        return true;
+    }
+
+    private LlvmValue tryEmitDevirtualizedCall(
+            CompositeSemanticType exactClass,
+            FunctionSymbol target,
+            String objPtr,
+            List<LlvmValue> args,
+            CallExpression callNode,
+            FunctionBuilder fn
+    ) {
+        if (exactClass == null || !exactClass.isClass() || !canDirectlyReferenceType(exactClass)) {
+            return null;
+        }
+        Optional<OoLayoutBuilder.ResolvedImpl> implOpt =
+                OoLayoutBuilder.resolveConcreteImplementation(exactClass, target, this.currentlyUnsafe);
+        if (implOpt.isEmpty()) {
+            return null;
+        }
+        OoLayoutBuilder.ResolvedImpl impl = implOpt.get();
+        if (impl.method().modifiers().contains(TokenType.KW_PRIVATE)) {
+            return null;
+        }
+        if (impl.owner().modifiers().contains(TokenType.KW_PRIVATE)
+                && impl.owner().ownerModule() != null
+                && !impl.owner().ownerModule().equals(model.moduleId())) {
+            return null;
+        }
+        LlvmValue raw;
+        if (impl.isInterfaceDefault()) {
+            raw = emitInterfaceDefaultDirectCall(exactClass, impl.owner(), impl.method(), objPtr, args, callNode, fn);
+        } else {
+            raw = emitInstanceMethodCall(impl.owner(), impl.method(), objPtr, args, callNode, fn);
+        }
+        return adaptCovariantReturn(raw, target.signature().returnType(), fn);
+    }
+
+    private LlvmValue emitInterfaceOrDevirtualizedCall(
+            CompositeSemanticType receiverIface,
+            CompositeSemanticType exactClass,
+            FunctionSymbol target,
+            LlvmValue ifaceVal,
+            List<LlvmValue> args,
+            CallExpression callNode,
+            FunctionBuilder fn
+    ) {
+        if (exactClass != null
+                && !target.modifiers().contains(TokenType.KW_PRIVATE)
+                && model.getFunctionSpecialization(target).isEmpty()) {
+            String objPtr = fn.nextTemp("devirt.obj");
+            fn.emit(objPtr + " = extractvalue " + LlvmTypeMapper.IFACE_LLVM_TYPE + " " + ifaceVal.operand() + ", 0");
+            LlvmValue devirt = tryEmitDevirtualizedCall(exactClass, target, objPtr, args, callNode, fn);
+            if (devirt != null) {
+                return devirt;
+            }
+        }
+        return emitInterfaceMethodCall(receiverIface, target, ifaceVal, args, callNode, fn);
+    }
+
+    private LlvmValue emitClassOrDevirtualizedCall(
+            CompositeSemanticType receiverClass,
+            CompositeSemanticType exactClass,
+            FunctionSymbol target,
+            String objPtr,
+            List<LlvmValue> args,
+            CallExpression callNode,
+            FunctionBuilder fn
+    ) {
+        if (exactClass != null && !target.modifiers().contains(TokenType.KW_PRIVATE)) {
+            LlvmValue devirt = tryEmitDevirtualizedCall(exactClass, target, objPtr, args, callNode, fn);
+            if (devirt != null) {
+                return devirt;
+            }
+        }
+        return emitClassMethodCall(receiverClass, target, objPtr, args, callNode, fn);
+    }
+
     LlvmValue emitClassMethodCall(
             CompositeSemanticType receiverClass,
             FunctionSymbol target,
@@ -3750,6 +3852,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (target.modifiers().contains(TokenType.KW_PRIVATE)) {
             CompositeSemanticType declOwner = model.getMemberOwner(target).orElse(receiverClass);
             return emitInstanceMethodCall(declOwner, target, objPtr, args, callNode, fn);
+        }
+
+        // Effectively-final sealed leaf class -> direct devirtualized call without vtable load.
+        if (receiverClass.isEffectivelyFinalClass()) {
+            LlvmValue devirt = tryEmitDevirtualizedCall(receiverClass, target, objPtr, args, callNode, fn);
+            if (devirt != null) {
+                return devirt;
+            }
         }
 
         List<OoLayoutBuilder.VtableSlot> slots = OoLayoutBuilder.computeClassVtable(receiverClass);
@@ -4617,11 +4727,21 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     record PropertyReceiver(
             CompositeSemanticType recvOwner,
+            CompositeSemanticType exactClass,
             boolean isSuper,
             boolean isStatic,
             LlvmValue ifaceVal,
             String ptrVal
     ) {
+        PropertyReceiver(
+                CompositeSemanticType recvOwner,
+                boolean isSuper,
+                boolean isStatic,
+                LlvmValue ifaceVal,
+                String ptrVal
+        ) {
+            this(recvOwner, null, isSuper, isStatic, ifaceVal, ptrVal);
+        }
     }
 
     void emitPropertyAccessors(CompositeSemanticType owner, PropertyDeclarationStatement propDecl) {
@@ -4759,57 +4879,61 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     && !(model.getSymbol(mem.object()).orElse(null) instanceof TypeSymbol)) {
                 eval(mem.object(), ctx);
             }
-            return new PropertyReceiver(prop.owner(), false, true, null, null);
+            return new PropertyReceiver(prop.owner(), null, false, true, null, null);
         }
 
         if (targetExpr instanceof IdentifierExpression) {
             if (ctx.currentType != null && ctx.currentType.isInterface()) {
                 return new PropertyReceiver(
-                        ctx.currentType, false, false,
+                        ctx.currentType, null, false, false,
                         new LlvmValue(LlvmTypeMapper.IFACE_LLVM_TYPE, ctx.thisPtr, ctx.currentType), null
                 );
             }
-            return new PropertyReceiver(ctx.currentType, false, false, null, ctx.thisPtr);
+            CompositeSemanticType exactThis = (ctx.currentType != null && ctx.currentType.isEffectivelyFinalClass())
+                    ? ctx.currentType : null;
+            return new PropertyReceiver(ctx.currentType, exactThis, false, false, null, ctx.thisPtr);
         }
 
         MemberAccessExpression mem = (MemberAccessExpression) targetExpr;
         if (mem.object() instanceof SuperExpression) {
-            return new PropertyReceiver(ctx.currentType.superClass().orElseThrow(), true, false, null, ctx.thisPtr);
+            return new PropertyReceiver(ctx.currentType.superClass().orElseThrow(), null, true, false, null, ctx.thisPtr);
         }
 
         ResolvedMember member = model.getResolvedMember(mem).orElseThrow();
         SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
         CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+        CompositeSemanticType exactClass = resolveDevirtualizedClass(mem.object(), member.autoDereferenced(), ctx);
         if (recvOwner.isInterface()) {
             LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
-            return new PropertyReceiver(recvOwner, false, false, ifaceVal, null);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, ifaceVal, null);
         }
         if (recvOwner.isClass()) {
             String clsPtr = emitClassReceiverPtr(mem.object(), member.autoDereferenced(), ctx);
-            return new PropertyReceiver(recvOwner, false, false, null, clsPtr);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, null, clsPtr);
         }
         String valPtr = (recvOwner.isEnum() && mem.object() instanceof ThisExpression)
                 ? ctx.thisPtr
                 : emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
-        return new PropertyReceiver(recvOwner, false, false, null, valPtr);
+        return new PropertyReceiver(recvOwner, null, false, false, null, valPtr);
     }
 
     private PropertyReceiver receiverFromEvaluatedObject(
             CompositeSemanticType recvOwner,
+            CompositeSemanticType exactClass,
             LlvmValue obj,
             boolean autoDeref,
             FunctionBuilder fn
     ) {
         if (recvOwner.isInterface()) {
             LlvmValue ifaceVal = autoDeref ? loadSlot(obj.operand(), recvOwner, "iface.deref", fn) : obj;
-            return new PropertyReceiver(recvOwner, false, false, ifaceVal, null);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, ifaceVal, null);
         }
         if (recvOwner.isClass()) {
             String clsPtr = autoDeref ? loadPtr(obj.operand(), fn) : obj.operand();
-            return new PropertyReceiver(recvOwner, false, false, null, clsPtr);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, null, clsPtr);
         }
         String valPtr = autoDeref ? obj.operand() : spillToTempSlot(obj, fn);
-        return new PropertyReceiver(recvOwner, false, false, null, valPtr);
+        return new PropertyReceiver(recvOwner, null, false, false, null, valPtr);
     }
 
     LlvmValue emitPropertyGetWithReceiver(
@@ -4831,10 +4955,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return emitInstanceMethodCall(declOwner, getter, recv.ptrVal(), List.of(), null, fn);
         }
         if (recv.recvOwner().isInterface()) {
-            return emitInterfaceMethodCall(recv.recvOwner(), getter, recv.ifaceVal(), List.of(), null, fn);
+            return emitInterfaceOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), getter, recv.ifaceVal(), List.of(), null, fn);
         }
         if (recv.recvOwner().isClass()) {
-            return emitClassMethodCall(recv.recvOwner(), getter, recv.ptrVal(), List.of(), null, fn);
+            return emitClassOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), getter, recv.ptrVal(), List.of(), null, fn);
         }
         return emitValueMethodCall(recv.recvOwner(), getter, recv.ptrVal(), List.of(), null, fn);
     }
@@ -4863,11 +4987,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return;
         }
         if (recv.recvOwner().isInterface()) {
-            emitInterfaceMethodCall(recv.recvOwner(), setter, recv.ifaceVal(), args, null, fn);
+            emitInterfaceOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), setter, recv.ifaceVal(), args, null, fn);
             return;
         }
         if (recv.recvOwner().isClass()) {
-            emitClassMethodCall(recv.recvOwner(), setter, recv.ptrVal(), args, null, fn);
+            emitClassOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), setter, recv.ptrVal(), args, null, fn);
             return;
         }
         emitValueMethodCall(recv.recvOwner(), setter, recv.ptrVal(), args, null, fn);
@@ -4879,18 +5003,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             boolean autoDeref,
             CodegenContext ctx
     ) {
+        CompositeSemanticType exactClass = resolveDevirtualizedClass(targetExpr, autoDeref, ctx);
         if (recvOwner.isInterface()) {
             LlvmValue ifaceVal = emitInterfaceReceiver(targetExpr, autoDeref, recvOwner, ctx);
-            return new PropertyReceiver(recvOwner, false, false, ifaceVal, null);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, ifaceVal, null);
         }
         if (recvOwner.isClass()) {
             String clsPtr = emitClassReceiverPtr(targetExpr, autoDeref, ctx);
-            return new PropertyReceiver(recvOwner, false, false, null, clsPtr);
+            return new PropertyReceiver(recvOwner, exactClass, false, false, null, clsPtr);
         }
         String valPtr = (recvOwner.isEnum() && targetExpr instanceof ThisExpression)
                 ? ctx.thisPtr
                 : emitCompositeAddress(targetExpr, autoDeref, ctx);
-        return new PropertyReceiver(recvOwner, false, false, null, valPtr);
+        return new PropertyReceiver(recvOwner, null, false, false, null, valPtr);
     }
 
     private LlvmValue emitProtocolCall(
@@ -4900,10 +5025,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionBuilder fn
     ) {
         if (recv.recvOwner().isInterface()) {
-            return emitInterfaceMethodCall(recv.recvOwner(), method, recv.ifaceVal(), args, null, fn);
+            return emitInterfaceOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), method, recv.ifaceVal(), args, null, fn);
         }
         if (recv.recvOwner().isClass()) {
-            return emitClassMethodCall(recv.recvOwner(), method, recv.ptrVal(), args, null, fn);
+            return emitClassOrDevirtualizedCall(recv.recvOwner(), recv.exactClass(), method, recv.ptrVal(), args, null, fn);
         }
         return emitValueMethodCall(recv.recvOwner(), method, recv.ptrVal(), args, null, fn);
     }

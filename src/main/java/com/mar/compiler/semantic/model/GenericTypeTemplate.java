@@ -24,6 +24,7 @@ public final class GenericTypeTemplate {
     private final ModuleId ownerModule;
     private final SemanticModel declaringModel;
     private boolean builtin;
+    private boolean hasKnownSubclasses;
 
     public GenericTypeTemplate(
             String name,
@@ -94,6 +95,8 @@ public final class GenericTypeTemplate {
     public ModuleId ownerModule() { return ownerModule; }
     public SemanticModel declaringModel() { return declaringModel; }
     public boolean isBuiltin() { return builtin; }
+    public boolean hasKnownSubclasses() { return hasKnownSubclasses; }
+    public void markHasKnownSubclasses() { this.hasKnownSubclasses = true; }
 
     public boolean isVisibleTo(ModuleId consumerModule) {
         if (modifiers.contains(TokenType.KW_PRIVATE)) {

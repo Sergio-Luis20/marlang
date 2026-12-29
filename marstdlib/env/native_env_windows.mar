@@ -1,20 +1,20 @@
 @file:Platform(os = "windows")
 import parent env;
 
-// ==================== Win32 Environment Bindings (kernel32) ====================
+// ==================== Win32 Wide (*W) Environment Bindings (kernel32) ====================
 
-private extern uint GetEnvironmentVariableA(const byte* lpName, byte* lpBuffer, uint nSize);
-private extern int SetEnvironmentVariableA(const byte* lpName, const byte* lpValue);
+private extern uint GetEnvironmentVariableW(const ushort* lpName, ushort* lpBuffer, uint nSize);
+private extern int SetEnvironmentVariableW(const ushort* lpName, const ushort* lpValue);
 private extern uint GetLastError();
-private extern byte* GetEnvironmentStrings();
-private extern int FreeEnvironmentStringsA(byte* penv);
+private extern ushort* GetEnvironmentStringsW();
+private extern int FreeEnvironmentStringsW(ushort* penv);
 
 private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203u32;
 
 @Actual internal string? native_env_get(string name) {
-  string cname = name.toCReady();
-  byte[512] buf;
-  uint n = GetEnvironmentVariableA(cname.cString(), &buf[0], 512u32);
+  ushort[] wname = win_utf8_to_utf16z(name);
+  ushort[512] buf;
+  uint n = GetEnvironmentVariableW(&wname[0], &buf[0], 512u32);
   if (n == 0u32) {
     if (GetLastError() == WIN_ERROR_ENVVAR_NOT_FOUND) {
       return null;
@@ -22,44 +22,47 @@ private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203u32;
     return "";
   }
   if (n < 512u32) {
-    return string.fromBytes(&buf[0], (ulong) n);
+    return win_utf16_to_utf8(&buf[0], (ulong) n);
   }
-  byte[] dyn = new byte[(ulong) n + 1ul];
-  uint n2 = GetEnvironmentVariableA(cname.cString(), &dyn[0], n + 1u32);
+  ushort[] dyn = new ushort[(ulong) n + 1ul];
+  uint n2 = GetEnvironmentVariableW(&wname[0], &dyn[0], n + 1u32);
   if (n2 == 0u32) {
     if (GetLastError() == WIN_ERROR_ENVVAR_NOT_FOUND) {
       return null;
     }
     return "";
   }
-  return string.fromBytes(&dyn[0], (ulong) n2);
+  return win_utf16_to_utf8(&dyn[0], (ulong) n2);
 }
 
 @Actual internal boolean native_env_set(string name, string value) {
-  string cname = name.toCReady();
-  string cval = value.toCReady();
-  return SetEnvironmentVariableA(cname.cString(), cval.cString()) != 0;
+  ushort[] wname = win_utf8_to_utf16z(name);
+  ushort[] wval = win_utf8_to_utf16z(value);
+  return SetEnvironmentVariableW(&wname[0], &wval[0]) != 0;
 }
 
 @Actual internal boolean native_env_unset(string name) {
-  string cname = name.toCReady();
-  return SetEnvironmentVariableA(cname.cString(), null) != 0;
+  ushort[] wname = win_utf8_to_utf16z(name);
+  return SetEnvironmentVariableW(&wname[0], null) != 0;
 }
 
 @Actual internal HashMap<string, string> native_env_all() {
   HashMap<string, string> map = new HashMap<string, string>();
-  byte* block = GetEnvironmentStrings();
+  ushort* block = GetEnvironmentStringsW();
   if (block == null) {
     return map;
   }
-  byte* cur = block;
-  while (*cur != (byte) 0) {
-    string entry = string.fromCString(cur);
-    cur = cur + entry.length + 1ul;
+  ushort* cur = block;
+  while (*cur != 0u16) {
+    ulong wlen = 0ul;
+    while (cur[wlen] != 0u16) {
+      wlen++;
+    }
+    string entry = win_utf16_to_utf8(cur, wlen);
+    cur = cur + wlen + 1ul;
     if (entry.length == 0ul) {
       continue;
     }
-    // Skip Windows hidden drive-current-directory entries like "=C:=C:\..."
     if (((const ubyte*) entry.buffer)[0] == 61u8) {
       continue;
     }
@@ -70,6 +73,6 @@ private const uint WIN_ERROR_ENVVAR_NOT_FOUND = 203u32;
       map.put(k, v);
     }
   }
-  FreeEnvironmentStringsA(block);
+  FreeEnvironmentStringsW(block);
   return map;
 }

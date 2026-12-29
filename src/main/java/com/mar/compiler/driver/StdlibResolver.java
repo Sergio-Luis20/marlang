@@ -18,14 +18,19 @@ import java.util.function.Supplier;
  * <ol>
  *   <li>Explicit CLI flag {@code --stdlib <dir>} (fail-fast if invalid);</li>
  *   <li>Environment variable {@code MAR_STDLIB} (fail-fast if set and invalid);</li>
- *   <li>{@code <compilationDir>/marstdlib};</li>
- *   <li>{@code <user.dir>/marstdlib} (process working directory via {@code System.getProperty("user.dir")});</li>
- *   <li>{@code <compilerJarDir>/marstdlib} (resolved from the running JVM {@link CodeSource}).</li>
+ *   <li>{@code marstdlib} in {@code compilationDir} or any ancestor directory;</li>
+ *   <li>{@code marstdlib} in {@code user.dir} (working directory) or any ancestor directory;</li>
+ *   <li>{@code marstdlib} or {@code lib/marstdlib} in {@code compilerJarDir} or any ancestor directory
+ *       (covering installed layouts such as {@code <install>/bin/} and dev builds such as {@code <repo>/target/}).</li>
  * </ol>
+ *
+ * <p>Auto-discovered directories (steps 3&ndash;5) must contain {@code core.mar} to avoid
+ * matching unrelated folders coincidentally named {@code marstdlib}.
  */
 public final class StdlibResolver {
 
     public static final String STDLIB_DIR_NAME = "marstdlib";
+    public static final String STDLIB_MARKER_FILE = "core.mar";
     public static final String ENV_VAR = "MAR_STDLIB";
 
     public static final class InvalidStdlibException extends IllegalArgumentException {
@@ -79,29 +84,49 @@ public final class StdlibResolver {
 
         Set<Path> candidates = new LinkedHashSet<>();
 
-        // 3. <compilationDir>/marstdlib
+        // 3. <compilationDir> and its ancestors
         if (compilationDir != null) {
-            candidates.add(compilationDir.toAbsolutePath().normalize().resolve(STDLIB_DIR_NAME));
+            collectAncestorCandidates(compilationDir, false, candidates);
         }
 
-        // 4. <user.dir>/marstdlib (direct property read so -Duser.dir=... overrides cleanly)
+        // 4. <user.dir> and its ancestors (direct property read so -Duser.dir=... overrides cleanly)
         String userDir = userDirSupplier.get();
         if (userDir != null && !userDir.isBlank()) {
-            candidates.add(Paths.get(userDir).toAbsolutePath().normalize().resolve(STDLIB_DIR_NAME));
+            collectAncestorCandidates(Paths.get(userDir), false, candidates);
         }
 
-        // 5. <compilerJarDir>/marstdlib
+        // 5. <compilerJarDir> and its ancestors (including <ancestor>/lib/marstdlib for installed layouts)
         jarDirSupplier.get().ifPresent(jarDir ->
-                candidates.add(jarDir.toAbsolutePath().normalize().resolve(STDLIB_DIR_NAME))
+                collectAncestorCandidates(jarDir, true, candidates)
         );
 
         for (Path candidate : candidates) {
-            if (Files.isDirectory(candidate)) {
+            if (isValidStdlibDir(candidate)) {
                 return Optional.of(candidate);
             }
         }
 
         return Optional.empty();
+    }
+
+    private static void collectAncestorCandidates(Path startDir, boolean includeLibSubdir, Set<Path> out) {
+        Path cur = startDir.toAbsolutePath().normalize();
+        if (Files.isRegularFile(cur)) {
+            cur = cur.getParent();
+        }
+        while (cur != null) {
+            out.add(cur.resolve(STDLIB_DIR_NAME));
+            if (includeLibSubdir) {
+                out.add(cur.resolve("lib").resolve(STDLIB_DIR_NAME));
+            }
+            cur = cur.getParent();
+        }
+    }
+
+    static boolean isValidStdlibDir(Path candidate) {
+        return candidate != null
+                && Files.isDirectory(candidate)
+                && Files.isRegularFile(candidate.resolve(STDLIB_MARKER_FILE));
     }
 
     static Optional<Path> getCompilerJarDir() {

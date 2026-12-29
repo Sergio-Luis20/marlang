@@ -205,11 +205,80 @@ void test_env_and_os() {
   }
 }
 
+
+void test_unicode_paths_and_env() {
+  // #3: UTF-8 paths (Portuguese + Japanese + emoji) on Windows (*W) and POSIX
+  Path tmp = Path.createTempDir("mar_unicode_");
+  try {
+    Path sub = tmp.join("ação_日本語_🚀");
+    sub.mkdirAll();
+    assert_true(sub.exists());
+    assert_true(sub.isDir());
+
+    Path ufile = sub.join("relatório_東京.txt");
+    string payload = "Conteúdo Unicode: Olá 日本語 🚀!";
+    ufile.writeAllText(payload);
+    assert_true(ufile.exists());
+    assert_true(ufile.isFile());
+    assert_equals(payload, ufile.readAllText());
+
+    // Directory listing preserves UTF-8 filenames
+    DirEntry[] listed = sub.list();
+    assert_equals(1ul, listed.length);
+    assert_equals("relatório_東京.txt", listed[0].name);
+
+    // Copy & rename Unicode files
+    Path ucopy = sub.join("cópia_大阪.txt");
+    ufile.copyTo(ucopy, false);
+    assert_equals(payload, ucopy.readAllText());
+    Path umoved = sub.join("movido_京都.txt");
+    ucopy.renameTo(umoved);
+    assert_false(ucopy.exists());
+    assert_true(umoved.exists());
+    assert_equals(payload, umoved.readAllText());
+
+    // chdir / cwd round-trip on Unicode directory
+    Path savedCwd = cwd();
+    try {
+      chdir(sub);
+      assert_equals(sub.realPath().toPosixString(), cwd().realPath().toPosixString());
+    } finally {
+      chdir(savedCwd);
+    }
+  } finally {
+    tmp.deleteAll();
+  }
+  assert_false(tmp.exists());
+
+  // Unicode environment variable value round-trip
+  string uKey = "MAR_TEST_UNICODE_ENV";
+  string uVal = "São Paulo / 日本語 / 🚀";
+  set(uKey, uVal);
+  assert_true(is_set(uKey));
+  assert_equals(uVal, get(uKey)!);
+  HashMap<string, string> snap = all();
+  assert_equals(uVal, snap.get(uKey));
+  remove(uKey);
+  assert_false(is_set(uKey));
+
+  // #10: Platform-aware backslash semantics in Path
+  Path bs = Path.of("dir\\file.txt");
+  if (is_windows()) {
+    assert_equals("file.txt", bs.fileName());
+    assert_equals(2ul, bs.parts().length);
+  } else {
+    // On POSIX, '\' is a valid literal filename character
+    assert_equals("dir\\file.txt", bs.fileName());
+    assert_equals(1ul, bs.parts().length);
+  }
+}
+
 int main() {
   test_path_lexical();
   test_memory_filesystem();
   test_os_filesystem_and_streams();
   test_env_and_os();
+  test_unicode_paths_and_env();
   stdout.println("ALL os/env/fs tests passed! OS=\{OS_NAME}/\{ARCH_NAME} CPUs=\{available_processors()} PID=\{pid()}");
   return 0;
 }

@@ -1,17 +1,142 @@
 @file:Platform(os = "windows")
 import parent mario;
 
-// ==================== UCRT & Win32 Native I/O + Filesystem Bindings ====================
+// ==================== Centralized UTF-8 <-> UTF-16LE Win32 Helpers ====================
+
+/**
+ * Encodes a UTF-8 `string` into a NUL-terminated UTF-16LE `ushort[]` buffer
+ * suitable for passing directly to Windows `*W` APIs (`&buf[0]`).
+ */
+public ushort[] win_utf8_to_utf16z(string s) {
+  ulong len = s.length;
+  const ubyte* src = (const ubyte*) s.buffer;
+  ulong units = 0ul;
+  ulong i = 0ul;
+  while (i < len) {
+    ubyte b0 = src[i];
+    if (b0 < 0x80u8) {
+      units += 1ul;
+      i += 1ul;
+    } else if ((b0 & 0xE0u8) == 0xC0u8 && i + 1ul < len) {
+      units += 1ul;
+      i += 2ul;
+    } else if ((b0 & 0xF0u8) == 0xE0u8 && i + 2ul < len) {
+      units += 1ul;
+      i += 3ul;
+    } else if ((b0 & 0xF8u8) == 0xF0u8 && i + 3ul < len) {
+      units += 2ul;
+      i += 4ul;
+    } else {
+      units += 1ul;
+      i += 1ul;
+    }
+  }
+
+  ushort[] out = new ushort[units + 1ul];
+  ulong w = 0ul;
+  i = 0ul;
+  while (i < len) {
+    ubyte b0 = src[i];
+    if (b0 < 0x80u8) {
+      out[w] = (ushort) b0;
+      w += 1ul;
+      i += 1ul;
+    } else if ((b0 & 0xE0u8) == 0xC0u8 && i + 1ul < len) {
+      uint cp = (((uint) (b0 & 0x1Fu8)) << 6u32) | ((uint) (src[i + 1ul] & 0x3Fu8));
+      out[w] = (ushort) cp;
+      w += 1ul;
+      i += 2ul;
+    } else if ((b0 & 0xF0u8) == 0xE0u8 && i + 2ul < len) {
+      uint cp = (((uint) (b0 & 0x0Fu8)) << 12u32)
+              | (((uint) (src[i + 1ul] & 0x3Fu8)) << 6u32)
+              | ((uint) (src[i + 2ul] & 0x3Fu8));
+      out[w] = (ushort) cp;
+      w += 1ul;
+      i += 3ul;
+    } else if ((b0 & 0xF8u8) == 0xF0u8 && i + 3ul < len) {
+      uint cp = (((uint) (b0 & 0x07u8)) << 18u32)
+              | (((uint) (src[i + 1ul] & 0x3Fu8)) << 12u32)
+              | (((uint) (src[i + 2ul] & 0x3Fu8)) << 6u32)
+              | ((uint) (src[i + 3ul] & 0x3Fu8));
+      if (cp >= 0x10000u32 && cp <= 0x10FFFFu32) {
+        uint v = cp - 0x10000u32;
+        out[w] = (ushort) (0xD800u32 + (v >> 10u32));
+        out[w + 1ul] = (ushort) (0xDC00u32 + (v & 0x3FFu32));
+        w += 2ul;
+      } else {
+        out[w] = 0xFFFDu16;
+        w += 1ul;
+      }
+      i += 4ul;
+    } else {
+      out[w] = 0xFFFDu16;
+      w += 1ul;
+      i += 1ul;
+    }
+  }
+  out[w] = 0u16;
+  return out;
+}
+
+/**
+ * Decodes `wlen` UTF-16LE code units starting at `wptr` into a UTF-8 `string`.
+ */
+public string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
+  if (wptr == null || wlen == 0ul) {
+    return "";
+  }
+  StringBuilder sb = new StringBuilder(wlen);
+  ulong i = 0ul;
+  while (i < wlen) {
+    uint u = (uint) wptr[i];
+    if (u >= 0xD800u32 && u <= 0xDBFFu32 && i + 1ul < wlen) {
+      uint lo = (uint) wptr[i + 1ul];
+      if (lo >= 0xDC00u32 && lo <= 0xDFFFu32) {
+        uint cp = 0x10000u32 + (((u - 0xD800u32) << 10u32) | (lo - 0xDC00u32));
+        sb.append((char) cp);
+        i += 2ul;
+        continue;
+      }
+      sb.append((char) 0xFFFDu32);
+      i += 1ul;
+      continue;
+    }
+    if (u >= 0xDC00u32 && u <= 0xDFFFu32) {
+      sb.append((char) 0xFFFDu32);
+      i += 1ul;
+      continue;
+    }
+    sb.append((char) u);
+    i += 1ul;
+  }
+  return sb.toString();
+}
+
+/**
+ * Decodes a NUL-terminated UTF-16LE string into a UTF-8 `string`.
+ */
+public string win_utf16z_to_utf8(const ushort* wptr) {
+  if (wptr == null) {
+    return "";
+  }
+  ulong len = 0ul;
+  while (wptr[len] != 0u16) {
+    len++;
+  }
+  return win_utf16_to_utf8(wptr, len);
+}
+
+// ==================== UCRT & Win32 Wide (*W) Native Bindings ====================
 
 private extern int _read(int fd, void* buffer, uint count);
 private extern int _write(int fd, const void* buffer, uint count);
 private extern int _close(int fd);
-private extern int _sopen_s(int* pfh, const byte* filename, int oflag, int shflag, int pmode);
+private extern int _wsopen_s(int* pfh, const ushort* filename, int oflag, int shflag, int pmode);
 private extern long _lseeki64(int fd, long offset, int origin);
 private extern long _filelengthi64(int fd);
 private extern int _commit(int fd);
-private extern int _unlink(const byte* filename);
-private extern int _access(const byte* path, int mode);
+private extern int _wunlink(const ushort* filename);
+private extern int _waccess(const ushort* path, int mode);
 
 private struct WinFileAttrData {
   public uint dwFileAttributes;
@@ -25,7 +150,7 @@ private struct WinFileAttrData {
   public uint nFileSizeLow;
 }
 
-private struct WinFindDataA {
+private struct WinFindDataW {
   public uint dwFileAttributes;
   public uint ftCreationLow;
   public uint ftCreationHigh;
@@ -37,22 +162,22 @@ private struct WinFindDataA {
   public uint nFileSizeLow;
   public uint dwReserved0;
   public uint dwReserved1;
-  public byte[260] cFileName;
-  public byte[14] cAlternateFileName;
+  public ushort[260] cFileName;
+  public ushort[14] cAlternateFileName;
 }
 
-private extern int GetFileAttributesExA(const byte* lpFileName, int fInfoLevelId, WinFileAttrData* lpFileInformation);
-private extern int CreateDirectoryA(const byte* lpPathName, void* lpSecurityAttributes);
-private extern int RemoveDirectoryA(const byte* lpPathName);
-private extern int MoveFileExA(const byte* lpExistingFileName, const byte* lpNewFileName, uint dwFlags);
-private extern int CopyFileA(const byte* lpExistingFileName, const byte* lpNewFileName, int bFailIfExists);
-private extern void* FindFirstFileA(const byte* lpFileName, WinFindDataA* lpFindFileData);
-private extern int FindNextFileA(void* hFindFile, WinFindDataA* lpFindFileData);
+private extern int GetFileAttributesExW(const ushort* lpFileName, int fInfoLevelId, WinFileAttrData* lpFileInformation);
+private extern int CreateDirectoryW(const ushort* lpPathName, void* lpSecurityAttributes);
+private extern int RemoveDirectoryW(const ushort* lpPathName);
+private extern int MoveFileExW(const ushort* lpExistingFileName, const ushort* lpNewFileName, uint dwFlags);
+private extern int CopyFileW(const ushort* lpExistingFileName, const ushort* lpNewFileName, int bFailIfExists);
+private extern void* FindFirstFileW(const ushort* lpFileName, WinFindDataW* lpFindFileData);
+private extern int FindNextFileW(void* hFindFile, WinFindDataW* lpFindFileData);
 private extern int FindClose(void* hFindFile);
-private extern uint GetCurrentDirectoryA(uint nBufferLength, byte* lpBuffer);
-private extern int SetCurrentDirectoryA(const byte* lpPathName);
-private extern uint GetFullPathNameA(const byte* lpFileName, uint nBufferLength, byte* lpBuffer, byte** lpFilePart);
-private extern uint GetTempPathA(uint nBufferLength, byte* lpBuffer);
+private extern uint GetCurrentDirectoryW(uint nBufferLength, ushort* lpBuffer);
+private extern int SetCurrentDirectoryW(const ushort* lpPathName);
+private extern uint GetFullPathNameW(const ushort* lpFileName, uint nBufferLength, ushort* lpBuffer, ushort** lpFilePart);
+private extern uint GetTempPathW(uint nBufferLength, ushort* lpBuffer);
 
 private const int NATIVE_SH_DENYNO = 0x40;
 private const int NATIVE_F_OK      = 0;
@@ -67,6 +192,8 @@ private const long WIN_TICKS_PER_SEC      = 10000000l;
 @Actual const char PATH_SEPARATOR      = '\\';
 @Actual const char PATH_LIST_SEPARATOR = ';';
 @Actual const string LINE_SEPARATOR    = "\r\n";
+
+@Actual internal const boolean NATIVE_IS_WINDOWS = true;
 
 @Actual internal const int NATIVE_O_RDONLY = 0x0000;
 @Actual internal const int NATIVE_O_WRONLY = 0x0001;
@@ -114,9 +241,10 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
   return _close(fd);
 }
 
-@Actual internal int native_open(const byte* path, int oflag, int pmode) {
+@Actual internal int native_open(string path, int oflag, int pmode) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
   int fd = -1;
-  int err = _sopen_s(&fd, path, oflag, NATIVE_SH_DENYNO, pmode);
+  int err = _wsopen_s(&fd, &wpath[0], oflag, NATIVE_SH_DENYNO, pmode);
   if (err != 0) {
     return -1;
   }
@@ -135,18 +263,21 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
   return _commit(fd);
 }
 
-@Actual internal int native_unlink(const byte* path) {
-  return _unlink(path);
+@Actual internal int native_unlink(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  return _wunlink(&wpath[0]);
 }
 
-@Actual internal boolean native_exists(const byte* path) {
-  return _access(path, NATIVE_F_OK) == 0;
+@Actual internal boolean native_exists(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  return _waccess(&wpath[0], NATIVE_F_OK) == 0;
 }
 
-@Actual internal NativeStatResult native_stat(const byte* path, boolean followSymlinks) {
+@Actual internal NativeStatResult native_stat(string path, boolean followSymlinks) {
   NativeStatResult res = NativeStatResult();
+  ushort[] wpath = win_utf8_to_utf16z(path);
   WinFileAttrData data;
-  if (GetFileAttributesExA(path, 0, &data) == 0) {
+  if (GetFileAttributesExW(&wpath[0], 0, &data) == 0) {
     return res;
   }
   res.ok = true;
@@ -165,37 +296,42 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
   return res;
 }
 
-@Actual internal int native_mkdir(const byte* path) {
-  return CreateDirectoryA(path, null) != 0 ? 0 : -1;
+@Actual internal int native_mkdir(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  return CreateDirectoryW(&wpath[0], null) != 0 ? 0 : -1;
 }
 
-@Actual internal int native_rmdir(const byte* path) {
-  return RemoveDirectoryA(path) != 0 ? 0 : -1;
+@Actual internal int native_rmdir(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  return RemoveDirectoryW(&wpath[0]) != 0 ? 0 : -1;
 }
 
-@Actual internal int native_rename(const byte* oldPath, const byte* newPath) {
-  return MoveFileExA(oldPath, newPath, WIN_MOVEFILE_FLAGS) != 0 ? 0 : -1;
+@Actual internal int native_rename(string oldPath, string newPath) {
+  ushort[] wold = win_utf8_to_utf16z(oldPath);
+  ushort[] wnew = win_utf8_to_utf16z(newPath);
+  return MoveFileExW(&wold[0], &wnew[0], WIN_MOVEFILE_FLAGS) != 0 ? 0 : -1;
 }
 
-@Actual internal int native_copy_file(const byte* srcPath, const byte* dstPath, boolean overwrite) {
-  return CopyFileA(srcPath, dstPath, overwrite ? 0 : 1) != 0 ? 0 : -1;
+@Actual internal int native_copy_file(string srcPath, string dstPath, boolean overwrite) {
+  ushort[] wsrc = win_utf8_to_utf16z(srcPath);
+  ushort[] wdst = win_utf8_to_utf16z(dstPath);
+  return CopyFileW(&wsrc[0], &wdst[0], overwrite ? 0 : 1) != 0 ? 0 : -1;
 }
 
 @Actual internal DirEntry[] native_list_dir(string dirPath) {
   if (dirPath.length == 0ul) {
     throw new IOException("Cannot list directory with empty path");
   }
-  string base = dirPath;
   string pattern;
-  ubyte last = ((const ubyte*) base.buffer)[base.length - 1ul];
+  ubyte last = ((const ubyte*) dirPath.buffer)[dirPath.length - 1ul];
   if (last == 47u8 || last == 92u8) {
-    pattern = "\{base}*";
+    pattern = "\{dirPath}*";
   } else {
-    pattern = "\{base}\\*";
+    pattern = "\{dirPath}\\*";
   }
-  string cpat = pattern.toCReady();
-  WinFindDataA fd;
-  void* handle = FindFirstFileA(cpat.cString(), &fd);
+  ushort[] wpat = win_utf8_to_utf16z(pattern);
+  WinFindDataW fd;
+  void* handle = FindFirstFileW(&wpat[0], &fd);
   void* invalid = (void*) (-1l);
   if (handle == invalid) {
     throw new IOException("Failed to list directory: \{dirPath}");
@@ -204,7 +340,7 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
   ArrayList<DirEntry> out = new ArrayList<DirEntry>();
   Path basePath = Path.of(dirPath);
   while (true) {
-    string name = string.fromCString(&fd.cFileName[0]);
+    string name = win_utf16z_to_utf8(&fd.cFileName[0]);
     if (name != "." && name != "..") {
       FileType ftype;
       if ((fd.dwFileAttributes & WIN_ATTR_REPARSE_POINT) != 0u32) {
@@ -216,7 +352,7 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
       }
       out.add(DirEntry(basePath.join(name), name, ftype));
     }
-    if (FindNextFileA(handle, &fd) == 0) {
+    if (FindNextFileW(handle, &fd) == 0) {
       break;
     }
   }
@@ -225,56 +361,58 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
 }
 
 @Actual internal string native_cwd() {
-  uint needed = GetCurrentDirectoryA(0u32, null);
+  uint needed = GetCurrentDirectoryW(0u32, null);
   if (needed == 0u32) {
     throw new IOException("Failed to query current working directory");
   }
-  byte[] buf = new byte[(ulong) needed + 1ul];
-  uint written = GetCurrentDirectoryA(needed + 1u32, &buf[0]);
+  ushort[] buf = new ushort[(ulong) needed + 1ul];
+  uint written = GetCurrentDirectoryW(needed + 1u32, &buf[0]);
   if (written == 0u32) {
     throw new IOException("Failed to read current working directory");
   }
-  return string.fromBytes(&buf[0], (ulong) written);
+  return win_utf16_to_utf8(&buf[0], (ulong) written);
 }
 
-@Actual internal int native_chdir(const byte* path) {
-  return SetCurrentDirectoryA(path) != 0 ? 0 : -1;
+@Actual internal int native_chdir(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  return SetCurrentDirectoryW(&wpath[0]) != 0 ? 0 : -1;
 }
 
-@Actual internal string native_real_path(const byte* path) {
-  uint needed = GetFullPathNameA(path, 0u32, null, null);
+@Actual internal string native_real_path(string path) {
+  ushort[] wpath = win_utf8_to_utf16z(path);
+  uint needed = GetFullPathNameW(&wpath[0], 0u32, null, null);
   if (needed == 0u32) {
     throw new IOException("Failed to resolve full path");
   }
-  byte[] buf = new byte[(ulong) needed + 1ul];
-  uint written = GetFullPathNameA(path, needed + 1u32, &buf[0], null);
+  ushort[] buf = new ushort[(ulong) needed + 1ul];
+  uint written = GetFullPathNameW(&wpath[0], needed + 1u32, &buf[0], null);
   if (written == 0u32) {
     throw new IOException("Failed to resolve full path");
   }
-  return string.fromBytes(&buf[0], (ulong) written);
+  return win_utf16_to_utf8(&buf[0], (ulong) written);
 }
 
 @Actual internal string native_temp_dir() {
-  byte[512] buf;
-  uint n = GetTempPathA(512u32, &buf[0]);
+  ushort[512] buf;
+  uint n = GetTempPathW(512u32, &buf[0]);
   if (n == 0u32) {
     return ".";
   }
   if (n < 512u32) {
     ulong len = (ulong) n;
-    while (len > 3ul && (buf[len - 1ul] == (byte) 92 || buf[len - 1ul] == (byte) 47)) {
+    while (len > 3ul && (buf[len - 1ul] == 92u16 || buf[len - 1ul] == 47u16)) {
       len--;
     }
-    return string.fromBytes(&buf[0], len);
+    return win_utf16_to_utf8(&buf[0], len);
   }
-  byte[] dyn = new byte[(ulong) n + 1ul];
-  uint n2 = GetTempPathA(n + 1u32, &dyn[0]);
+  ushort[] dyn = new ushort[(ulong) n + 1ul];
+  uint n2 = GetTempPathW(n + 1u32, &dyn[0]);
   if (n2 == 0u32) {
     return ".";
   }
   ulong len2 = (ulong) n2;
-  while (len2 > 3ul && (dyn[len2 - 1ul] == (byte) 92 || dyn[len2 - 1ul] == (byte) 47)) {
+  while (len2 > 3ul && (dyn[len2 - 1ul] == 92u16 || dyn[len2 - 1ul] == 47u16)) {
     len2--;
   }
-  return string.fromBytes(&dyn[0], len2);
+  return win_utf16_to_utf8(&dyn[0], len2);
 }

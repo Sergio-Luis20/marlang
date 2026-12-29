@@ -51,6 +51,7 @@ public final class SemanticModel {
     private final Map<IndexExpression, IndexProtocolPlan> indexProtocolPlans = new IdentityHashMap<>();
     private final Map<SliceExpression, SliceProtocolPlan> sliceProtocolPlans = new IdentityHashMap<>();
     private final Set<ASTNode> uncheckedNodes = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<VariableSymbol, CompositeSemanticType> exactLocalTypes = new IdentityHashMap<>();
     private final Map<FunctionSymbol, FunctionSymbol> unsafeFunctionVariants = new IdentityHashMap<>();
     private final Map<LambdaExpression, LambdaPlan> lambdaPlans = new IdentityHashMap<>();
     private final Map<SwapExpression, SwapPlan> swapPlans = new IdentityHashMap<>();
@@ -535,6 +536,16 @@ public final class SemanticModel {
 
     public void markUnchecked(ASTNode node) {
         uncheckedNodes.add(node);
+    }
+
+    public void recordExactLocalType(VariableSymbol symbol, CompositeSemanticType exactClass) {
+        if (symbol != null && exactClass != null) {
+            exactLocalTypes.put(symbol, exactClass);
+        }
+    }
+
+    public Optional<CompositeSemanticType> getExactLocalType(VariableSymbol symbol) {
+        return Optional.ofNullable(exactLocalTypes.get(symbol));
     }
 
     public boolean isUnchecked(ASTNode node) {

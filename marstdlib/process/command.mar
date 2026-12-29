@@ -243,8 +243,13 @@ public class Command {
 
   /**
    * Spawns the child process with piped `stdout` and `stderr` (and piped `stdin`
-   * if `stdinBytes`/`stdinText` was provided), drains both output pipes without
-   * deadlocking, waits for exit, and returns a `ProcessOutput`.
+   * if `stdinBytes`/`stdinText` was provided), streams `stdin` and drains both
+   * `stdout` and `stderr` concurrently without deadlocking, waits for exit, and
+   * returns a `ProcessOutput`.
+   *
+   * If `stdin(Stdio.piped())` was configured without `stdinBytes`/`stdinText`,
+   * the child's `stdin` pipe is immediately closed (EOF) so it cannot hang
+   * waiting for input.
    */
   public ProcessOutput output() {
     Stdio effIn = hasStdinPayload ? Stdio.piped() : inCfg;
@@ -253,18 +258,15 @@ public class Command {
 
     NativeSpawnConfig cfg = buildSpawnConfig(effIn, effOut, effErr);
     try (Process p = new Process(native_process_spawn(cfg))) {
-      if (hasStdinPayload && p.stdin != null) {
-        if (stdinPayload.length > 0ul) {
-          p.stdin.write(stdinPayload);
-        }
-        p.stdin.close();
-      }
+      int inFd = p.takeStdinFd();
+      ubyte[] emptyBuf = new ubyte[0];
+      Slice<ubyte> payload = hasStdinPayload ? stdinPayload[0..stdinPayload.length] : emptyBuf[0..0];
 
       ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
       ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
       int outFd = p.stdout != null ? p.stdout.fileDescriptor : -1;
       int errFd = p.stderr != null ? p.stderr.fileDescriptor : -1;
-      native_process_drain_pipes(outFd, errFd, outBuf, errBuf);
+      native_process_communicate(inFd, payload, outFd, errFd, outBuf, errBuf);
 
       int exitCode = p.waitFor();
       return new ProcessOutput(exitCode, outBuf.toByteArray(), errBuf.toByteArray());

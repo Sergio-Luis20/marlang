@@ -3,6 +3,7 @@ package com.mar.compiler.semantic;
 import com.mar.compiler.ast.Statement;
 import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.pass.DeclarationCollector;
+import com.mar.compiler.semantic.pass.DevirtualizationAnalyzer;
 import com.mar.compiler.semantic.pass.FlowValidator;
 import com.mar.compiler.semantic.pass.SemanticAnalyzer;
 import com.mar.compiler.semantic.type.TargetLayout;
@@ -32,6 +33,10 @@ public final class SemanticChecker {
 
         FlowValidator flowValidator = new FlowValidator(model);
         flowValidator.validate(topLevelDeclarations);
+
+        if (!model.hasErrors()) {
+            new DevirtualizationAnalyzer(model).analyze(topLevelDeclarations);
+        }
 
         return model;
     }

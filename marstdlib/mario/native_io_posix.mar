@@ -3,6 +3,24 @@ import parent mario;
 
 // ==================== POSIX Native I/O + Filesystem Bindings (Linux / macOS) ====================
 
+@Platform(os = "linux")
+private extern int* __errno_location();
+
+@Platform(os = "macos")
+private extern int* __error();
+
+@Platform(os = "linux")
+private int io_posix_errno() {
+  return *__errno_location();
+}
+
+@Platform(os = "macos")
+private int io_posix_errno() {
+  return *__error();
+}
+
+private const int IO_POSIX_EINTR = 4;
+
 private extern long read(int fd, void* buffer, ulong count);
 private extern long write(int fd, const void* buffer, ulong count);
 private extern int close(int fd);
@@ -100,6 +118,8 @@ private const int NATIVE_W_OK = 2;
 @Actual const char PATH_LIST_SEPARATOR = ':';
 @Actual const string LINE_SEPARATOR    = "\n";
 
+@Actual internal const boolean NATIVE_IS_WINDOWS = false;
+
 @Actual internal const int NATIVE_O_RDONLY = 0x0000;
 @Actual internal const int NATIVE_O_WRONLY = 0x0001;
 @Actual internal const int NATIVE_O_RDWR   = 0x0002;
@@ -131,21 +151,38 @@ private const int NATIVE_W_OK = 2;
 @Actual internal const int NATIVE_SEEK_END = 2;
 
 @Actual internal int native_read(int fd, void* buffer, uint count) {
-  long n = read(fd, buffer, (ulong) count);
-  return (int) n;
+  while (true) {
+    long n = read(fd, buffer, (ulong) count);
+    if (n < 0l && io_posix_errno() == IO_POSIX_EINTR) {
+      continue;
+    }
+    return (int) n;
+  }
 }
 
 @Actual internal int native_write(int fd, const void* buffer, uint count) {
-  long n = write(fd, buffer, (ulong) count);
-  return (int) n;
+  while (true) {
+    long n = write(fd, buffer, (ulong) count);
+    if (n < 0l && io_posix_errno() == IO_POSIX_EINTR) {
+      continue;
+    }
+    return (int) n;
+  }
 }
 
 @Actual internal int native_close(int fd) {
   return close(fd);
 }
 
-@Actual internal int native_open(const byte* path, int oflag, int pmode) {
-  return open(path, oflag, (uint) pmode);
+@Actual internal int native_open(string path, int oflag, int pmode) {
+  string cp = path.toCReady();
+  while (true) {
+    int fd = open(cp.cString(), oflag, (uint) pmode);
+    if (fd < 0 && io_posix_errno() == IO_POSIX_EINTR) {
+      continue;
+    }
+    return fd;
+  }
 }
 
 @Actual internal long native_seek(int fd, long offset, int origin) {
@@ -166,34 +203,37 @@ private const int NATIVE_W_OK = 2;
   return fsync(fd);
 }
 
-@Actual internal int native_unlink(const byte* path) {
-  return unlink(path);
+@Actual internal int native_unlink(string path) {
+  string cp = path.toCReady();
+  return unlink(cp.cString());
 }
 
-@Actual internal boolean native_exists(const byte* path) {
-  return access(path, NATIVE_F_OK) == 0;
+@Actual internal boolean native_exists(string path) {
+  string cp = path.toCReady();
+  return access(cp.cString(), NATIVE_F_OK) == 0;
 }
 
-@Actual internal NativeStatResult native_stat(const byte* path, boolean followSymlinks) {
+@Actual internal NativeStatResult native_stat(string path, boolean followSymlinks) {
   NativeStatResult res = NativeStatResult();
+  string cp = path.toCReady();
   PosixStatBuf sb;
-  int rc = followSymlinks ? stat(path, &sb) : lstat(path, &sb);
+  int rc = followSymlinks ? stat(cp.cString(), &sb) : lstat(cp.cString(), &sb);
   if (rc != 0) {
     return res;
   }
   res.ok = true;
   uint fmt = ((uint) sb.st_mode) & 0xF000u32;
   if (fmt == 0xA000u32) {
-    res.fileType = 2u8; // S_IFLNK
+    res.fileType = 2u8;
   } else if (fmt == 0x4000u32) {
-    res.fileType = 1u8; // S_IFDIR
+    res.fileType = 1u8;
   } else if (fmt == 0x8000u32) {
-    res.fileType = 0u8; // S_IFREG
+    res.fileType = 0u8;
   } else {
     res.fileType = 3u8;
   }
   res.size = sb.st_size > 0l ? (ulong) sb.st_size : 0ul;
-  res.readOnly = access(path, NATIVE_W_OK) != 0;
+  res.readOnly = access(cp.cString(), NATIVE_W_OK) != 0;
   res.modifiedSecs = sb.st_mtime_sec;
   res.modifiedNanos = (int) sb.st_mtime_nsec;
   res.accessedSecs = sb.st_atime_sec;
@@ -203,25 +243,29 @@ private const int NATIVE_W_OK = 2;
   return res;
 }
 
-@Actual internal int native_mkdir(const byte* path) {
-  return mkdir(path, 0x1EDu32); // 0755
+@Actual internal int native_mkdir(string path) {
+  string cp = path.toCReady();
+  return mkdir(cp.cString(), 0x1EDu32);
 }
 
-@Actual internal int native_rmdir(const byte* path) {
-  return rmdir(path);
+@Actual internal int native_rmdir(string path) {
+  string cp = path.toCReady();
+  return rmdir(cp.cString());
 }
 
-@Actual internal int native_rename(const byte* oldPath, const byte* newPath) {
-  return rename(oldPath, newPath);
+@Actual internal int native_rename(string oldPath, string newPath) {
+  string co = oldPath.toCReady();
+  string cn = newPath.toCReady();
+  return rename(co.cString(), cn.cString());
 }
 
-@Actual internal int native_copy_file(const byte* srcPath, const byte* dstPath, boolean overwrite) {
-  int inFd = open(srcPath, NATIVE_O_RDONLY, 0u32);
+@Actual internal int native_copy_file(string srcPath, string dstPath, boolean overwrite) {
+  int inFd = native_open(srcPath, NATIVE_O_RDONLY, 0);
   if (inFd < 0) {
     return -1;
   }
   int outFlags = NATIVE_O_WRONLY | NATIVE_O_CREAT | (overwrite ? NATIVE_O_TRUNC : NATIVE_O_EXCL);
-  int outFd = open(dstPath, outFlags, 0x1A4u32); // 0644
+  int outFd = native_open(dstPath, outFlags, 0x1A4);
   if (outFd < 0) {
     close(inFd);
     return -1;
@@ -231,6 +275,9 @@ private const int NATIVE_W_OK = 2;
   while (true) {
     long n = read(inFd, (void*) &buf[0], 16384ul);
     if (n < 0l) {
+      if (io_posix_errno() == IO_POSIX_EINTR) {
+        continue;
+      }
       rc = -1;
       break;
     }
@@ -240,7 +287,14 @@ private const int NATIVE_W_OK = 2;
     long written = 0l;
     while (written < n) {
       long w = write(outFd, (const void*) (&buf[0] + (ulong) written), (ulong) (n - written));
-      if (w <= 0l) {
+      if (w < 0l) {
+        if (io_posix_errno() == IO_POSIX_EINTR) {
+          continue;
+        }
+        rc = -1;
+        break;
+      }
+      if (w == 0l) {
         rc = -1;
         break;
       }
@@ -285,8 +339,7 @@ private const int NATIVE_W_OK = 2;
     } else if (ent.d_type == 10u8) {
       ftype = FileType.SYMLINK;
     } else {
-      string cc = child.raw.toCReady();
-      NativeStatResult st = native_stat(cc.cString(), false);
+      NativeStatResult st = native_stat(child.raw, false);
       if (st.ok) {
         ftype = FileType.fromNativeCode(st.fileType);
       }
@@ -306,14 +359,16 @@ private const int NATIVE_W_OK = 2;
   return string.fromCString(res);
 }
 
-@Actual internal int native_chdir(const byte* path) {
-  return chdir(path);
+@Actual internal int native_chdir(string path) {
+  string cp = path.toCReady();
+  return chdir(cp.cString());
 }
 
-@Actual internal string native_real_path(const byte* path) {
-  byte* resolved = realpath(path, null);
+@Actual internal string native_real_path(string path) {
+  string cp = path.toCReady();
+  byte* resolved = realpath(cp.cString(), null);
   if (resolved == null) {
-    throw new IOException("Failed to resolve canonical path");
+    throw new IOException("Failed to resolve canonical path: \{path}");
   }
   string s = string.fromCString(resolved);
   unsafe {

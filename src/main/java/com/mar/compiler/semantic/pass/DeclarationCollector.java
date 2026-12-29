@@ -150,6 +150,7 @@ public final class DeclarationCollector {
                 }
                 this.typeResolver = baseResolver;
                 validateSealedHierarchies(typeDecls);
+                markGenericTemplateSuperclasses();
 
                 // Passo 2: coleta campos, construtores e métodos de cada tipo.
                 for (Statement stmt : typeDecls) {
@@ -572,6 +573,8 @@ public final class DeclarationCollector {
                                 );
                             } else {
                                 owner.setSuperClass(superCls);
+                                superCls.markHasKnownSubclasses();
+                                superCls.genericTemplate().ifPresent(GenericTypeTemplate::markHasKnownSubclasses);
                             }
                         }
                     }
@@ -740,6 +743,27 @@ public final class DeclarationCollector {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    private void markGenericTemplateSuperclasses() {
+        for (GenericTypeTemplate tpl : model.localGenericTypes()) {
+            if (!(tpl.declarationAst() instanceof ClassDeclarationStatement cls) || cls.superClass() == null) {
+                continue;
+            }
+            SimpleType baseSimple = cls.superClass().simpleType();
+            if (baseSimple == null) {
+                continue;
+            }
+            String superName = baseSimple.type().lexeme();
+            if (!baseSimple.isQualified()) {
+                model.moduleScope().resolveLocalType(superName).ifPresent(ts -> {
+                    if (ts.type() instanceof CompositeSemanticType comp) {
+                        comp.markHasKnownSubclasses();
+                    }
+                });
+                model.resolveLocalGenericType(superName).ifPresent(GenericTypeTemplate::markHasKnownSubclasses);
             }
         }
     }

@@ -1,0 +1,50 @@
+import validation;
+import mario;
+import testing;
+
+class BoxVal {
+  public int v;
+  public BoxVal(int v) { this.v = v; }
+}
+
+void test_null_guards() {
+  BoxVal b = new BoxVal(10);
+  assert_same(b, not_null(b));
+  assert_same(b, not_null(b, "box"));
+  all_not_null(b, new BoxVal(20));
+
+  BoxVal nilBox = null;
+  assert_throws<NullPointerException>(() -> { not_null(nilBox); });
+  assert_throws<NullPointerException>(() -> { not_null(nilBox, "nilBox"); });
+  assert_throws<NullPointerException>(() -> { all_not_null(b, nilBox); });
+}
+
+void test_numeric_guards() {
+  assert_equals(5, gt(5, 3));
+  assert_equals(5, ge(5, 5));
+  assert_equals(3, lt(3, 5));
+  assert_equals(5, le(5, 5));
+  assert_equals(7, eq(7, 7));
+  assert_equals(7, diff(7, 8));
+
+  assert_throws<IllegalArgumentException>(() -> { gt(3, 3); });
+  assert_throws<IllegalArgumentException>(() -> { ge(2, 3); });
+  assert_throws<IllegalArgumentException>(() -> { lt(5, 5); });
+  assert_throws<IllegalArgumentException>(() -> { le(6, 5); });
+  assert_throws<IllegalArgumentException>(() -> { eq(7, 8); });
+  assert_throws<IllegalArgumentException>(() -> { diff(7, 7); });
+
+  // Floating-point delta and NaN guards
+  assert_approx(1.0, eq(1.001, 1.0, 0.01), 0.01);
+  assert_approx(2.0, diff(2.0, 1.0, 0.5), 0.01);
+  assert_throws<IllegalArgumentException>(() -> { eq(double.NAN, 0.0, 1.0); });
+  assert_throws<IllegalArgumentException>(() -> { gt(double.NAN, 0.0); });
+  assert_throws<IllegalArgumentException>(() -> { diff(1.0, 1.001, 0.01); });
+}
+
+int main() {
+  test_null_guards();
+  test_numeric_guards();
+  stdout.println("ALL validation tests passed!");
+  return 0;
+}

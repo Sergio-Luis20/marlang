@@ -1,8 +1,6 @@
 @file:Platform(osFamily = "unix")
 import parent time;
 
-// ==================== POSIX Native Clock Bindings (Linux / macOS) ====================
-
 private struct PosixTimespec {
   public long tv_sec;
   public long tv_nsec;
@@ -35,11 +33,8 @@ private const int POSIX_CLOCK_MONOTONIC = 6;
 
 @Actual internal ulong native_monotonic_nanos() {
   PosixTimespec ts;
-  if (clock_gettime(POSIX_CLOCK_MONOTONIC, &ts) != 0) {
-    return 0ul;
-  }
-  if (ts.tv_sec < 0l) {
-    return 0ul;
+  if (clock_gettime(POSIX_CLOCK_MONOTONIC, &ts) != 0 || ts.tv_sec < 0l) {
+    throw new IllegalStateException("clock_gettime(CLOCK_MONOTONIC) failed");
   }
   return (ulong) ts.tv_sec * 1000000000ul + (ulong) ts.tv_nsec;
 }
@@ -47,7 +42,7 @@ private const int POSIX_CLOCK_MONOTONIC = 6;
 @Actual internal NativeTimestamp native_system_time() {
   PosixTimespec ts;
   if (clock_gettime(POSIX_CLOCK_REALTIME, &ts) != 0) {
-    return NativeTimestamp(0l, 0);
+    throw new IllegalStateException("clock_gettime(CLOCK_REALTIME) failed");
   }
   return NativeTimestamp(ts.tv_sec, (int) ts.tv_nsec);
 }
@@ -55,13 +50,13 @@ private const int POSIX_CLOCK_MONOTONIC = 6;
 @Actual internal int native_local_utc_offset_seconds() {
   PosixTimespec ts;
   if (clock_gettime(POSIX_CLOCK_REALTIME, &ts) != 0) {
-    return 0;
+    throw new IllegalStateException("clock_gettime(CLOCK_REALTIME) failed while querying local UTC offset");
   }
   long sec = ts.tv_sec;
   PosixTm tm;
   PosixTm* ok = localtime_r(&sec, &tm);
   if (ok == null) {
-    return 0;
+    throw new IllegalStateException("localtime_r() failed while resolving local UTC offset");
   }
   return (int) tm.tm_gmtoff;
 }

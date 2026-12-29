@@ -1,10 +1,14 @@
 @file:Platform(osFamily = "unix")
 import parent random;
 
-// ==================== POSIX CSPRNG Bindings (Linux getrandom / macOS arc4random_buf) ====================
-
 @Platform(os = "linux")
 private extern long getrandom(void* buf, ulong buflen, uint flags);
+
+@Platform(os = "linux")
+private extern int* __errno_location();
+
+@Platform(os = "linux")
+private const int LINUX_EINTR = 4;
 
 @Platform(os = "macos")
 private extern void arc4random_buf(void* buf, ulong nbytes);
@@ -25,12 +29,10 @@ private extern void arc4random_buf(void* buf, ulong nbytes);
     } else if (n == 0l) {
       return false;
     } else {
-      // Retry transiently on EINTR or bail after repeated failures
-      long retry = getrandom((void*) (buf + offset), len - offset, 0u32);
-      if (retry <= 0l) {
-        return false;
+      if (*__errno_location() == LINUX_EINTR) {
+        continue;
       }
-      offset += (ulong) retry;
+      return false;
     }
   }
   return true;
