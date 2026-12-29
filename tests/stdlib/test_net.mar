@@ -1,0 +1,199 @@
+import mario;
+import net;
+import testing;
+import time;
+
+void test_ip_and_socket_addresses() {
+  // IPv4 parsing, formatting, classification, and Comparable<Ipv4Addr>
+  Ipv4Addr lo = Ipv4Addr.parse("127.0.0.1");
+  assert_equals(Ipv4Addr.LOCALHOST, lo);
+  assert_true(lo.isLoopback);
+  assert_false(lo.isPrivate);
+  assert_equals("127.0.0.1", lo.toString());
+  assert_equals(0x7F00_0001u32, lo.toUInt());
+  assert_equals(lo, Ipv4Addr.fromUInt(0x7F00_0001u32));
+
+  Ipv4Addr priv = Ipv4Addr.parse("192.168.10.25");
+  assert_true(priv.isPrivate);
+  assert_true(lo.compareTo(priv) < 0);
+  assert_true(Ipv4Addr.parse("10.0.0.1").isPrivate);
+  assert_true(Ipv4Addr.parse("172.16.0.1").isPrivate);
+  assert_true(Ipv4Addr.parse("169.254.1.2").isLinkLocal);
+  assert_true(Ipv4Addr.parse("224.0.0.1").isMulticast);
+  assert_true(Ipv4Addr.BROADCAST.isBroadcast);
+  assert_true(Ipv4Addr.UNSPECIFIED.isUnspecified);
+
+  // Invalid IPv4 rejections
+  assert_true(Ipv4Addr.tryParse("").isEmpty);
+  assert_true(Ipv4Addr.tryParse("256.0.0.1").isEmpty);
+  assert_true(Ipv4Addr.tryParse("1.2.3").isEmpty);
+  assert_true(Ipv4Addr.tryParse("01.2.3.4").isEmpty);
+  assert_true(Ipv4Addr.tryParse("1.2.3.4.5").isEmpty);
+  assert_throws<IllegalArgumentException>(() -> { Ipv4Addr.parse("not.an.ip.addr"); });
+
+  // IPv6 RFC 4291 parsing & RFC 5952 canonical formatting
+  Ipv6Addr v6Lo = Ipv6Addr.parse("::1");
+  assert_equals(Ipv6Addr.LOCALHOST, v6Lo);
+  assert_true(v6Lo.isLoopback);
+  assert_equals("::1", v6Lo.toString());
+
+  Ipv6Addr v6Unspec = Ipv6Addr.parse("::");
+  assert_equals(Ipv6Addr.UNSPECIFIED, v6Unspec);
+  assert_equals("::", v6Unspec.toString());
+
+  Ipv6Addr doc = Ipv6Addr.parse("2001:0db8:0000:0000:0000:0000:0000:0001");
+  assert_equals("2001:db8::1", doc.toString());
+  assert_equals(doc, Ipv6Addr.parse("2001:db8::1"));
+  assert_equals(doc, Ipv6Addr.fromBytes(doc.toBytes()));
+
+  // IPv4-mapped IPv6
+  Ipv6Addr mapped = Ipv4Addr.parse("192.0.2.128").toIpv6Mapped();
+  assert_equals("::ffff:192.0.2.128", mapped.toString());
+  assert_equals(mapped, Ipv6Addr.parse("::ffff:192.0.2.128"));
+  assert_equals(Ipv4Addr.parse("192.0.2.128"), mapped.toIpv4Mapped().unwrap());
+
+  assert_true(Ipv6Addr.parse("fe80::1").isLinkLocal);
+  assert_true(Ipv6Addr.parse("ff02::1").isMulticast);
+  assert_true(Ipv6Addr.parse("fd00::1").isUniqueLocal);
+
+  // Invalid IPv6 rejections
+  assert_true(Ipv6Addr.tryParse(":::").isEmpty);
+  assert_true(Ipv6Addr.tryParse("1::2::3").isEmpty);
+  assert_true(Ipv6Addr.tryParse("2001:db8:gggg::1").isEmpty);
+
+  // IpAddr & SocketAddr
+  SocketAddr sa4 = SocketAddr.parse("127.0.0.1:8080");
+  assert_true(sa4.ip.isV4);
+  assert_equals(8080u16, sa4.port);
+  assert_equals("127.0.0.1:8080", sa4.toString());
+
+  SocketAddr sa6 = SocketAddr.parse("[2001:db8::1]:443");
+  assert_true(sa6.ip.isV6);
+  assert_equals(443u16, sa6.port);
+  assert_equals("[2001:db8::1]:443", sa6.toString());
+  assert_true(SocketAddr.tryParse("127.0.0.1:70000").isEmpty);
+  assert_true(SocketAddr.tryParse("[::1]").isEmpty);
+}
+
+void test_dns_resolution() {
+  // Literal IPs resolve locally without external network
+  IpAddr[] lit4 = resolve_host("127.0.0.1");
+  assert_equals(1ul, lit4.length);
+  assert_equals(IpAddr.LOCALHOST_V4, lit4[0]);
+
+  IpAddr[] lit6 = resolve_host("::1");
+  assert_equals(1ul, lit6.length);
+  assert_equals(IpAddr.LOCALHOST_V6, lit6[0]);
+
+  // "localhost" must resolve to at least one loopback address
+  IpAddr[] localIps = resolve_host("localhost");
+  assert_true(localIps.length >= 1);
+  boolean hasLoopback = false;
+  for (ulong i = 0; i < localIps.length; i++) {
+    if (localIps[i].isLoopback) {
+      hasLoopback = true;
+    }
+  }
+  assert_true(hasLoopback);
+
+  // Guaranteed-invalid RFC 6761 .invalid domain must throw UnknownHostException
+  assert_throws<UnknownHostException>(() -> { resolve_host("nonexistent.mar-test.invalid"); });
+}
+
+void test_tcp_loopback_streams_and_options() {
+  try (TcpListener listener = TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0))) {
+    SocketAddr serverAddr = listener.localAddr;
+    assert_true(serverAddr.port > 0);
+    assert_equals(IpAddr.LOCALHOST_V4, serverAddr.ip);
+
+    // Non-blocking tryAccept returns none when no client is queued
+    assert_true(listener.tryAccept().isEmpty);
+
+    // Connect client (completes immediately in kernel loopback backlog)
+    try (TcpStream client = TcpStream.connect(serverAddr, Duration.ofSeconds(2))) {
+      try (TcpStream server = listener.accept()) {
+        assert_equals(serverAddr.port, client.peerAddr.port);
+        assert_equals(client.localAddr.port, server.peerAddr.port);
+
+        // Socket options: TCP_NODELAY & SO_KEEPALIVE
+        client.setNoDelay(true);
+        assert_true(client.isNoDelay());
+        client.setNoDelay(false);
+        assert_false(client.isNoDelay());
+        client.setKeepAlive(true);
+
+        // Write via mario OutputStream + BufferedOutputStream, read via BufferedReader
+        try (BufferedOutputStream cOut = new BufferedOutputStream(client.outputStream, 64)) {
+          cOut.println("PING MAR TCP");
+          cOut.println("LINE 2");
+          cOut.flush();
+        }
+        try (BufferedReader sReader = new BufferedReader(new InputStreamReader(server.inputStream))) {
+          assert_equals("PING MAR TCP", sReader.readLine()!);
+          assert_equals("LINE 2", sReader.readLine()!);
+        }
+
+        // Reply raw bytes and half-close WRITE to signal clean EOF
+        server.write("PONG OK!");
+        server.shutdown(ShutdownMode.WRITE);
+        ubyte[] reply = client.readAllBytes();
+        assert_equals("PONG OK!", Charset.UTF_8.decode(reply));
+
+        // Verify read timeout triggers SocketTimeoutException on idle socket
+        server.setReadTimeout(Duration.ofMillis(40));
+        ubyte[] scratch = new ubyte[16];
+        assert_throws<SocketTimeoutException>(() -> { server.read(scratch); });
+      }
+    }
+
+    // Listener accept timeout triggers SocketTimeoutException when idle
+    listener.setAcceptTimeout(Duration.ofMillis(40));
+    assert_throws<SocketTimeoutException>(() -> { listener.accept(); });
+  }
+}
+
+void test_udp_loopback_and_timeout() {
+  try (UdpSocket sockA = UdpSocket.bind(SocketAddr.v4(127, 0, 0, 1, 0))) {
+    try (UdpSocket sockB = UdpSocket.bind(SocketAddr.v4(127, 0, 0, 1, 0))) {
+      assert_true(sockA.localAddr.port > 0);
+      assert_true(sockB.localAddr.port > 0);
+
+      // Unconnected sendTo / recvPacket
+      ulong sent = sockA.sendTo("Hello UDP!", sockB.localAddr);
+      assert_equals(10ul, sent);
+
+      UdpPacket pkt = sockB.recvPacket(64);
+      assert_equals("Hello UDP!", Charset.UTF_8.decode(pkt.data));
+      assert_equals(sockA.localAddr, pkt.sender);
+
+      // Reply back using sender address + recvFrom
+      sockB.sendTo("UDP Reply!", pkt.sender);
+      ubyte[] buf = new ubyte[64];
+      UdpRecvResult res = sockA.recvFrom(buf);
+      assert_equals(10ul, res.bytesRead);
+      assert_equals(sockB.localAddr, res.sender);
+      assert_equals("UDP Reply!", Charset.UTF_8.decode(buf[0..res.bytesRead]));
+
+      // Connected UDP mode
+      sockA.connect(sockB.localAddr);
+      assert_true(sockA.peerAddr.isPresent);
+      assert_equals(sockB.localAddr, sockA.peerAddr.unwrap());
+      sockA.send("Connected UDP");
+      UdpPacket pkt2 = sockB.recvPacket(64);
+      assert_equals("Connected UDP", Charset.UTF_8.decode(pkt2.data));
+
+      // Read timeout on idle UDP socket
+      sockB.setReadTimeout(Duration.ofMillis(40));
+      assert_throws<SocketTimeoutException>(() -> { sockB.recvPacket(64); });
+    }
+  }
+}
+
+int main() {
+  test_ip_and_socket_addresses();
+  test_dns_resolution();
+  test_tcp_loopback_streams_and_options();
+  test_udp_loopback_and_timeout();
+  stdout.println("ALL net tests passed!");
+  return 0;
+}

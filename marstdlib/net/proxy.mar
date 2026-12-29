@@ -1,0 +1,390 @@
+import parent net;
+
+/**
+ * Supported network proxy tunneling protocols.
+ *
+ * @see ProxyConfig
+ * @since 0.1.7
+ */
+public enum ProxyType : ubyte {
+  /** SOCKS5 proxy (RFC 1928 + RFC 1929 username/password authentication). */
+  SOCKS5       = 0,
+  /** HTTP `CONNECT` proxy tunnel (RFC 9110 §9.3.6 + Basic authentication). */
+  HTTP_CONNECT = 1
+}
+
+/**
+ * Username and password credentials for SOCKS5 (RFC 1929) or HTTP Proxy Basic auth.
+ *
+ * @see ProxyConfig
+ * @since 0.1.7
+ */
+public struct ProxyAuth {
+  public string username;
+  public string password;
+
+  public ProxyAuth() {
+    this.username = "";
+    this.password = "";
+  }
+
+  public ProxyAuth(string username, string password) {
+    this.username = username;
+    this.password = password;
+  }
+}
+
+private void proxy_read_exact(TcpStream sock, ubyte* dst, ulong len) {
+  ulong done = 0;
+  while (done < len) {
+    ulong n = sock.readRaw(dst + done, len - done);
+    if (n == 0) {
+      throw new ProxyException("Unexpected EOF while negotiating proxy tunnel");
+    }
+    done += n;
+  }
+}
+
+private string socks5_reply_message(ubyte code) {
+  switch (code) {
+    case 0x01: return "general SOCKS server failure";
+    case 0x02: return "connection not allowed by ruleset";
+    case 0x03: return "network unreachable";
+    case 0x04: return "host unreachable";
+    case 0x05: return "connection refused";
+    case 0x06: return "TTL expired";
+    case 0x07: return "command not supported";
+    case 0x08: return "address type not supported";
+    default:   return "unknown SOCKS5 error";
+  }
+}
+
+/**
+ * Performs a **SOCKS5** (RFC 1928 / RFC 1929) `CONNECT` handshake over an
+ * already-connected `TcpStream` to the proxy server.
+ *
+ * Automatically encodes `targetHost` as IPv4 (`0x01`), IPv6 (`0x04`), or
+ * Domain Name (`0x03`, delegating DNS resolution to the proxy).
+ *
+ * @throws ProxyException If authentication or target connection fails.
+ * @since 0.1.7
+ */
+public void socks5_handshake(TcpStream proxySock, string targetHost, ushort targetPort, ProxyAuth? auth) {
+  if (proxySock == null) throw new NullPointerException("proxySock must not be null.");
+  if (targetHost.length == 0) throw new IllegalArgumentException("targetHost cannot be empty");
+
+  // 1. Greeting: VER(5) + NMETHODS + METHODS
+  if (auth != null) {
+    ubyte[4] greet = { 0x05, 0x02, 0x00, 0x02 };
+    proxySock.writeAllRaw(&greet[0], 4);
+  } else {
+    ubyte[3] greet = { 0x05, 0x01, 0x00 };
+    proxySock.writeAllRaw(&greet[0], 3);
+  }
+
+  ubyte[2] sel = { 0, 0 };
+  proxy_read_exact(proxySock, &sel[0], 2);
+  if (sel[0] != 0x05) {
+    throw new ProxyException("Invalid SOCKS5 server version: \{sel[0]}");
+  }
+  if (sel[1] == 0xFF) {
+    throw new ProxyException("SOCKS5 proxy rejected all offered authentication methods", 0xFF);
+  }
+
+  // 2. Optional RFC 1929 username/password subnegotiation
+  if (sel[1] == 0x02) {
+    if (auth == null) {
+      throw new ProxyException("SOCKS5 proxy required username/password auth but no credentials were provided", 0x02);
+    }
+    ProxyAuth cred = auth!;
+    if (cred.username.length > 255 || cred.password.length > 255) {
+      throw new IllegalArgumentException("SOCKS5 credentials cannot exceed 255 bytes each");
+    }
+    ulong reqLen = 3 + cred.username.length + cred.password.length;
+    ubyte[] authReq = new ubyte[reqLen];
+    ulong p = 0;
+    authReq[p] = 0x01; p++;
+    authReq[p] = (ubyte) cred.username.length; p++;
+    if (cred.username.length > 0) {
+      mem.copy((void*) (authReq.buffer + p), (const void*) cred.username.buffer, cred.username.length);
+      p += cred.username.length;
+    }
+    authReq[p] = (ubyte) cred.password.length; p++;
+    if (cred.password.length > 0) {
+      mem.copy((void*) (authReq.buffer + p), (const void*) cred.password.buffer, cred.password.length);
+    }
+    proxySock.writeAllRaw(authReq.buffer, authReq.length);
+    secure_zero(authReq);
+
+    ubyte[2] authResp = { 0, 0 };
+    proxy_read_exact(proxySock, &authResp[0], 2);
+    if (authResp[0] != 0x01 || authResp[1] != 0x00) {
+      throw new ProxyException("SOCKS5 username/password authentication failed", (int) authResp[1]);
+    }
+  } else if (sel[1] != 0x00) {
+    throw new ProxyException("SOCKS5 proxy selected unsupported auth method \{sel[1]}", (int) sel[1]);
+  }
+
+  // 3. CONNECT request: VER(5) CMD(1) RSV(0) ATYP DST.ADDR DST.PORT
+  ArrayList<ubyte> req = new ArrayList<ubyte>(32);
+  req.add(0x05);
+  req.add(0x01); // CONNECT
+  req.add(0x00);
+
+  Maybe<IpAddr> ipOpt = IpAddr.tryParse(targetHost);
+  if (ipOpt.isPresent) {
+    IpAddr ip = ipOpt.unwrap();
+    if (ip.isV4) {
+      req.add(0x01);
+      ubyte[] octs = ip.asV4().octets();
+      for (ulong i = 0; i < 4; i++) req.add(octs[i]);
+    } else {
+      req.add(0x04);
+      ubyte[] raw6 = ip.asV6().toBytes();
+      for (ulong i = 0; i < 16; i++) req.add(raw6[i]);
+    }
+  } else {
+    if (targetHost.length > 255) {
+      throw new IllegalArgumentException("SOCKS5 domain name exceeds 255 bytes");
+    }
+    req.add(0x03);
+    req.add((ubyte) targetHost.length);
+    for (ulong i = 0; i < targetHost.length; i++) {
+      req.add(targetHost.buffer[i]);
+    }
+  }
+  req.add((ubyte) (targetPort >> 8));
+  req.add((ubyte) (targetPort & 0xFF));
+
+  ubyte[] reqBytes = req.toArray();
+  proxySock.writeAllRaw(reqBytes.buffer, reqBytes.length);
+
+  // 4. Reply: VER(5) REP RSV(0) ATYP BND.ADDR BND.PORT
+  ubyte[4] repHdr = { 0, 0, 0, 0 };
+  proxy_read_exact(proxySock, &repHdr[0], 4);
+  if (repHdr[0] != 0x05) {
+    throw new ProxyException("Invalid SOCKS5 reply version: \{repHdr[0]}");
+  }
+  if (repHdr[1] != 0x00) {
+    throw new ProxyException("SOCKS5 CONNECT failed: \{socks5_reply_message(repHdr[1])}", (int) repHdr[1]);
+  }
+
+  ulong addrBytesToDrain = 0;
+  if (repHdr[3] == 0x01) {
+    addrBytesToDrain = 4;
+  } else if (repHdr[3] == 0x04) {
+    addrBytesToDrain = 16;
+  } else if (repHdr[3] == 0x03) {
+    ubyte domLen = 0;
+    proxy_read_exact(proxySock, &domLen, 1);
+    addrBytesToDrain = (ulong) domLen;
+  } else {
+    throw new ProxyException("Unsupported SOCKS5 reply address type \{repHdr[3]}");
+  }
+
+  ubyte[] drain = new ubyte[addrBytesToDrain + 2];
+  proxy_read_exact(proxySock, drain.buffer, drain.length);
+}
+
+/** Connects to a SOCKS5 proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`. */
+public TcpStream socks5_connect(
+    string proxyHost,
+    ushort proxyPort,
+    string targetHost,
+    ushort targetPort,
+    ProxyAuth? auth,
+    Duration? timeout
+) {
+  TcpStream sock = timeout != null
+    ? TcpStream.connect(proxyHost, proxyPort, timeout!)
+    : TcpStream.connect(proxyHost, proxyPort);
+  try {
+    socks5_handshake(sock, targetHost, targetPort, auth);
+    return sock;
+  } catch (Throwable ex) {
+    sock.close();
+    throw ex;
+  }
+}
+
+private string proxy_format_authority(string host, ushort port) {
+  Maybe<IpAddr> ipOpt = IpAddr.tryParse(host);
+  if (ipOpt.isPresent && ipOpt.unwrap().isV6) {
+    return "[\{host}]:\{port}";
+  }
+  return "\{host}:\{port}";
+}
+
+private int proxy_parse_http_status(string statusLine) {
+  // Expected: "HTTP/1.1 200 Connection Established"
+  const ubyte* p = statusLine.buffer;
+  ulong n = statusLine.length;
+  ulong i = 0;
+  while (i < n && p[i] != 32) i++; // skip HTTP/1.x
+  while (i < n && p[i] == 32) i++; // skip spaces
+  if (i + 3 > n) return -1;
+  int code = 0;
+  for (ulong k = 0; k < 3; k++) {
+    ubyte ch = p[i + k];
+    if (ch < 48 || ch > 57) return -1;
+    code = code * 10 + (int) (ch - 48);
+  }
+  return code;
+}
+
+/**
+ * Performs an **HTTP `CONNECT`** tunnel handshake (RFC 9110 §9.3.6) over an
+ * already-connected `TcpStream` to an HTTP proxy, reading byte-by-byte up to
+ * `\r\n\r\n` so subsequent tunneled bytes (such as TLS records) are untouched.
+ *
+ * @throws ProxyException If the proxy returns a non-2xx HTTP status or malformed response.
+ * @since 0.1.7
+ */
+public void http_proxy_handshake(TcpStream proxySock, string targetHost, ushort targetPort, ProxyAuth? auth) {
+  if (proxySock == null) throw new NullPointerException("proxySock must not be null.");
+  if (targetHost.length == 0) throw new IllegalArgumentException("targetHost cannot be empty");
+
+  string authority = proxy_format_authority(targetHost, targetPort);
+  StringBuilder req = new StringBuilder();
+  req.append("CONNECT ");
+  req.append(authority);
+  req.append(" HTTP/1.1\r\nHost: ");
+  req.append(authority);
+  req.append("\r\n");
+  if (auth != null) {
+    ProxyAuth cred = auth!;
+    string userPass = "\{cred.username}:\{cred.password}";
+    string b64 = bytes.base64_encode(userPass.toBytes());
+    req.append("Proxy-Authorization: Basic ");
+    req.append(b64);
+    req.append("\r\n");
+  }
+  req.append("\r\n");
+  proxySock.write(req.toString());
+
+  // Read HTTP response headers byte-by-byte until "\r\n\r\n" (cap at 16 KiB)
+  ArrayList<ubyte> respBuf = new ArrayList<ubyte>(128);
+  ubyte b = 0;
+  while (respBuf.size() < 16384) {
+    proxy_read_exact(proxySock, &b, 1);
+    respBuf.add(b);
+    ulong sz = respBuf.size();
+    if (sz >= 4
+        && respBuf[sz - 4] == 13 && respBuf[sz - 3] == 10
+        && respBuf[sz - 2] == 13 && respBuf[sz - 1] == 10) {
+      break;
+    }
+  }
+
+  ubyte[] rawResp = respBuf.toArray();
+  ulong firstCr = 0;
+  while (firstCr < rawResp.length && rawResp[firstCr] != 13 && rawResp[firstCr] != 10) {
+    firstCr++;
+  }
+  ubyte[] lineBytes = new ubyte[firstCr];
+  if (firstCr > 0) {
+    mem.copy((void*) lineBytes.buffer, (const void*) rawResp.buffer, firstCr);
+  }
+  string statusLine = string.fromBytes(lineBytes);
+  int statusCode = proxy_parse_http_status(statusLine);
+  if (statusCode < 200 || statusCode >= 300) {
+    throw new ProxyException("HTTP CONNECT proxy rejected tunnel: '\{statusLine}'", statusCode > 0 ? statusCode : 0);
+  }
+}
+
+/** Connects to an HTTP `CONNECT` proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`. */
+public TcpStream http_proxy_connect(
+    string proxyHost,
+    ushort proxyPort,
+    string targetHost,
+    ushort targetPort,
+    ProxyAuth? auth,
+    Duration? timeout
+) {
+  TcpStream sock = timeout != null
+    ? TcpStream.connect(proxyHost, proxyPort, timeout!)
+    : TcpStream.connect(proxyHost, proxyPort);
+  try {
+    http_proxy_handshake(sock, targetHost, targetPort, auth);
+    return sock;
+  } catch (Throwable ex) {
+    sock.close();
+    throw ex;
+  }
+}
+
+/**
+ * Reusable proxy configuration for establishing raw TCP (`connect`) or
+ * TLS 1.3 (`connectTls`) connections through a SOCKS5 or HTTP `CONNECT` proxy.
+ *
+ * @see ProxyType
+ * @see ProxyAuth
+ * @see TlsStream
+ * @since 0.1.7
+ */
+public class ProxyConfig {
+  private ProxyType typeVal;
+  private string hostVal;
+  private ushort portVal;
+  private ProxyAuth? authVal;
+  private Duration? timeoutVal;
+
+  public ProxyConfig(ProxyType proxyType, string host, ushort port) {
+    if (host.length == 0) throw new IllegalArgumentException("Proxy host cannot be empty");
+    this.typeVal = proxyType;
+    this.hostVal = host;
+    this.portVal = port;
+    this.authVal = null;
+    this.timeoutVal = null;
+  }
+
+  /** Creates a SOCKS5 proxy configuration. */
+  public static ProxyConfig socks5(string host, ushort port) {
+    return new ProxyConfig(ProxyType.SOCKS5, host, port);
+  }
+
+  /** Creates an HTTP `CONNECT` proxy configuration. */
+  public static ProxyConfig httpConnect(string host, ushort port) {
+    return new ProxyConfig(ProxyType.HTTP_CONNECT, host, port);
+  }
+
+  public ProxyType proxyType => typeVal;
+  public string host => hostVal;
+  public ushort port => portVal;
+  public ProxyAuth? auth => authVal;
+  public Duration? connectTimeout => timeoutVal;
+
+  public ProxyConfig withAuth(string username, string password) {
+    this.authVal = ProxyAuth(username, password);
+    return this;
+  }
+
+  public ProxyConfig withConnectTimeout(Duration timeout) {
+    this.timeoutVal = timeout;
+    return this;
+  }
+
+  /** Opens a tunneled `TcpStream` to `targetHost:targetPort` through this proxy. */
+  public TcpStream connect(string targetHost, ushort targetPort) {
+    if (typeVal == ProxyType.SOCKS5) {
+      return socks5_connect(hostVal, portVal, targetHost, targetPort, authVal, timeoutVal);
+    }
+    return http_proxy_connect(hostVal, portVal, targetHost, targetPort, authVal, timeoutVal);
+  }
+
+  /** Opens a tunneled TLS 1.3 `TlsStream` to `targetHost:targetPort` through this proxy. */
+  public TlsStream connectTls(string targetHost, ushort targetPort, TlsConfig tlsConfig) {
+    TcpStream tunnel = connect(targetHost, targetPort);
+    try {
+      return TlsStream.wrapClient(tunnel, targetHost, tlsConfig);
+    } catch (Throwable ex) {
+      tunnel.close();
+      throw ex;
+    }
+  }
+
+  /** Opens a tunneled TLS 1.3 `TlsStream` with default `TlsConfig`. */
+  public TlsStream connectTls(string targetHost, ushort targetPort) {
+    return connectTls(targetHost, targetPort, TlsConfig.defaultConfig());
+  }
+}

@@ -1,0 +1,4 @@
+import parent security;
+
+@Expect internal long native_security_utc_epoch_seconds();
+@Expect internal ubyte[][] native_load_system_root_certs_der();

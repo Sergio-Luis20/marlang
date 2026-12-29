@@ -1,0 +1,1250 @@
+import parent math;
+
+// ==================== Internal Limb Helpers (Base 2^32, Little-Endian) ====================
+
+internal uint bu_leading_zeros_u32(uint x) {
+  if (x == 0u32) return 32u32;
+  uint n = 0u32;
+  if ((x & 0xFFFF0000u32) == 0u32) { n += 16u32; x <<= 16u32; }
+  if ((x & 0xFF000000u32) == 0u32) { n += 8u32;  x <<= 8u32;  }
+  if ((x & 0xF0000000u32) == 0u32) { n += 4u32;  x <<= 4u32;  }
+  if ((x & 0xC0000000u32) == 0u32) { n += 2u32;  x <<= 2u32;  }
+  if ((x & 0x80000000u32) == 0u32) { n += 1u32; }
+  return n;
+}
+
+internal uint bu_trailing_zeros_u32(uint x) {
+  if (x == 0u32) return 32u32;
+  uint n = 0u32;
+  if ((x & 0x0000FFFFu32) == 0u32) { n += 16u32; x >>= 16u32; }
+  if ((x & 0x000000FFu32) == 0u32) { n += 8u32;  x >>= 8u32;  }
+  if ((x & 0x0000000Fu32) == 0u32) { n += 4u32;  x >>= 4u32;  }
+  if ((x & 0x00000003u32) == 0u32) { n += 2u32;  x >>= 2u32;  }
+  if ((x & 0x00000001u32) == 0u32) { n += 1u32; }
+  return n;
+}
+
+internal uint[] bu_alloc_zero(ulong len) {
+  uint[] arr = new uint[len];
+  for (ulong i = 0; i < len; i++) {
+    arr[i] = 0u32;
+  }
+  return arr;
+}
+
+internal uint[] bu_normalize_copy(uint[] src, ulong len) {
+  ulong n = len;
+  while (n > 0 && src[n - 1] == 0u32) {
+    n--;
+  }
+  uint[] out = new uint[n];
+  for (ulong i = 0; i < n; i++) {
+    out[i] = src[i];
+  }
+  return out;
+}
+
+internal int bu_cmp_limbs(uint[] a, uint[] b) {
+  if (a.length != b.length) {
+    return a.length < b.length ? -1 : 1;
+  }
+  ulong i = a.length;
+  while (i > 0) {
+    i--;
+    if (a[i] != b[i]) {
+      return a[i] < b[i] ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+internal uint[] bu_add_limbs(uint[] a, uint[] b) {
+  uint[] hi = a.length >= b.length ? a : b;
+  uint[] lo = a.length >= b.length ? b : a;
+  ulong maxLen = hi.length;
+  ulong minLen = lo.length;
+  uint[] res = new uint[maxLen + 1];
+  ulong carry = 0;
+  for (ulong i = 0; i < minLen; i++) {
+    ulong s = (ulong) hi[i] + (ulong) lo[i] + carry;
+    res[i] = (uint) s;
+    carry = s >> 32;
+  }
+  for (ulong i = minLen; i < maxLen; i++) {
+    ulong s = (ulong) hi[i] + carry;
+    res[i] = (uint) s;
+    carry = s >> 32;
+  }
+  res[maxLen] = (uint) carry;
+  return bu_normalize_copy(res, carry != 0 ? (maxLen + 1) : maxLen);
+}
+
+internal uint[] bu_sub_limbs_unchecked(uint[] a, uint[] b) {
+  uint[] res = new uint[a.length];
+  ulong borrow = 0;
+  for (ulong i = 0; i < b.length; i++) {
+    ulong av = (ulong) a[i];
+    ulong bv = (ulong) b[i] + borrow;
+    if (av >= bv) {
+      res[i] = (uint) (av - bv);
+      borrow = 0;
+    } else {
+      res[i] = (uint) ((1ul << 32) + av - bv);
+      borrow = 1;
+    }
+  }
+  for (ulong i = b.length; i < a.length; i++) {
+    ulong av = (ulong) a[i];
+    if (av >= borrow) {
+      res[i] = (uint) (av - borrow);
+      borrow = 0;
+    } else {
+      res[i] = (uint) ((1ul << 32) + av - borrow);
+      borrow = 1;
+    }
+  }
+  return bu_normalize_copy(res, a.length);
+}
+
+internal uint[] bu_mul_limbs(uint[] a, uint[] b) {
+  if (a.length == 0 || b.length == 0) {
+    return new uint[0];
+  }
+  ulong outLen = a.length + b.length;
+  uint[] res = bu_alloc_zero(outLen);
+  for (ulong i = 0; i < a.length; i++) {
+    ulong ai = (ulong) a[i];
+    if (ai == 0) continue;
+    ulong carry = 0;
+    for (ulong j = 0; j < b.length; j++) {
+      ulong prod = ai * (ulong) b[j] + (ulong) res[i + j] + carry;
+      res[i + j] = (uint) prod;
+      carry = prod >> 32;
+    }
+    res[i + b.length] = (uint) ((ulong) res[i + b.length] + carry);
+  }
+  return bu_normalize_copy(res, outLen);
+}
+
+internal uint[] bu_mul_u32_limbs(uint[] a, uint m) {
+  if (a.length == 0 || m == 0u32) {
+    return new uint[0];
+  }
+  ulong ml = (ulong) m;
+  uint[] res = new uint[a.length + 1];
+  ulong carry = 0;
+  for (ulong i = 0; i < a.length; i++) {
+    ulong p = (ulong) a[i] * ml + carry;
+    res[i] = (uint) p;
+    carry = p >> 32;
+  }
+  res[a.length] = (uint) carry;
+  return bu_normalize_copy(res, carry != 0 ? (a.length + 1) : a.length);
+}
+
+internal uint bu_div_u32_in_place(uint[] limbs, ulong len, uint d) {
+  ulong dl = (ulong) d;
+  ulong rem = 0;
+  ulong i = len;
+  while (i > 0) {
+    i--;
+    ulong cur = (rem << 32) | (ulong) limbs[i];
+    limbs[i] = (uint) (cur / dl);
+    rem = cur % dl;
+  }
+  return (uint) rem;
+}
+
+private int bu_digit_value(ubyte ch) {
+  if (ch >= 48 && ch <= 57) return (int) (ch - 48);
+  if (ch >= 97 && ch <= 122) return (int) (ch - 97) + 10;
+  if (ch >= 65 && ch <= 90) return (int) (ch - 65) + 10;
+  return -1;
+}
+
+/**
+ * Quotient and remainder returned by `BigUInt.divRem(BigUInt)`.
+ *
+ * @see BigUInt
+ * @since 0.1.7
+ */
+public struct BigUIntDivRem {
+  /** Integer quotient `floor(a / b)`. */
+  public BigUInt quotient;
+  /** Non-negative remainder `a % b`. */
+  public BigUInt remainder;
+
+  public BigUIntDivRem() {
+    this.quotient = BigUInt.ZERO;
+    this.remainder = BigUInt.ZERO;
+  }
+
+  public BigUIntDivRem(BigUInt quotient, BigUInt remainder) {
+    this.quotient = quotient;
+    this.remainder = remainder;
+  }
+}
+
+/**
+ * Immutable arbitrary-precision unsigned integer represented in normalized
+ * little-endian base-$2^{32}$ limbs.
+ *
+ * Provides exact arithmetic, Knuth Algorithm D multi-limb division, bitwise
+ * operations, integer square root (`isqrt`), `gcd`/`lcm`, modular exponentiation
+ * (`modPow`), modular multiplicative inverse (`modInverse`), Miller–Rabin
+ * probable primality testing (`isProbablePrime`), and big-/little-endian byte
+ * serialization.
+ *
+ * @see BigInt
+ * @see BigDec
+ * @since 0.1.7
+ */
+public class BigUInt implements Comparable<BigUInt> {
+  /** Unsigned `0`. */
+  public static const BigUInt ZERO = new BigUInt(new uint[0]);
+  /** Unsigned `1`. */
+  public static const BigUInt ONE  = new BigUInt((uint[]) { 1u32 });
+  /** Unsigned `2`. */
+  public static const BigUInt TWO  = new BigUInt((uint[]) { 2u32 });
+  /** Unsigned `10`. */
+  public static const BigUInt TEN  = new BigUInt((uint[]) { 10u32 });
+
+  internal uint[] limbs;
+
+  /** Internal constructor taking ownership of an already normalized limb array. */
+  internal BigUInt(uint[] normalizedLimbs) {
+    this.limbs = normalizedLimbs;
+  }
+
+  // ==================== Factories & Parsing ====================
+
+  /** Creates a `BigUInt` from a 64-bit unsigned integer. */
+  public static BigUInt of(ulong value) {
+    if (value == 0) {
+      return new BigUInt(new uint[0]);
+    }
+    uint lo = (uint) value;
+    uint hi = (uint) (value >> 32);
+    if (hi == 0u32) {
+      uint[] a = new uint[1];
+      a[0] = lo;
+      return new BigUInt(a);
+    }
+    uint[] a = new uint[2];
+    a[0] = lo;
+    a[1] = hi;
+    return new BigUInt(a);
+  }
+
+  /** Creates a `BigUInt` from a 128-bit unsigned integer. */
+  public static BigUInt ofUCent(ucent value) {
+    if (value == 0u128) {
+      return new BigUInt(new uint[0]);
+    }
+    uint[] raw = new uint[4];
+    raw[0] = (uint) value;
+    raw[1] = (uint) (value >> 32u128);
+    raw[2] = (uint) (value >> 64u128);
+    raw[3] = (uint) (value >> 96u128);
+    return new BigUInt(bu_normalize_copy(raw, 4));
+  }
+
+  /** Decodes an unsigned big-endian byte sequence (`fromBytesBE`). */
+  public static BigUInt fromBytesBE(Slice<const ubyte> data) {
+    ulong start = 0;
+    while (start < data.length && data.buffer[start] == 0) {
+      start++;
+    }
+    ulong nBytes = data.length - start;
+    if (nBytes == 0) {
+      return ZERO;
+    }
+    ulong nLimbs = (nBytes + 3) / 4;
+    uint[] res = bu_alloc_zero(nLimbs);
+    ulong byteIdx = data.length;
+    ulong limbIdx = 0;
+    uint shift = 0u32;
+    while (byteIdx > start) {
+      byteIdx--;
+      res[limbIdx] |= ((uint) data.buffer[byteIdx]) << shift;
+      shift += 8u32;
+      if (shift == 32u32) {
+        shift = 0u32;
+        limbIdx++;
+      }
+    }
+    return new BigUInt(bu_normalize_copy(res, nLimbs));
+  }
+
+  /** Decodes an unsigned little-endian byte sequence (`fromBytesLE`). */
+  public static BigUInt fromBytesLE(Slice<const ubyte> data) {
+    ulong len = data.length;
+    while (len > 0 && data.buffer[len - 1] == 0) {
+      len--;
+    }
+    if (len == 0) {
+      return ZERO;
+    }
+    ulong nLimbs = (len + 3) / 4;
+    uint[] res = bu_alloc_zero(nLimbs);
+    for (ulong i = 0; i < len; i++) {
+      res[i >> 2] |= ((uint) data.buffer[i]) << (uint) ((i & 3) * 8);
+    }
+    return new BigUInt(bu_normalize_copy(res, nLimbs));
+  }
+
+  /** Parses an unsigned integer in base `radix` (`2..36`), returning `Maybe.none()` if invalid. */
+  public static Maybe<BigUInt> tryParse(string text, uint radix) {
+    if (radix < 2u32 || radix > 36u32 || text.length == 0) {
+      return Maybe<BigUInt>.none();
+    }
+    const ubyte* ptr = text.buffer;
+    ulong n = text.length;
+    ulong pos = 0;
+    if (ptr[pos] == 43) { // optional leading '+'
+      pos++;
+      if (pos >= n) {
+        return Maybe<BigUInt>.none();
+      }
+    }
+
+    uint[] acc = new uint[0];
+    boolean sawDigit = false;
+    uint rad = radix;
+    while (pos < n) {
+      ubyte ch = ptr[pos];
+      pos++;
+      if (ch == 95) { // '_' separator
+        continue;
+      }
+      int dv = bu_digit_value(ch);
+      if (dv < 0 || (uint) dv >= rad) {
+        return Maybe<BigUInt>.none();
+      }
+      sawDigit = true;
+      // Multiply acc by radix and add dv in place
+      ulong carry = (ulong) dv;
+      ulong r = (ulong) rad;
+      for (ulong i = 0; i < acc.length; i++) {
+        ulong v = (ulong) acc[i] * r + carry;
+        acc[i] = (uint) v;
+        carry = v >> 32;
+      }
+      if (carry != 0) {
+        uint[] grown = new uint[acc.length + 1];
+        for (ulong i = 0; i < acc.length; i++) {
+          grown[i] = acc[i];
+        }
+        grown[acc.length] = (uint) carry;
+        acc = grown;
+      }
+    }
+    if (!sawDigit) {
+      return Maybe<BigUInt>.none();
+    }
+    return some(new BigUInt(bu_normalize_copy(acc, acc.length)));
+  }
+
+  /** Parses an unsigned integer in base `radix` (`2..36`), throwing `IllegalArgumentException` if invalid. */
+  public static BigUInt parse(string text, uint radix) {
+    Maybe<BigUInt> parsed = tryParse(text, radix);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid BigUInt literal for base \{radix}: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  /** Parses a base-10 unsigned integer, returning `Maybe.none()` if invalid. */
+  public static Maybe<BigUInt> tryParse(string text) {
+    return tryParse(text, 10u32);
+  }
+
+  /** Parses a base-10 unsigned integer, throwing `IllegalArgumentException` if invalid. */
+  public static BigUInt parse(string text) {
+    return parse(text, 10u32);
+  }
+
+  /** Parses a hexadecimal unsigned integer (accepts optional `0x` / `0X` prefix and `_` separators). */
+  public static Maybe<BigUInt> tryFromHex(string hex) {
+    if (hex.length == 0) {
+      return Maybe<BigUInt>.none();
+    }
+    const ubyte* ptr = hex.buffer;
+    ulong n = hex.length;
+    ulong pos = 0;
+    if (n >= 2 && ptr[0] == 48 && (ptr[1] == 120 || ptr[1] == 88)) {
+      pos = 2;
+      if (pos >= n) {
+        return Maybe<BigUInt>.none();
+      }
+    }
+    ubyte[] stripped = new ubyte[n - pos];
+    ulong outLen = 0;
+    for (ulong i = pos; i < n; i++) {
+      ubyte ch = ptr[i];
+      if (ch == 95) continue;
+      stripped[outLen] = ch;
+      outLen++;
+    }
+    if (outLen == 0) {
+      return Maybe<BigUInt>.none();
+    }
+    ubyte[] exact = new ubyte[outLen];
+    for (ulong i = 0; i < outLen; i++) exact[i] = stripped[i];
+    return tryParse(string.fromBytes(exact), 16u32);
+  }
+
+  /** Parses a hexadecimal unsigned integer, throwing `IllegalArgumentException` if invalid. */
+  public static BigUInt fromHex(string hex) {
+    Maybe<BigUInt> parsed = tryFromHex(hex);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid hexadecimal BigUInt: '\{hex}'");
+    }
+    return parsed.unwrap();
+  }
+
+  // ==================== Properties & Bit Inspection ====================
+
+  /** Whether this value is `0`. */
+  public boolean isZero => limbs.length == 0;
+
+  /** Whether this value is `1`. */
+  public boolean isOne => limbs.length == 1 && limbs[0] == 1u32;
+
+  /** Whether this value is even. */
+  public boolean isEven => limbs.length == 0 || (limbs[0] & 1u32) == 0u32;
+
+  /** Whether this value is odd. */
+  public boolean isOdd => limbs.length > 0 && (limbs[0] & 1u32) == 1u32;
+
+  /** Number of 32-bit limbs currently representing this number (`0` for zero). */
+  public ulong limbCount => limbs.length;
+
+  /** Minimum number of bits required to represent this unsigned integer (`0` for zero). */
+  public ulong bitLength {
+    get {
+      if (limbs.length == 0) {
+        return 0;
+      }
+      uint top = limbs[limbs.length - 1];
+      return (limbs.length - 1) * 32 + (ulong) (32u32 - bu_leading_zeros_u32(top));
+    }
+  }
+
+  /** Number of trailing zero bits (`0` for zero). */
+  public ulong trailingZeros {
+    get {
+      if (limbs.length == 0) {
+        return 0;
+      }
+      for (ulong i = 0; i < limbs.length; i++) {
+        if (limbs[i] != 0u32) {
+          return i * 32 + (ulong) bu_trailing_zeros_u32(limbs[i]);
+        }
+      }
+      return 0;
+    }
+  }
+
+  /** Returns `true` if bit `bitIndex` (`0` = LSB) is set. */
+  public boolean testBit(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    if (word >= limbs.length) {
+      return false;
+    }
+    uint bit = (uint) (bitIndex & 31);
+    return ((limbs[word] >> bit) & 1u32) != 0u32;
+  }
+
+  /** Returns a new `BigUInt` with bit `bitIndex` set to `1`. */
+  public BigUInt setBit(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    uint mask = 1u32 << (uint) (bitIndex & 31);
+    if (word < limbs.length && (limbs[word] & mask) != 0u32) {
+      return this;
+    }
+    ulong newLen = (word + 1) > limbs.length ? (word + 1) : limbs.length;
+    uint[] out = bu_alloc_zero(newLen);
+    for (ulong i = 0; i < limbs.length; i++) out[i] = limbs[i];
+    out[word] |= mask;
+    return new BigUInt(out);
+  }
+
+  /** Returns a new `BigUInt` with bit `bitIndex` cleared to `0`. */
+  public BigUInt clearBit(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    uint mask = 1u32 << (uint) (bitIndex & 31);
+    if (word >= limbs.length || (limbs[word] & mask) == 0u32) {
+      return this;
+    }
+    uint[] out = new uint[limbs.length];
+    for (ulong i = 0; i < limbs.length; i++) out[i] = limbs[i];
+    out[word] &= ~mask;
+    return new BigUInt(bu_normalize_copy(out, out.length));
+  }
+
+  /** Returns a new `BigUInt` with bit `bitIndex` toggled. */
+  public BigUInt flipBit(ulong bitIndex) {
+    return testBit(bitIndex) ? clearBit(bitIndex) : setBit(bitIndex);
+  }
+
+  // ==================== Conversions & Serialization ====================
+
+  /** Returns a mutable copy (`MutBigUInt`) initialized to this value. */
+  public MutBigUInt toMut() {
+    return new MutBigUInt(this);
+  }
+
+  /** Returns the low 64 bits of this value (truncating higher bits if any). */
+  public ulong toULong() {
+    if (limbs.length == 0) return 0;
+    if (limbs.length == 1) return (ulong) limbs[0];
+    return (ulong) limbs[0] | (((ulong) limbs[1]) << 32);
+  }
+
+  /** Converts to `ulong`, throwing `ArithmeticException` if this value exceeds `ulong.MAX_VALUE`. */
+  public ulong toULongExact() {
+    if (limbs.length > 2) {
+      throw new ArithmeticException("BigUInt exceeds ulong.MAX_VALUE");
+    }
+    return toULong();
+  }
+
+  /** Returns the low 128 bits of this value. */
+  public ucent toUCent() {
+    ucent res = 0u128;
+    ulong n = limbs.length < 4 ? limbs.length : 4;
+    for (ulong i = 0; i < n; i++) {
+      res |= ((ucent) limbs[i]) << (ucent) (i * 32);
+    }
+    return res;
+  }
+
+  /** Converts to `ucent`, throwing `ArithmeticException` if this value exceeds `ucent.MAX_VALUE`. */
+  public ucent toUCentExact() {
+    if (limbs.length > 4) {
+      throw new ArithmeticException("BigUInt exceeds ucent.MAX_VALUE");
+    }
+    return toUCent();
+  }
+
+  /** Approximates this value as an IEEE 754 `double` (returns `+Infinity` on overflow). */
+  public double toDouble() {
+    if (limbs.length == 0) {
+      return 0.0;
+    }
+    double acc = 0.0;
+    const double base = 4294967296.0;
+    ulong i = limbs.length;
+    while (i > 0) {
+      i--;
+      acc = acc * base + (double) limbs[i];
+    }
+    return acc;
+  }
+
+  /** Encodes as minimal unsigned big-endian bytes (`{ 0 }` for zero). */
+  public ubyte[] toBytesBE() {
+    if (limbs.length == 0) {
+      return (ubyte[]) { 0 };
+    }
+    ulong nBytes = (bitLength + 7) / 8;
+    ubyte[] out = new ubyte[nBytes];
+    for (ulong i = 0; i < nBytes; i++) {
+      ulong limbIdx = i >> 2;
+      uint shift = (uint) ((i & 3) * 8);
+      out[nBytes - 1 - i] = (ubyte) ((limbs[limbIdx] >> shift) & 0xFFu32);
+    }
+    return out;
+  }
+
+  /**
+   * Encodes as fixed-width unsigned big-endian bytes, zero-padded on the left
+   * (useful for RSA/ECDSA/ASN.1 fixed-size encodings).
+   *
+   * @throws IllegalArgumentException If this value requires more than `fixedLen` bytes.
+   */
+  public ubyte[] toBytesBE(ulong fixedLen) {
+    ulong needed = limbs.length == 0 ? 0ul : ((bitLength + 7) / 8);
+    if (needed > fixedLen) {
+      throw new IllegalArgumentException("BigUInt requires \{needed} bytes, exceeds fixed length \{fixedLen}");
+    }
+    ubyte[] out = new ubyte[fixedLen];
+    for (ulong i = 0; i < fixedLen; i++) {
+      out[i] = 0;
+    }
+    for (ulong i = 0; i < needed; i++) {
+      ulong limbIdx = i >> 2;
+      uint shift = (uint) ((i & 3) * 8);
+      out[fixedLen - 1 - i] = (ubyte) ((limbs[limbIdx] >> shift) & 0xFFu32);
+    }
+    return out;
+  }
+
+  /** Encodes as minimal unsigned little-endian bytes (`{ 0 }` for zero). */
+  public ubyte[] toBytesLE() {
+    if (limbs.length == 0) {
+      return (ubyte[]) { 0 };
+    }
+    ulong nBytes = (bitLength + 7) / 8;
+    ubyte[] out = new ubyte[nBytes];
+    for (ulong i = 0; i < nBytes; i++) {
+      ulong limbIdx = i >> 2;
+      uint shift = (uint) ((i & 3) * 8);
+      out[i] = (ubyte) ((limbs[limbIdx] >> shift) & 0xFFu32);
+    }
+    return out;
+  }
+
+  /** Encodes as fixed-width unsigned little-endian bytes, zero-padded on the right. */
+  public ubyte[] toBytesLE(ulong fixedLen) {
+    ulong needed = limbs.length == 0 ? 0ul : ((bitLength + 7) / 8);
+    if (needed > fixedLen) {
+      throw new IllegalArgumentException("BigUInt requires \{needed} bytes, exceeds fixed length \{fixedLen}");
+    }
+    ubyte[] out = new ubyte[fixedLen];
+    for (ulong i = 0; i < fixedLen; i++) {
+      out[i] = 0;
+    }
+    for (ulong i = 0; i < needed; i++) {
+      ulong limbIdx = i >> 2;
+      uint shift = (uint) ((i & 3) * 8);
+      out[i] = (ubyte) ((limbs[limbIdx] >> shift) & 0xFFu32);
+    }
+    return out;
+  }
+
+  // ==================== Arithmetic ====================
+
+  /** Returns `this + other`. */
+  public BigUInt add(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.limbs.length == 0) return other;
+    if (other.limbs.length == 0) return this;
+    return new BigUInt(bu_add_limbs(this.limbs, other.limbs));
+  }
+
+  /** Returns `this + other`. */
+  public BigUInt add(ulong other) {
+    if (other == 0) return this;
+    return add(BigUInt.of(other));
+  }
+
+  /**
+   * Returns `this - other`.
+   *
+   * @throws ArithmeticException If `this < other` (unsigned underflow).
+   */
+  public BigUInt sub(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    int cmp = bu_cmp_limbs(this.limbs, other.limbs);
+    if (cmp < 0) {
+      throw new ArithmeticException("BigUInt subtraction underflow");
+    }
+    if (cmp == 0) {
+      return ZERO;
+    }
+    if (other.limbs.length == 0) {
+      return this;
+    }
+    return new BigUInt(bu_sub_limbs_unchecked(this.limbs, other.limbs));
+  }
+
+  /** Returns `some(this - other)` if `this >= other`, or `Maybe.none()` on underflow. */
+  public Maybe<BigUInt> checkedSub(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (bu_cmp_limbs(this.limbs, other.limbs) < 0) {
+      return Maybe<BigUInt>.none();
+    }
+    return some(sub(other));
+  }
+
+  /** Returns `this - other` if `this >= other`, otherwise `BigUInt.ZERO`. */
+  public BigUInt saturatingSub(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (bu_cmp_limbs(this.limbs, other.limbs) <= 0) {
+      return ZERO;
+    }
+    return sub(other);
+  }
+
+  /** Returns `this * other`. */
+  public BigUInt mul(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.limbs.length == 0 || other.limbs.length == 0) return ZERO;
+    if (this.isOne) return other;
+    if (other.isOne) return this;
+    return new BigUInt(bu_mul_limbs(this.limbs, other.limbs));
+  }
+
+  /** Returns `this * other`. */
+  public BigUInt mul(ulong other) {
+    if (other == 0 || this.limbs.length == 0) return ZERO;
+    if (other == 1) return this;
+    if (other <= 0xFFFF_FFFFul) {
+      return new BigUInt(bu_mul_u32_limbs(this.limbs, (uint) other));
+    }
+    return mul(BigUInt.of(other));
+  }
+
+  /** Returns `this * this`. */
+  public BigUInt square() {
+    return mul(this);
+  }
+
+  /**
+   * Computes both quotient and remainder (`this / divisor`, `this % divisor`)
+   * using a single-limb fast path and Knuth Algorithm D for multi-limb divisors.
+   *
+   * @throws ArithmeticException If `divisor` is zero.
+   */
+  public BigUIntDivRem divRem(BigUInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.limbs.length == 0) {
+      throw new ArithmeticException("BigUInt division by zero");
+    }
+    if (this.limbs.length == 0) {
+      return BigUIntDivRem(ZERO, ZERO);
+    }
+    int cmp = bu_cmp_limbs(this.limbs, divisor.limbs);
+    if (cmp < 0) {
+      return BigUIntDivRem(ZERO, this);
+    }
+    if (cmp == 0) {
+      return BigUIntDivRem(ONE, ZERO);
+    }
+    if (divisor.limbs.length == 1) {
+      uint d = divisor.limbs[0];
+      if (d == 1u32) {
+        return BigUIntDivRem(this, ZERO);
+      }
+      uint[] qBuf = new uint[this.limbs.length];
+      for (ulong i = 0; i < this.limbs.length; i++) {
+        qBuf[i] = this.limbs[i];
+      }
+      uint rem = bu_div_u32_in_place(qBuf, qBuf.length, d);
+      BigUInt qVal = new BigUInt(bu_normalize_copy(qBuf, qBuf.length));
+      BigUInt rVal = rem == 0u32 ? ZERO : BigUInt.of((ulong) rem);
+      return BigUIntDivRem(qVal, rVal);
+    }
+
+    // Knuth Algorithm D (base 2^32)
+    ulong n = divisor.limbs.length;
+    ulong m = this.limbs.length - n;
+    uint shift = bu_leading_zeros_u32(divisor.limbs[n - 1]);
+
+    uint[] v = bu_alloc_zero(n);
+    if (shift == 0u32) {
+      for (ulong i = 0; i < n; i++) v[i] = divisor.limbs[i];
+    } else {
+      uint rshift = 32u32 - shift;
+      ulong i = n - 1;
+      while (i > 0) {
+        v[i] = (divisor.limbs[i] << shift) | (divisor.limbs[i - 1] >> rshift);
+        i--;
+      }
+      v[0] = divisor.limbs[0] << shift;
+    }
+
+    uint[] u = bu_alloc_zero(m + n + 1);
+    if (shift == 0u32) {
+      for (ulong i = 0; i < m + n; i++) u[i] = this.limbs[i];
+    } else {
+      uint rshift = 32u32 - shift;
+      u[m + n] = this.limbs[m + n - 1] >> rshift;
+      ulong i = m + n - 1;
+      while (i > 0) {
+        u[i] = (this.limbs[i] << shift) | (this.limbs[i - 1] >> rshift);
+        i--;
+      }
+      u[0] = this.limbs[0] << shift;
+    }
+
+    uint[] q = bu_alloc_zero(m + 1);
+    ulong vn1 = (ulong) v[n - 1];
+    ulong vn2 = (ulong) v[n - 2];
+    const ulong BASE = 1ul << 32;
+
+    ulong j = m + 1;
+    while (j > 0) {
+      j--;
+      ulong top = (((ulong) u[j + n]) << 32) | (ulong) u[j + n - 1];
+      ulong qhat = top / vn1;
+      ulong rhat = top % vn1;
+      while (qhat >= BASE || (qhat * vn2) > ((rhat << 32) + (ulong) u[j + n - 2])) {
+        qhat--;
+        rhat += vn1;
+        if (rhat >= BASE) {
+          break;
+        }
+      }
+
+      // u[j..j+n] -= qhat * v[0..n-1]
+      ulong carry = 0;
+      ulong subBorrow = 0;
+      for (ulong i = 0; i < n; i++) {
+        ulong prod = qhat * (ulong) v[i] + carry;
+        carry = prod >> 32;
+        ulong pLo = prod & 0xFFFF_FFFFul;
+        ulong subVal = pLo + subBorrow;
+        ulong uVal = (ulong) u[j + i];
+        if (uVal >= subVal) {
+          u[j + i] = (uint) (uVal - subVal);
+          subBorrow = 0;
+        } else {
+          u[j + i] = (uint) (BASE + uVal - subVal);
+          subBorrow = 1;
+        }
+      }
+
+      ulong topSub = carry + subBorrow;
+      ulong uTop = (ulong) u[j + n];
+      if (uTop < topSub) {
+        // Rare Knuth add-back step
+        u[j + n] = (uint) (BASE + uTop - topSub);
+        qhat--;
+        ulong addCarry = 0;
+        for (ulong i = 0; i < n; i++) {
+          ulong s = (ulong) u[j + i] + (ulong) v[i] + addCarry;
+          u[j + i] = (uint) s;
+          addCarry = s >> 32;
+        }
+        u[j + n] = (uint) ((ulong) u[j + n] + addCarry);
+      } else {
+        u[j + n] = (uint) (uTop - topSub);
+      }
+      q[j] = (uint) qhat;
+    }
+
+    // Unnormalize remainder
+    uint[] r = bu_alloc_zero(n);
+    if (shift == 0u32) {
+      for (ulong i = 0; i < n; i++) r[i] = u[i];
+    } else {
+      uint lshift = 32u32 - shift;
+      for (ulong i = 0; i + 1 < n; i++) {
+        r[i] = (u[i] >> shift) | (u[i + 1] << lshift);
+      }
+      r[n - 1] = u[n - 1] >> shift;
+    }
+
+    return BigUIntDivRem(
+      new BigUInt(bu_normalize_copy(q, m + 1)),
+      new BigUInt(bu_normalize_copy(r, n))
+    );
+  }
+
+  /** Returns `floor(this / divisor)`. */
+  public BigUInt div(BigUInt divisor) {
+    return divRem(divisor).quotient;
+  }
+
+  /** Returns `this % divisor`. */
+  public BigUInt rem(BigUInt divisor) {
+    return divRem(divisor).remainder;
+  }
+
+  // ==================== Bitwise & Shifts ====================
+
+  /** Returns `this << bits`. */
+  public BigUInt shl(ulong bits) {
+    if (this.limbs.length == 0 || bits == 0) {
+      return this;
+    }
+    ulong wordShift = bits >> 5;
+    uint bitShift = (uint) (bits & 31);
+    ulong outLen = this.limbs.length + wordShift + (bitShift == 0u32 ? 0ul : 1ul);
+    uint[] res = bu_alloc_zero(outLen);
+    if (bitShift == 0u32) {
+      for (ulong i = 0; i < this.limbs.length; i++) {
+        res[i + wordShift] = this.limbs[i];
+      }
+    } else {
+      uint rshift = 32u32 - bitShift;
+      uint carry = 0u32;
+      for (ulong i = 0; i < this.limbs.length; i++) {
+        uint cur = this.limbs[i];
+        res[i + wordShift] = (cur << bitShift) | carry;
+        carry = cur >> rshift;
+      }
+      res[this.limbs.length + wordShift] = carry;
+    }
+    return new BigUInt(bu_normalize_copy(res, outLen));
+  }
+
+  /** Returns `this >> bits`. */
+  public BigUInt shr(ulong bits) {
+    if (this.limbs.length == 0 || bits == 0) {
+      return this;
+    }
+    ulong wordShift = bits >> 5;
+    if (wordShift >= this.limbs.length) {
+      return ZERO;
+    }
+    uint bitShift = (uint) (bits & 31);
+    ulong outLen = this.limbs.length - wordShift;
+    uint[] res = bu_alloc_zero(outLen);
+    if (bitShift == 0u32) {
+      for (ulong i = 0; i < outLen; i++) {
+        res[i] = this.limbs[i + wordShift];
+      }
+    } else {
+      uint lshift = 32u32 - bitShift;
+      for (ulong i = 0; i < outLen; i++) {
+        uint lo = this.limbs[i + wordShift] >> bitShift;
+        uint hi = (i + wordShift + 1 < this.limbs.length) ? (this.limbs[i + wordShift + 1] << lshift) : 0u32;
+        res[i] = lo | hi;
+      }
+    }
+    return new BigUInt(bu_normalize_copy(res, outLen));
+  }
+
+  /** Returns bitwise `this & other`. */
+  public BigUInt and(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    ulong minLen = this.limbs.length < other.limbs.length ? this.limbs.length : other.limbs.length;
+    if (minLen == 0) return ZERO;
+    uint[] res = new uint[minLen];
+    for (ulong i = 0; i < minLen; i++) {
+      res[i] = this.limbs[i] & other.limbs[i];
+    }
+    return new BigUInt(bu_normalize_copy(res, minLen));
+  }
+
+  /** Returns bitwise `this | other`. */
+  public BigUInt or(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    ulong maxLen = this.limbs.length > other.limbs.length ? this.limbs.length : other.limbs.length;
+    if (maxLen == 0) return ZERO;
+    uint[] res = new uint[maxLen];
+    for (ulong i = 0; i < maxLen; i++) {
+      uint a = i < this.limbs.length ? this.limbs[i] : 0u32;
+      uint b = i < other.limbs.length ? other.limbs[i] : 0u32;
+      res[i] = a | b;
+    }
+    return new BigUInt(bu_normalize_copy(res, maxLen));
+  }
+
+  /** Returns bitwise `this ^ other`. */
+  public BigUInt xor(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    ulong maxLen = this.limbs.length > other.limbs.length ? this.limbs.length : other.limbs.length;
+    if (maxLen == 0) return ZERO;
+    uint[] res = new uint[maxLen];
+    for (ulong i = 0; i < maxLen; i++) {
+      uint a = i < this.limbs.length ? this.limbs[i] : 0u32;
+      uint b = i < other.limbs.length ? other.limbs[i] : 0u32;
+      res[i] = a ^ b;
+    }
+    return new BigUInt(bu_normalize_copy(res, maxLen));
+  }
+
+  // ==================== Powers, Roots & Number Theory ====================
+
+  /** Returns `this^exponent` via binary exponentiation (`0^0 == 1`). */
+  public BigUInt pow(ulong exponent) {
+    if (exponent == 0) return ONE;
+    if (this.limbs.length == 0) return ZERO;
+    if (this.isOne || exponent == 1) return this;
+    BigUInt result = ONE;
+    BigUInt base = this;
+    ulong e = exponent;
+    while (e > 0) {
+      if ((e & 1) != 0) {
+        result = result.mul(base);
+      }
+      e >>= 1;
+      if (e > 0) {
+        base = base.square();
+      }
+    }
+    return result;
+  }
+
+  /** Returns the integer square root `floor(sqrt(this))` via Newton's method. */
+  public BigUInt isqrt() {
+    if (this.limbs.length == 0) return ZERO;
+    if (this.compareTo(BigUInt.of(4)) < 0) return ONE;
+    ulong bits = this.bitLength;
+    BigUInt x = ONE.shl((bits + 1) >> 1);
+    while (true) {
+      BigUInt y = x.add(this.div(x)).shr(1);
+      if (y.compareTo(x) >= 0) {
+        return x;
+      }
+      x = y;
+    }
+  }
+
+  /** Returns the greatest common divisor `gcd(a, b)`. */
+  public static BigUInt gcd(BigUInt a, BigUInt b) {
+    if (a == null || b == null) throw new NullPointerException("gcd arguments must not be null.");
+    BigUInt x = a;
+    BigUInt y = b;
+    while (!y.isZero) {
+      BigUInt r = x.rem(y);
+      x = y;
+      y = r;
+    }
+    return x;
+  }
+
+  /** Returns the least common multiple `lcm(a, b)` (`0` if either operand is zero). */
+  public static BigUInt lcm(BigUInt a, BigUInt b) {
+    if (a == null || b == null) throw new NullPointerException("lcm arguments must not be null.");
+    if (a.isZero || b.isZero) return ZERO;
+    return a.div(gcd(a, b)).mul(b);
+  }
+
+  /**
+   * Computes `(this ^ exponent) % modulus` via binary square-and-multiply.
+   *
+   * @throws ArithmeticException If `modulus` is zero.
+   */
+  public BigUInt modPow(BigUInt exponent, BigUInt modulus) {
+    if (exponent == null || modulus == null) {
+      throw new NullPointerException("exponent and modulus must not be null.");
+    }
+    if (modulus.isZero) {
+      throw new ArithmeticException("modPow modulus must be positive");
+    }
+    if (modulus.isOne) {
+      return ZERO;
+    }
+    BigUInt result = ONE;
+    BigUInt base = this.rem(modulus);
+    ulong bits = exponent.bitLength;
+    for (ulong i = 0; i < bits; i++) {
+      if (exponent.testBit(i)) {
+        result = result.mul(base).rem(modulus);
+      }
+      if (i + 1 < bits) {
+        base = base.square().rem(modulus);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Computes the modular multiplicative inverse `x` in `[0, modulus)` such that
+   * `(this * x) % modulus == 1`, or `Maybe.none()` if `gcd(this, modulus) != 1`.
+   *
+   * @throws ArithmeticException If `modulus` is zero.
+   */
+  public Maybe<BigUInt> modInverse(BigUInt modulus) {
+    if (modulus == null) throw new NullPointerException("modulus must not be null.");
+    if (modulus.isZero) throw new ArithmeticException("modInverse modulus must be positive");
+    if (modulus.isOne) return Maybe<BigUInt>.none();
+
+    BigUInt a = this.rem(modulus);
+    if (a.isZero) return Maybe<BigUInt>.none();
+
+    BigUInt rOld = modulus;
+    BigUInt rCur = a;
+    BigUInt tOld = ZERO;
+    boolean tOldNeg = false;
+    BigUInt tCur = ONE;
+    boolean tCurNeg = false;
+
+    while (!rCur.isZero) {
+      BigUIntDivRem dr = rOld.divRem(rCur);
+      BigUInt qt = dr.quotient.mul(tCur);
+      boolean addNeg = qt.isZero ? false : !tCurNeg;
+
+      BigUInt tNext = ZERO;
+      boolean tNextNeg = false;
+      if (tOldNeg == addNeg) {
+        tNext = tOld.add(qt);
+        tNextNeg = tNext.isZero ? false : tOldNeg;
+      } else {
+        if (tOld.compareTo(qt) >= 0) {
+          tNext = tOld.sub(qt);
+          tNextNeg = tNext.isZero ? false : tOldNeg;
+        } else {
+          tNext = qt.sub(tOld);
+          tNextNeg = tNext.isZero ? false : addNeg;
+        }
+      }
+
+      rOld = rCur;
+      rCur = dr.remainder;
+      tOld = tCur;
+      tOldNeg = tCurNeg;
+      tCur = tNext;
+      tCurNeg = tNextNeg;
+    }
+
+    if (!rOld.isOne) {
+      return Maybe<BigUInt>.none();
+    }
+    BigUInt remVal = tOld.rem(modulus);
+    if (tOldNeg && !remVal.isZero) {
+      return some(modulus.sub(remVal));
+    }
+    return some(remVal);
+  }
+
+  /**
+   * Miller–Rabin probabilistic primality test with small-prime trial division
+   * and `rounds` deterministic witness bases (error probability $< 4^{-\text{rounds}}$).
+   */
+  public boolean isProbablePrime(uint rounds) {
+    if (this.compareTo(TWO) < 0) return false;
+    const uint[12] smallPrimes = { 2u32, 3u32, 5u32, 7u32, 11u32, 13u32, 17u32, 19u32, 23u32, 29u32, 31u32, 37u32 };
+    for (ulong i = 0; i < 12; i++) {
+      BigUInt sp = BigUInt.of((ulong) smallPrimes[i]);
+      if (this.equals(sp)) return true;
+      if (this.rem(sp).isZero) return false;
+    }
+
+    BigUInt nMinus1 = this.sub(ONE);
+    ulong s = nMinus1.trailingZeros;
+    BigUInt d = nMinus1.shr(s);
+
+    uint totalRounds = rounds == 0u32 ? 12u32 : rounds;
+    ulong rngState = 0x9E37_79B9_7F4A_7C15ul ^ (ulong) this.hashCode();
+
+    for (uint r = 0u32; r < totalRounds; r++) {
+      BigUInt witness = ZERO;
+      if (r < 12u32) {
+        witness = BigUInt.of((ulong) smallPrimes[(ulong) r]);
+      } else {
+        rngState += 0x9E37_79B9_7F4A_7C15ul;
+        ulong z = rngState;
+        z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9ul;
+        z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EBul;
+        z = z ^ (z >> 31);
+        witness = BigUInt.of(z).rem(this.sub(BigUInt.of(3))).add(TWO);
+      }
+      if (witness.compareTo(nMinus1) >= 0) {
+        continue;
+      }
+      BigUInt x = witness.modPow(d, this);
+      if (x.isOne || x.equals(nMinus1)) {
+        continue;
+      }
+      boolean composite = true;
+      for (ulong j = 1; j < s; j++) {
+        x = x.square().rem(this);
+        if (x.equals(nMinus1)) {
+          composite = false;
+          break;
+        }
+      }
+      if (composite) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Returns the smaller of `this` and `other`. */
+  public BigUInt min(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) <= 0 ? this : other;
+  }
+
+  /** Returns the larger of `this` and `other`. */
+  public BigUInt max(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) >= 0 ? this : other;
+  }
+
+  // ==================== Formatting & Standard Contracts ====================
+
+  /** Formats this unsigned integer in base `radix` (`2..36`, lowercase digits). */
+  public string toString(uint radix) {
+    if (radix < 2u32 || radix > 36u32) {
+      throw new IllegalArgumentException("Radix must be in 2..36 (got \{radix})");
+    }
+    if (this.limbs.length == 0) {
+      return "0";
+    }
+    const string alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+    // Max digits is bounded by bitLength (exact for base 2)
+    ulong maxDigits = this.bitLength + 1;
+    ubyte[] rev = new ubyte[maxDigits];
+    ulong count = 0;
+
+    uint[] work = new uint[this.limbs.length];
+    for (ulong i = 0; i < this.limbs.length; i++) {
+      work[i] = this.limbs[i];
+    }
+    ulong curLen = work.length;
+    while (curLen > 0) {
+      uint rem = bu_div_u32_in_place(work, curLen, radix);
+      rev[count] = alphabet.buffer[(ulong) rem];
+      count++;
+      while (curLen > 0 && work[curLen - 1] == 0u32) {
+        curLen--;
+      }
+    }
+
+    ubyte[] out = new ubyte[count];
+    for (ulong i = 0; i < count; i++) {
+      out[i] = rev[count - 1 - i];
+    }
+    return string.fromBytes(out);
+  }
+
+  /** Formats this unsigned integer in lowercase hexadecimal (without `"0x"` prefix). */
+  public string toHex() {
+    if (this.limbs.length == 0) {
+      return "0";
+    }
+    const string hex = "0123456789abcdef";
+    ulong nibbles = (bitLength + 3) / 4;
+    ubyte[] out = new ubyte[nibbles];
+    for (ulong i = 0; i < nibbles; i++) {
+      ulong limbIdx = i >> 3;
+      uint shift = (uint) ((i & 7) * 4);
+      uint nib = (limbs[limbIdx] >> shift) & 0xFu32;
+      out[nibbles - 1 - i] = hex.buffer[(ulong) nib];
+    }
+    return string.fromBytes(out);
+  }
+
+  /** Formats this unsigned integer in uppercase hexadecimal (without `"0x"` prefix). */
+  public string toHexUpper() {
+    if (this.limbs.length == 0) {
+      return "0";
+    }
+    const string hex = "0123456789ABCDEF";
+    ulong nibbles = (bitLength + 3) / 4;
+    ubyte[] out = new ubyte[nibbles];
+    for (ulong i = 0; i < nibbles; i++) {
+      ulong limbIdx = i >> 3;
+      uint shift = (uint) ((i & 7) * 4);
+      uint nib = (limbs[limbIdx] >> shift) & 0xFu32;
+      out[nibbles - 1 - i] = hex.buffer[(ulong) nib];
+    }
+    return string.fromBytes(out);
+  }
+
+  @Override
+  public int compareTo(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return bu_cmp_limbs(this.limbs, other.limbs);
+  }
+
+  @Override
+  public boolean equals(BigUInt other) {
+    if (other == null) return false;
+    return bu_cmp_limbs(this.limbs, other.limbs) == 0;
+  }
+
+  @Override
+  public long hashCode() {
+    ulong h = 0xCBF2_9CE4_8422_2325ul;
+    for (ulong i = 0; i < limbs.length; i++) {
+      h ^= (ulong) limbs[i];
+      h *= 0x1000_0000_01B3ul;
+    }
+    return (long) h;
+  }
+
+  @Override
+  public string toString() {
+    return toString(10u32);
+  }
+}

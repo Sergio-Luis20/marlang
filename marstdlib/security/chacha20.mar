@@ -1,0 +1,422 @@
+import parent security;
+
+// ==================== ChaCha20 Stream Cipher (RFC 8439) ====================
+
+@Inline(InlineMode.ALWAYS)
+private void chacha_qr(uint* w, ulong a, ulong b, ulong c, ulong d) {
+  w[a] += w[b]; w[d] = bytes.rotate_left(w[d] ^ w[a], 16u32);
+  w[c] += w[d]; w[b] = bytes.rotate_left(w[b] ^ w[c], 12u32);
+  w[a] += w[b]; w[d] = bytes.rotate_left(w[d] ^ w[a], 8u32);
+  w[c] += w[d]; w[b] = bytes.rotate_left(w[b] ^ w[c], 7u32);
+}
+
+private void chacha20_block_raw(const ubyte* key32, uint counter, const ubyte* nonce12, ubyte* out64) {
+  uint[16] st = {
+    0x61707865u32, 0x3320646eu32, 0x79622d32u32, 0x6b206574u32,
+    bytes.read_u32_le(key32),
+    bytes.read_u32_le(key32 + 4),
+    bytes.read_u32_le(key32 + 8),
+    bytes.read_u32_le(key32 + 12),
+    bytes.read_u32_le(key32 + 16),
+    bytes.read_u32_le(key32 + 20),
+    bytes.read_u32_le(key32 + 24),
+    bytes.read_u32_le(key32 + 28),
+    counter,
+    bytes.read_u32_le(nonce12),
+    bytes.read_u32_le(nonce12 + 4),
+    bytes.read_u32_le(nonce12 + 8)
+  };
+  uint[16] w = {
+    st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7],
+    st[8], st[9], st[10], st[11], st[12], st[13], st[14], st[15]
+  };
+
+  for (ulong r = 0; r < 10; r++) {
+    chacha_qr(&w[0], 0, 4, 8, 12);
+    chacha_qr(&w[0], 1, 5, 9, 13);
+    chacha_qr(&w[0], 2, 6, 10, 14);
+    chacha_qr(&w[0], 3, 7, 11, 15);
+
+    chacha_qr(&w[0], 0, 5, 10, 15);
+    chacha_qr(&w[0], 1, 6, 11, 12);
+    chacha_qr(&w[0], 2, 7, 8, 13);
+    chacha_qr(&w[0], 3, 4, 9, 14);
+  }
+
+  for (ulong i = 0; i < 16; i++) {
+    bytes.write_u32_le(out64 + i * 4, w[i] + st[i]);
+  }
+}
+
+/**
+ * Encrypts or decrypts `data` using **ChaCha20** (RFC 8439) with a 32-byte
+ * `key`, 12-byte `nonce`, and initial 32-bit block `counter`.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, uint counter, Slice<const ubyte> data) {
+  if (key.length != 32) {
+    throw new IllegalArgumentException("ChaCha20 key must be 32 bytes (got \{key.length})");
+  }
+  if (nonce.length != 12) {
+    throw new IllegalArgumentException("ChaCha20 nonce must be 12 bytes (got \{nonce.length})");
+  }
+  ubyte[] out = new ubyte[data.length];
+  ubyte[64] ks = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  uint ctr = counter;
+  ulong off = 0;
+  while (off < data.length) {
+    chacha20_block_raw(key.buffer, ctr, nonce.buffer, &ks[0]);
+    ulong chunk = (data.length - off) < 64 ? (data.length - off) : 64;
+    for (ulong j = 0; j < chunk; j++) {
+      out[off + j] = data.buffer[off + j] ^ ks[j];
+    }
+    off += chunk;
+    ctr++;
+  }
+  secure_zero(&ks[0], 64);
+  return out;
+}
+
+// ==================== Poly1305 One-Time Authenticator (RFC 8439) ====================
+
+/**
+ * Streaming **Poly1305** (RFC 8439) 16-byte one-time authenticator using
+ * constant-time 26-bit radix arithmetic (modulo $2^{130} - 5$).
+ *
+ * @see poly1305_mac
+ * @see ChaCha20Poly1305
+ * @since 0.1.7
+ */
+public class Poly1305 {
+  public static const ulong KEY_SIZE = 32;
+  public static const ulong TAG_SIZE = 16;
+
+  private ulong r0, r1, r2, r3, r4;
+  private ulong s1, s2, s3, s4;
+  private ulong h0, h1, h2, h3, h4;
+  private uint pad0, pad1, pad2, pad3;
+  private ubyte[16] buf;
+  private ulong bufLen;
+
+  public Poly1305(Slice<const ubyte> key32) {
+    if (key32.length != KEY_SIZE) {
+      throw new IllegalArgumentException("Poly1305 key must be 32 bytes (got \{key32.length})");
+    }
+    const ubyte* k = key32.buffer;
+    this.r0 = (ulong) (bytes.read_u32_le(k)           & 0x3FFFFFFu32);
+    this.r1 = (ulong) ((bytes.read_u32_le(k + 3) >> 2) & 0x3FFFF03u32);
+    this.r2 = (ulong) ((bytes.read_u32_le(k + 6) >> 4) & 0x3FFC0FFu32);
+    this.r3 = (ulong) ((bytes.read_u32_le(k + 9) >> 6) & 0x3F03FFFu32);
+    this.r4 = (ulong) ((bytes.read_u32_le(k + 12) >> 8) & 0x00FFFFFu32);
+    this.s1 = this.r1 * 5;
+    this.s2 = this.r2 * 5;
+    this.s3 = this.r3 * 5;
+    this.s4 = this.r4 * 5;
+    this.pad0 = bytes.read_u32_le(k + 16);
+    this.pad1 = bytes.read_u32_le(k + 20);
+    this.pad2 = bytes.read_u32_le(k + 24);
+    this.pad3 = bytes.read_u32_le(k + 28);
+    this.h0 = 0; this.h1 = 0; this.h2 = 0; this.h3 = 0; this.h4 = 0;
+    for (ulong i = 0; i < 16; i++) this.buf[i] = 0;
+    this.bufLen = 0;
+  }
+
+  private void processBlock(const ubyte* blk, ulong hibit) {
+    h0 += (ulong) (bytes.read_u32_le(blk)           & 0x3FFFFFFu32);
+    h1 += (ulong) ((bytes.read_u32_le(blk + 3) >> 2) & 0x3FFFFFFu32);
+    h2 += (ulong) ((bytes.read_u32_le(blk + 6) >> 4) & 0x3FFFFFFu32);
+    h3 += (ulong) ((bytes.read_u32_le(blk + 9) >> 6) & 0x3FFFFFFu32);
+    h4 += ((ulong) (bytes.read_u32_le(blk + 12) >> 8)) | hibit;
+
+    ulong d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+    ulong d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2;
+    ulong d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3;
+    ulong d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4;
+    ulong d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0;
+
+    ulong c = d0 >> 26; h0 = d0 & 0x3FFFFFFul; d1 += c;
+    c = d1 >> 26; h1 = d1 & 0x3FFFFFFul; d2 += c;
+    c = d2 >> 26; h2 = d2 & 0x3FFFFFFul; d3 += c;
+    c = d3 >> 26; h3 = d3 & 0x3FFFFFFul; d4 += c;
+    c = d4 >> 26; h4 = d4 & 0x3FFFFFFul; h0 += c * 5;
+    c = h0 >> 26; h0 &= 0x3FFFFFFul; h1 += c;
+  }
+
+  /** Absorbs message bytes into the Poly1305 state. */
+  public void update(Slice<const ubyte> data) {
+    const ubyte* ptr = data.buffer;
+    ulong len = data.length;
+    ulong off = 0;
+
+    if (bufLen > 0) {
+      ulong take = 16 - bufLen;
+      if (take > len) take = len;
+      mem.copy((void*) (&buf[0] + bufLen), (const void*) ptr, take);
+      bufLen += take;
+      off += take;
+      if (bufLen == 16) {
+        processBlock(&buf[0], 1ul << 24);
+        bufLen = 0;
+      }
+    }
+    while (off + 16 <= len) {
+      processBlock(ptr + off, 1ul << 24);
+      off += 16;
+    }
+    if (off < len) {
+      ulong rem = len - off;
+      mem.copy((void*) &buf[0], (const void*) (ptr + off), rem);
+      bufLen = rem;
+    }
+  }
+
+  /** Zero-pads to the next 16-byte boundary (helper for RFC 8439 AEAD construction). */
+  internal void padTo16() {
+    if (bufLen > 0) {
+      ulong padLen = 16 - bufLen;
+      ubyte[16] zeros = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+      update(zeros[0..padLen]);
+    }
+  }
+
+  /** Finalizes and returns the 16-byte Poly1305 authentication tag. */
+  public ubyte[] finish() {
+    if (bufLen > 0) {
+      buf[bufLen] = 1;
+      for (ulong i = bufLen + 1; i < 16; i++) {
+        buf[i] = 0;
+      }
+      processBlock(&buf[0], 0);
+      bufLen = 0;
+    }
+
+    // Full carry chain
+    ulong c = h1 >> 26; h1 &= 0x3FFFFFFul; h2 += c;
+    c = h2 >> 26; h2 &= 0x3FFFFFFul; h3 += c;
+    c = h3 >> 26; h3 &= 0x3FFFFFFul; h4 += c;
+    c = h4 >> 26; h4 &= 0x3FFFFFFul; h0 += c * 5;
+    c = h0 >> 26; h0 &= 0x3FFFFFFul; h1 += c;
+
+    // Constant-time conditional subtraction of p = 2^130 - 5
+    ulong g0 = h0 + 5; c = g0 >> 26; g0 &= 0x3FFFFFFul;
+    ulong g1 = h1 + c; c = g1 >> 26; g1 &= 0x3FFFFFFul;
+    ulong g2 = h2 + c; c = g2 >> 26; g2 &= 0x3FFFFFFul;
+    ulong g3 = h3 + c; c = g3 >> 26; g3 &= 0x3FFFFFFul;
+    uint g4 = (uint) (h4 + c - (1ul << 26));
+
+    // mask = 0xFFFFFFFF if h >= p else 0
+    ulong mask = (ulong) ((g4 >> 31) - 1u32);
+    ulong nmask = ~mask;
+    h0 = (h0 & nmask) | (g0 & mask);
+    h1 = (h1 & nmask) | (g1 & mask);
+    h2 = (h2 & nmask) | (g2 & mask);
+    h3 = (h3 & nmask) | (g3 & mask);
+    h4 = (h4 & nmask) | (((ulong) g4) & mask);
+
+    // Pack 26-bit limbs into 32-bit words and add pad (mod 2^128)
+    ulong w0 = (h0 | (h1 << 26)) & 0xFFFF_FFFFul;
+    ulong w1 = ((h1 >> 6) | (h2 << 20)) & 0xFFFF_FFFFul;
+    ulong w2 = ((h2 >> 12) | (h3 << 14)) & 0xFFFF_FFFFul;
+    ulong w3 = ((h3 >> 18) | (h4 << 8)) & 0xFFFF_FFFFul;
+
+    ulong f = w0 + (ulong) pad0;
+    uint o0 = (uint) f;
+    f = w1 + (ulong) pad1 + (f >> 32);
+    uint o1 = (uint) f;
+    f = w2 + (ulong) pad2 + (f >> 32);
+    uint o2 = (uint) f;
+    f = w3 + (ulong) pad3 + (f >> 32);
+    uint o3 = (uint) f;
+
+    ubyte[] tag = new ubyte[16];
+    bytes.write_u32_le(tag.buffer,      o0);
+    bytes.write_u32_le(tag.buffer + 4,  o1);
+    bytes.write_u32_le(tag.buffer + 8,  o2);
+    bytes.write_u32_le(tag.buffer + 12, o3);
+    wipe();
+    return tag;
+  }
+
+  /** Securely wipes internal Poly1305 key material. */
+  public void wipe() {
+    r0 = 0; r1 = 0; r2 = 0; r3 = 0; r4 = 0;
+    s1 = 0; s2 = 0; s3 = 0; s4 = 0;
+    h0 = 0; h1 = 0; h2 = 0; h3 = 0; h4 = 0;
+    pad0 = 0; pad1 = 0; pad2 = 0; pad3 = 0;
+    secure_zero(&buf[0], 16);
+  }
+}
+
+/** One-shot Poly1305 MAC computation (32-byte key -> 16-byte tag). */
+public ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
+  Poly1305 p = new Poly1305(key32);
+  p.update(data);
+  return p.finish();
+}
+
+// ==================== ChaCha20-Poly1305 AEAD (RFC 8439 — TLS 1.3) ====================
+
+/**
+ * Reusable **ChaCha20-Poly1305** (RFC 8439) AEAD cipher with 32-byte key,
+ * 12-byte nonce, and 16-byte Poly1305 tag.
+ *
+ * @see chacha20_poly1305_seal
+ * @see chacha20_poly1305_open
+ * @since 0.1.7
+ */
+public class ChaCha20Poly1305 {
+  public static const ulong KEY_SIZE   = 32;
+  public static const ulong NONCE_SIZE = 12;
+  public static const ulong TAG_SIZE   = 16;
+
+  private ubyte[] keyCopy;
+
+  public ChaCha20Poly1305(Slice<const ubyte> key32) {
+    if (key32.length != KEY_SIZE) {
+      throw new IllegalArgumentException("ChaCha20-Poly1305 key must be 32 bytes (got \{key32.length})");
+    }
+    this.keyCopy = new ubyte[32];
+    mem.copy((void*) this.keyCopy.buffer, (const void*) key32.buffer, 32);
+  }
+
+  private ubyte[] computeTag(Slice<const ubyte> nonce, Slice<const ubyte> aad, Slice<const ubyte> ct) {
+    ubyte[64] block0 = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    chacha20_block_raw(keyCopy.buffer, 0u32, nonce.buffer, &block0[0]);
+    Poly1305 poly = new Poly1305(block0[0..32]);
+    secure_zero(&block0[0], 64);
+
+    if (aad.length > 0) {
+      poly.update(aad);
+      poly.padTo16();
+    }
+    if (ct.length > 0) {
+      poly.update(ct);
+      poly.padTo16();
+    }
+    ubyte[16] lens = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    bytes.write_u64_le(&lens[0], aad.length);
+    bytes.write_u64_le(&lens[0] + 8, ct.length);
+    poly.update(lens);
+    return poly.finish();
+  }
+
+  /** Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`. */
+  public AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+    if (nonce.length != NONCE_SIZE) {
+      throw new IllegalArgumentException("ChaCha20-Poly1305 nonce must be 12 bytes (got \{nonce.length})");
+    }
+    ubyte[] ct = chacha20_xor(keyCopy, nonce, 1u32, plaintext);
+    ubyte[] tag = computeTag(nonce, aad, ct);
+    return AeadSealed(ct, tag);
+  }
+
+  /**
+   * Verifies `tag` in constant time and decrypts `ciphertext`.
+   *
+   * @throws AuthenticationException If the 16-byte tag does not match.
+   */
+  public ubyte[] open(
+      Slice<const ubyte> nonce,
+      Slice<const ubyte> ciphertext,
+      Slice<const ubyte> tag,
+      Slice<const ubyte> aad
+  ) {
+    if (nonce.length != NONCE_SIZE) {
+      throw new IllegalArgumentException("ChaCha20-Poly1305 nonce must be 12 bytes (got \{nonce.length})");
+    }
+    if (tag.length != TAG_SIZE) {
+      throw new AuthenticationException("ChaCha20-Poly1305 tag must be 16 bytes (got \{tag.length})");
+    }
+    ubyte[] expected = computeTag(nonce, aad, ciphertext);
+    boolean valid = constant_time_equal(expected, tag);
+    secure_zero(expected);
+    if (!valid) {
+      throw new AuthenticationException("ChaCha20-Poly1305 authentication failed");
+    }
+    return chacha20_xor(keyCopy, nonce, 1u32, ciphertext);
+  }
+
+  /** Encrypts and returns `ciphertext || tag`. */
+  public ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+    AeadSealed enc = seal(nonce, plaintext, aad);
+    return bytes.bytes_concat(enc.ciphertext, enc.tag);
+  }
+
+  /** Authenticates and decrypts a combined `ciphertext || tag` payload. */
+  public ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
+    if (combined.length < TAG_SIZE) {
+      throw new AuthenticationException("ChaCha20-Poly1305 combined payload shorter than 16-byte tag");
+    }
+    ulong ctLen = combined.length - TAG_SIZE;
+    return open(nonce, combined[0..ctLen], combined[ctLen..combined.length], aad);
+  }
+
+  /** Securely wipes the stored 32-byte key. */
+  public void wipe() {
+    secure_zero(keyCopy);
+  }
+}
+
+/** One-shot ChaCha20-Poly1305 authenticated encryption. */
+public AeadSealed chacha20_poly1305_seal(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> plaintext,
+    Slice<const ubyte> aad
+) {
+  ChaCha20Poly1305 aead = new ChaCha20Poly1305(key);
+  AeadSealed out = aead.seal(nonce, plaintext, aad);
+  aead.wipe();
+  return out;
+}
+
+/** One-shot ChaCha20-Poly1305 authenticated decryption. */
+public ubyte[] chacha20_poly1305_open(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> ciphertext,
+    Slice<const ubyte> tag,
+    Slice<const ubyte> aad
+) {
+  ChaCha20Poly1305 aead = new ChaCha20Poly1305(key);
+  try {
+    return aead.open(nonce, ciphertext, tag, aad);
+  } finally {
+    aead.wipe();
+  }
+}
+
+/** One-shot ChaCha20-Poly1305 returning `ciphertext || tag`. */
+public ubyte[] chacha20_poly1305_encrypt_combined(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> plaintext,
+    Slice<const ubyte> aad
+) {
+  ChaCha20Poly1305 aead = new ChaCha20Poly1305(key);
+  ubyte[] out = aead.encryptCombined(nonce, plaintext, aad);
+  aead.wipe();
+  return out;
+}
+
+/** One-shot ChaCha20-Poly1305 decrypting `ciphertext || tag`. */
+public ubyte[] chacha20_poly1305_decrypt_combined(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> combined,
+    Slice<const ubyte> aad
+) {
+  ChaCha20Poly1305 aead = new ChaCha20Poly1305(key);
+  try {
+    return aead.decryptCombined(nonce, combined, aad);
+  } finally {
+    aead.wipe();
+  }
+}

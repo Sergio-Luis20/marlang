@@ -1,0 +1,617 @@
+import parent math;
+
+/**
+ * Quotient and remainder returned by `BigInt.divRem(BigInt)` (truncated toward zero).
+ *
+ * @see BigInt
+ * @since 0.1.7
+ */
+public struct BigIntDivRem {
+  /** Truncated quotient `this / divisor`. */
+  public BigInt quotient;
+  /** Signed remainder `this % divisor` (same sign as dividend, or zero). */
+  public BigInt remainder;
+
+  public BigIntDivRem() {
+    this.quotient = BigInt.ZERO;
+    this.remainder = BigInt.ZERO;
+  }
+
+  public BigIntDivRem(BigInt quotient, BigInt remainder) {
+    this.quotient = quotient;
+    this.remainder = remainder;
+  }
+}
+
+/**
+ * Immutable arbitrary-precision signed integer (`sign` + `BigUInt` magnitude,
+ * never storing `-0`).
+ *
+ * Supports exact signed arithmetic, truncated and Euclidean (`floorDiv`/`mod`)
+ * division, two's-complement bitwise operations and arithmetic right shifts,
+ * modular exponentiation and inverses, and minimal two's-complement big-endian
+ * byte serialization (`fromSignedBytesBE` / `toSignedBytesBE`, matching ASN.1 DER
+ * `INTEGER`).
+ *
+ * @see BigUInt
+ * @see BigDec
+ * @since 0.1.7
+ */
+public class BigInt implements Comparable<BigInt> {
+  /** Signed `0`. */
+  public static const BigInt ZERO    = new BigInt(false, new BigUInt(new uint[0]));
+  /** Signed `1`. */
+  public static const BigInt ONE     = new BigInt(false, new BigUInt((uint[]) { 1u32 }));
+  /** Signed `-1`. */
+  public static const BigInt NEG_ONE = new BigInt(true,  new BigUInt((uint[]) { 1u32 }));
+  /** Signed `2`. */
+  public static const BigInt TWO     = new BigInt(false, new BigUInt((uint[]) { 2u32 }));
+  /** Signed `10`. */
+  public static const BigInt TEN     = new BigInt(false, new BigUInt((uint[]) { 10u32 }));
+
+  internal boolean neg;
+  internal BigUInt mag;
+
+  internal BigInt(boolean negative, BigUInt magnitude) {
+    this.mag = magnitude;
+    this.neg = magnitude.isZero ? false : negative;
+  }
+
+  // ==================== Factories & Parsing ====================
+
+  /** Creates a `BigInt` from a signed 64-bit integer. */
+  public static BigInt of(long value) {
+    if (value == 0) return ZERO;
+    if (value > 0) return new BigInt(false, BigUInt.of((ulong) value));
+    ulong absVal = 0ul - (ulong) value;
+    return new BigInt(true, BigUInt.of(absVal));
+  }
+
+  /** Creates a non-negative `BigInt` from an unsigned 64-bit integer. */
+  public static BigInt ofULong(ulong value) {
+    if (value == 0) return ZERO;
+    return new BigInt(false, BigUInt.of(value));
+  }
+
+  /** Creates a `BigInt` from a signed 128-bit integer. */
+  public static BigInt ofCent(cent value) {
+    if (value == 0i128) return ZERO;
+    if (value > 0i128) return new BigInt(false, BigUInt.ofUCent((ucent) value));
+    ucent absVal = 0u128 - (ucent) value;
+    return new BigInt(true, BigUInt.ofUCent(absVal));
+  }
+
+  /** Creates a non-negative `BigInt` from an unsigned 128-bit integer. */
+  public static BigInt ofUCent(ucent value) {
+    if (value == 0u128) return ZERO;
+    return new BigInt(false, BigUInt.ofUCent(value));
+  }
+
+  /** Wraps a `BigUInt` as a non-negative `BigInt`. */
+  public static BigInt of(BigUInt magnitude) {
+    if (magnitude == null) throw new NullPointerException("magnitude must not be null.");
+    return new BigInt(false, magnitude);
+  }
+
+  /** Constructs a `BigInt` from an explicit sign flag and unsigned magnitude. */
+  public static BigInt fromSignAndMagnitude(boolean negative, BigUInt magnitude) {
+    if (magnitude == null) throw new NullPointerException("magnitude must not be null.");
+    return new BigInt(negative, magnitude);
+  }
+
+  /**
+   * Decodes a two's-complement big-endian byte sequence (matches ASN.1 DER `INTEGER`).
+   * An empty slice decodes to `0`.
+   */
+  public static BigInt fromSignedBytesBE(Slice<const ubyte> data) {
+    if (data.length == 0) {
+      return ZERO;
+    }
+    boolean isNeg = (data.buffer[0] & 0x80) != 0;
+    if (!isNeg) {
+      return new BigInt(false, BigUInt.fromBytesBE(data));
+    }
+    // Two's complement: invert every byte and add 1
+    ubyte[] inv = new ubyte[data.length];
+    for (ulong i = 0; i < data.length; i++) {
+      inv[i] = ~data.buffer[i];
+    }
+    BigUInt m = BigUInt.fromBytesBE(inv).add(BigUInt.ONE);
+    return new BigInt(true, m);
+  }
+
+  /** Decodes an unsigned big-endian byte sequence as a non-negative `BigInt`. */
+  public static BigInt fromUnsignedBytesBE(Slice<const ubyte> data) {
+    return new BigInt(false, BigUInt.fromBytesBE(data));
+  }
+
+  /** Parses a signed integer in base `radix` (`2..36`), returning `Maybe.none()` if invalid. */
+  public static Maybe<BigInt> tryParse(string text, uint radix) {
+    if (radix < 2u32 || radix > 36u32 || text.length == 0) {
+      return Maybe<BigInt>.none();
+    }
+    const ubyte* ptr = text.buffer;
+    ulong n = text.length;
+    ulong pos = 0;
+    boolean isNeg = false;
+    if (ptr[0] == 45) { // '-'
+      isNeg = true;
+      pos = 1;
+    } else if (ptr[0] == 43) { // '+'
+      pos = 1;
+    }
+    if (pos >= n) {
+      return Maybe<BigInt>.none();
+    }
+    ubyte[] body = new ubyte[n - pos];
+    for (ulong i = pos; i < n; i++) {
+      body[i - pos] = ptr[i];
+    }
+    Maybe<BigUInt> m = BigUInt.tryParse(string.fromBytes(body), radix);
+    if (!m.isPresent) {
+      return Maybe<BigInt>.none();
+    }
+    return some(new BigInt(isNeg, m.unwrap()));
+  }
+
+  /** Parses a signed integer in base `radix` (`2..36`), throwing `IllegalArgumentException` if invalid. */
+  public static BigInt parse(string text, uint radix) {
+    Maybe<BigInt> parsed = tryParse(text, radix);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid BigInt literal for base \{radix}: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  /** Parses a signed base-10 integer, returning `Maybe.none()` if invalid. */
+  public static Maybe<BigInt> tryParse(string text) {
+    return tryParse(text, 10u32);
+  }
+
+  /** Parses a signed base-10 integer, throwing `IllegalArgumentException` if invalid. */
+  public static BigInt parse(string text) {
+    return parse(text, 10u32);
+  }
+
+  /** Parses a signed hexadecimal integer (accepts optional `-`/`+`, `0x`/`0X`, and `_`). */
+  public static BigInt fromHex(string hex) {
+    if (hex.length == 0) {
+      throw new IllegalArgumentException("Invalid hexadecimal BigInt: ''");
+    }
+    const ubyte* ptr = hex.buffer;
+    ulong n = hex.length;
+    ulong pos = 0;
+    boolean isNeg = false;
+    if (ptr[0] == 45) { isNeg = true; pos = 1; }
+    else if (ptr[0] == 43) { pos = 1; }
+    if (pos >= n) {
+      throw new IllegalArgumentException("Invalid hexadecimal BigInt: '\{hex}'");
+    }
+    ubyte[] rest = new ubyte[n - pos];
+    for (ulong i = pos; i < n; i++) rest[i - pos] = ptr[i];
+    BigUInt m = BigUInt.fromHex(string.fromBytes(rest));
+    return new BigInt(isNeg, m);
+  }
+
+  // ==================== Properties & Conversions ====================
+
+  /** Whether this value is `0`. */
+  public boolean isZero => mag.isZero;
+
+  /** Whether this value is strictly `> 0`. */
+  public boolean isPositive => !neg && !mag.isZero;
+
+  /** Whether this value is strictly `< 0`. */
+  public boolean isNegative => neg;
+
+  /** Returns `-1`, `0`, or `+1`. */
+  public int signum => mag.isZero ? 0 : (neg ? -1 : 1);
+
+  /** Whether this value is even. */
+  public boolean isEven => mag.isEven;
+
+  /** Whether this value is odd. */
+  public boolean isOdd => mag.isOdd;
+
+  /** Bit length of the magnitude (`0` for zero). */
+  public ulong bitLength => mag.bitLength;
+
+  /** Returns a mutable copy (`MutBigInt`) initialized to this value. */
+  public MutBigInt toMut() {
+    return new MutBigInt(this);
+  }
+
+  /** Returns the unsigned magnitude `|this|`. */
+  public BigUInt magnitude() {
+    return mag;
+  }
+
+  /** Returns `|this|` as a non-negative `BigInt`. */
+  public BigInt abs() {
+    return neg ? new BigInt(false, mag) : this;
+  }
+
+  /** Returns `-this`. */
+  public BigInt negate() {
+    return mag.isZero ? ZERO : new BigInt(!neg, mag);
+  }
+
+  /** Returns the low 64 bits as a signed `long` (two's complement truncation). */
+  public long toLong() {
+    ulong u = mag.toULong();
+    return neg ? (long) (0ul - u) : (long) u;
+  }
+
+  /** Converts to `long`, throwing `ArithmeticException` on overflow. */
+  public long toLongExact() {
+    if (mag.limbs.length > 2) {
+      throw new ArithmeticException("BigInt out of long range");
+    }
+    ulong u = mag.toULong();
+    if (!neg) {
+      if (u > 0x7FFF_FFFF_FFFF_FFFFul) {
+        throw new ArithmeticException("BigInt exceeds long.MAX_VALUE");
+      }
+      return (long) u;
+    }
+    if (u > 0x8000_0000_0000_0000ul) {
+      throw new ArithmeticException("BigInt below long.MIN_VALUE");
+    }
+    return (long) (0ul - u);
+  }
+
+  /** Converts to `ulong`, throwing `ArithmeticException` if negative or `> ulong.MAX_VALUE`. */
+  public ulong toULongExact() {
+    if (neg) {
+      throw new ArithmeticException("Cannot convert negative BigInt to ulong");
+    }
+    return mag.toULongExact();
+  }
+
+  /** Converts to `cent`, throwing `ArithmeticException` on overflow. */
+  public cent toCentExact() {
+    if (mag.limbs.length > 4) {
+      throw new ArithmeticException("BigInt out of cent range");
+    }
+    ucent u = mag.toUCent();
+    ucent maxPos = (1u128 << 127u128) - 1u128;
+    ucent maxNeg = 1u128 << 127u128;
+    if (!neg) {
+      if (u > maxPos) throw new ArithmeticException("BigInt exceeds cent.MAX_VALUE");
+      return (cent) u;
+    }
+    if (u > maxNeg) throw new ArithmeticException("BigInt below cent.MIN_VALUE");
+    return (cent) (0u128 - u);
+  }
+
+  /** Approximates this value as an IEEE 754 `double`. */
+  public double toDouble() {
+    double v = mag.toDouble();
+    return neg ? -v : v;
+  }
+
+  /**
+   * Encodes as minimal two's-complement big-endian bytes (exact ASN.1 DER
+   * `INTEGER` value representation).
+   */
+  public ubyte[] toSignedBytesBE() {
+    if (mag.isZero) {
+      return (ubyte[]) { 0 };
+    }
+    if (!neg) {
+      ubyte[] raw = mag.toBytesBE();
+      if ((raw[0] & 0x80) != 0) {
+        ubyte[] padded = new ubyte[raw.length + 1];
+        padded[0] = 0;
+        for (ulong i = 0; i < raw.length; i++) padded[i + 1] = raw[i];
+        return padded;
+      }
+      return raw;
+    }
+    // Negative: minimal byte count for -mag is (bitLength(mag - 1) / 8) + 1
+    BigUInt mMinus1 = mag.sub(BigUInt.ONE);
+    ulong nBytes = (mMinus1.bitLength / 8) + 1;
+    ubyte[] rawM1 = mMinus1.toBytesBE(nBytes);
+    ubyte[] out = new ubyte[nBytes];
+    for (ulong i = 0; i < nBytes; i++) {
+      out[i] = ~rawM1[i];
+    }
+    return out;
+  }
+
+  // ==================== Arithmetic ====================
+
+  /** Returns `this + other`. */
+  public BigInt add(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.isZero) return other;
+    if (other.isZero) return this;
+    if (this.neg == other.neg) {
+      return new BigInt(this.neg, this.mag.add(other.mag));
+    }
+    int cmp = this.mag.compareTo(other.mag);
+    if (cmp == 0) return ZERO;
+    if (cmp > 0) {
+      return new BigInt(this.neg, this.mag.sub(other.mag));
+    }
+    return new BigInt(other.neg, other.mag.sub(this.mag));
+  }
+
+  /** Returns `this + other`. */
+  public BigInt add(long other) {
+    if (other == 0) return this;
+    return add(BigInt.of(other));
+  }
+
+  /** Returns `this - other`. */
+  public BigInt sub(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return add(other.negate());
+  }
+
+  /** Returns `this - other`. */
+  public BigInt sub(long other) {
+    if (other == 0) return this;
+    return sub(BigInt.of(other));
+  }
+
+  /** Returns `this * other`. */
+  public BigInt mul(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.isZero || other.isZero) return ZERO;
+    return new BigInt(this.neg != other.neg, this.mag.mul(other.mag));
+  }
+
+  /** Returns `this * other`. */
+  public BigInt mul(long other) {
+    if (other == 0 || this.isZero) return ZERO;
+    return mul(BigInt.of(other));
+  }
+
+  /** Returns `this * this`. */
+  public BigInt square() {
+    if (this.isZero) return ZERO;
+    return new BigInt(false, this.mag.square());
+  }
+
+  /**
+   * Computes truncated-toward-zero quotient and remainder (`this == q * divisor + r`).
+   *
+   * @throws ArithmeticException If `divisor` is zero.
+   */
+  public BigIntDivRem divRem(BigInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.isZero) {
+      throw new ArithmeticException("BigInt division by zero");
+    }
+    BigUIntDivRem dr = this.mag.divRem(divisor.mag);
+    BigInt q = new BigInt(this.neg != divisor.neg, dr.quotient);
+    BigInt r = new BigInt(this.neg, dr.remainder);
+    return BigIntDivRem(q, r);
+  }
+
+  /** Returns truncated quotient `this / divisor`. */
+  public BigInt div(BigInt divisor) {
+    return divRem(divisor).quotient;
+  }
+
+  /** Returns truncated remainder `this % divisor`. */
+  public BigInt rem(BigInt divisor) {
+    return divRem(divisor).remainder;
+  }
+
+  /** Returns floor-divided quotient `floor(this / divisor)`. */
+  public BigInt floorDiv(BigInt divisor) {
+    BigIntDivRem dr = divRem(divisor);
+    if (!dr.remainder.isZero && (this.neg != divisor.neg)) {
+      return dr.quotient.sub(ONE);
+    }
+    return dr.quotient;
+  }
+
+  /**
+   * Returns mathematical non-negative modulus `this mod modulus` in `[0, modulus)`.
+   *
+   * @throws ArithmeticException If `modulus <= 0`.
+   */
+  public BigInt mod(BigInt modulus) {
+    if (modulus == null) throw new NullPointerException("modulus must not be null.");
+    if (modulus.signum <= 0) {
+      throw new ArithmeticException("BigInt mod requires positive modulus");
+    }
+    BigInt r = rem(modulus);
+    return r.neg ? r.add(modulus) : r;
+  }
+
+  /** Returns `this^exponent` (`0^0 == 1`). */
+  public BigInt pow(ulong exponent) {
+    if (exponent == 0) return ONE;
+    if (this.isZero) return ZERO;
+    boolean resNeg = this.neg && ((exponent & 1) != 0);
+    return new BigInt(resNeg, this.mag.pow(exponent));
+  }
+
+  /**
+   * Returns integer square root `floor(sqrt(this))`.
+   *
+   * @throws ArithmeticException If `this < 0`.
+   */
+  public BigInt isqrt() {
+    if (neg) {
+      throw new ArithmeticException("Square root of negative BigInt");
+    }
+    return new BigInt(false, mag.isqrt());
+  }
+
+  // ==================== Two's-Complement Bitwise & Shifts ====================
+
+  /** Returns `this << bits`. */
+  public BigInt shl(ulong bits) {
+    if (this.isZero || bits == 0) return this;
+    return new BigInt(this.neg, this.mag.shl(bits));
+  }
+
+  /** Arithmetic right shift `floor(this / 2^bits)` (matches two's-complement `>>`). */
+  public BigInt shr(ulong bits) {
+    if (this.isZero || bits == 0) return this;
+    if (!this.neg) {
+      return new BigInt(false, this.mag.shr(bits));
+    }
+    // For negative x = -mag: floor(-mag / 2^k) = -((mag - 1) >> k) - 1
+    BigUInt shifted = this.mag.sub(BigUInt.ONE).shr(bits).add(BigUInt.ONE);
+    return new BigInt(true, shifted);
+  }
+
+  /** Two's-complement bitwise NOT: `~this == -(this + 1)`. */
+  public BigInt not() {
+    return this.add(ONE).negate();
+  }
+
+  /** Two's-complement bitwise AND. */
+  public BigInt and(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (!this.neg && !other.neg) {
+      return new BigInt(false, this.mag.and(other.mag));
+    }
+    if (this.neg && other.neg) {
+      // (-a) & (-b) = ~((a-1) | (b-1))
+      BigUInt a1 = this.mag.sub(BigUInt.ONE);
+      BigUInt b1 = other.mag.sub(BigUInt.ONE);
+      return new BigInt(true, a1.or(b1).add(BigUInt.ONE));
+    }
+    // One negative (-a), one non-negative (b): b & ~(a-1) = b ^ (b & (a-1))
+    BigUInt posMag = this.neg ? other.mag : this.mag;
+    BigUInt negM1  = (this.neg ? this.mag : other.mag).sub(BigUInt.ONE);
+    return new BigInt(false, posMag.xor(posMag.and(negM1)));
+  }
+
+  /** Two's-complement bitwise OR. */
+  public BigInt or(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (!this.neg && !other.neg) {
+      return new BigInt(false, this.mag.or(other.mag));
+    }
+    // De Morgan: a | b = ~(~a & ~b)
+    return this.not().and(other.not()).not();
+  }
+
+  /** Two's-complement bitwise XOR. */
+  public BigInt xor(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (!this.neg && !other.neg) {
+      return new BigInt(false, this.mag.xor(other.mag));
+    }
+    if (this.neg && other.neg) {
+      // (-a) ^ (-b) = (a-1) ^ (b-1)
+      return new BigInt(false, this.mag.sub(BigUInt.ONE).xor(other.mag.sub(BigUInt.ONE)));
+    }
+    BigUInt posMag = this.neg ? other.mag : this.mag;
+    BigUInt negM1  = (this.neg ? this.mag : other.mag).sub(BigUInt.ONE);
+    return new BigInt(true, posMag.xor(negM1).add(BigUInt.ONE));
+  }
+
+  // ==================== Number Theory ====================
+
+  /** Returns the non-negative greatest common divisor `gcd(|a|, |b|)`. */
+  public static BigInt gcd(BigInt a, BigInt b) {
+    if (a == null || b == null) throw new NullPointerException("gcd arguments must not be null.");
+    return new BigInt(false, BigUInt.gcd(a.mag, b.mag));
+  }
+
+  /** Returns the non-negative least common multiple `lcm(|a|, |b|)`. */
+  public static BigInt lcm(BigInt a, BigInt b) {
+    if (a == null || b == null) throw new NullPointerException("lcm arguments must not be null.");
+    return new BigInt(false, BigUInt.lcm(a.mag, b.mag));
+  }
+
+  /**
+   * Computes `(this ^ exponent) mod modulus` (supports negative `exponent` via `modInverse`).
+   *
+   * @throws ArithmeticException If `modulus <= 0`, or `exponent < 0` and `this` is not invertible mod `modulus`.
+   */
+  public BigInt modPow(BigInt exponent, BigInt modulus) {
+    if (exponent == null || modulus == null) {
+      throw new NullPointerException("exponent and modulus must not be null.");
+    }
+    if (modulus.signum <= 0) {
+      throw new ArithmeticException("modPow modulus must be positive");
+    }
+    if (modulus.mag.isOne) {
+      return ZERO;
+    }
+    BigUInt base = this.mod(modulus).mag;
+    if (exponent.neg) {
+      Maybe<BigUInt> inv = base.modInverse(modulus.mag);
+      if (!inv.isPresent) {
+        throw new ArithmeticException("Base is not invertible modulo modulus for negative exponent");
+      }
+      base = inv.unwrap();
+    }
+    return new BigInt(false, base.modPow(exponent.mag, modulus.mag));
+  }
+
+  /** Returns the modular inverse in `[0, modulus)`, or `Maybe.none()` if not coprime. */
+  public Maybe<BigInt> modInverse(BigInt modulus) {
+    if (modulus == null) throw new NullPointerException("modulus must not be null.");
+    if (modulus.signum <= 0) throw new ArithmeticException("modInverse modulus must be positive");
+    BigUInt base = this.mod(modulus).mag;
+    Maybe<BigUInt> inv = base.modInverse(modulus.mag);
+    if (!inv.isPresent) {
+      return Maybe<BigInt>.none();
+    }
+    return some(new BigInt(false, inv.unwrap()));
+  }
+
+  /** Returns the smaller of `this` and `other`. */
+  public BigInt min(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) <= 0 ? this : other;
+  }
+
+  /** Returns the larger of `this` and `other`. */
+  public BigInt max(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) >= 0 ? this : other;
+  }
+
+  // ==================== Formatting & Standard Contracts ====================
+
+  /** Formats this signed integer in base `radix` (`2..36`). */
+  public string toString(uint radix) {
+    string body = mag.toString(radix);
+    return neg ? "-\{body}" : body;
+  }
+
+  /** Formats this signed integer in lowercase hexadecimal (with `-` if negative). */
+  public string toHex() {
+    string body = mag.toHex();
+    return neg ? "-\{body}" : body;
+  }
+
+  @Override
+  public int compareTo(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.neg != other.neg) {
+      return this.neg ? -1 : 1;
+    }
+    int mCmp = this.mag.compareTo(other.mag);
+    return this.neg ? -mCmp : mCmp;
+  }
+
+  @Override
+  public boolean equals(BigInt other) {
+    if (other == null) return false;
+    return this.neg == other.neg && this.mag.equals(other.mag);
+  }
+
+  @Override
+  public long hashCode() {
+    long h = mag.hashCode();
+    return neg ? (h ^ 0x5555_5555_5555_5555l) : h;
+  }
+
+  @Override
+  public string toString() {
+    return toString(10u32);
+  }
+}

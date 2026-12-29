@@ -1,0 +1,86 @@
+import parent collections;
+
+/**
+ * Weak identity-based `Set<T>` backed by `WeakValueHashMap<T, boolean>`.
+ *
+ * Elements are held via `weak T` ARC references, compared strictly by object
+ * identity (`===`), and automatically expunged once all strong references drop.
+ * Does not permit `null` elements.
+ *
+ * @see WeakValueHashMap
+ * @see WeakHashSet
+ * @see ValueHashSet
+ * @see new_set_from_map
+ * @since 0.1.7
+ */
+class WeakValueHashSet<T extends object> implements Set<T>, Cloneable {
+  private WeakValueHashMap<T, boolean> map;
+
+  /** Live element count after expunging collected elements. */
+  public ulong length => map.size();
+
+  /** Creates an empty `WeakValueHashSet<T>`. */
+  public WeakValueHashSet() {
+    this.map = new WeakValueHashMap<T, boolean>();
+  }
+
+  /** Creates an empty `WeakValueHashSet<T>` sized for `expectedElements`. */
+  public WeakValueHashSet(ulong expectedElements) {
+    this.map = new WeakValueHashMap<T, boolean>(expectedElements);
+  }
+
+  /** Expunges elements whose ARC weak references have expired. */
+  public ulong expungeStaleEntries() {
+    return map.expungeStaleEntries();
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new HashSetIterator<T>(map.iterator());
+  }
+
+  @Override
+  public WeakValueHashSet<T> clone() {
+    T[] snap = toArray();
+    WeakValueHashSet<T> copy = new WeakValueHashSet<T>(snap.length);
+    for (ulong i = 0ul; i < snap.length; i++) {
+      copy.add(snap[i]);
+    }
+    return copy;
+  }
+}

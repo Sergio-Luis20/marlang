@@ -9,11 +9,11 @@
  * (`ConcurrentModificationException`), formatting helpers (`to_string`), and
  * zero-boxing monomorphized implementations (`ArrayList<T>`, `LinkedList<T>`, `ArrayDeque<T>`, `PriorityQueue<T>`,
  * `HashMap<K, V>`, `HashSet<T>`, `LinkedHashMap<K, V>`, `LinkedHashSet<T>`,
- * `ValueHashMap<K, V>`, `ValueHashSet<T>`, `WeakHashMap<K, V>`, `WeakHashSet<T>`,
+ * `ValueHashMap<K, V>`, `ValueHashSet<T>`, `WeakHashMap<K, V>`, `WeakHashSet<T>`, `WeakValueHashMap<K, V>`, `WeakValueHashSet<T>`,
  * `TreeMap<K, V>`, `TreeSet<T>`), navigable contracts (`NavigableMap<K, V>`,
  * `NavigableSet<T>`), `Comparator<T>` combinators, generic algorithms (`sort`,
  * `binary_search`, `reverse`, `rotate`, `fill`, `min_element`, `max_element`),
- * and unmodifiable/synchronized views.
+ * unmodifiable/synchronized views, and `new_set_from_map`.
  *
  * Iterators and `forEach` / `forEachEntry` loops are fail-fast in safe contexts
  * (throwing `ConcurrentModificationException` upon structural modification) and

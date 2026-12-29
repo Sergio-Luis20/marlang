@@ -1,0 +1,114 @@
+import parent security;
+
+/**
+ * Base exception for cryptographic and security errors.
+ *
+ * @since 0.1.7
+ */
+public class SecurityException extends Exception {
+  public SecurityException(string message) {
+    super(message);
+  }
+
+  public SecurityException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}
+
+/**
+ * Thrown when AEAD decryption (`AES-GCM` or `ChaCha20-Poly1305`) or MAC
+ * verification fails authentication tag validation.
+ *
+ * @since 0.1.7
+ */
+public class AuthenticationException extends SecurityException {
+  public AuthenticationException() {
+    super("Authentication tag verification failed");
+  }
+
+  public AuthenticationException(string message) {
+    super(message);
+  }
+}
+
+/**
+ * Supported cryptographic hash algorithms for generic `new_hasher`, `Hmac`,
+ * `HKDF`, and `PBKDF2` APIs.
+ *
+ * @since 0.1.7
+ */
+public enum HashAlgorithm : ubyte {
+  /** SHA-1 (160-bit / 20-byte digest; legacy & WebSocket handshake compatibility). */
+  SHA1 = 0,
+  /** SHA-256 (256-bit / 32-byte digest). */
+  SHA256 = 1,
+  /** SHA-384 (384-bit / 48-byte digest). */
+  SHA384 = 2,
+  /** SHA-512 (512-bit / 64-byte digest). */
+  SHA512 = 3,
+  /** BLAKE2b-256 (256-bit / 32-byte digest). */
+  BLAKE2B_256 = 4,
+  /** BLAKE2b-512 (512-bit / 64-byte digest). */
+  BLAKE2B_512 = 5
+}
+
+/**
+ * Common streaming interface implemented by all cryptographic hash functions.
+ *
+ * @see HashAlgorithm
+ * @see new_hasher
+ * @since 0.1.7
+ */
+public interface Hasher {
+  /** Output digest length in bytes. */
+  ulong digestSize();
+
+  /** Internal compression block size in bytes. */
+  ulong blockSize();
+
+  /** Absorbs `data` into the hash state. */
+  void update(Slice<const ubyte> data);
+
+  /** Absorbs the UTF-8 bytes of `text` into the hash state. */
+  default void update(string text) {
+    update(text.toBytes());
+  }
+
+  /**
+   * Finalizes and returns the digest bytes without destroying the hasher
+   * (resets internal state so the instance can be reused).
+   */
+  ubyte[] digest();
+
+  /** Finalizes and returns the digest formatted as lowercase hexadecimal. */
+  default string hexDigest() {
+    return bytes.hex_encode(digest());
+  }
+
+  /** Resets the hash state back to its initial vector. */
+  void reset();
+}
+
+/**
+ * Pair of ciphertext and authentication tag returned by AEAD `seal` operations.
+ *
+ * @see aes_gcm_seal
+ * @see chacha20_poly1305_seal
+ * @since 0.1.7
+ */
+public struct AeadSealed {
+  /** Encrypted payload (same length as plaintext). */
+  public ubyte[] ciphertext;
+  /** 16-byte authentication tag (GMAC or Poly1305). */
+  public ubyte[] tag;
+
+  public AeadSealed() {
+    this.ciphertext = new ubyte[0];
+    this.tag = new ubyte[0];
+  }
+
+  public AeadSealed(ubyte[] ciphertext, ubyte[] tag) {
+    this.ciphertext = ciphertext;
+    this.tag = tag;
+  }
+}

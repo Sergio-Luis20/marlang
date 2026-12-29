@@ -1,0 +1,441 @@
+import parent net;
+
+private long duration_to_timeout_ms(Duration timeout) {
+  if (timeout.isNegative) {
+    throw new IllegalArgumentException("Timeout duration cannot be negative");
+  }
+  if (timeout.isZero) {
+    return 0;
+  }
+  long ms = timeout.toMillis();
+  return ms <= 0 ? 1 : ms;
+}
+
+private class TcpSocketInputStream extends InputStream {
+  private TcpStream owner;
+
+  public TcpSocketInputStream(TcpStream owner) {
+    super(-1);
+    this.ownsFd = false;
+    this.owner = owner;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed || owner.isClosed) {
+      throw new IOException("TcpInputStream is closed");
+    }
+  }
+
+  @Override
+  public ulong available {
+    get {
+      ensureOpen();
+      return 0;
+    }
+  }
+
+  @Override
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    }
+    return owner.readRaw((ubyte*) (ptr + offset), length);
+  }
+
+  @Override
+  public synchronized ubyte? readByte() {
+    ensureOpen();
+    ubyte b = 0;
+    ulong n = owner.readRaw(&b, 1);
+    if (n == 0) {
+      return null;
+    }
+    return b;
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+private class TcpSocketOutputStream extends OutputStream {
+  private TcpStream owner;
+
+  public TcpSocketOutputStream(TcpStream owner) {
+    super(-1);
+    this.ownsFd = false;
+    this.owner = owner;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed || owner.isClosed) {
+      throw new IOException("TcpOutputStream is closed");
+    }
+  }
+
+  @Override
+  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    }
+    return owner.writeAllRaw((const ubyte*) (ptr + offset), length);
+  }
+
+  @Override
+  public synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    owner.writeAllRaw(&value, 1);
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+/**
+ * Connected TCP byte stream supporting both direct binary I/O and full
+ * integration with `mario.InputStream` / `mario.OutputStream` (`inputStream`,
+ * `outputStream`, `BufferedReader`, `BufferedOutputStream`, `Gzip*Stream`, etc.).
+ *
+ * @see TcpListener
+ * @see SocketAddr
+ * @since 0.1.7
+ */
+public class TcpStream implements Closeable {
+  private long handle;
+  private boolean closed;
+  private SocketAddr cachedLocal;
+  private SocketAddr cachedPeer;
+
+  internal TcpStream(long handle, SocketAddr peer) {
+    this.handle = handle;
+    this.closed = false;
+    this.cachedPeer = peer;
+    this.cachedLocal = native_socket_local_addr(handle);
+  }
+
+  /** Connects to `addr` with the OS default connection timeout. */
+  public static TcpStream connect(SocketAddr addr) {
+    return connect(addr, Duration.ZERO);
+  }
+
+  /**
+   * Connects to `addr` with an explicit `timeout` (`Duration.ZERO` uses OS default).
+   *
+   * @throws ConnectException If the remote endpoint rejects or cannot be reached.
+   * @throws SocketTimeoutException If `timeout` elapses before the handshake completes.
+   */
+  public static TcpStream connect(SocketAddr addr, Duration timeout) {
+    long tms = duration_to_timeout_ms(timeout);
+    long h = native_socket_open(addr.ip.isV6, false);
+    try {
+      native_socket_connect(h, addr, tms);
+      return new TcpStream(h, addr);
+    } catch (Throwable ex) {
+      native_socket_close(h);
+      throw ex;
+    }
+  }
+
+  /** Resolves `host` via DNS and connects to the first reachable address on `port`. */
+  public static TcpStream connect(string host, ushort port) {
+    return connect(host, port, Duration.ZERO);
+  }
+
+  /** Resolves `host` via DNS and connects to the first reachable address on `port` with `timeout`. */
+  public static TcpStream connect(string host, ushort port, Duration timeout) {
+    SocketAddr[] candidates = resolve_socket_addr(host, port);
+    Throwable lastErr = null;
+    for (ulong i = 0; i < candidates.length; i++) {
+      try {
+        return connect(candidates[i], timeout);
+      } catch (NetException ex) {
+        lastErr = ex;
+      }
+    }
+    if (lastErr != null) {
+      throw lastErr;
+    }
+    throw new ConnectException("Failed to connect to \{host}:\{port}");
+  }
+
+  /** Local endpoint bound to this TCP socket. */
+  public SocketAddr localAddr => cachedLocal;
+
+  /** Remote peer endpoint connected to this TCP socket. */
+  public SocketAddr peerAddr => cachedPeer;
+
+  /** Whether this socket has already been closed. */
+  public boolean isClosed => closed;
+
+  /**
+   * Returns a `mario.InputStream` adapter reading from this TCP connection.
+   * Closing the adapter does not close the underlying `TcpStream`.
+   */
+  public InputStream inputStream => new TcpSocketInputStream(this);
+
+  /**
+   * Returns a `mario.OutputStream` adapter writing to this TCP connection.
+   * Closing the adapter does not close the underlying `TcpStream`.
+   */
+  public OutputStream outputStream => new TcpSocketOutputStream(this);
+
+  private void ensureOpen() {
+    if (closed || handle == -1) {
+      throw new IOException("TcpStream is closed");
+    }
+  }
+
+  internal ulong readRaw(ubyte* buf, ulong len) {
+    ensureOpen();
+    return native_socket_recv(handle, buf, len);
+  }
+
+  internal ulong writeAllRaw(const ubyte* buf, ulong len) {
+    ensureOpen();
+    ulong written = 0;
+    while (written < len) {
+      ulong n = native_socket_send(handle, buf + written, len - written);
+      if (n == 0) {
+        throw new NetException("TCP send returned 0 bytes before completing write");
+      }
+      written += n;
+    }
+    return written;
+  }
+
+  /** Reads up to `buffer.length` bytes (`0` indicates clean EOF from peer). */
+  public ulong read(Slice<ubyte> buffer) {
+    ensureOpen();
+    if (buffer.length == 0) {
+      return 0;
+    }
+    return native_socket_recv(handle, buffer.buffer, buffer.length);
+  }
+
+  /** Reads all remaining bytes until peer closes its write side (EOF). */
+  public ubyte[] readAllBytes() {
+    ensureOpen();
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(256);
+    ubyte[] chunk = new ubyte[4096];
+    while (true) {
+      ulong n = read(chunk);
+      if (n == 0) {
+        break;
+      }
+      acc.write((const byte*) chunk.buffer, 0, n);
+    }
+    return acc.toByteArray();
+  }
+
+  /** Writes all bytes of `data` to the peer. */
+  public ulong write(Slice<const ubyte> data) {
+    ensureOpen();
+    if (data.length == 0) {
+      return 0;
+    }
+    return writeAllRaw(data.buffer, data.length);
+  }
+
+  /** Writes the UTF-8 bytes of `text` to the peer. */
+  public ulong write(string text) {
+    ensureOpen();
+    if (text.length == 0) {
+      return 0;
+    }
+    return writeAllRaw(text.buffer, text.length);
+  }
+
+  /** Sets the read (`SO_RCVTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
+  public void setReadTimeout(Duration timeout) {
+    ensureOpen();
+    native_socket_set_timeout(handle, true, duration_to_timeout_ms(timeout));
+  }
+
+  /** Clears any read timeout (blocks indefinitely). */
+  public void clearReadTimeout() {
+    ensureOpen();
+    native_socket_set_timeout(handle, true, 0);
+  }
+
+  /** Sets the write (`SO_SNDTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
+  public void setWriteTimeout(Duration timeout) {
+    ensureOpen();
+    native_socket_set_timeout(handle, false, duration_to_timeout_ms(timeout));
+  }
+
+  /** Clears any write timeout (blocks indefinitely). */
+  public void clearWriteTimeout() {
+    ensureOpen();
+    native_socket_set_timeout(handle, false, 0);
+  }
+
+  /** Enables or disables Nagle's algorithm (`TCP_NODELAY`). */
+  public void setNoDelay(boolean enabled) {
+    ensureOpen();
+    native_socket_set_nodelay(handle, enabled);
+  }
+
+  /** Returns whether `TCP_NODELAY` is currently enabled. */
+  public boolean isNoDelay() {
+    ensureOpen();
+    return native_socket_get_nodelay(handle);
+  }
+
+  /** Enables or disables TCP keep-alive probes (`SO_KEEPALIVE`). */
+  public void setKeepAlive(boolean enabled) {
+    ensureOpen();
+    native_socket_set_keepalive(handle, enabled);
+  }
+
+  /** Half-closes the read, write, or both halves of this TCP connection. */
+  public void shutdown(ShutdownMode mode) {
+    ensureOpen();
+    native_socket_shutdown(handle, mode.value());
+  }
+
+  /** Closes the underlying OS socket handle (idempotent). */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    long h = handle;
+    handle = -1;
+    native_socket_close(h);
+  }
+}
+
+/**
+ * TCP server socket listening for incoming connections on a local `SocketAddr`.
+ *
+ * Binding to port `0` requests an OS-assigned ephemeral port, queryable via `localAddr`.
+ *
+ * @see TcpStream
+ * @see SocketAddr
+ * @since 0.1.7
+ */
+public class TcpListener implements Closeable {
+  /** Default listen backlog size. */
+  public static const int DEFAULT_BACKLOG = 128;
+
+  private long handle;
+  private boolean closed;
+  private SocketAddr boundAddr;
+  private long acceptTimeoutMs;
+
+  private TcpListener(long handle) {
+    this.handle = handle;
+    this.closed = false;
+    this.boundAddr = native_socket_local_addr(handle);
+    this.acceptTimeoutMs = 0;
+  }
+
+  /** Binds and listens on `addr` with `DEFAULT_BACKLOG`. */
+  public static TcpListener bind(SocketAddr addr) {
+    return bind(addr, DEFAULT_BACKLOG);
+  }
+
+  /** Binds and listens on `addr` with explicit `backlog`. */
+  public static TcpListener bind(SocketAddr addr, int backlog) {
+    if (backlog <= 0) {
+      throw new IllegalArgumentException("Listen backlog must be positive");
+    }
+    long h = native_socket_open(addr.ip.isV6, false);
+    try {
+      native_socket_bind(h, addr, true);
+      native_socket_listen(h, backlog);
+      return new TcpListener(h);
+    } catch (Throwable ex) {
+      native_socket_close(h);
+      throw ex;
+    }
+  }
+
+  /** Resolves `host` and binds a TCP listener on `port`. */
+  public static TcpListener bind(string host, ushort port) {
+    return bind(resolve_first(host, port), DEFAULT_BACKLOG);
+  }
+
+  /** Parses `"ip:port"` or `"[ipv6]:port"` and binds a TCP listener. */
+  public static TcpListener bind(string addrText) {
+    return bind(SocketAddr.parse(addrText), DEFAULT_BACKLOG);
+  }
+
+  /** Actual local endpoint bound by the OS (including resolved ephemeral port if `0` was requested). */
+  public SocketAddr localAddr => boundAddr;
+
+  /** Whether this listener has already been closed. */
+  public boolean isClosed => closed;
+
+  private void ensureOpen() {
+    if (closed || handle == -1) {
+      throw new IOException("TcpListener is closed");
+    }
+  }
+
+  /** Configures a timeout for `accept()` (`Duration.ZERO` blocks indefinitely). */
+  public void setAcceptTimeout(Duration timeout) {
+    ensureOpen();
+    acceptTimeoutMs = duration_to_timeout_ms(timeout);
+  }
+
+  /** Clears any `accept()` timeout so `accept()` blocks indefinitely. */
+  public void clearAcceptTimeout() {
+    ensureOpen();
+    acceptTimeoutMs = 0;
+  }
+
+  /**
+   * Blocks until an incoming TCP client connects (or `acceptTimeout` elapses)
+   * and returns the connected `TcpStream`.
+   */
+  public TcpStream accept() {
+    ensureOpen();
+    NativeAcceptResult res = native_socket_accept(handle, acceptTimeoutMs, false);
+    return new TcpStream(res.handle, res.peer);
+  }
+
+  /**
+   * Non-blocking accept poll: immediately returns `some(TcpStream)` if a
+   * pending client is ready, or `Maybe.none()` otherwise.
+   */
+  public Maybe<TcpStream> tryAccept() {
+    ensureOpen();
+    NativeAcceptResult res = native_socket_accept(handle, 0, true);
+    if (!res.hasResult) {
+      return Maybe<TcpStream>.none();
+    }
+    return some(new TcpStream(res.handle, res.peer));
+  }
+
+  /** Closes the listening socket (idempotent). */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    long h = handle;
+    handle = -1;
+    native_socket_close(h);
+  }
+}

@@ -1,0 +1,745 @@
+import parent net;
+
+// ==================== IPv4 Address ====================
+
+/**
+ * Immutable 32-bit IPv4 address (`a.b.c.d`).
+ *
+ * @see Ipv6Addr
+ * @see IpAddr
+ * @see SocketAddr
+ * @since 0.1.7
+ */
+public struct Ipv4Addr implements Comparable<Ipv4Addr> {
+  /** Loopback address `127.0.0.1`. */
+  public static const Ipv4Addr LOCALHOST = Ipv4Addr(127, 0, 0, 1);
+  /** Unspecified / wildcard bind address `0.0.0.0`. */
+  public static const Ipv4Addr UNSPECIFIED = Ipv4Addr(0, 0, 0, 0);
+  /** Limited broadcast address `255.255.255.255`. */
+  public static const Ipv4Addr BROADCAST = Ipv4Addr(255, 255, 255, 255);
+
+  public ubyte a;
+  public ubyte b;
+  public ubyte c;
+  public ubyte d;
+
+  /** Creates the unspecified IPv4 address `0.0.0.0`. */
+  public Ipv4Addr() {
+    this.a = 0;
+    this.b = 0;
+    this.c = 0;
+    this.d = 0;
+  }
+
+  /** Creates an IPv4 address from four octets `a.b.c.d`. */
+  public Ipv4Addr(ubyte a, ubyte b, ubyte c, ubyte d) {
+    this.a = a;
+    this.b = b;
+    this.c = c;
+    this.d = d;
+  }
+
+  /** Factory creating `a.b.c.d`. */
+  public static Ipv4Addr of(ubyte a, ubyte b, ubyte c, ubyte d) {
+    return Ipv4Addr(a, b, c, d);
+  }
+
+  /** Creates an `Ipv4Addr` from a host-order 32-bit unsigned integer (`(a<<24)|(b<<16)|(c<<8)|d`). */
+  public static Ipv4Addr fromUInt(uint bits) {
+    return Ipv4Addr(
+      (ubyte) ((bits >> 24) & 0xFF),
+      (ubyte) ((bits >> 16) & 0xFF),
+      (ubyte) ((bits >> 8) & 0xFF),
+      (ubyte) (bits & 0xFF)
+    );
+  }
+
+  /** Parses dotted-quad IPv4 syntax (`"192.168.1.1"`), returning `Maybe.none()` if invalid. */
+  public static Maybe<Ipv4Addr> tryParse(string text) {
+    if (text.length < 7 || text.length > 15) {
+      return Maybe<Ipv4Addr>.none();
+    }
+    const ubyte* ptr = text.buffer;
+    ulong n = text.length;
+    ulong pos = 0;
+    ubyte[4] parts;
+
+    for (ulong oct = 0; oct < 4; oct++) {
+      if (pos >= n) {
+        return Maybe<Ipv4Addr>.none();
+      }
+      ulong start = pos;
+      uint val = 0;
+      while (pos < n && ptr[pos] != 46) { // '.'
+        ubyte ch = ptr[pos];
+        if (ch < 48 || ch > 57) {
+          return Maybe<Ipv4Addr>.none();
+        }
+        val = val * 10 + (uint) (ch - 48);
+        if (val > 255) {
+          return Maybe<Ipv4Addr>.none();
+        }
+        pos++;
+      }
+      ulong digits = pos - start;
+      if (digits == 0 || digits > 3) {
+        return Maybe<Ipv4Addr>.none();
+      }
+      // Reject leading zeros (e.g., "01") to avoid octal ambiguity
+      if (digits > 1 && ptr[start] == 48) {
+        return Maybe<Ipv4Addr>.none();
+      }
+      parts[oct] = (ubyte) val;
+      if (oct < 3) {
+        if (pos >= n || ptr[pos] != 46) {
+          return Maybe<Ipv4Addr>.none();
+        }
+        pos++;
+      } else if (pos != n) {
+        return Maybe<Ipv4Addr>.none();
+      }
+    }
+
+    return some(Ipv4Addr(parts[0], parts[1], parts[2], parts[3]));
+  }
+
+  /** Parses dotted-quad IPv4 syntax, throwing `IllegalArgumentException` if invalid. */
+  public static Ipv4Addr parse(string text) {
+    Maybe<Ipv4Addr> parsed = tryParse(text);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid IPv4 address: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  /** Returns the 4 octets as a freshly allocated `ubyte[4]` array. */
+  public ubyte[] octets() {
+    return (ubyte[]) { a, b, c, d };
+  }
+
+  /** Packs the 4 octets into a host-order 32-bit unsigned integer (`(a<<24)|(b<<16)|(c<<8)|d`). */
+  public uint toUInt() {
+    return (((uint) a) << 24) | (((uint) b) << 16) | (((uint) c) << 8) | ((uint) d);
+  }
+
+  /** Whether this address is `0.0.0.0`. */
+  public boolean isUnspecified => a == 0 && b == 0 && c == 0 && d == 0;
+
+  /** Whether this address is in the loopback range `127.0.0.0/8`. */
+  public boolean isLoopback => a == 127;
+
+  /** Whether this address is in an RFC 1918 private range (`10/8`, `172.16/12`, `192.168/16`). */
+  public boolean isPrivate => a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168);
+
+  /** Whether this address is in the link-local range `169.254.0.0/16`. */
+  public boolean isLinkLocal => a == 169 && b == 254;
+
+  /** Whether this address is in the multicast range `224.0.0.0/4`. */
+  public boolean isMulticast => a >= 224 && a <= 239;
+
+  /** Whether this address is `255.255.255.255`. */
+  public boolean isBroadcast => a == 255 && b == 255 && c == 255 && d == 255;
+
+  /** Converts this IPv4 address into an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`). */
+  public Ipv6Addr toIpv6Mapped() {
+    ushort hi = (((ushort) a) << 8) | ((ushort) b);
+    ushort lo = (((ushort) c) << 8) | ((ushort) d);
+    return Ipv6Addr(0, 0, 0, 0, 0, 0xFFFF, hi, lo);
+  }
+
+  @Override
+  public int compareTo(Ipv4Addr other) {
+    return toUInt().compareTo(other.toUInt());
+  }
+
+  @Override
+  public string toString() {
+    return "\{a}.\{b}.\{c}.\{d}";
+  }
+}
+
+// ==================== IPv6 Address (RFC 4291 & RFC 5952) ====================
+
+private int parse_hex_segment(const ubyte* ptr, ulong start, ulong end) {
+  ulong len = end - start;
+  if (len == 0 || len > 4) {
+    return -1;
+  }
+  int val = 0;
+  for (ulong i = start; i < end; i++) {
+    ubyte ch = ptr[i];
+    int d = -1;
+    if (ch >= 48 && ch <= 57) d = (int) (ch - 48);
+    else if (ch >= 97 && ch <= 102) d = (int) (ch - 97) + 10;
+    else if (ch >= 65 && ch <= 70) d = (int) (ch - 65) + 10;
+    if (d < 0) {
+      return -1;
+    }
+    val = (val << 4) | d;
+  }
+  return val;
+}
+
+private void append_hex_u16_lower(StringBuilder sb, ushort val) {
+  if (val == 0) {
+    sb.append('0');
+    return;
+  }
+  const string digits = "0123456789abcdef";
+  boolean started = false;
+  for (int shift = 12; shift >= 0; shift -= 4) {
+    uint nib = (((uint) val) >> (uint) shift) & 0xF;
+    if (nib != 0 || started) {
+      started = true;
+      sb.append((char) digits.buffer[(ulong) nib]);
+    }
+  }
+}
+
+/**
+ * Immutable 128-bit IPv6 address stored as eight 16-bit segments (`s0:s1:...:s7`).
+ *
+ * Supports RFC 4291 parsing (including `::` zero compression and embedded IPv4
+ * tails such as `::ffff:192.0.2.1`) and RFC 5952 canonical formatting.
+ *
+ * @see Ipv4Addr
+ * @see IpAddr
+ * @see SocketAddr
+ * @since 0.1.7
+ */
+public struct Ipv6Addr implements Comparable<Ipv6Addr> {
+  /** Loopback address `::1`. */
+  public static const Ipv6Addr LOCALHOST = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 1);
+  /** Unspecified / wildcard bind address `::`. */
+  public static const Ipv6Addr UNSPECIFIED = Ipv6Addr(0, 0, 0, 0, 0, 0, 0, 0);
+
+  public ushort s0;
+  public ushort s1;
+  public ushort s2;
+  public ushort s3;
+  public ushort s4;
+  public ushort s5;
+  public ushort s6;
+  public ushort s7;
+
+  /** Creates the unspecified IPv6 address `::`. */
+  public Ipv6Addr() {
+    this.s0 = 0; this.s1 = 0; this.s2 = 0; this.s3 = 0;
+    this.s4 = 0; this.s5 = 0; this.s6 = 0; this.s7 = 0;
+  }
+
+  /** Creates an IPv6 address from eight 16-bit segments. */
+  public Ipv6Addr(
+      ushort s0, ushort s1, ushort s2, ushort s3,
+      ushort s4, ushort s5, ushort s6, ushort s7
+  ) {
+    this.s0 = s0; this.s1 = s1; this.s2 = s2; this.s3 = s3;
+    this.s4 = s4; this.s5 = s5; this.s6 = s6; this.s7 = s7;
+  }
+
+  /** Creates an `Ipv6Addr` from 16 network-order bytes. */
+  public static Ipv6Addr fromBytes(Slice<const ubyte> raw) {
+    if (raw.length != 16) {
+      throw new IllegalArgumentException("IPv6 address requires exactly 16 bytes (got \{raw.length})");
+    }
+    const ubyte* p = raw.buffer;
+    return Ipv6Addr(
+      bytes.read_u16_be(p),
+      bytes.read_u16_be(p + 2),
+      bytes.read_u16_be(p + 4),
+      bytes.read_u16_be(p + 6),
+      bytes.read_u16_be(p + 8),
+      bytes.read_u16_be(p + 10),
+      bytes.read_u16_be(p + 12),
+      bytes.read_u16_be(p + 14)
+    );
+  }
+
+  /** Parses an RFC 4291 IPv6 string (without brackets), returning `Maybe.none()` if invalid. */
+  public static Maybe<Ipv6Addr> tryParse(string text) {
+    if (text.length < 2 || text.length > 45) {
+      return Maybe<Ipv6Addr>.none();
+    }
+    const ubyte* ptr = text.buffer;
+    ulong n = text.length;
+
+    // Reject single leading or trailing ':'
+    if (ptr[0] == 58 && (n < 2 || ptr[1] != 58)) {
+      return Maybe<Ipv6Addr>.none();
+    }
+    if (ptr[n - 1] == 58 && (n < 2 || ptr[n - 2] != 58)) {
+      return Maybe<Ipv6Addr>.none();
+    }
+
+    ushort[8] head = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    ushort[8] tail = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    ulong headLen = 0;
+    ulong tailLen = 0;
+    boolean seenDouble = false;
+
+    ulong pos = 0;
+    if (ptr[0] == 58 && ptr[1] == 58) {
+      seenDouble = true;
+      pos = 2;
+      if (pos == n) {
+        return some(UNSPECIFIED);
+      }
+    }
+
+    while (pos < n) {
+      // Find next ':'
+      ulong segEnd = pos;
+      boolean hasDot = false;
+      while (segEnd < n && ptr[segEnd] != 58) {
+        if (ptr[segEnd] == 46) {
+          hasDot = true;
+        }
+        segEnd++;
+      }
+
+      if (hasDot) {
+        // Embedded IPv4 tail must consume the remainder of the string
+        if (segEnd != n) {
+          return Maybe<Ipv6Addr>.none();
+        }
+        string tailStr = slice_bytes(text, pos, n);
+        Maybe<Ipv4Addr> v4Opt = Ipv4Addr.tryParse(tailStr);
+        if (!v4Opt.isPresent) {
+          return Maybe<Ipv6Addr>.none();
+        }
+        Ipv4Addr v4 = v4Opt.unwrap();
+        ushort hi = (((ushort) v4.a) << 8) | ((ushort) v4.b);
+        ushort lo = (((ushort) v4.c) << 8) | ((ushort) v4.d);
+        if (!seenDouble) {
+          if (headLen + 2 > 8) return Maybe<Ipv6Addr>.none();
+          head[headLen] = hi; headLen++;
+          head[headLen] = lo; headLen++;
+        } else {
+          if (tailLen + 2 > 8) return Maybe<Ipv6Addr>.none();
+          tail[tailLen] = hi; tailLen++;
+          tail[tailLen] = lo; tailLen++;
+        }
+        pos = n;
+        break;
+      }
+
+      int segVal = parse_hex_segment(ptr, pos, segEnd);
+      if (segVal < 0) {
+        return Maybe<Ipv6Addr>.none();
+      }
+      if (!seenDouble) {
+        if (headLen >= 8) return Maybe<Ipv6Addr>.none();
+        head[headLen] = (ushort) segVal;
+        headLen++;
+      } else {
+        if (tailLen >= 8) return Maybe<Ipv6Addr>.none();
+        tail[tailLen] = (ushort) segVal;
+        tailLen++;
+      }
+
+      if (segEnd == n) {
+        pos = n;
+        break;
+      }
+      // Consume ':'
+      pos = segEnd + 1;
+      if (pos < n && ptr[pos] == 58) {
+        if (seenDouble) {
+          return Maybe<Ipv6Addr>.none(); // at most one "::" allowed
+        }
+        seenDouble = true;
+        pos++;
+        if (pos == n) {
+          break;
+        }
+      }
+    }
+
+    ushort[8] segs;
+    for (ulong i = 0; i < 8; i++) segs[i] = 0;
+
+    if (!seenDouble) {
+      if (headLen != 8) {
+        return Maybe<Ipv6Addr>.none();
+      }
+      for (ulong i = 0; i < 8; i++) segs[i] = head[i];
+    } else {
+      if (headLen + tailLen >= 8) {
+        return Maybe<Ipv6Addr>.none();
+      }
+      for (ulong i = 0; i < headLen; i++) segs[i] = head[i];
+      ulong tailStart = 8 - tailLen;
+      for (ulong i = 0; i < tailLen; i++) segs[tailStart + i] = tail[i];
+    }
+
+    return some(Ipv6Addr(segs[0], segs[1], segs[2], segs[3], segs[4], segs[5], segs[6], segs[7]));
+  }
+
+  /** Parses an IPv6 string, throwing `IllegalArgumentException` if invalid. */
+  public static Ipv6Addr parse(string text) {
+    Maybe<Ipv6Addr> parsed = tryParse(text);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid IPv6 address: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  /** Returns the 8 16-bit segments as a freshly allocated `ushort[8]` array. */
+  public ushort[] segments() {
+    return (ushort[]) { s0, s1, s2, s3, s4, s5, s6, s7 };
+  }
+
+  /** Returns the 16 network-order bytes of this IPv6 address. */
+  public ubyte[] toBytes() {
+    ubyte[] out = new ubyte[16];
+    bytes.write_u16_be(out.buffer, s0);
+    bytes.write_u16_be(out.buffer + 2, s1);
+    bytes.write_u16_be(out.buffer + 4, s2);
+    bytes.write_u16_be(out.buffer + 6, s3);
+    bytes.write_u16_be(out.buffer + 8, s4);
+    bytes.write_u16_be(out.buffer + 10, s5);
+    bytes.write_u16_be(out.buffer + 12, s6);
+    bytes.write_u16_be(out.buffer + 14, s7);
+    return out;
+  }
+
+  /** Whether this address is `::`. */
+  public boolean isUnspecified => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 0;
+
+  /** Whether this address is `::1`. */
+  public boolean isLoopback => s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 1;
+
+  /** Whether this address is multicast (`ff00::/8`). */
+  public boolean isMulticast => (s0 & 0xFF00) == 0xFF00;
+
+  /** Whether this address is unicast link-local (`fe80::/10`). */
+  public boolean isLinkLocal => (s0 & 0xFFC0) == 0xFE80;
+
+  /** Whether this address is unique-local (`fc00::/7`). */
+  public boolean isUniqueLocal => (s0 & 0xFE00) == 0xFC00;
+
+  /** If this address is IPv4-mapped (`::ffff:a.b.c.d`), returns `some(Ipv4Addr)`. */
+  public Maybe<Ipv4Addr> toIpv4Mapped() {
+    if (s0 == 0 && s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0xFFFF) {
+      return some(Ipv4Addr(
+        (ubyte) ((s6 >> 8) & 0xFF),
+        (ubyte) (s6 & 0xFF),
+        (ubyte) ((s7 >> 8) & 0xFF),
+        (ubyte) (s7 & 0xFF)
+      ));
+    }
+    return Maybe<Ipv4Addr>.none();
+  }
+
+  @Override
+  public int compareTo(Ipv6Addr other) {
+    ushort[8] a = { s0, s1, s2, s3, s4, s5, s6, s7 };
+    ushort[8] b = { other.s0, other.s1, other.s2, other.s3, other.s4, other.s5, other.s6, other.s7 };
+    for (ulong i = 0; i < 8; i++) {
+      int cmp = a[i].compareTo(b[i]);
+      if (cmp != 0) {
+        return cmp;
+      }
+    }
+    return 0;
+  }
+
+  /** Formats this IPv6 address in RFC 5952 canonical lowercase form. */
+  @Override
+  public string toString() {
+    Maybe<Ipv4Addr> mapped = toIpv4Mapped();
+    if (mapped.isPresent) {
+      return "::ffff:\{mapped.unwrap()}";
+    }
+    ushort[8] segs = { s0, s1, s2, s3, s4, s5, s6, s7 };
+
+    // Find longest contiguous run of zeros of length >= 2 (RFC 5952)
+    ulong bestStart = 8;
+    ulong bestLen = 0;
+    ulong curStart = 0;
+    ulong curLen = 0;
+    for (ulong i = 0; i < 8; i++) {
+      if (segs[i] == 0) {
+        if (curLen == 0) {
+          curStart = i;
+        }
+        curLen++;
+        if (curLen > bestLen) {
+          bestStart = curStart;
+          bestLen = curLen;
+        }
+      } else {
+        curLen = 0;
+      }
+    }
+    if (bestLen < 2) {
+      bestStart = 8;
+      bestLen = 0;
+    }
+
+    StringBuilder sb = new StringBuilder();
+    ulong i = 0;
+    while (i < 8) {
+      if (i == bestStart) {
+        sb.append("::");
+        i += bestLen;
+        continue;
+      }
+      if (i > 0 && !(bestLen >= 2 && i == bestStart + bestLen)) {
+        sb.append(':');
+      }
+      append_hex_u16_lower(sb, segs[i]);
+      i++;
+    }
+    return sb.toString();
+  }
+}
+
+// ==================== IpVersion & IpAddr ====================
+
+/** IP address protocol version (`V4` or `V6`). */
+public enum IpVersion : ubyte {
+  V4 = 4,
+  V6 = 6
+}
+
+/**
+ * Tagged IP address holding either an `Ipv4Addr` or an `Ipv6Addr`.
+ *
+ * @see Ipv4Addr
+ * @see Ipv6Addr
+ * @see SocketAddr
+ * @since 0.1.7
+ */
+public struct IpAddr implements Comparable<IpAddr> {
+  /** IPv4 loopback `127.0.0.1`. */
+  public static const IpAddr LOCALHOST_V4 = IpAddr(IpVersion.V4, Ipv4Addr.LOCALHOST, Ipv6Addr.UNSPECIFIED);
+  /** IPv6 loopback `::1`. */
+  public static const IpAddr LOCALHOST_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.LOCALHOST);
+  /** IPv4 unspecified `0.0.0.0`. */
+  public static const IpAddr UNSPECIFIED_V4 = IpAddr(IpVersion.V4, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
+  /** IPv6 unspecified `::`. */
+  public static const IpAddr UNSPECIFIED_V6 = IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, Ipv6Addr.UNSPECIFIED);
+
+  private IpVersion ver;
+  private Ipv4Addr v4Val;
+  private Ipv6Addr v6Val;
+
+  public IpAddr() {
+    this.ver = IpVersion.V4;
+    this.v4Val = Ipv4Addr.UNSPECIFIED;
+    this.v6Val = Ipv6Addr.UNSPECIFIED;
+  }
+
+  public IpAddr(IpVersion ver, Ipv4Addr v4Val, Ipv6Addr v6Val) {
+    this.ver = ver;
+    this.v4Val = v4Val;
+    this.v6Val = v6Val;
+  }
+
+  /** Wraps an `Ipv4Addr`. */
+  public static IpAddr of(Ipv4Addr addr) {
+    return IpAddr(IpVersion.V4, addr, Ipv6Addr.UNSPECIFIED);
+  }
+
+  /** Wraps an `Ipv6Addr`. */
+  public static IpAddr of(Ipv6Addr addr) {
+    return IpAddr(IpVersion.V6, Ipv4Addr.UNSPECIFIED, addr);
+  }
+
+  /** Convenience factory for IPv4 `a.b.c.d`. */
+  public static IpAddr v4(ubyte a, ubyte b, ubyte c, ubyte d) {
+    return of(Ipv4Addr(a, b, c, d));
+  }
+
+  /** Parses either IPv4 or IPv6 text, returning `Maybe.none()` if invalid. */
+  public static Maybe<IpAddr> tryParse(string text) {
+    Maybe<Ipv4Addr> p4 = Ipv4Addr.tryParse(text);
+    if (p4.isPresent) {
+      return some(of(p4.unwrap()));
+    }
+    Maybe<Ipv6Addr> p6 = Ipv6Addr.tryParse(text);
+    if (p6.isPresent) {
+      return some(of(p6.unwrap()));
+    }
+    return Maybe<IpAddr>.none();
+  }
+
+  /** Parses either IPv4 or IPv6 text, throwing `IllegalArgumentException` if invalid. */
+  public static IpAddr parse(string text) {
+    Maybe<IpAddr> parsed = tryParse(text);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid IP address: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  /** IP version (`V4` or `V6`). */
+  public IpVersion version => ver;
+  /** Whether this is an IPv4 address. */
+  public boolean isV4 => ver == IpVersion.V4;
+  /** Whether this is an IPv6 address. */
+  public boolean isV6 => ver == IpVersion.V6;
+
+  /** Returns the underlying `Ipv4Addr`, or throws `IllegalStateException` if IPv6. */
+  public Ipv4Addr asV4() {
+    if (ver != IpVersion.V4) {
+      throw new IllegalStateException("IpAddr is IPv6, not IPv4");
+    }
+    return v4Val;
+  }
+
+  /** Returns the underlying `Ipv6Addr`, or throws `IllegalStateException` if IPv4. */
+  public Ipv6Addr asV6() {
+    if (ver != IpVersion.V6) {
+      throw new IllegalStateException("IpAddr is IPv4, not IPv6");
+    }
+    return v6Val;
+  }
+
+  /** Whether this address is loopback (`127.0.0.0/8` or `::1`). */
+  public boolean isLoopback => ver == IpVersion.V4 ? v4Val.isLoopback : v6Val.isLoopback;
+  /** Whether this address is unspecified (`0.0.0.0` or `::`). */
+  public boolean isUnspecified => ver == IpVersion.V4 ? v4Val.isUnspecified : v6Val.isUnspecified;
+  /** Whether this address is multicast. */
+  public boolean isMulticast => ver == IpVersion.V4 ? v4Val.isMulticast : v6Val.isMulticast;
+
+  @Override
+  public int compareTo(IpAddr other) {
+    if (ver != other.ver) {
+      return ver == IpVersion.V4 ? -1 : 1;
+    }
+    return ver == IpVersion.V4 ? v4Val.compareTo(other.v4Val) : v6Val.compareTo(other.v6Val);
+  }
+
+  @Override
+  public string toString() {
+    return ver == IpVersion.V4 ? v4Val.toString() : v6Val.toString();
+  }
+}
+
+// ==================== SocketAddr (IP + Port) ====================
+
+/**
+ * Network socket endpoint combining an `IpAddr` and a 16-bit TCP/UDP `port`.
+ *
+ * @see IpAddr
+ * @see TcpStream
+ * @see TcpListener
+ * @see UdpSocket
+ * @since 0.1.7
+ */
+public struct SocketAddr implements Comparable<SocketAddr> {
+  public IpAddr ip;
+  public ushort port;
+
+  public SocketAddr() {
+    this.ip = IpAddr.UNSPECIFIED_V4;
+    this.port = 0;
+  }
+
+  public SocketAddr(IpAddr ip, ushort port) {
+    this.ip = ip;
+    this.port = port;
+  }
+
+  /** Creates a `SocketAddr` from `ip` and `port`. */
+  public static SocketAddr of(IpAddr ip, ushort port) {
+    return SocketAddr(ip, port);
+  }
+
+  /** Creates an IPv4 `SocketAddr` from `ip` and `port`. */
+  public static SocketAddr of(Ipv4Addr ip, ushort port) {
+    return SocketAddr(IpAddr.of(ip), port);
+  }
+
+  /** Creates an IPv6 `SocketAddr` from `ip` and `port`. */
+  public static SocketAddr of(Ipv6Addr ip, ushort port) {
+    return SocketAddr(IpAddr.of(ip), port);
+  }
+
+  /** Convenience factory for IPv4 `a.b.c.d:port`. */
+  public static SocketAddr v4(ubyte a, ubyte b, ubyte c, ubyte d, ushort port) {
+    return SocketAddr(IpAddr.v4(a, b, c, d), port);
+  }
+
+  private static Maybe<ushort> parsePortStr(string s) {
+    if (s.length == 0 || s.length > 5) {
+      return Maybe<ushort>.none();
+    }
+    uint val = 0;
+    for (ulong i = 0; i < s.length; i++) {
+      ubyte ch = s.buffer[i];
+      if (ch < 48 || ch > 57) {
+        return Maybe<ushort>.none();
+      }
+      val = val * 10 + (uint) (ch - 48);
+      if (val > 65535) {
+        return Maybe<ushort>.none();
+      }
+    }
+    return some((ushort) val);
+  }
+
+  /**
+   * Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, returning `Maybe.none()` if invalid.
+   */
+  public static Maybe<SocketAddr> tryParse(string text) {
+    if (text.length < 3) {
+      return Maybe<SocketAddr>.none();
+    }
+    if (text.buffer[0] == 91) { // '['
+      ulong? closeIdx = index_of(text, ']');
+      if (closeIdx == null) {
+        return Maybe<SocketAddr>.none();
+      }
+      ulong cb = closeIdx!;
+      if (cb + 2 >= text.length || text.buffer[cb + 1] != 58) {
+        return Maybe<SocketAddr>.none();
+      }
+      string hostPart = slice_bytes(text, 1, cb);
+      string portPart = slice_bytes(text, cb + 2, text.length);
+      Maybe<Ipv6Addr> v6 = Ipv6Addr.tryParse(hostPart);
+      Maybe<ushort> p = parsePortStr(portPart);
+      if (!v6.isPresent || !p.isPresent) {
+        return Maybe<SocketAddr>.none();
+      }
+      return some(SocketAddr(IpAddr.of(v6.unwrap()), p.unwrap()));
+    }
+    ulong? colonIdx = last_index_of(text, ':');
+    if (colonIdx == null || colonIdx! == 0 || colonIdx! + 1 >= text.length) {
+      return Maybe<SocketAddr>.none();
+    }
+    string hostPart = slice_bytes(text, 0, colonIdx!);
+    string portPart = slice_bytes(text, colonIdx! + 1, text.length);
+    Maybe<Ipv4Addr> v4 = Ipv4Addr.tryParse(hostPart);
+    Maybe<ushort> p = parsePortStr(portPart);
+    if (!v4.isPresent || !p.isPresent) {
+      return Maybe<SocketAddr>.none();
+    }
+    return some(SocketAddr(IpAddr.of(v4.unwrap()), p.unwrap()));
+  }
+
+  /** Parses `"a.b.c.d:port"` or `"[ipv6]:port"`, throwing `IllegalArgumentException` if invalid. */
+  public static SocketAddr parse(string text) {
+    Maybe<SocketAddr> parsed = tryParse(text);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid SocketAddr: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  @Override
+  public int compareTo(SocketAddr other) {
+    int cmp = ip.compareTo(other.ip);
+    return cmp != 0 ? cmp : port.compareTo(other.port);
+  }
+
+  @Override
+  public string toString() {
+    if (ip.isV6) {
+      return "[\{ip}]:\{port}";
+    }
+    return "\{ip}:\{port}";
+  }
+}

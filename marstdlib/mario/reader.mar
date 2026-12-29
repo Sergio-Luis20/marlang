@@ -228,6 +228,40 @@ public class InputStreamReader extends Reader {
     return cs.readChar(byteReader);
   }
 
+  /**
+   * Decodes up to `length` characters into `ptr + offset`.
+   *
+   * Blocks at most for the first character; subsequent characters in the same
+   * call are only read while data is already buffered or reported as `available`
+   * by the underlying `InputStream`, preventing deadlocks on interactive streams
+   * such as TCP sockets, pipes, and `stdin`.
+   */
+  @Override
+  public synchronized ulong read(char* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) {
+      return 0;
+    }
+    if (ptr == null) {
+      throw new IllegalArgumentException("Destination character pointer cannot be null");
+    }
+    char? first = read();
+    if (first == null) {
+      return 0;
+    }
+    ptr[offset] = first!;
+    ulong total = 1;
+    while (total < length && (pushedChar != null || byteReader.hasBuffered || in.available > 0)) {
+      char? next = read();
+      if (next == null) {
+        break;
+      }
+      ptr[offset + total] = next!;
+      total++;
+    }
+    return total;
+  }
+
   @Override
   public synchronized string? readLine() {
     ensureOpen();

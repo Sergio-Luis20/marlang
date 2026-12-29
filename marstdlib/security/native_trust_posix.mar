@@ -1,0 +1,84 @@
+@file:Platform(osFamily = "unix")
+import parent security;
+
+private struct PosixSecTimespec {
+  public long tv_sec;
+  public long tv_nsec;
+}
+
+private extern int clock_gettime(int clk_id, PosixSecTimespec* tp);
+private extern const byte* getenv(const byte* name);
+private extern int open(const byte* pathname, int flags, uint mode);
+private extern long read(int fd, void* buf, ulong count);
+private extern int close(int fd);
+
+private const int POSIX_SEC_CLOCK_REALTIME = 0;
+private const int POSIX_SEC_O_RDONLY       = 0;
+
+@Actual internal long native_security_utc_epoch_seconds() {
+  PosixSecTimespec ts;
+  if (clock_gettime(POSIX_SEC_CLOCK_REALTIME, &ts) == 0) {
+    return ts.tv_sec;
+  }
+  return 0;
+}
+
+private boolean posix_load_pem_bundle_into(const byte* path, ArrayList<ubyte[]> out) {
+  int fd = open(path, POSIX_SEC_O_RDONLY, 0u32);
+  if (fd < 0) {
+    return false;
+  }
+  ArrayList<ubyte> raw = new ArrayList<ubyte>(65536);
+  ubyte[] chunk = new ubyte[8192];
+  try {
+    while (true) {
+      long n = read(fd, (void*) chunk.buffer, chunk.length);
+      if (n <= 0) {
+        break;
+      }
+      for (ulong i = 0; i < (ulong) n; i++) {
+        raw.add(chunk[i]);
+      }
+    }
+  } finally {
+    close(fd);
+  }
+  if (raw.isEmpty()) {
+    return false;
+  }
+  PemBlock[] blocks = pem_decode_all(string.fromBytes(raw.toArray()));
+  boolean addedAny = false;
+  for (ulong i = 0; i < blocks.length; i++) {
+    if (blocks[i].label == "CERTIFICATE" && blocks[i].data.length > 0) {
+      out.add(blocks[i].data);
+      addedAny = true;
+    }
+  }
+  return addedAny;
+}
+
+@Actual internal ubyte[][] native_load_system_root_certs_der() {
+  ArrayList<ubyte[]> certs = new ArrayList<ubyte[]>(64);
+
+  const byte* envPath = getenv(c"SSL_CERT_FILE");
+  if (envPath != null && envPath[0] != 0) {
+    if (posix_load_pem_bundle_into(envPath, certs)) {
+      return certs.toArray();
+    }
+  }
+
+  // Standard system CA bundle locations across Linux distributions and macOS
+  if (posix_load_pem_bundle_into(c"/etc/ssl/certs/ca-certificates.crt", certs)) {
+    return certs.toArray();
+  }
+  if (posix_load_pem_bundle_into(c"/etc/pki/tls/certs/ca-bundle.crt", certs)) {
+    return certs.toArray();
+  }
+  if (posix_load_pem_bundle_into(c"/etc/ssl/ca-bundle.pem", certs)) {
+    return certs.toArray();
+  }
+  if (posix_load_pem_bundle_into(c"/etc/ssl/cert.pem", certs)) {
+    return certs.toArray();
+  }
+  return certs.toArray();
+}

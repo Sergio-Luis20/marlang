@@ -1,0 +1,740 @@
+import parent security;
+
+// ==================== 256-bit Constant-Time CIOS Montgomery Arithmetic ====================
+
+private struct U256 {
+  public ulong l0;
+  public ulong l1;
+  public ulong l2;
+  public ulong l3;
+
+  public U256() {
+    this.l0 = 0; this.l1 = 0; this.l2 = 0; this.l3 = 0;
+  }
+
+  public U256(ulong l0, ulong l1, ulong l2, ulong l3) {
+    this.l0 = l0; this.l1 = l1; this.l2 = l2; this.l3 = l3;
+  }
+}
+
+// Field modulus p = 2^256 - 2^224 + 2^192 + 2^96 - 1
+@Inline(InlineMode.ALWAYS) private U256 p256_p_limbs() { return U256(0xfffffffffffffffful, 0x00000000fffffffful, 0x0000000000000000ul, 0xffffffff00000001ul); }
+private const ulong P256_P_INV64 = 0x0000000000000001ul;
+@Inline(InlineMode.ALWAYS) private U256 p256_p_rr()    { return U256(0x0000000000000003ul, 0xfffffffbfffffffful, 0xfffffffffffffffeul, 0x00000004fffffffdul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_p_one()   { return U256(0x0000000000000001ul, 0xffffffff00000000ul, 0xfffffffffffffffful, 0x00000000fffffffeul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_b_mont()  { return U256(0xd89cdf6229c4bddful, 0xacf005cd78843090ul, 0xe5a220abf7212ed6ul, 0xdc30061d04874834ul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_gx_mont() { return U256(0x79e730d418a9143cul, 0x75ba95fc5fedb601ul, 0x79fb732b77622510ul, 0x18905f76a53755c6ul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_gy_mont() { return U256(0xddf25357ce95560aul, 0x8b4ab8e4ba19e45cul, 0xd2e88688dd21f325ul, 0x8571ff1825885d85ul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_p_m2()    { return U256(0xfffffffffffffffdul, 0x00000000fffffffful, 0x0000000000000000ul, 0xffffffff00000001ul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_sqrt_e()  { return U256(0x0000000000000000ul, 0x0000000040000000ul, 0x4000000000000000ul, 0x3fffffffc0000000ul); }
+
+// Curve order n
+@Inline(InlineMode.ALWAYS) private U256 p256_n_limbs() { return U256(0xf3b9cac2fc632551ul, 0xbce6faada7179e84ul, 0xfffffffffffffffful, 0xffffffff00000000ul); }
+private const ulong P256_N_INV64 = 0xccd1c8aaee00bc4ful;
+@Inline(InlineMode.ALWAYS) private U256 p256_n_rr()    { return U256(0x83244c95be79eea2ul, 0x4699799c49bd6fa6ul, 0x2845b2392b6bec59ul, 0x66e12d94f3d95620ul); }
+@Inline(InlineMode.ALWAYS) private U256 p256_n_one_real() { return U256(0x0c46353d039cdaaful, 0x4319055258e8617bul, 0x0000000000000000ul, 0x00000000fffffffful); }
+
+private U256 u256_from_be(const ubyte* b) {
+  return U256(
+    bytes.read_u64_be(b + 24),
+    bytes.read_u64_be(b + 16),
+    bytes.read_u64_be(b + 8),
+    bytes.read_u64_be(b)
+  );
+}
+
+private void u256_to_be(U256 a, ubyte* out) {
+  bytes.write_u64_be(out,      a.l3);
+  bytes.write_u64_be(out + 8,  a.l2);
+  bytes.write_u64_be(out + 16, a.l1);
+  bytes.write_u64_be(out + 24, a.l0);
+}
+
+private boolean u256_is_zero(U256 a) {
+  return (a.l0 | a.l1 | a.l2 | a.l3) == 0;
+}
+
+private int u256_cmp(U256 a, U256 b) {
+  if (a.l3 != b.l3) return a.l3 < b.l3 ? -1 : 1;
+  if (a.l2 != b.l2) return a.l2 < b.l2 ? -1 : 1;
+  if (a.l1 != b.l1) return a.l1 < b.l1 ? -1 : 1;
+  if (a.l0 != b.l0) return a.l0 < b.l0 ? -1 : 1;
+  return 0;
+}
+
+private U256 u256_add_mod(U256 a, U256 b, U256 modL) {
+  ucent s0 = (ucent) a.l0 + (ucent) b.l0;
+  ucent s1 = (ucent) a.l1 + (ucent) b.l1 + (s0 >> 64u128);
+  ucent s2 = (ucent) a.l2 + (ucent) b.l2 + (s1 >> 64u128);
+  ucent s3 = (ucent) a.l3 + (ucent) b.l3 + (s2 >> 64u128);
+  ulong r0 = (ulong) s0; ulong r1 = (ulong) s1; ulong r2 = (ulong) s2; ulong r3 = (ulong) s3;
+  ulong carry = (ulong) (s3 >> 64u128);
+
+  // Subtract modL
+  ucent d0 = (ucent) r0 - (ucent) modL.l0;
+  ulong b0 = (ulong) ((d0 >> 127u128) & 1u128);
+  ucent d1 = (ucent) r1 - (ucent) modL.l1 - (ucent) b0;
+  ulong b1 = (ulong) ((d1 >> 127u128) & 1u128);
+  ucent d2 = (ucent) r2 - (ucent) modL.l2 - (ucent) b1;
+  ulong b2 = (ulong) ((d2 >> 127u128) & 1u128);
+  ucent d3 = (ucent) r3 - (ucent) modL.l3 - (ucent) b2;
+  ulong b3 = (ulong) ((d3 >> 127u128) & 1u128);
+
+  ulong useD = (carry | (1ul - b3)) & 1ul;
+  ulong mask = 0ul - useD;
+  ulong nmask = ~mask;
+  return U256(
+    (((ulong) d0) & mask) | (r0 & nmask),
+    (((ulong) d1) & mask) | (r1 & nmask),
+    (((ulong) d2) & mask) | (r2 & nmask),
+    (((ulong) d3) & mask) | (r3 & nmask)
+  );
+}
+
+private U256 u256_sub_mod(U256 a, U256 b, U256 modL) {
+  ucent d0 = (ucent) a.l0 - (ucent) b.l0;
+  ulong b0 = (ulong) ((d0 >> 127u128) & 1u128);
+  ucent d1 = (ucent) a.l1 - (ucent) b.l1 - (ucent) b0;
+  ulong b1 = (ulong) ((d1 >> 127u128) & 1u128);
+  ucent d2 = (ucent) a.l2 - (ucent) b.l2 - (ucent) b1;
+  ulong b2 = (ulong) ((d2 >> 127u128) & 1u128);
+  ucent d3 = (ucent) a.l3 - (ucent) b.l3 - (ucent) b2;
+  ulong b3 = (ulong) ((d3 >> 127u128) & 1u128);
+
+  ulong mask = 0ul - b3;
+  ucent s0 = (ucent) ((ulong) d0) + (ucent) (modL.l0 & mask);
+  ucent s1 = (ucent) ((ulong) d1) + (ucent) (modL.l1 & mask) + (s0 >> 64u128);
+  ucent s2 = (ucent) ((ulong) d2) + (ucent) (modL.l2 & mask) + (s1 >> 64u128);
+  ucent s3 = (ucent) ((ulong) d3) + (ucent) (modL.l3 & mask) + (s2 >> 64u128);
+  return U256((ulong) s0, (ulong) s1, (ulong) s2, (ulong) s3);
+}
+
+private U256 u256_mont_mul(U256 a, U256 b, U256 modL, ulong inv64) {
+  ulong[4] av = { a.l0, a.l1, a.l2, a.l3 };
+  ulong[4] bv = { b.l0, b.l1, b.l2, b.l3 };
+  ulong[4] mv = { modL.l0, modL.l1, modL.l2, modL.l3 };
+  ulong[5] t = { 0, 0, 0, 0, 0 };
+
+  for (ulong i = 0; i < 4; i++) {
+    ucent ai = (ucent) av[i];
+    ucent c = 0u128;
+    for (ulong j = 0; j < 4; j++) {
+      ucent v = (ucent) t[j] + ai * (ucent) bv[j] + c;
+      t[j] = (ulong) v;
+      c = v >> 64u128;
+    }
+    ucent vTop = (ucent) t[4] + c;
+    t[4] = (ulong) vTop;
+    ulong t5 = (ulong) (vTop >> 64u128);
+
+    ulong m = t[0] * inv64;
+    ucent mu = (ucent) m;
+    ucent r0 = (ucent) t[0] + mu * (ucent) mv[0];
+    c = r0 >> 64u128;
+    for (ulong j = 1; j < 4; j++) {
+      ucent v = (ucent) t[j] + mu * (ucent) mv[j] + c;
+      t[j - 1] = (ulong) v;
+      c = v >> 64u128;
+    }
+    ucent vEnd = (ucent) t[4] + c;
+    t[3] = (ulong) vEnd;
+    t[4] = t5 + (ulong) (vEnd >> 64u128);
+  }
+
+  // Conditional subtraction if t[4] != 0 or t[0..3] >= modL
+  ucent d0 = (ucent) t[0] - (ucent) modL.l0;
+  ulong b0 = (ulong) ((d0 >> 127u128) & 1u128);
+  ucent d1 = (ucent) t[1] - (ucent) modL.l1 - (ucent) b0;
+  ulong b1 = (ulong) ((d1 >> 127u128) & 1u128);
+  ucent d2 = (ucent) t[2] - (ucent) modL.l2 - (ucent) b1;
+  ulong b2 = (ulong) ((d2 >> 127u128) & 1u128);
+  ucent d3 = (ucent) t[3] - (ucent) modL.l3 - (ucent) b2;
+  ulong b3 = (ulong) ((d3 >> 127u128) & 1u128);
+
+  ulong hasTop = t[4] != 0 ? 1ul : 0ul;
+  ulong useD = (hasTop | (1ul - b3)) & 1ul;
+  ulong mask = 0ul - useD;
+  ulong nmask = ~mask;
+  return U256(
+    (((ulong) d0) & mask) | (t[0] & nmask),
+    (((ulong) d1) & mask) | (t[1] & nmask),
+    (((ulong) d2) & mask) | (t[2] & nmask),
+    (((ulong) d3) & mask) | (t[3] & nmask)
+  );
+}
+
+private U256 u256_mont_pow(U256 baseM, U256 exp, U256 oneM, U256 modL, ulong inv64) {
+  ulong[4] ev = { exp.l0, exp.l1, exp.l2, exp.l3 };
+  U256 res = oneM;
+  U256 cur = baseM;
+  for (ulong limb = 0; limb < 4; limb++) {
+    ulong w = ev[limb];
+    for (ulong bit = 0; bit < 64; bit++) {
+      if ((w & 1ul) != 0) {
+        res = u256_mont_mul(res, cur, modL, inv64);
+      }
+      cur = u256_mont_mul(cur, cur, modL, inv64);
+      w >>= 1;
+    }
+  }
+  return res;
+}
+
+@Inline(InlineMode.ALWAYS) private U256 fp_to_mont(U256 a)   { return u256_mont_mul(a, p256_p_rr(), p256_p_limbs(), P256_P_INV64); }
+@Inline(InlineMode.ALWAYS) private U256 fp_from_mont(U256 a) { return u256_mont_mul(a, U256(1, 0, 0, 0), p256_p_limbs(), P256_P_INV64); }
+@Inline(InlineMode.ALWAYS) private U256 fp_add(U256 a, U256 b) { return u256_add_mod(a, b, p256_p_limbs()); }
+@Inline(InlineMode.ALWAYS) private U256 fp_sub(U256 a, U256 b) { return u256_sub_mod(a, b, p256_p_limbs()); }
+@Inline(InlineMode.ALWAYS) private U256 fp_mul(U256 a, U256 b) { return u256_mont_mul(a, b, p256_p_limbs(), P256_P_INV64); }
+@Inline(InlineMode.ALWAYS) private U256 fp_sq(U256 a)          { return u256_mont_mul(a, a, p256_p_limbs(), P256_P_INV64); }
+@Inline(InlineMode.ALWAYS) private U256 fp_inv(U256 a)         { return u256_mont_pow(a, p256_p_m2(), p256_p_one(), p256_p_limbs(), P256_P_INV64); }
+@Inline(InlineMode.ALWAYS) private U256 fp_sqrt(U256 a)        { return u256_mont_pow(a, p256_sqrt_e(), p256_p_one(), p256_p_limbs(), P256_P_INV64); }
+
+@Inline(InlineMode.ALWAYS) private U256 p256_n_m2() { return U256(0xf3b9cac2fc63254ful, 0xbce6faada7179e84ul, 0xfffffffffffffffful, 0xffffffff00000000ul); }
+
+@Inline(InlineMode.ALWAYS)
+private void u256_cswap(U256* a, U256* b, ulong cond) {
+  ulong mask = 0ul - (cond & 1ul);
+  ulong t0 = mask & (a.l0 ^ b.l0); a.l0 ^= t0; b.l0 ^= t0;
+  ulong t1 = mask & (a.l1 ^ b.l1); a.l1 ^= t1; b.l1 ^= t1;
+  ulong t2 = mask & (a.l2 ^ b.l2); a.l2 ^= t2; b.l2 ^= t2;
+  ulong t3 = mask & (a.l3 ^ b.l3); a.l3 ^= t3; b.l3 ^= t3;
+}
+
+// ==================== P-256 Complete Projective Point Arithmetic (RCB 2015) ====================
+
+private struct P256Point {
+  public U256 x;
+  public U256 y;
+  public U256 z;
+
+  public P256Point() {
+    this.x = U256();
+    this.y = p256_p_one();
+    this.z = U256();
+  }
+
+  public P256Point(U256 x, U256 y, U256 z) {
+    this.x = x; this.y = y; this.z = z;
+  }
+}
+
+@Inline(InlineMode.ALWAYS)
+private P256Point p256_generator() {
+  return P256Point(p256_gx_mont(), p256_gy_mont(), p256_p_one());
+}
+
+private P256Point p256_point_add(P256Point p, P256Point q) {
+  U256 bM = p256_b_mont();
+  U256 t0 = fp_mul(p.x, q.x);
+  U256 t1 = fp_mul(p.y, q.y);
+  U256 t2 = fp_mul(p.z, q.z);
+  U256 t3 = fp_add(p.x, p.y);
+  U256 t4 = fp_add(q.x, q.y);
+  t3 = fp_mul(t3, t4);
+  t4 = fp_add(t0, t1);
+  t3 = fp_sub(t3, t4);
+  t4 = fp_add(p.y, p.z);
+  U256 X3 = fp_add(q.y, q.z);
+  t4 = fp_mul(t4, X3);
+  X3 = fp_add(t1, t2);
+  t4 = fp_sub(t4, X3);
+  X3 = fp_add(p.x, p.z);
+  U256 Y3 = fp_add(q.x, q.z);
+  X3 = fp_mul(X3, Y3);
+  Y3 = fp_add(t0, t2);
+  Y3 = fp_sub(X3, Y3);
+  U256 Z3 = fp_mul(bM, t2);
+  X3 = fp_sub(Y3, Z3);
+  Z3 = fp_add(X3, X3);
+  X3 = fp_add(X3, Z3);
+  Z3 = fp_sub(t1, X3);
+  X3 = fp_add(t1, X3);
+  Y3 = fp_mul(bM, Y3);
+  t1 = fp_add(t2, t2);
+  t2 = fp_add(t1, t2);
+  Y3 = fp_sub(Y3, t2);
+  Y3 = fp_sub(Y3, t0);
+  t1 = fp_add(Y3, Y3);
+  Y3 = fp_add(t1, Y3);
+  t1 = fp_add(t0, t0);
+  t0 = fp_add(t1, t0);
+  t0 = fp_sub(t0, t2);
+  t1 = fp_mul(t4, Y3);
+  t2 = fp_mul(t0, Y3);
+  Y3 = fp_mul(X3, Z3);
+  Y3 = fp_add(Y3, t2);
+  X3 = fp_mul(t3, X3);
+  X3 = fp_sub(X3, t1);
+  Z3 = fp_mul(t4, Z3);
+  t1 = fp_mul(t3, t0);
+  Z3 = fp_add(Z3, t1);
+  return P256Point(X3, Y3, Z3);
+}
+
+private P256Point p256_point_double(P256Point p) {
+  U256 bM = p256_b_mont();
+  U256 t0 = fp_sq(p.x);
+  U256 t1 = fp_sq(p.y);
+  U256 t2 = fp_sq(p.z);
+  U256 t3 = fp_mul(p.x, p.y);
+  t3 = fp_add(t3, t3);
+  U256 Z3 = fp_mul(p.x, p.z);
+  Z3 = fp_add(Z3, Z3);
+  U256 Y3 = fp_mul(bM, t2);
+  Y3 = fp_sub(Y3, Z3);
+  U256 X3 = fp_add(Y3, Y3);
+  Y3 = fp_add(X3, Y3);
+  X3 = fp_sub(t1, Y3);
+  Y3 = fp_add(t1, Y3);
+  Y3 = fp_mul(X3, Y3);
+  X3 = fp_mul(X3, t3);
+  t3 = fp_add(t2, t2);
+  t2 = fp_add(t2, t3);
+  Z3 = fp_mul(bM, Z3);
+  Z3 = fp_sub(Z3, t2);
+  Z3 = fp_sub(Z3, t0);
+  t3 = fp_add(Z3, Z3);
+  Z3 = fp_add(Z3, t3);
+  t3 = fp_add(t0, t0);
+  t0 = fp_add(t3, t0);
+  t0 = fp_sub(t0, t2);
+  t0 = fp_mul(t0, Z3);
+  Y3 = fp_add(Y3, t0);
+  t0 = fp_mul(p.y, p.z);
+  t0 = fp_add(t0, t0);
+  Z3 = fp_mul(t0, Z3);
+  X3 = fp_sub(X3, Z3);
+  Z3 = fp_mul(t0, t1);
+  Z3 = fp_add(Z3, Z3);
+  Z3 = fp_add(Z3, Z3);
+  return P256Point(X3, Y3, Z3);
+}
+
+private void p256_point_cswap(P256Point* p, P256Point* q, ulong cond) {
+  u256_cswap(&p.x, &q.x, cond);
+  u256_cswap(&p.y, &q.y, cond);
+  u256_cswap(&p.z, &q.z, cond);
+}
+
+private P256Point p256_scalarmult(P256Point point, const ubyte* scalarBe32) {
+  P256Point r0 = P256Point();
+  P256Point r1 = point;
+  for (ulong byteIdx = 0; byteIdx < 32; byteIdx++) {
+    ubyte b = scalarBe32[byteIdx];
+    ulong bitIdx = 8;
+    while (bitIdx > 0) {
+      bitIdx--;
+      ulong bit = ((ulong) (b >> (ubyte) bitIdx)) & 1ul;
+      p256_point_cswap(&r0, &r1, bit);
+      r1 = p256_point_add(r0, r1);
+      r0 = p256_point_double(r0);
+      p256_point_cswap(&r0, &r1, bit);
+    }
+  }
+  return r0;
+}
+
+private boolean p256_is_on_curve_mont(U256 xM, U256 yM) {
+  // Verify y^2 == x^3 - 3x + b (mod p)
+  U256 lhs = fp_sq(yM);
+  U256 x2 = fp_sq(xM);
+  U256 x3 = fp_mul(x2, xM);
+  U256 threeX = fp_add(fp_add(xM, xM), xM);
+  U256 rhs = fp_add(fp_sub(x3, threeX), p256_b_mont());
+  return u256_cmp(lhs, rhs) == 0;
+}
+
+private Maybe<P256Point> p256_decode_public_key(Slice<const ubyte> encoded) {
+  U256 pMod = p256_p_limbs();
+  if (encoded.length == 65 && encoded.buffer[0] == 0x04) {
+    U256 ax = u256_from_be(encoded.buffer + 1);
+    U256 ay = u256_from_be(encoded.buffer + 33);
+    if (u256_cmp(ax, pMod) >= 0 || u256_cmp(ay, pMod) >= 0) {
+      return Maybe<P256Point>.none();
+    }
+    U256 xM = fp_to_mont(ax);
+    U256 yM = fp_to_mont(ay);
+    if (!p256_is_on_curve_mont(xM, yM)) {
+      return Maybe<P256Point>.none();
+    }
+    return some(P256Point(xM, yM, p256_p_one()));
+  }
+  if (encoded.length == 33 && (encoded.buffer[0] == 0x02 || encoded.buffer[0] == 0x03)) {
+    U256 ax = u256_from_be(encoded.buffer + 1);
+    if (u256_cmp(ax, pMod) >= 0) {
+      return Maybe<P256Point>.none();
+    }
+    U256 xM = fp_to_mont(ax);
+    U256 rhs = fp_add(fp_sub(fp_mul(fp_sq(xM), xM), fp_add(fp_add(xM, xM), xM)), p256_b_mont());
+    U256 yM = fp_sqrt(rhs);
+    if (u256_cmp(fp_sq(yM), rhs) != 0) {
+      return Maybe<P256Point>.none();
+    }
+    U256 yPlain = fp_from_mont(yM);
+    ulong wantOdd = encoded.buffer[0] == 0x03 ? 1ul : 0ul;
+    if ((yPlain.l0 & 1ul) != wantOdd) {
+      yM = fp_sub(U256(), yM);
+    }
+    return some(P256Point(xM, yM, p256_p_one()));
+  }
+  return Maybe<P256Point>.none();
+}
+
+private ubyte[] p256_encode_uncompressed(P256Point pt) {
+  if (u256_is_zero(pt.z)) {
+    throw new SecurityException("Cannot encode P-256 point at infinity");
+  }
+  U256 zi = fp_inv(pt.z);
+  U256 ax = fp_from_mont(fp_mul(pt.x, zi));
+  U256 ay = fp_from_mont(fp_mul(pt.y, zi));
+  ubyte[] out = new ubyte[65];
+  out[0] = 0x04;
+  u256_to_be(ax, out.buffer + 1);
+  u256_to_be(ay, out.buffer + 33);
+  return out;
+}
+
+private boolean p256_valid_scalar(const ubyte* scalarBe32) {
+  U256 s = u256_from_be(scalarBe32);
+  return !u256_is_zero(s) && u256_cmp(s, p256_n_limbs()) < 0;
+}
+
+// ==================== P-256 ECDHE Public API ====================
+
+/**
+ * NIST P-256 (secp256r1) key pair: 32-byte big-endian private scalar and
+ * 65-byte SEC1 uncompressed public key (`0x04 || X || Y`).
+ *
+ * @see p256_generate_keypair
+ * @see p256_shared_secret
+ * @see p256_ecdsa_sign
+ * @since 0.1.7
+ */
+public struct P256KeyPair {
+  /** 32-byte big-endian private scalar in `[1, n-1]`. */
+  public ubyte[] privateKey;
+  /** 65-byte SEC1 uncompressed public key (`0x04 || X || Y`). */
+  public ubyte[] publicKey;
+
+  public P256KeyPair() {
+    this.privateKey = new ubyte[0];
+    this.publicKey = new ubyte[0];
+  }
+
+  public P256KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
+    this.privateKey = privateKey;
+    this.publicKey = publicKey;
+  }
+}
+
+/** Derives the 65-byte SEC1 uncompressed P-256 public key from a 32-byte private scalar. */
+public ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
+  if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
+    throw new IllegalArgumentException("Invalid P-256 private key scalar");
+  }
+  return p256_encode_uncompressed(p256_scalarmult(p256_generator(), privateKey32.buffer));
+}
+
+/** Generates a fresh random NIST P-256 key pair using rejection sampling over the OS CSPRNG. */
+public P256KeyPair p256_generate_keypair() {
+  while (true) {
+    ubyte[] cand = secure_random_bytes(32);
+    if (p256_valid_scalar(cand.buffer)) {
+      ubyte[] pub = p256_public_key(cand);
+      return P256KeyPair(cand, pub);
+    }
+    secure_zero(cand);
+  }
+}
+
+/**
+ * Computes the 32-byte NIST P-256 ECDHE shared secret (big-endian X coordinate).
+ * Accepts both 65-byte uncompressed (`0x04 || X || Y`) and 33-byte compressed
+ * (`0x02/0x03 || X`) SEC1 peer public keys, rejecting off-curve points.
+ *
+ * @throws SecurityException If the peer public key is invalid or off-curve.
+ */
+public ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey) {
+  if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
+    throw new IllegalArgumentException("Invalid P-256 private key scalar");
+  }
+  Maybe<P256Point> peerOpt = p256_decode_public_key(peerPublicKey);
+  if (!peerOpt.isPresent) {
+    throw new SecurityException("Invalid or off-curve P-256 peer public key");
+  }
+  P256Point shared = p256_scalarmult(peerOpt.unwrap(), privateKey32.buffer);
+  if (u256_is_zero(shared.z)) {
+    throw new SecurityException("P-256 ECDHE resulted in point at infinity");
+  }
+  U256 zi = fp_inv(shared.z);
+  U256 sx = fp_from_mont(fp_mul(shared.x, zi));
+  ubyte[] out = new ubyte[32];
+  u256_to_be(sx, out.buffer);
+  return out;
+}
+
+// ==================== P-256 ECDSA (FIPS 186-4 + RFC 6979) & DER Codec ====================
+
+/**
+ * ECDSA signature pair `(r, s)` with fixed 32-byte big-endian components plus
+ * conversion to/from 64-byte raw format and ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+ *
+ * @see p256_ecdsa_sign
+ * @see p256_ecdsa_verify
+ * @since 0.1.7
+ */
+public struct EcdsaSignature {
+  /** 32-byte big-endian `r` component. */
+  public ubyte[] r;
+  /** 32-byte big-endian `s` component. */
+  public ubyte[] s;
+
+  public EcdsaSignature() {
+    this.r = new ubyte[0];
+    this.s = new ubyte[0];
+  }
+
+  public EcdsaSignature(ubyte[] r, ubyte[] s) {
+    this.r = r;
+    this.s = s;
+  }
+
+  /** Concatenates `r || s` into a 64-byte fixed-width raw signature (IEEE P1363 / JWS). */
+  public ubyte[] toRaw64() {
+    return bytes.bytes_concat(r, s);
+  }
+
+  /** Decodes a 64-byte raw signature `r || s`. */
+  public static EcdsaSignature fromRaw64(Slice<const ubyte> raw64) {
+    if (raw64.length != 64) {
+      throw new IllegalArgumentException("Raw P-256 ECDSA signature must be 64 bytes (got \{raw64.length})");
+    }
+    ubyte[] rb = new ubyte[32];
+    ubyte[] sb = new ubyte[32];
+    mem.copy((void*) rb.buffer, (const void*) raw64.buffer, 32);
+    mem.copy((void*) sb.buffer, (const void*) (raw64.buffer + 32), 32);
+    return EcdsaSignature(rb, sb);
+  }
+
+  /** Encodes as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` (TLS / X.509 format). */
+  public ubyte[] toDer() {
+    ubyte[] rDer = BigInt.fromUnsignedBytesBE(r).toSignedBytesBE();
+    ubyte[] sDer = BigInt.fromUnsignedBytesBE(s).toSignedBytesBE();
+    ulong innerLen = 2 + rDer.length + 2 + sDer.length;
+    ubyte[] out = new ubyte[2 + innerLen];
+    ulong pos = 0;
+    out[pos] = 0x30; pos++;
+    out[pos] = (ubyte) innerLen; pos++;
+    out[pos] = 0x02; pos++;
+    out[pos] = (ubyte) rDer.length; pos++;
+    mem.copy((void*) (out.buffer + pos), (const void*) rDer.buffer, rDer.length);
+    pos += rDer.length;
+    out[pos] = 0x02; pos++;
+    out[pos] = (ubyte) sDer.length; pos++;
+    mem.copy((void*) (out.buffer + pos), (const void*) sDer.buffer, sDer.length);
+    return out;
+  }
+
+  /** Decodes an ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`, returning `Maybe.none()` if malformed. */
+  public static Maybe<EcdsaSignature> tryFromDer(Slice<const ubyte> der) {
+    if (der.length < 8 || der.buffer[0] != 0x30) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    ulong seqLen = (ulong) der.buffer[1];
+    if (seqLen >= 0x80 || 2 + seqLen != der.length) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    ulong pos = 2;
+    if (pos + 2 >= der.length || der.buffer[pos] != 0x02) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    ulong rLen = (ulong) der.buffer[pos + 1];
+    pos += 2;
+    if (rLen == 0 || pos + rLen >= der.length) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    BigInt rInt = BigInt.fromSignedBytesBE(der[pos..(pos + rLen)]);
+    if (rInt.signum <= 0 || rInt.bitLength > 256) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    pos += rLen;
+
+    if (pos + 2 > der.length || der.buffer[pos] != 0x02) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    ulong sLen = (ulong) der.buffer[pos + 1];
+    pos += 2;
+    if (sLen == 0 || pos + sLen != der.length) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    BigInt sInt = BigInt.fromSignedBytesBE(der[pos..(pos + sLen)]);
+    if (sInt.signum <= 0 || sInt.bitLength > 256) {
+      return Maybe<EcdsaSignature>.none();
+    }
+    return some(EcdsaSignature(rInt.magnitude().toBytesBE(32), sInt.magnitude().toBytesBE(32)));
+  }
+
+  /** Decodes an ASN.1 DER ECDSA signature, throwing `IllegalArgumentException` if malformed. */
+  public static EcdsaSignature fromDer(Slice<const ubyte> der) {
+    Maybe<EcdsaSignature> parsed = tryFromDer(der);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Malformed DER ECDSA signature");
+    }
+    return parsed.unwrap();
+  }
+}
+
+private U256 fn_to_mont(U256 a)   { return u256_mont_mul(a, p256_n_rr(), p256_n_limbs(), P256_N_INV64); }
+private U256 fn_from_mont(U256 a) { return u256_mont_mul(a, U256(1, 0, 0, 0), p256_n_limbs(), P256_N_INV64); }
+private U256 fn_add(U256 a, U256 b) { return u256_add_mod(a, b, p256_n_limbs()); }
+private U256 fn_mul(U256 a, U256 b) { return u256_mont_mul(a, b, p256_n_limbs(), P256_N_INV64); }
+private U256 fn_inv(U256 a) {
+  return u256_mont_pow(a, p256_n_m2(), p256_n_one_real(), p256_n_limbs(), P256_N_INV64);
+}
+
+private U256 u256_reduce_mod_n(U256 x) {
+  U256 nL = p256_n_limbs();
+  return u256_cmp(x, nL) >= 0 ? u256_sub_mod(x, nL, nL) : x;
+}
+
+private ubyte[] rfc6979_generate_k_p256(Slice<const ubyte> privBe32, Slice<const ubyte> digest32) {
+  // RFC 6979 §3.2 using HMAC-SHA256
+  U256 h1 = u256_reduce_mod_n(u256_from_be(digest32.buffer));
+  ubyte[64] bx = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  mem.copy((void*) &bx[0], (const void*) privBe32.buffer, 32);
+  u256_to_be(h1, &bx[0] + 32);
+
+  ubyte[] V = new ubyte[32];
+  ubyte[] K = new ubyte[32];
+  for (ulong i = 0; i < 32; i++) { V[i] = 1; K[i] = 0; }
+
+  ubyte[1] zeroByte = { 0 };
+  ubyte[1] oneByte  = { 1 };
+
+  // K = HMAC(K, V || 0x00 || bx)
+  Hmac m = new Hmac(HashAlgorithm.SHA256, K);
+  m.update(V); m.update(zeroByte); m.update(bx);
+  K = m.digest(); m.wipe();
+  V = hmac_sha256(K, V);
+
+  // K = HMAC(K, V || 0x01 || bx)
+  m = new Hmac(HashAlgorithm.SHA256, K);
+  m.update(V); m.update(oneByte); m.update(bx);
+  K = m.digest(); m.wipe();
+  V = hmac_sha256(K, V);
+  secure_zero(&bx[0], 64);
+
+  while (true) {
+    V = hmac_sha256(K, V);
+    if (p256_valid_scalar(V.buffer)) {
+      secure_zero(K);
+      return V;
+    }
+    m = new Hmac(HashAlgorithm.SHA256, K);
+    m.update(V); m.update(zeroByte);
+    K = m.digest(); m.wipe();
+    V = hmac_sha256(K, V);
+  }
+}
+
+/**
+ * Signs a 32-byte digest with a P-256 private scalar using deterministic
+ * **RFC 6979** nonce generation (`HMAC-SHA256`).
+ */
+public EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Slice<const ubyte> digest32) {
+  if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
+    throw new IllegalArgumentException("Invalid P-256 private key scalar");
+  }
+  if (digest32.length != 32) {
+    throw new IllegalArgumentException("P-256 ECDSA digest must be 32 bytes (got \{digest32.length})");
+  }
+
+  ubyte[] kBytes = rfc6979_generate_k_p256(privateKey32, digest32);
+  P256Point R = p256_scalarmult(p256_generator(), kBytes.buffer);
+  U256 zi = fp_inv(R.z);
+  U256 rx = fp_from_mont(fp_mul(R.x, zi));
+  U256 r = u256_reduce_mod_n(rx);
+
+  U256 kM = fn_to_mont(u256_from_be(kBytes.buffer));
+  U256 zM = fn_to_mont(u256_reduce_mod_n(u256_from_be(digest32.buffer)));
+  U256 dM = fn_to_mont(u256_from_be(privateKey32.buffer));
+  U256 rM = fn_to_mont(r);
+  U256 sM = fn_mul(fn_inv(kM), fn_add(zM, fn_mul(rM, dM)));
+  U256 s = fn_from_mont(sM);
+  secure_zero(kBytes);
+
+  if (u256_is_zero(r) || u256_is_zero(s)) {
+    throw new SecurityException("Degenerate ECDSA signature component");
+  }
+  ubyte[] rOut = new ubyte[32];
+  ubyte[] sOut = new ubyte[32];
+  u256_to_be(r, rOut.buffer);
+  u256_to_be(s, sOut.buffer);
+  return EcdsaSignature(rOut, sOut);
+}
+
+/** Signs `message` using ECDSA P-256 with SHA-256 and RFC 6979 deterministic nonce. */
+public EcdsaSignature p256_ecdsa_sign(Slice<const ubyte> privateKey32, Slice<const ubyte> message) {
+  return p256_ecdsa_sign_digest(privateKey32, sha256(message));
+}
+
+/** Verifies an ECDSA P-256 signature over a precomputed 32-byte `digest32`. */
+public boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<const ubyte> digest32, EcdsaSignature sig) {
+  if (digest32.length != 32 || sig.r.length != 32 || sig.s.length != 32) {
+    return false;
+  }
+  U256 r = u256_from_be(sig.r.buffer);
+  U256 s = u256_from_be(sig.s.buffer);
+  U256 nL = p256_n_limbs();
+  if (u256_is_zero(r) || u256_cmp(r, nL) >= 0 || u256_is_zero(s) || u256_cmp(s, nL) >= 0) {
+    return false;
+  }
+  Maybe<P256Point> qOpt = p256_decode_public_key(publicKey);
+  if (!qOpt.isPresent) {
+    return false;
+  }
+
+  U256 wM = fn_inv(fn_to_mont(s));
+  U256 zM = fn_to_mont(u256_reduce_mod_n(u256_from_be(digest32.buffer)));
+  U256 rM = fn_to_mont(r);
+  U256 u1 = fn_from_mont(fn_mul(zM, wM));
+  U256 u2 = fn_from_mont(fn_mul(rM, wM));
+
+  ubyte[32] u1Be = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  ubyte[32] u2Be = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  u256_to_be(u1, &u1Be[0]);
+  u256_to_be(u2, &u2Be[0]);
+
+  P256Point p1 = p256_scalarmult(p256_generator(), &u1Be[0]);
+  P256Point p2 = p256_scalarmult(qOpt.unwrap(), &u2Be[0]);
+  P256Point sum = p256_point_add(p1, p2);
+  if (u256_is_zero(sum.z)) {
+    return false;
+  }
+  U256 zi = fp_inv(sum.z);
+  U256 vx = u256_reduce_mod_n(fp_from_mont(fp_mul(sum.x, zi)));
+  return u256_cmp(vx, r) == 0;
+}
+
+/** Verifies an ECDSA P-256 + SHA-256 signature over `message`. */
+public boolean p256_ecdsa_verify(Slice<const ubyte> publicKey, Slice<const ubyte> message, EcdsaSignature sig) {
+  return p256_ecdsa_verify_digest(publicKey, sha256(message), sig);
+}
+
+/** Verifies an ASN.1 DER-encoded ECDSA P-256 + SHA-256 signature over `message`. */
+public boolean p256_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> message, Slice<const ubyte> derSig) {
+  Maybe<EcdsaSignature> parsed = EcdsaSignature.tryFromDer(derSig);
+  if (!parsed.isPresent) {
+    return false;
+  }
+  return p256_ecdsa_verify(publicKey, message, parsed.unwrap());
+}

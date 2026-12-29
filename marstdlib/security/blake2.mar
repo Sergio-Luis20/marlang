@@ -1,0 +1,207 @@
+import parent security;
+
+private const ulong[8] BLAKE2B_IV = {
+  0x6a09e667f3bcc908ul, 0xbb67ae8584caa73bul,
+  0x3c6ef372fe94f82bul, 0xa54ff53a5f1d36f1ul,
+  0x510e527fade682d1ul, 0x9b05688c2b3e6c1ful,
+  0x1f83d9abfb41bd6bul, 0x5be0cd19137e2179ul
+};
+
+private const ubyte[160] BLAKE2B_SIGMA = {
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+  11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+  7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+  9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+  2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+  12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+  13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+  6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+  10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0
+};
+
+/**
+ * Streaming **BLAKE2b** (RFC 7693) cryptographic hash and keyed MAC with
+ * configurable digest length (`1..64` bytes) and optional key (`0..64` bytes).
+ *
+ * @see blake2b_256
+ * @see blake2b_512
+ * @see blake2b_keyed
+ * @since 0.1.7
+ */
+public class Blake2b implements Hasher {
+  public static const ulong BLOCK_SIZE = 128;
+
+  private ulong outLen;
+  private ubyte[] keyCopy;
+  private ulong[8] h;
+  private ubyte[128] buf;
+  private ulong bufLen;
+  private ulong t0;
+  private ulong t1;
+
+  /** Creates an unkeyed `Blake2b` hasher with a 64-byte (512-bit) digest. */
+  public Blake2b() {
+    this(64, new ubyte[0]);
+  }
+
+  /** Creates an unkeyed `Blake2b` hasher with a custom digest length (`1..64` bytes). */
+  public Blake2b(ulong digestLen) {
+    this(digestLen, new ubyte[0]);
+  }
+
+  /** Creates a keyed (or unkeyed if `key.length == 0`) `Blake2b` hasher (`digestLen in 1..64`, `key.length <= 64`). */
+  public Blake2b(ulong digestLen, Slice<const ubyte> key) {
+    if (digestLen < 1 || digestLen > 64) {
+      throw new IllegalArgumentException("BLAKE2b digest length must be in 1..64 (got \{digestLen})");
+    }
+    if (key.length > 64) {
+      throw new IllegalArgumentException("BLAKE2b key length must be <= 64 (got \{key.length})");
+    }
+    this.outLen = digestLen;
+    this.keyCopy = new ubyte[key.length];
+    if (key.length > 0) {
+      mem.copy((void*) this.keyCopy.buffer, (const void*) key.buffer, key.length);
+    }
+    reset();
+  }
+
+  @Override
+  public ulong digestSize() { return outLen; }
+
+  @Override
+  public ulong blockSize() { return BLOCK_SIZE; }
+
+  @Override
+  public void reset() {
+    for (ulong i = 0; i < 8; i++) {
+      h[i] = BLAKE2B_IV[i];
+    }
+    h[0] ^= 0x01010000ul ^ (keyCopy.length << 8) ^ outLen;
+    for (ulong i = 0; i < 128; i++) {
+      buf[i] = 0;
+    }
+    bufLen = 0;
+    t0 = 0;
+    t1 = 0;
+
+    if (keyCopy.length > 0) {
+      mem.copy((void*) &buf[0], (const void*) keyCopy.buffer, keyCopy.length);
+      bufLen = 128;
+    }
+  }
+
+  private void addCounter(ulong inc) {
+    ulong prev = t0;
+    t0 += inc;
+    if (t0 < prev) {
+      t1++;
+    }
+  }
+
+  private static void mixG(ulong* v, ulong a, ulong b, ulong c, ulong d, ulong x, ulong y) {
+    v[a] = v[a] + v[b] + x;
+    v[d] = bytes.rotate_right(v[d] ^ v[a], 32u32);
+    v[c] = v[c] + v[d];
+    v[b] = bytes.rotate_right(v[b] ^ v[c], 24u32);
+    v[a] = v[a] + v[b] + y;
+    v[d] = bytes.rotate_right(v[d] ^ v[a], 16u32);
+    v[c] = v[c] + v[d];
+    v[b] = bytes.rotate_right(v[b] ^ v[c], 63u32);
+  }
+
+  private void compress(const ubyte* blockPtr, boolean isLast) {
+    ulong[16] m = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    for (ulong i = 0; i < 16; i++) {
+      m[i] = bytes.read_u64_le(blockPtr + i * 8);
+    }
+
+    ulong[16] v = {
+      h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7],
+      BLAKE2B_IV[0], BLAKE2B_IV[1], BLAKE2B_IV[2], BLAKE2B_IV[3],
+      BLAKE2B_IV[4] ^ t0, BLAKE2B_IV[5] ^ t1,
+      isLast ? ~BLAKE2B_IV[6] : BLAKE2B_IV[6],
+      BLAKE2B_IV[7]
+    };
+
+    for (ulong round = 0; round < 12; round++) {
+      ulong sOff = (round % 10) * 16;
+      mixG(&v[0], 0, 4,  8, 12, m[(ulong) BLAKE2B_SIGMA[sOff + 0]],  m[(ulong) BLAKE2B_SIGMA[sOff + 1]]);
+      mixG(&v[0], 1, 5,  9, 13, m[(ulong) BLAKE2B_SIGMA[sOff + 2]],  m[(ulong) BLAKE2B_SIGMA[sOff + 3]]);
+      mixG(&v[0], 2, 6, 10, 14, m[(ulong) BLAKE2B_SIGMA[sOff + 4]],  m[(ulong) BLAKE2B_SIGMA[sOff + 5]]);
+      mixG(&v[0], 3, 7, 11, 15, m[(ulong) BLAKE2B_SIGMA[sOff + 6]],  m[(ulong) BLAKE2B_SIGMA[sOff + 7]]);
+      mixG(&v[0], 0, 5, 10, 15, m[(ulong) BLAKE2B_SIGMA[sOff + 8]],  m[(ulong) BLAKE2B_SIGMA[sOff + 9]]);
+      mixG(&v[0], 1, 6, 11, 12, m[(ulong) BLAKE2B_SIGMA[sOff + 10]], m[(ulong) BLAKE2B_SIGMA[sOff + 11]]);
+      mixG(&v[0], 2, 7,  8, 13, m[(ulong) BLAKE2B_SIGMA[sOff + 12]], m[(ulong) BLAKE2B_SIGMA[sOff + 13]]);
+      mixG(&v[0], 3, 4,  9, 14, m[(ulong) BLAKE2B_SIGMA[sOff + 14]], m[(ulong) BLAKE2B_SIGMA[sOff + 15]]);
+    }
+
+    for (ulong i = 0; i < 8; i++) {
+      h[i] ^= v[i] ^ v[i + 8];
+    }
+  }
+
+  @Override
+  public void update(Slice<const ubyte> data) {
+    const ubyte* ptr = data.buffer;
+    ulong len = data.length;
+    ulong off = 0;
+
+    while (off < len) {
+      if (bufLen == 128) {
+        addCounter(128);
+        compress(&buf[0], false);
+        bufLen = 0;
+      }
+      ulong space = 128 - bufLen;
+      ulong take = (len - off) < space ? (len - off) : space;
+      mem.copy((void*) (&buf[0] + bufLen), (const void*) (ptr + off), take);
+      bufLen += take;
+      off += take;
+    }
+  }
+
+  @Override
+  public ubyte[] digest() {
+    addCounter(bufLen);
+    for (ulong i = bufLen; i < 128; i++) {
+      buf[i] = 0;
+    }
+    compress(&buf[0], true);
+
+    ubyte[64] full = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    for (ulong i = 0; i < 8; i++) {
+      bytes.write_u64_le(&full[0] + i * 8, h[i]);
+    }
+    ubyte[] out = new ubyte[outLen];
+    mem.copy((void*) out.buffer, (const void*) &full[0], outLen);
+    reset();
+    return out;
+  }
+}
+
+/** Computes a BLAKE2b digest of custom length `outLen` (`1..64` bytes). */
+public ubyte[] blake2b(Slice<const ubyte> data, ulong outLen) {
+  Blake2b b = new Blake2b(outLen);
+  b.update(data);
+  return b.digest();
+}
+
+/** Computes a keyed BLAKE2b MAC of length `outLen` (`1..64` bytes). */
+public ubyte[] blake2b_keyed(Slice<const ubyte> key, Slice<const ubyte> data, ulong outLen) {
+  Blake2b b = new Blake2b(outLen, key);
+  b.update(data);
+  return b.digest();
+}
+
+/** Computes the 32-byte BLAKE2b-256 digest of `data`. */
+public ubyte[] blake2b_256(Slice<const ubyte> data) { return blake2b(data, 32); }
+/** Computes the 32-byte BLAKE2b-256 digest of `text`. */
+public ubyte[] blake2b_256(string text) { return blake2b(text.toBytes(), 32); }
+/** Computes the 64-byte BLAKE2b-512 digest of `data`. */
+public ubyte[] blake2b_512(Slice<const ubyte> data) { return blake2b(data, 64); }
+/** Computes the 64-byte BLAKE2b-512 digest of `text`. */
+public ubyte[] blake2b_512(string text) { return blake2b(text.toBytes(), 64); }

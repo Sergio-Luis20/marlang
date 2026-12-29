@@ -1,0 +1,499 @@
+import parent security;
+
+private const ubyte[256] AES_SBOX = {
+  0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+  0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+  0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+  0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+  0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+  0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+  0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+  0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+  0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+  0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+  0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+  0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+  0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+  0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+  0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+  0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+};
+
+private const ubyte[256] AES_INV_SBOX = {
+  0x52,0x09,0x6a,0xd5,0x30,0x36,0xa5,0x38,0xbf,0x40,0xa3,0x9e,0x81,0xf3,0xd7,0xfb,
+  0x7c,0xe3,0x39,0x82,0x9b,0x2f,0xff,0x87,0x34,0x8e,0x43,0x44,0xc4,0xde,0xe9,0xcb,
+  0x54,0x7b,0x94,0x32,0xa6,0xc2,0x23,0x3d,0xee,0x4c,0x95,0x0b,0x42,0xfa,0xc3,0x4e,
+  0x08,0x2e,0xa1,0x66,0x28,0xd9,0x24,0xb2,0x76,0x5b,0xa2,0x49,0x6d,0x8b,0xd1,0x25,
+  0x72,0xf8,0xf6,0x64,0x86,0x68,0x98,0x16,0xd4,0xa4,0x5c,0xcc,0x5d,0x65,0xb6,0x92,
+  0x6c,0x70,0x48,0x50,0xfd,0xed,0xb9,0xda,0x5e,0x15,0x46,0x57,0xa7,0x8d,0x9d,0x84,
+  0x90,0xd8,0xab,0x00,0x8c,0xbc,0xd3,0x0a,0xf7,0xe4,0x58,0x05,0xb8,0xb3,0x45,0x06,
+  0xd0,0x2c,0x1e,0x8f,0xca,0x3f,0x0f,0x02,0xc1,0xaf,0xbd,0x03,0x01,0x13,0x8a,0x6b,
+  0x3a,0x91,0x11,0x41,0x4f,0x67,0xdc,0xea,0x97,0xf2,0xcf,0xce,0xf0,0xb4,0xe6,0x73,
+  0x96,0xac,0x74,0x22,0xe7,0xad,0x35,0x85,0xe2,0xf9,0x37,0xe8,0x1c,0x75,0xdf,0x6e,
+  0x47,0xf1,0x1a,0x71,0x1d,0x29,0xc5,0x89,0x6f,0xb7,0x62,0x0e,0xaa,0x18,0xbe,0x1b,
+  0xfc,0x56,0x3e,0x4b,0xc6,0xd2,0x79,0x20,0x9a,0xdb,0xc0,0xfe,0x78,0xcd,0x5a,0xf4,
+  0x1f,0xdd,0xa8,0x33,0x88,0x07,0xc7,0x31,0xb1,0x12,0x10,0x59,0x27,0x80,0xec,0x5f,
+  0x60,0x51,0x7f,0xa9,0x19,0xb5,0x4a,0x0d,0x2d,0xe5,0x7a,0x9f,0x93,0xc9,0x9c,0xef,
+  0xa0,0xe0,0x3b,0x4d,0xae,0x2a,0xf5,0xb0,0xc8,0xeb,0xbb,0x3c,0x83,0x53,0x99,0x61,
+  0x17,0x2b,0x04,0x7e,0xba,0x77,0xd6,0x26,0xe1,0x69,0x14,0x63,0x55,0x21,0x0c,0x7d
+};
+
+private const ubyte[10] AES_RCON = {
+  0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36
+};
+
+@Inline(InlineMode.ALWAYS)
+private ubyte aes_xtime(ubyte a) {
+  uint u = (uint) a;
+  return (ubyte) ((u << 1) ^ ((u >> 7) * 0x1Bu32));
+}
+
+private ubyte aes_gmul(ubyte a, ubyte b) {
+  uint p = 0;
+  uint aa = (uint) a;
+  uint bb = (uint) b;
+  for (ulong i = 0; i < 8; i++) {
+    uint mask = 0u32 - (bb & 1u32);
+    p ^= aa & mask;
+    uint hi = aa >> 7;
+    aa = ((aa << 1) ^ (hi * 0x1Bu32)) & 0xFFu32;
+    bb >>= 1;
+  }
+  return (ubyte) p;
+}
+
+private uint aes_sub_word(uint word) {
+  return (((uint) AES_SBOX[(ulong) ((word >> 24) & 0xFF)]) << 24)
+    | (((uint) AES_SBOX[(ulong) ((word >> 16) & 0xFF)]) << 16)
+    | (((uint) AES_SBOX[(ulong) ((word >> 8) & 0xFF)]) << 8)
+    | ((uint) AES_SBOX[(ulong) (word & 0xFF)]);
+}
+
+/**
+ * **AES-128 / AES-192 / AES-256** block cipher (FIPS 197).
+ *
+ * @see AesGcm
+ * @see aes_ctr_xor
+ * @since 0.1.7
+ */
+public class AesCipher {
+  public static const ulong BLOCK_SIZE = 16;
+
+  private ulong keyLen;
+  private ulong nr;
+  private uint[] rk;
+
+  /** Creates an `AesCipher` for a 16-byte (AES-128), 24-byte (AES-192), or 32-byte (AES-256) key. */
+  public AesCipher(Slice<const ubyte> key) {
+    if (key.length != 16 && key.length != 24 && key.length != 32) {
+      throw new IllegalArgumentException("AES key must be 16, 24, or 32 bytes (got \{key.length})");
+    }
+    this.keyLen = key.length;
+    ulong nk = key.length / 4;
+    this.nr = nk + 6;
+    ulong totalWords = 4 * (this.nr + 1);
+    this.rk = new uint[totalWords];
+
+    for (ulong i = 0; i < nk; i++) {
+      this.rk[i] = bytes.read_u32_be(key.buffer + i * 4);
+    }
+    for (ulong i = nk; i < totalWords; i++) {
+      uint temp = this.rk[i - 1];
+      if (i % nk == 0) {
+        temp = aes_sub_word(bytes.rotate_left(temp, 8u32)) ^ (((uint) AES_RCON[(i / nk) - 1]) << 24);
+      } else if (nk > 6 && (i % nk) == 4) {
+        temp = aes_sub_word(temp);
+      }
+      this.rk[i] = this.rk[i - nk] ^ temp;
+    }
+  }
+
+  /** Key size in bytes (`16`, `24`, or `32`). */
+  public ulong keySize => keyLen;
+
+  /** Number of AES rounds (`10`, `12`, or `14`). */
+  public ulong rounds => nr;
+
+  private void addRoundKey(ubyte* s, ulong round) {
+    for (ulong c = 0; c < 4; c++) {
+      uint word = rk[round * 4 + c];
+      s[c * 4 + 0] ^= (ubyte) ((word >> 24) & 0xFF);
+      s[c * 4 + 1] ^= (ubyte) ((word >> 16) & 0xFF);
+      s[c * 4 + 2] ^= (ubyte) ((word >> 8) & 0xFF);
+      s[c * 4 + 3] ^= (ubyte) (word & 0xFF);
+    }
+  }
+
+  /** Encrypts a single 16-byte block from `src` into `dst` (in-place allowed). */
+  public void encryptBlockRaw(const ubyte* src, ubyte* dst) {
+    ubyte[16] s = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    mem.copy((void*) &s[0], (const void*) src, 16);
+
+    addRoundKey(&s[0], 0);
+    for (ulong r = 1; r <= nr; r++) {
+      for (ulong i = 0; i < 16; i++) {
+        s[i] = AES_SBOX[(ulong) s[i]];
+      }
+      // ShiftRows
+      ubyte t1 = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t1;
+      ubyte t2a = s[2]; ubyte t2b = s[6]; s[2] = s[10]; s[6] = s[14]; s[10] = t2a; s[14] = t2b;
+      ubyte t3 = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t3;
+
+      if (r < nr) {
+        for (ulong c = 0; c < 4; c++) {
+          ulong base = c * 4;
+          ubyte a0 = s[base];
+          ubyte a1 = s[base + 1];
+          ubyte a2 = s[base + 2];
+          ubyte a3 = s[base + 3];
+          ubyte x = a0 ^ a1 ^ a2 ^ a3;
+          s[base]     = a0 ^ x ^ aes_xtime(a0 ^ a1);
+          s[base + 1] = a1 ^ x ^ aes_xtime(a1 ^ a2);
+          s[base + 2] = a2 ^ x ^ aes_xtime(a2 ^ a3);
+          s[base + 3] = a3 ^ x ^ aes_xtime(a3 ^ a0);
+        }
+      }
+      addRoundKey(&s[0], r);
+    }
+    mem.copy((void*) dst, (const void*) &s[0], 16);
+  }
+
+  /** Decrypts a single 16-byte block from `src` into `dst` (in-place allowed). */
+  public void decryptBlockRaw(const ubyte* src, ubyte* dst) {
+    ubyte[16] s = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    mem.copy((void*) &s[0], (const void*) src, 16);
+
+    addRoundKey(&s[0], nr);
+    ulong r = nr;
+    while (r > 0) {
+      r--;
+      // InvShiftRows
+      ubyte t1 = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t1;
+      ubyte t2a = s[2]; ubyte t2b = s[6]; s[2] = s[10]; s[6] = s[14]; s[10] = t2a; s[14] = t2b;
+      ubyte t3 = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t3;
+
+      for (ulong i = 0; i < 16; i++) {
+        s[i] = AES_INV_SBOX[(ulong) s[i]];
+      }
+      addRoundKey(&s[0], r);
+      if (r > 0) {
+        for (ulong c = 0; c < 4; c++) {
+          ulong base = c * 4;
+          ubyte a0 = s[base];
+          ubyte a1 = s[base + 1];
+          ubyte a2 = s[base + 2];
+          ubyte a3 = s[base + 3];
+          s[base]     = aes_gmul(a0, 14) ^ aes_gmul(a1, 11) ^ aes_gmul(a2, 13) ^ aes_gmul(a3, 9);
+          s[base + 1] = aes_gmul(a0, 9)  ^ aes_gmul(a1, 14) ^ aes_gmul(a2, 11) ^ aes_gmul(a3, 13);
+          s[base + 2] = aes_gmul(a0, 13) ^ aes_gmul(a1, 9)  ^ aes_gmul(a2, 14) ^ aes_gmul(a3, 11);
+          s[base + 3] = aes_gmul(a0, 11) ^ aes_gmul(a1, 13) ^ aes_gmul(a2, 9)  ^ aes_gmul(a3, 14);
+        }
+      }
+    }
+    mem.copy((void*) dst, (const void*) &s[0], 16);
+  }
+
+  /** Encrypts a single 16-byte block and returns a freshly allocated 16-byte ciphertext block. */
+  public ubyte[] encryptBlock(Slice<const ubyte> block) {
+    if (block.length != 16) {
+      throw new IllegalArgumentException("AES block must be exactly 16 bytes (got \{block.length})");
+    }
+    ubyte[] out = new ubyte[16];
+    encryptBlockRaw(block.buffer, out.buffer);
+    return out;
+  }
+
+  /** Decrypts a single 16-byte block and returns a freshly allocated 16-byte plaintext block. */
+  public ubyte[] decryptBlock(Slice<const ubyte> block) {
+    if (block.length != 16) {
+      throw new IllegalArgumentException("AES block must be exactly 16 bytes (got \{block.length})");
+    }
+    ubyte[] out = new ubyte[16];
+    decryptBlockRaw(block.buffer, out.buffer);
+    return out;
+  }
+
+  /** Securely wipes expanded round keys from memory. */
+  public void wipe() {
+    secure_zero((ubyte*) rk.buffer, rk.length * 4);
+  }
+}
+
+// ==================== AES-CTR Mode ====================
+
+/**
+ * Encrypts or decrypts `data` using **AES-CTR** with a 16-byte big-endian counter `iv`.
+ */
+public ubyte[] aes_ctr_xor(Slice<const ubyte> key, Slice<const ubyte> iv, Slice<const ubyte> data) {
+  if (iv.length != 16) {
+    throw new IllegalArgumentException("AES-CTR IV must be exactly 16 bytes (got \{iv.length})");
+  }
+  AesCipher aes = new AesCipher(key);
+  ubyte[16] ctr = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+  ubyte[16] ks  = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+  mem.copy((void*) &ctr[0], (const void*) iv.buffer, 16);
+
+  ubyte[] out = new ubyte[data.length];
+  ulong off = 0;
+  while (off < data.length) {
+    aes.encryptBlockRaw(&ctr[0], &ks[0]);
+    ulong chunk = (data.length - off) < 16 ? (data.length - off) : 16;
+    for (ulong j = 0; j < chunk; j++) {
+      out[off + j] = data.buffer[off + j] ^ ks[j];
+    }
+    off += chunk;
+    // Increment 128-bit big-endian counter
+    ulong idx = 16;
+    while (idx > 0) {
+      idx--;
+      ctr[idx]++;
+      if (ctr[idx] != 0) break;
+    }
+  }
+  aes.wipe();
+  secure_zero(&ks[0], 16);
+  return out;
+}
+
+// ==================== AES-GCM (NIST SP 800-38D — TLS 1.2/1.3 AEAD) ====================
+
+private ucent ghash_mul(ucent x, ucent y) {
+  ucent z = 0u128;
+  ucent v = y;
+  ucent R = ((ucent) 0xE100_0000_0000_0000ul) << 64u128;
+  for (ulong i = 0; i < 128; i++) {
+    ucent bit = (x >> (ucent) (127 - i)) & 1u128;
+    ucent mask = 0u128 - bit;
+    z ^= v & mask;
+    ucent lsb = v & 1u128;
+    ucent rmask = 0u128 - lsb;
+    v = (v >> 1u128) ^ (R & rmask);
+  }
+  return z;
+}
+
+private void ghash_absorb(ucent* y, ucent h, const ubyte* ptr, ulong len) {
+  ulong off = 0;
+  while (off + 16 <= len) {
+    ucent blk = bytes.read_u128_be(ptr + off);
+    *y = ghash_mul((*y) ^ blk, h);
+    off += 16;
+  }
+  if (off < len) {
+    ubyte[16] tail = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    mem.copy((void*) &tail[0], (const void*) (ptr + off), len - off);
+    *y = ghash_mul((*y) ^ bytes.read_u128_be(&tail[0]), h);
+  }
+}
+
+private ucent ghash_compute(ucent h, Slice<const ubyte> aad, Slice<const ubyte> ct) {
+  ucent y = 0u128;
+  if (aad.length > 0) {
+    ghash_absorb(&y, h, aad.buffer, aad.length);
+  }
+  if (ct.length > 0) {
+    ghash_absorb(&y, h, ct.buffer, ct.length);
+  }
+  ucent lenBlk = (((ucent) (aad.length << 3)) << 64u128) | ((ucent) (ct.length << 3));
+  return ghash_mul(y ^ lenBlk, h);
+}
+
+private void gcm_inc32(ubyte* cb) {
+  uint ctr = bytes.read_u32_be(cb + 12) + 1u32;
+  bytes.write_u32_be(cb + 12, ctr);
+}
+
+/**
+ * Reusable **AES-GCM** (NIST SP 800-38D) AEAD cipher supporting AES-128,
+ * AES-192, and AES-256 keys, 12-byte standard nonces (and arbitrary-length
+ * nonces), and constant-time 16-byte authentication tag verification.
+ *
+ * @see aes_gcm_seal
+ * @see aes_gcm_open
+ * @since 0.1.7
+ */
+public class AesGcm {
+  public static const ulong NONCE_SIZE = 12;
+  public static const ulong TAG_SIZE   = 16;
+
+  private AesCipher aes;
+  private ucent hashSubkey;
+
+  public AesGcm(Slice<const ubyte> key) {
+    this.aes = new AesCipher(key);
+    ubyte[16] zero = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    ubyte[16] hBytes = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    this.aes.encryptBlockRaw(&zero[0], &hBytes[0]);
+    this.hashSubkey = bytes.read_u128_be(&hBytes[0]);
+    secure_zero(&hBytes[0], 16);
+  }
+
+  private void buildJ0(Slice<const ubyte> nonce, ubyte* j0) {
+    if (nonce.length == 0) {
+      throw new IllegalArgumentException("AES-GCM nonce cannot be empty");
+    }
+    if (nonce.length == 12) {
+      mem.copy((void*) j0, (const void*) nonce.buffer, 12);
+      j0[12] = 0; j0[13] = 0; j0[14] = 0; j0[15] = 1;
+    } else {
+      ucent y = ghash_compute(hashSubkey, new ubyte[0], nonce);
+      bytes.write_u128_be(j0, y);
+    }
+  }
+
+  private void gctr(const ubyte* j0, const ubyte* src, ubyte* dst, ulong len) {
+    ubyte[16] cb = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    ubyte[16] ks = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    mem.copy((void*) &cb[0], (const void*) j0, 16);
+
+    ulong off = 0;
+    while (off < len) {
+      gcm_inc32(&cb[0]);
+      aes.encryptBlockRaw(&cb[0], &ks[0]);
+      ulong chunk = (len - off) < 16 ? (len - off) : 16;
+      for (ulong j = 0; j < chunk; j++) {
+        dst[off + j] = src[off + j] ^ ks[j];
+      }
+      off += chunk;
+    }
+    secure_zero(&ks[0], 16);
+  }
+
+  /** Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`. */
+  public AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+    ubyte[16] j0 = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    buildJ0(nonce, &j0[0]);
+
+    ubyte[] ct = new ubyte[plaintext.length];
+    if (plaintext.length > 0) {
+      gctr(&j0[0], plaintext.buffer, ct.buffer, plaintext.length);
+    }
+
+    ucent s = ghash_compute(hashSubkey, aad, ct);
+    ubyte[16] tagMask = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    aes.encryptBlockRaw(&j0[0], &tagMask[0]);
+    ucent fullTag = s ^ bytes.read_u128_be(&tagMask[0]);
+
+    ubyte[] tag = new ubyte[16];
+    bytes.write_u128_be(tag.buffer, fullTag);
+    secure_zero(&tagMask[0], 16);
+    return AeadSealed(ct, tag);
+  }
+
+  /**
+   * Authenticates `ciphertext`, `tag`, and `aad` in constant time, then decrypts
+   * and returns the plaintext.
+   *
+   * @throws AuthenticationException If the 16-byte tag does not match.
+   */
+  public ubyte[] open(
+      Slice<const ubyte> nonce,
+      Slice<const ubyte> ciphertext,
+      Slice<const ubyte> tag,
+      Slice<const ubyte> aad
+  ) {
+    if (tag.length != TAG_SIZE) {
+      throw new AuthenticationException("AES-GCM tag must be 16 bytes (got \{tag.length})");
+    }
+    ubyte[16] j0 = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    buildJ0(nonce, &j0[0]);
+
+    ucent s = ghash_compute(hashSubkey, aad, ciphertext);
+    ubyte[16] tagMask = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    aes.encryptBlockRaw(&j0[0], &tagMask[0]);
+    ucent expectedTag = s ^ bytes.read_u128_be(&tagMask[0]);
+    ubyte[16] expectedBytes = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+    bytes.write_u128_be(&expectedBytes[0], expectedTag);
+    secure_zero(&tagMask[0], 16);
+
+    boolean valid = constant_time_equal(expectedBytes, tag);
+    secure_zero(&expectedBytes[0], 16);
+    if (!valid) {
+      throw new AuthenticationException("AES-GCM authentication failed");
+    }
+
+    ubyte[] pt = new ubyte[ciphertext.length];
+    if (ciphertext.length > 0) {
+      gctr(&j0[0], ciphertext.buffer, pt.buffer, ciphertext.length);
+    }
+    return pt;
+  }
+
+  /** Encrypts and returns `ciphertext || tag` as a single contiguous byte array. */
+  public ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
+    AeadSealed enc = seal(nonce, plaintext, aad);
+    return bytes.bytes_concat(enc.ciphertext, enc.tag);
+  }
+
+  /** Authenticates and decrypts a combined `ciphertext || tag` payload. */
+  public ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
+    if (combined.length < TAG_SIZE) {
+      throw new AuthenticationException("AES-GCM combined payload shorter than 16-byte tag");
+    }
+    ulong ctLen = combined.length - TAG_SIZE;
+    return open(nonce, combined[0..ctLen], combined[ctLen..combined.length], aad);
+  }
+
+  /** Securely wipes the underlying AES key schedule and hash subkey. */
+  public void wipe() {
+    aes.wipe();
+    hashSubkey = 0u128;
+  }
+}
+
+/** One-shot AES-GCM authenticated encryption returning `AeadSealed(ciphertext, tag)`. */
+public AeadSealed aes_gcm_seal(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> plaintext,
+    Slice<const ubyte> aad
+) {
+  AesGcm gcm = new AesGcm(key);
+  AeadSealed out = gcm.seal(nonce, plaintext, aad);
+  gcm.wipe();
+  return out;
+}
+
+/** One-shot AES-GCM authenticated decryption. */
+public ubyte[] aes_gcm_open(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> ciphertext,
+    Slice<const ubyte> tag,
+    Slice<const ubyte> aad
+) {
+  AesGcm gcm = new AesGcm(key);
+  try {
+    return gcm.open(nonce, ciphertext, tag, aad);
+  } finally {
+    gcm.wipe();
+  }
+}
+
+/** One-shot AES-GCM returning `ciphertext || tag`. */
+public ubyte[] aes_gcm_encrypt_combined(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> plaintext,
+    Slice<const ubyte> aad
+) {
+  AesGcm gcm = new AesGcm(key);
+  ubyte[] out = gcm.encryptCombined(nonce, plaintext, aad);
+  gcm.wipe();
+  return out;
+}
+
+/** One-shot AES-GCM decrypting `ciphertext || tag`. */
+public ubyte[] aes_gcm_decrypt_combined(
+    Slice<const ubyte> key,
+    Slice<const ubyte> nonce,
+    Slice<const ubyte> combined,
+    Slice<const ubyte> aad
+) {
+  AesGcm gcm = new AesGcm(key);
+  try {
+    return gcm.decryptCombined(nonce, combined, aad);
+  } finally {
+    gcm.wipe();
+  }
+}

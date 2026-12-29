@@ -1,0 +1,270 @@
+import collections;
+import mario;
+import math;
+import testing;
+
+void test_big_uint_arithmetic_and_division() {
+  assert_true(BigUInt.ZERO.isZero);
+  assert_true(BigUInt.ONE.isOne);
+  assert_equals("0", BigUInt.ZERO.toString());
+  assert_equals("18446744073709551615", BigUInt.of(ulong.MAX_VALUE).toString());
+
+  // 2^128 and 2^256 - 1
+  BigUInt two128 = BigUInt.ONE.shl(128);
+  assert_equals("340282366920938463463374607431768211456", two128.toString());
+  assert_equals(129ul, two128.bitLength);
+  assert_equals(128ul, two128.trailingZeros);
+
+  BigUInt max256 = BigUInt.ONE.shl(256).sub(BigUInt.ONE);
+  assert_equals("115792089237316195423570985008687907853269984665640564039457584007913129639935", max256.toString());
+  assert_equals("340282366920938463463374607431768211455", max256.isqrt().toString());
+  assert_true(BigUInt.ZERO.checkedSub(BigUInt.ONE).isEmpty);
+  assert_equals(BigUInt.ZERO, BigUInt.ZERO.saturatingSub(BigUInt.TEN));
+  assert_throws<ArithmeticException>(() -> { BigUInt.ZERO.sub(BigUInt.ONE); });
+
+  // 100! (multi-limb multiplication)
+  BigUInt fact = BigUInt.ONE;
+  for (ulong i = 2; i <= 100; i++) {
+    fact = fact.mul(i);
+  }
+  assert_equals(
+    "93326215443944152681699238856266700490715968264381621468592963895217599993229915608941463976156518286253697920827223758251185210916864000000000000000000000000",
+    fact.toString()
+  );
+
+  // Pathological Knuth D add-back division case + large multi-limb division
+  BigUInt knuthU = BigUInt.fromHex("7fffffffffffffff0000000000000000");
+  BigUInt knuthV = BigUInt.fromHex("80000000ffffffff");
+  BigUIntDivRem kdr = knuthU.divRem(knuthV);
+  assert_equals(knuthU, kdr.quotient.mul(knuthV).add(kdr.remainder));
+  assert_true(kdr.remainder.compareTo(knuthV) < 0);
+
+  BigUInt bigA = BigUInt.ONE.shl(512).add(BigUInt.of(123456789));
+  BigUInt bigB = BigUInt.ONE.shl(192).sub(BigUInt.of(99));
+  BigUIntDivRem dr = bigA.divRem(bigB);
+  assert_equals(bigA, dr.quotient.mul(bigB).add(dr.remainder));
+  assert_true(dr.remainder.compareTo(bigB) < 0);
+
+  // Bitwise & byte serialization (BE & LE + fixed-width padding)
+  BigUInt x = BigUInt.fromHex("0xDEADBEEF_CAFEBABE_01020304");
+  assert_equals("deadbeefcafebabe01020304", x.toHex());
+  assert_equals(x, BigUInt.fromBytesBE(x.toBytesBE()));
+  assert_equals(x, BigUInt.fromBytesLE(x.toBytesLE()));
+  ubyte[] pad16 = x.toBytesBE(16);
+  assert_equals(16ul, pad16.length);
+  assert_equals(0u8, pad16[0]);
+  assert_equals(0xDEu8, pad16[4]);
+  assert_equals(x, BigUInt.fromBytesBE(pad16));
+}
+
+void test_big_uint_number_theory_and_rsa_modpow() {
+  // Mersenne primes M127 and M89 -> 216-bit RSA round-trip!
+  BigUInt p1 = BigUInt.ONE.shl(127).sub(BigUInt.ONE);
+  BigUInt p2 = BigUInt.ONE.shl(89).sub(BigUInt.ONE);
+  assert_true(p1.isProbablePrime(16u32));
+  assert_true(p2.isProbablePrime(16u32));
+  assert_false(p1.mul(p2).isProbablePrime(16u32));
+
+  BigUInt n = p1.mul(p2);
+  BigUInt phi = p1.sub(BigUInt.ONE).mul(p2.sub(BigUInt.ONE));
+  BigUInt e = BigUInt.of(65537);
+  assert_equals(BigUInt.ONE, BigUInt.gcd(e, phi));
+
+  BigUInt d = e.modInverse(phi).unwrap();
+  assert_equals("802a7fd5802a7fd5802a7f5555aaaa535500aaff5500aaff5500ad", d.toHex());
+  assert_equals(BigUInt.ONE, e.mul(d).rem(phi));
+
+  BigUInt msg = BigUInt.fromHex("deadbeefcafebabe0123456789abcdef1234567890abcdef");
+  BigUInt ct = msg.modPow(e, n);
+  assert_equals("79190b8b49e5e60038ee6a9a54ed6ee27e223960b6da8c94f1d680", ct.toHex());
+  BigUInt pt = ct.modPow(d, n);
+  assert_equals(msg, pt);
+
+  // Non-coprime modInverse returns none
+  assert_true(BigUInt.of(6).modInverse(BigUInt.of(9)).isEmpty);
+}
+
+void test_big_int_signed_and_der_bytes() {
+  BigInt a = BigInt.parse("-123456789012345678901234567890");
+  BigInt b = BigInt.parse("987654321098765432109876543210");
+  assert_true(a.isNegative);
+  assert_true(b.isPositive);
+  assert_equals("864197532086419753208641975320", a.add(b).toString());
+  assert_equals("-1111111110111111111011111111100", a.sub(b).toString());
+  assert_equals(BigInt.ZERO, a.add(a.negate()));
+
+  // Truncated vs floor division & mathematical mod
+  BigInt neg7 = BigInt.of(-7);
+  BigInt three = BigInt.of(3);
+  assert_equals(BigInt.of(-2), neg7.div(three));
+  assert_equals(BigInt.of(-1), neg7.rem(three));
+  assert_equals(BigInt.of(-3), neg7.floorDiv(three));
+  assert_equals(BigInt.of(2), neg7.mod(three));
+
+  // Two's complement arithmetic shift & bitwise
+  assert_equals(BigInt.of(-4), neg7.shr(1));
+  assert_equals(BigInt.of(6), neg7.not());
+  assert_equals(BigInt.of(-5), BigInt.of(-7).or(BigInt.of(2)));
+  assert_equals(BigInt.of(1), BigInt.of(-7).and(BigInt.of(3)));
+  assert_equals(BigInt.of(-6), BigInt.of(-7).xor(BigInt.of(3)));
+  assert_equals(BigInt.of(-7), BigInt.of(-7).and(BigInt.of(-3)));
+  assert_equals(BigInt.of(-3), BigInt.of(-7).or(BigInt.of(-3)));
+  assert_equals(BigInt.of(4), BigInt.of(-7).xor(BigInt.of(-3)));
+
+  // Negative exponent modPow
+  assert_equals(BigInt.of(4), BigInt.of(3).modPow(BigInt.of(-1), BigInt.of(11)));
+
+  // Minimal ASN.1 DER signed two's-complement big-endian round-trips
+  long[12] vals = { 0, 1, -1, 127, -127, 128, -128, -129, 255, -255, 32767, -32768 };
+  for (ulong i = 0; i < 12; i++) {
+    BigInt v = BigInt.of(vals[i]);
+    ubyte[] der = v.toSignedBytesBE();
+    assert_equals(v, BigInt.fromSignedBytesBE(der));
+  }
+  // 128 must have leading 0x00 byte; -128 must be single byte 0x80
+  ubyte[] enc128 = BigInt.of(128).toSignedBytesBE();
+  assert_equals(2ul, enc128.length);
+  assert_equals(0x00u8, enc128[0]);
+  assert_equals(0x80u8, enc128[1]);
+  ubyte[] encNeg128 = BigInt.of(-128).toSignedBytesBE();
+  assert_equals(1ul, encNeg128.length);
+  assert_equals(0x80u8, encNeg128[0]);
+
+  BigInt hugeNeg = BigInt.ONE.shl(128).negate().sub(BigInt.ONE);
+  assert_equals(hugeNeg, BigInt.fromSignedBytesBE(hugeNeg.toSignedBytesBE()));
+}
+
+void test_big_dec_precision_rounding_and_sqrt() {
+  // Classic binary float failure 0.1 + 0.2 == 0.3 is exact in BigDec!
+  BigDec d1 = BigDec.parse("0.1");
+  BigDec d2 = BigDec.parse("0.2");
+  BigDec d3 = BigDec.parse("0.3");
+  assert_equals("0.3", d1.add(d2).toPlainString());
+  assert_equals(d3, d1.add(d2));
+
+  // Scientific notation & numerical equality with HashMap/TreeMap consistency
+  BigDec sci = BigDec.parse("1.25e-4");
+  assert_equals("0.000125", sci.toPlainString());
+  BigDec oneA = BigDec.parse("1.0");
+  BigDec oneB = BigDec.parse("1.000");
+  assert_equals(oneA, oneB);
+  assert_equals(oneA.hashCode(), oneB.hashCode());
+  assert_false(oneA.strictEquals(oneB));
+  assert_equals("1", oneB.stripTrailingZeros().toPlainString());
+
+  TreeMap<BigDec, string> tmap = new TreeMap<BigDec, string>();
+  tmap[BigDec.parse("2.50")] = "two-half";
+  tmap[BigDec.parse("1.0")] = "one";
+  assert_equals("one", tmap[BigDec.parse("1.000")]);
+
+  // All 8 RoundingModes on positive & negative half-ties
+  BigDec posHalfEven = BigDec.parse("2.5");
+  BigDec posHalfOdd  = BigDec.parse("1.5");
+  BigDec negHalfEven = BigDec.parse("-2.5");
+  assert_equals("3",  posHalfEven.setScale(0, RoundingMode.HALF_UP).toPlainString());
+  assert_equals("2",  posHalfEven.setScale(0, RoundingMode.HALF_DOWN).toPlainString());
+  assert_equals("2",  posHalfEven.setScale(0, RoundingMode.HALF_EVEN).toPlainString());
+  assert_equals("2",  posHalfOdd.setScale(0, RoundingMode.HALF_EVEN).toPlainString());
+  assert_equals("-3", negHalfEven.setScale(0, RoundingMode.UP).toPlainString());
+  assert_equals("-2", negHalfEven.setScale(0, RoundingMode.DOWN).toPlainString());
+  assert_equals("-2", negHalfEven.setScale(0, RoundingMode.CEILING).toPlainString());
+  assert_equals("-3", negHalfEven.setScale(0, RoundingMode.FLOOR).toPlainString());
+  assert_throws<ArithmeticException>(() -> { posHalfEven.setScale(0, RoundingMode.UNNECESSARY); });
+
+  // Exact division vs rounded division
+  assert_equals("0.125", BigDec.ONE.divExact(BigDec.of(8)).toPlainString());
+  assert_throws<ArithmeticException>(() -> { BigDec.ONE.divExact(BigDec.of(3)); });
+  assert_equals(
+    "0.333333333333333333333333333333",
+    BigDec.ONE.div(BigDec.of(3), 30, RoundingMode.HALF_UP).toPlainString()
+  );
+  assert_equals(
+    "3.1415929203539823008849558",
+    BigDec.of(355).div(BigDec.of(113), 25, RoundingMode.HALF_EVEN).toPlainString()
+  );
+
+  // High-precision sqrt(2) to 50 decimal places!
+  assert_equals(
+    "1.41421356237309504880168872420969807856967187537695",
+    BigDec.TWO.sqrt(50, RoundingMode.HALF_EVEN).toPlainString()
+  );
+  assert_equals("12.00", BigDec.of(144).sqrt(2, RoundingMode.UNNECESSARY).toPlainString());
+}
+
+void test_mut_big_types() {
+  // MutBigUInt: in-place 50! + arithmetic + shifts + clone + toBigUInt
+  MutBigUInt mu = MutBigUInt.of(1);
+  for (ulong i = 2; i <= 50; i++) {
+    mu.mulAssign(i);
+  }
+  BigUInt immFact50 = BigUInt.ONE;
+  for (ulong i = 2; i <= 50; i++) {
+    immFact50 = immFact50.mul(i);
+  }
+  assert_equals(immFact50, mu.toBigUInt());
+
+  // Clone independence & in-place divRemU32Assign
+  MutBigUInt muCopy = mu.clone();
+  uint rem10 = muCopy.divRemU32Assign(10u32);
+  assert_equals(0u32, rem10); // 50! ends in zeros
+  assert_equals(immFact50, mu.toBigUInt()); // original untouched!
+
+  MutBigUInt sh = MutBigUInt.of(1);
+  sh.shlAssign(100).addAssign(42).subAssign(42).shrAssign(100);
+  assert_true(sh.isOne);
+  sh.addAssign(sh); // self-aliasing -> 2
+  assert_equals(2ul, sh.toULongExact());
+  sh.mulAssign(sh); // self-aliasing -> 4
+  assert_equals(4ul, sh.toULongExact());
+  sh.inc().inc().dec(); // -> 5
+  assert_equals(5ul, sh.toULongExact());
+
+  // MutBigInt: signed accumulation, sign flips, arithmetic shift, clone
+  MutBigInt mi = BigInt.of(10).toMut();
+  mi.subAssign(35); // -25
+  assert_true(mi.isNegative);
+  assert_equals(-25l, mi.toLongExact());
+  mi.mulAssign(-4); // +100
+  assert_equals(100l, mi.toLongExact());
+  mi.negateInPlace(); // -100
+  assert_equals(-100l, mi.toLongExact());
+  mi.shrAssign(3); // floor(-100 / 8) == -13
+  assert_equals(-13l, mi.toLongExact());
+  mi.absInPlace().powAssign(20);
+  assert_equals(BigInt.of(13).pow(20), mi.toBigInt());
+
+  MutBigInt miClone = mi.clone();
+  miClone.setZero();
+  assert_true(miClone.isZero);
+  assert_false(mi.isZero);
+
+  // MutBigDec: financial running ledger + scaling + in-place sqrt + clone
+  MutBigDec ledger = MutBigDec.parse("0.00");
+  for (int i = 0; i < 100; i++) {
+    ledger.addAssign(BigDec.parse("0.01"));
+  }
+  assert_equals("1.00", ledger.toPlainString());
+  ledger.mulAssign(BigDec.parse("2.5")).addAssign(BigDec.parse("0.005"));
+  assert_equals("2.505", ledger.toPlainString());
+  ledger.setScaleInPlace(2, RoundingMode.HALF_UP);
+  assert_equals("2.51", ledger.toPlainString());
+
+  MutBigDec r2 = BigDec.TWO.toMut();
+  r2.sqrtInPlace(30, RoundingMode.HALF_EVEN);
+  assert_equals("1.414213562373095048801688724210", r2.toPlainString());
+
+  MutBigDec r2Clone = r2.clone();
+  r2Clone.negateInPlace();
+  assert_true(r2Clone.isNegative);
+  assert_true(r2.isPositive);
+}
+
+int main() {
+  test_big_uint_arithmetic_and_division();
+  test_big_uint_number_theory_and_rsa_modpow();
+  test_big_int_signed_and_der_bytes();
+  test_big_dec_precision_rounding_and_sqrt();
+  test_mut_big_types();
+  stdout.println("ALL big math tests passed!");
+  return 0;
+}

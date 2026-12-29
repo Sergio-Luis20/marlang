@@ -1,0 +1,561 @@
+import parent security;
+
+// ==================== ASN.1 Universal Tags & Standard OIDs ====================
+
+public const ubyte ASN1_TAG_BOOLEAN          = 0x01;
+public const ubyte ASN1_TAG_INTEGER          = 0x02;
+public const ubyte ASN1_TAG_BIT_STRING       = 0x03;
+public const ubyte ASN1_TAG_OCTET_STRING     = 0x04;
+public const ubyte ASN1_TAG_NULL             = 0x05;
+public const ubyte ASN1_TAG_OID              = 0x06;
+public const ubyte ASN1_TAG_UTF8_STRING      = 0x0C;
+public const ubyte ASN1_TAG_PRINTABLE_STRING = 0x13;
+public const ubyte ASN1_TAG_T61_STRING       = 0x14;
+public const ubyte ASN1_TAG_IA5_STRING       = 0x16;
+public const ubyte ASN1_TAG_UTC_TIME         = 0x17;
+public const ubyte ASN1_TAG_GENERALIZED_TIME = 0x18;
+public const ubyte ASN1_TAG_BMP_STRING       = 0x1E;
+public const ubyte ASN1_TAG_SEQUENCE         = 0x30;
+public const ubyte ASN1_TAG_SET              = 0x31;
+
+public const string OID_RSA_ENCRYPTION    = "1.2.840.113549.1.1.1";
+public const string OID_SHA1_WITH_RSA     = "1.2.840.113549.1.1.5";
+public const string OID_RSASSA_PSS        = "1.2.840.113549.1.1.10";
+public const string OID_SHA256_WITH_RSA   = "1.2.840.113549.1.1.11";
+public const string OID_SHA384_WITH_RSA   = "1.2.840.113549.1.1.12";
+public const string OID_SHA512_WITH_RSA   = "1.2.840.113549.1.1.13";
+public const string OID_EC_PUBLIC_KEY     = "1.2.840.10045.2.1";
+public const string OID_PRIME256V1        = "1.2.840.10045.3.1.7";
+public const string OID_ECDSA_WITH_SHA256 = "1.2.840.10045.4.3.2";
+public const string OID_ECDSA_WITH_SHA384 = "1.2.840.10045.4.3.3";
+public const string OID_X25519            = "1.3.101.110";
+public const string OID_ED25519           = "1.3.101.112";
+public const string OID_SHA1              = "1.3.14.3.2.26";
+public const string OID_SHA256            = "2.16.840.1.101.3.4.2.1";
+public const string OID_SHA384            = "2.16.840.1.101.3.4.2.2";
+public const string OID_SHA512            = "2.16.840.1.101.3.4.2.3";
+public const string OID_CN                = "2.5.4.3";
+public const string OID_COUNTRY           = "2.5.4.6";
+public const string OID_ORG               = "2.5.4.10";
+public const string OID_ORG_UNIT          = "2.5.4.11";
+public const string OID_EXT_KEY_USAGE     = "2.5.29.15";
+public const string OID_EXT_SAN           = "2.5.29.17";
+public const string OID_EXT_BASIC_CONSTR  = "2.5.29.19";
+public const string OID_EXT_EKU           = "2.5.29.37";
+
+/**
+ * Thrown when decoding malformed or non-canonical ASN.1 DER data.
+ *
+ * @since 0.1.7
+ */
+public class Asn1Exception extends SecurityException {
+  public Asn1Exception(string message) {
+    super(message);
+  }
+}
+
+/**
+ * Decoded ASN.1 DER TLV element preserving both its inner `content` bytes and
+ * its complete `raw` TLV bytes (tag + length + value).
+ *
+ * @see Asn1Reader
+ * @since 0.1.7
+ */
+public struct Asn1Element {
+  /** Single-byte DER tag octet. */
+  public ubyte tag;
+  /** Complete encoded TLV bytes (`tag || length || content`). */
+  public ubyte[] raw;
+  /** Value payload bytes without tag or length header. */
+  public ubyte[] content;
+
+  public Asn1Element() {
+    this.tag = 0;
+    this.raw = new ubyte[0];
+    this.content = new ubyte[0];
+  }
+
+  public Asn1Element(ubyte tag, ubyte[] raw, ubyte[] content) {
+    this.tag = tag;
+    this.raw = raw;
+    this.content = content;
+  }
+
+  /** Whether the constructed bit (`0x20`) is set on `tag`. */
+  public boolean isConstructed => (tag & 0x20) != 0;
+
+  /** Whether this tag has context-specific class (`0x80`). */
+  public boolean isContextSpecific => (tag & 0xC0) == 0x80;
+
+  /** Low 5-bit tag number (`tag & 0x1F`). */
+  public ubyte tagNumber => tag & 0x1F;
+}
+
+private void append_u64_dec(ArrayList<ubyte> dst, ulong val) {
+  if (val == 0) {
+    dst.add(48);
+    return;
+  }
+  ubyte[24] rev = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
+  ulong n = 0;
+  ulong v = val;
+  while (v > 0) {
+    rev[n] = (ubyte) (48 + (v % 10));
+    n++;
+    v /= 10;
+  }
+  ulong i = n;
+  while (i > 0) {
+    i--;
+    dst.add(rev[i]);
+  }
+}
+
+/** Decodes DER OID value bytes (without tag/length) into a dotted string (e.g. `"1.2.840.113549.1.1.11"`). */
+public string asn1_decode_oid(Slice<const ubyte> content) {
+  if (content.length == 0) {
+    throw new Asn1Exception("ASN.1 OID cannot be empty");
+  }
+  const ubyte* ptr = content.buffer;
+  ulong n = content.length;
+  ArrayList<ubyte> out = new ArrayList<ubyte>(32);
+
+  ulong first = (ulong) ptr[0];
+  ulong arc0 = 0;
+  ulong arc1 = 0;
+  if (first < 40) {
+    arc0 = 0; arc1 = first;
+  } else if (first < 80) {
+    arc0 = 1; arc1 = first - 40;
+  } else {
+    arc0 = 2; arc1 = first - 80;
+  }
+  append_u64_dec(out, arc0);
+  out.add(46); // '.'
+  append_u64_dec(out, arc1);
+
+  ulong pos = 1;
+  while (pos < n) {
+    if (ptr[pos] == 0x80) {
+      throw new Asn1Exception("Non-minimal OID subidentifier encoding");
+    }
+    ulong sub = 0;
+    boolean finished = false;
+    while (pos < n) {
+      ubyte b = ptr[pos];
+      pos++;
+      if (sub > (ulong.MAX_VALUE >> 7)) {
+        throw new Asn1Exception("ASN.1 OID subidentifier overflow");
+      }
+      sub = (sub << 7) | (ulong) (b & 0x7F);
+      if ((b & 0x80) == 0) {
+        finished = true;
+        break;
+      }
+    }
+    if (!finished) {
+      throw new Asn1Exception("Truncated ASN.1 OID subidentifier");
+    }
+    out.add(46);
+    append_u64_dec(out, sub);
+  }
+  return string.fromBytes(out.toArray());
+}
+
+/** Encodes a dotted OID string (e.g. `"2.5.4.3"`) into DER OID value bytes (without tag/length). */
+public ubyte[] asn1_encode_oid_value(string dotted) {
+  if (dotted.length < 3) {
+    throw new Asn1Exception("Invalid OID string: '\{dotted}'");
+  }
+  ArrayList<ulong> arcs = new ArrayList<ulong>(8);
+  const ubyte* ptr = dotted.buffer;
+  ulong n = dotted.length;
+  ulong pos = 0;
+  while (pos < n) {
+    ulong start = pos;
+    ulong val = 0;
+    while (pos < n && ptr[pos] != 46) {
+      ubyte ch = ptr[pos];
+      if (ch < 48 || ch > 57) {
+        throw new Asn1Exception("Invalid character in OID string: '\{dotted}'");
+      }
+      val = val * 10 + (ulong) (ch - 48);
+      pos++;
+    }
+    if (pos == start) {
+      throw new Asn1Exception("Empty arc in OID string: '\{dotted}'");
+    }
+    arcs.add(val);
+    if (pos < n) {
+      pos++; // skip '.'
+      if (pos == n) {
+        throw new Asn1Exception("Trailing dot in OID string: '\{dotted}'");
+      }
+    }
+  }
+  if (arcs.size() < 2) {
+    throw new Asn1Exception("OID requires at least 2 arcs: '\{dotted}'");
+  }
+  ulong a0 = arcs[0];
+  ulong a1 = arcs[1];
+  if (a0 > 2 || (a0 < 2 && a1 >= 40)) {
+    throw new Asn1Exception("Invalid initial OID arcs in '\{dotted}'");
+  }
+  ArrayList<ubyte> out = new ArrayList<ubyte>(16);
+  out.add((ubyte) (a0 * 40 + a1));
+  for (ulong i = 2; i < arcs.size(); i++) {
+    ulong v = arcs[i];
+    if (v == 0) {
+      out.add(0);
+    } else {
+      ubyte[10] tmp = { 0,0,0,0,0,0,0,0,0,0 };
+      ulong cnt = 0;
+      while (v > 0) {
+        tmp[cnt] = (ubyte) (v & 0x7F);
+        cnt++;
+        v >>= 7;
+      }
+      ulong k = cnt;
+      while (k > 0) {
+        k--;
+        ubyte b = tmp[k];
+        if (k > 0) b |= 0x80;
+        out.add(b);
+      }
+    }
+  }
+  return out.toArray();
+}
+
+/**
+ * Strict cursor-based **ASN.1 DER** decoder (ITU-T X.690).
+ *
+ * Enforces minimal definite-length encoding, rejects indefinite lengths and
+ * out-of-bounds slices, and returns nested `Asn1Reader` cursors for structured
+ * containers (`SEQUENCE`, `SET`, explicit context tags).
+ *
+ * @see Asn1Writer
+ * @see Asn1Element
+ * @since 0.1.7
+ */
+public class Asn1Reader {
+  private ubyte[] buf;
+  private ulong pos;
+
+  public Asn1Reader(Slice<const ubyte> data) {
+    this.buf = new ubyte[data.length];
+    if (data.length > 0) {
+      mem.copy((void*) this.buf.buffer, (const void*) data.buffer, data.length);
+    }
+    this.pos = 0;
+  }
+
+  /** Number of unread bytes remaining in this DER slice. */
+  public ulong remaining => buf.length - pos;
+
+  /** Whether at least one byte remains to be read. */
+  public boolean hasMore => pos < buf.length;
+
+  /** Current byte cursor position. */
+  public ulong position => pos;
+
+  /** Peeks at the next tag byte without advancing, throwing `Asn1Exception` at EOF. */
+  public ubyte peekTag() {
+    if (pos >= buf.length) {
+      throw new Asn1Exception("Unexpected end of ASN.1 DER stream");
+    }
+    return buf[pos];
+  }
+
+  /** Throws `Asn1Exception` if trailing unread bytes remain. */
+  public void expectEnd() {
+    if (pos != buf.length) {
+      throw new Asn1Exception("Unexpected trailing bytes in ASN.1 DER structure (\{buf.length - pos} bytes left)");
+    }
+  }
+
+  /** Reads the next TLV element strictly according to DER rules. */
+  public Asn1Element readElement() {
+    if (pos + 2 > buf.length) {
+      throw new Asn1Exception("Truncated ASN.1 DER TLV header");
+    }
+    ulong start = pos;
+    ubyte tag = buf[pos];
+    pos++;
+    if ((tag & 0x1F) == 0x1F) {
+      throw new Asn1Exception("High-tag-number ASN.1 form is not supported");
+    }
+
+    ubyte lenByte = buf[pos];
+    pos++;
+    ulong length = 0;
+    if (lenByte == 0x80) {
+      throw new Asn1Exception("Indefinite ASN.1 length is forbidden in DER");
+    }
+    if ((lenByte & 0x80) == 0) {
+      length = (ulong) lenByte;
+    } else {
+      ulong numOctets = (ulong) (lenByte & 0x7F);
+      if (numOctets == 0 || numOctets > 4 || pos + numOctets > buf.length) {
+        throw new Asn1Exception("Invalid ASN.1 DER long length encoding");
+      }
+      // Enforce minimal DER length: first length octet cannot be 0x00
+      if (buf[pos] == 0) {
+        throw new Asn1Exception("Non-minimal ASN.1 DER length encoding (leading zero)");
+      }
+      for (ulong i = 0; i < numOctets; i++) {
+        length = (length << 8) | (ulong) buf[pos];
+        pos++;
+      }
+      if (length < 0x80) {
+        throw new Asn1Exception("Non-minimal ASN.1 DER length encoding (long form for < 128)");
+      }
+    }
+
+    if (pos + length > buf.length) {
+      throw new Asn1Exception("ASN.1 DER element length \{length} exceeds remaining \{buf.length - pos} bytes");
+    }
+
+    ulong end = pos + length;
+    ulong rawLen = end - start;
+    ubyte[] raw = new ubyte[rawLen];
+    mem.copy((void*) raw.buffer, (const void*) (buf.buffer + start), rawLen);
+    ubyte[] content = new ubyte[length];
+    if (length > 0) {
+      mem.copy((void*) content.buffer, (const void*) (buf.buffer + pos), length);
+    }
+    pos = end;
+    return Asn1Element(tag, raw, content);
+  }
+
+  /** Reads an element and asserts that its tag equals `expectedTag`. */
+  public Asn1Element readTag(ubyte expectedTag) {
+    Asn1Element el = readElement();
+    if (el.tag != expectedTag) {
+      throw new Asn1Exception("Expected ASN.1 tag 0x\{bytes.hex_encode((ubyte[]) { expectedTag })} but got 0x\{bytes.hex_encode((ubyte[]) { el.tag })}");
+    }
+    return el;
+  }
+
+  /** Reads a `SEQUENCE` (`0x30`) and returns a sub-reader over its contents. */
+  public Asn1Reader readSequence() {
+    return new Asn1Reader(readTag(ASN1_TAG_SEQUENCE).content);
+  }
+
+  /** Reads a `SET` (`0x31`) and returns a sub-reader over its contents. */
+  public Asn1Reader readSet() {
+    return new Asn1Reader(readTag(ASN1_TAG_SET).content);
+  }
+
+  /** Reads a DER `BOOLEAN` (`0x01`, enforcing `0x00` or `0xFF`). */
+  public boolean readBoolean() {
+    Asn1Element el = readTag(ASN1_TAG_BOOLEAN);
+    if (el.content.length != 1) {
+      throw new Asn1Exception("ASN.1 BOOLEAN must be 1 byte");
+    }
+    if (el.content[0] == 0x00) return false;
+    if (el.content[0] == 0xFF) return true;
+    throw new Asn1Exception("Non-canonical DER BOOLEAN value");
+  }
+
+  /** Reads a DER `NULL` (`0x05`, empty content). */
+  public void readNull() {
+    Asn1Element el = readTag(ASN1_TAG_NULL);
+    if (el.content.length != 0) {
+      throw new Asn1Exception("ASN.1 NULL must have length 0");
+    }
+  }
+
+  /** Reads a DER `INTEGER` (`0x02`) as a signed `math.BigInt`, enforcing minimal encoding. */
+  public BigInt readInteger() {
+    Asn1Element el = readTag(ASN1_TAG_INTEGER);
+    if (el.content.length == 0) {
+      throw new Asn1Exception("ASN.1 INTEGER cannot be empty");
+    }
+    if (el.content.length > 1) {
+      ubyte b0 = el.content[0];
+      ubyte b1 = el.content[1];
+      if ((b0 == 0x00 && (b1 & 0x80) == 0) || (b0 == 0xFF && (b1 & 0x80) != 0)) {
+        throw new Asn1Exception("Non-minimal ASN.1 DER INTEGER encoding");
+      }
+    }
+    return BigInt.fromSignedBytesBE(el.content);
+  }
+
+  /** Reads a non-negative DER `INTEGER` (`0x02`) as a `math.BigUInt`. */
+  public BigUInt readUnsignedInteger() {
+    BigInt v = readInteger();
+    if (v.isNegative) {
+      throw new Asn1Exception("Expected non-negative ASN.1 INTEGER");
+    }
+    return v.magnitude();
+  }
+
+  /** Reads a DER `OCTET STRING` (`0x04`). */
+  public ubyte[] readOctetString() {
+    return readTag(ASN1_TAG_OCTET_STRING).content;
+  }
+
+  /** Reads a DER `BIT STRING` (`0x03`), returning its raw payload bytes (requiring `0` unused bits). */
+  public ubyte[] readBitStringBytes() {
+    Asn1Element el = readTag(ASN1_TAG_BIT_STRING);
+    if (el.content.length == 0) {
+      throw new Asn1Exception("ASN.1 BIT STRING missing unused-bits byte");
+    }
+    if (el.content[0] != 0) {
+      throw new Asn1Exception("Expected byte-aligned ASN.1 BIT STRING (0 unused bits)");
+    }
+    ulong len = el.content.length - 1;
+    ubyte[] out = new ubyte[len];
+    if (len > 0) {
+      mem.copy((void*) out.buffer, (const void*) (el.content.buffer + 1), len);
+    }
+    return out;
+  }
+
+  /** Reads a DER `OBJECT IDENTIFIER` (`0x06`) as a dotted string. */
+  public string readOid() {
+    return asn1_decode_oid(readTag(ASN1_TAG_OID).content);
+  }
+
+  /** Reads a DER string element (`UTF8String`, `PrintableString`, `IA5String`, `TeletexString`, or `BMPString`). */
+  public string readString() {
+    Asn1Element el = readElement();
+    if (el.tag == ASN1_TAG_UTF8_STRING
+        || el.tag == ASN1_TAG_PRINTABLE_STRING
+        || el.tag == ASN1_TAG_IA5_STRING
+        || el.tag == ASN1_TAG_T61_STRING) {
+      return string.fromBytes(el.content);
+    }
+    if (el.tag == ASN1_TAG_BMP_STRING) {
+      if ((el.content.length & 1) != 0) {
+        throw new Asn1Exception("Invalid BMPString byte length");
+      }
+      // Decode UTF-16BE BMP code units to ASCII/UTF-8
+      ArrayList<ubyte> utf8 = new ArrayList<ubyte>(el.content.length);
+      for (ulong i = 0; i < el.content.length; i += 2) {
+        uint cp = (uint) bytes.read_u16_be(el.content.buffer + i);
+        if (cp < 0x80u32) {
+          utf8.add((ubyte) cp);
+        } else if (cp < 0x800u32) {
+          utf8.add((ubyte) (0xC0u32 | (cp >> 6)));
+          utf8.add((ubyte) (0x80u32 | (cp & 0x3Fu32)));
+        } else {
+          utf8.add((ubyte) (0xE0u32 | (cp >> 12)));
+          utf8.add((ubyte) (0x80u32 | ((cp >> 6) & 0x3Fu32)));
+          utf8.add((ubyte) (0x80u32 | (cp & 0x3Fu32)));
+        }
+      }
+      return string.fromBytes(utf8.toArray());
+    }
+    throw new Asn1Exception("Unexpected ASN.1 string tag 0x\{bytes.hex_encode((ubyte[]) { el.tag })}");
+  }
+}
+
+/**
+ * Builder for canonical **ASN.1 DER** structures.
+ *
+ * @see Asn1Reader
+ * @since 0.1.7
+ */
+public class Asn1Writer {
+  private ArrayList<ubyte> buf;
+
+  public Asn1Writer() {
+    this.buf = new ArrayList<ubyte>(64);
+  }
+
+  private void writeLength(ulong len) {
+    if (len < 0x80) {
+      buf.add((ubyte) len);
+      return;
+    }
+    ubyte[8] octs = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    ulong cnt = 0;
+    ulong v = len;
+    while (v > 0) {
+      octs[cnt] = (ubyte) (v & 0xFF);
+      cnt++;
+      v >>= 8;
+    }
+    buf.add((ubyte) (0x80 | cnt));
+    ulong i = cnt;
+    while (i > 0) {
+      i--;
+      buf.add(octs[i]);
+    }
+  }
+
+  /** Appends an arbitrary DER TLV (`tag || derLength(content.length) || content`). */
+  public Asn1Writer writeTlv(ubyte tag, Slice<const ubyte> content) {
+    buf.add(tag);
+    writeLength(content.length);
+    for (ulong i = 0; i < content.length; i++) {
+      buf.add(content.buffer[i]);
+    }
+    return this;
+  }
+
+  /** Appends already-encoded raw DER bytes verbatim. */
+  public Asn1Writer writeRaw(Slice<const ubyte> rawDer) {
+    for (ulong i = 0; i < rawDer.length; i++) {
+      buf.add(rawDer.buffer[i]);
+    }
+    return this;
+  }
+
+  public Asn1Writer writeBoolean(boolean value) {
+    ubyte[1] b = { value ? 0xFFu8 : 0x00u8 };
+    return writeTlv(ASN1_TAG_BOOLEAN, b);
+  }
+
+  public Asn1Writer writeNull() {
+    return writeTlv(ASN1_TAG_NULL, new ubyte[0]);
+  }
+
+  public Asn1Writer writeInteger(BigInt value) {
+    return writeTlv(ASN1_TAG_INTEGER, value.toSignedBytesBE());
+  }
+
+  public Asn1Writer writeUnsignedInteger(BigUInt value) {
+    return writeTlv(ASN1_TAG_INTEGER, BigInt.of(value).toSignedBytesBE());
+  }
+
+  public Asn1Writer writeOctetString(Slice<const ubyte> data) {
+    return writeTlv(ASN1_TAG_OCTET_STRING, data);
+  }
+
+  public Asn1Writer writeBitString(Slice<const ubyte> data) {
+    ubyte[] payload = new ubyte[data.length + 1];
+    payload[0] = 0;
+    if (data.length > 0) {
+      mem.copy((void*) (payload.buffer + 1), (const void*) data.buffer, data.length);
+    }
+    return writeTlv(ASN1_TAG_BIT_STRING, payload);
+  }
+
+  public Asn1Writer writeOid(string dottedOid) {
+    return writeTlv(ASN1_TAG_OID, asn1_encode_oid_value(dottedOid));
+  }
+
+  public Asn1Writer writeUtf8String(string text) {
+    return writeTlv(ASN1_TAG_UTF8_STRING, text.toBytes());
+  }
+
+  public Asn1Writer writeSequence(Slice<const ubyte> body) {
+    return writeTlv(ASN1_TAG_SEQUENCE, body);
+  }
+
+  public Asn1Writer writeSet(Slice<const ubyte> body) {
+    return writeTlv(ASN1_TAG_SET, body);
+  }
+
+  public Asn1Writer writeContextExplicit(ubyte tagNumber, Slice<const ubyte> body) {
+    return writeTlv((ubyte) (0xA0 | (tagNumber & 0x1F)), body);
+  }
+
+  /** Returns the accumulated DER bytes. */
+  public ubyte[] toBytes() {
+    return buf.toArray();
+  }
+}

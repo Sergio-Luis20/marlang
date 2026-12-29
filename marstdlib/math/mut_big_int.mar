@@ -1,0 +1,367 @@
+import parent math;
+
+/**
+ * Mutable arbitrary-precision signed integer backed by a sign flag and a
+ * reusable `MutBigUInt` magnitude (never representing `-0`).
+ *
+ * Implements `Comparable<MutBigInt>` and `Cloneable`. Convert to an immutable
+ * `BigInt` snapshot via `toBigInt()`.
+ *
+ * @see BigInt
+ * @see MutBigUInt
+ * @see MutBigDec
+ * @since 0.1.7
+ */
+public class MutBigInt implements Comparable<MutBigInt>, Cloneable {
+  internal boolean neg;
+  internal MutBigUInt mag;
+
+  /** Creates a mutable signed integer initialized to `0`. */
+  public MutBigInt() {
+    this.neg = false;
+    this.mag = new MutBigUInt();
+  }
+
+  /** Creates a mutable signed integer initialized to `value`. */
+  public MutBigInt(long value) {
+    this.neg = false;
+    this.mag = new MutBigUInt();
+    set(value);
+  }
+
+  /** Creates a mutable copy of an immutable `BigInt`. */
+  public MutBigInt(BigInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    this.neg = value.neg;
+    this.mag = new MutBigUInt(value.mag);
+  }
+
+  /** Creates a non-negative `MutBigInt` initialized from an immutable `BigUInt`. */
+  public MutBigInt(BigUInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    this.neg = false;
+    this.mag = new MutBigUInt(value);
+  }
+
+  /** Factory creating a `MutBigInt` from a `long`. */
+  public static MutBigInt of(long value) { return new MutBigInt(value); }
+  /** Factory creating a `MutBigInt` from a `ulong`. */
+  public static MutBigInt ofULong(ulong value) { return new MutBigInt(BigInt.ofULong(value)); }
+  /** Factory creating a `MutBigInt` from a `cent`. */
+  public static MutBigInt ofCent(cent value) { return new MutBigInt(BigInt.ofCent(value)); }
+  /** Factory creating a `MutBigInt` from a `ucent`. */
+  public static MutBigInt ofUCent(ucent value) { return new MutBigInt(BigInt.ofUCent(value)); }
+  /** Factory creating a `MutBigInt` from an immutable `BigInt`. */
+  public static MutBigInt of(BigInt value) { return new MutBigInt(value); }
+  /** Factory creating a non-negative `MutBigInt` from a `BigUInt`. */
+  public static MutBigInt of(BigUInt value) { return new MutBigInt(value); }
+  /** Parses a base-10 signed integer into a `MutBigInt`. */
+  public static MutBigInt parse(string text) { return new MutBigInt(BigInt.parse(text)); }
+  /** Parses a base-`radix` (`2..36`) signed integer into a `MutBigInt`. */
+  public static MutBigInt parse(string text, uint radix) { return new MutBigInt(BigInt.parse(text, radix)); }
+  /** Parses a signed hexadecimal integer into a `MutBigInt`. */
+  public static MutBigInt fromHex(string hex) { return new MutBigInt(BigInt.fromHex(hex)); }
+  /** Decodes two's-complement big-endian bytes into a `MutBigInt`. */
+  public static MutBigInt fromSignedBytesBE(Slice<const ubyte> data) { return new MutBigInt(BigInt.fromSignedBytesBE(data)); }
+
+  private void normalizeSign() {
+    if (mag.isZero) {
+      neg = false;
+    }
+  }
+
+  private void addSignedLimbsInPlace(boolean otherNeg, const uint* otherLimbs, ulong otherLen) {
+    if (otherLen == 0) return;
+    if (mag.isZero) {
+      neg = otherNeg;
+      mag.setFromLimbs(otherLimbs, otherLen);
+      normalizeSign();
+      return;
+    }
+    if (neg == otherNeg) {
+      mag.addLimbsInPlace(otherLimbs, otherLen);
+      return;
+    }
+    int cmp = mag.cmpWithLimbs(otherLimbs, otherLen);
+    if (cmp == 0) {
+      setZero();
+    } else if (cmp > 0) {
+      mag.subLimbsInPlace(otherLimbs, otherLen);
+      normalizeSign();
+    } else {
+      // mag = other - mag, flip sign to otherNeg
+      uint[] oldMag = bu_normalize_copy(mag.buf, mag.len);
+      mag.setFromLimbs(otherLimbs, otherLen);
+      mag.subLimbsInPlace(oldMag.buffer, oldMag.length);
+      neg = otherNeg;
+      normalizeSign();
+    }
+  }
+
+  // ==================== Setters & In-Place Mutators ====================
+
+  /** Sets this value to `0`. */
+  public MutBigInt setZero() {
+    neg = false;
+    mag.setZero();
+    return this;
+  }
+
+  /** Assigns a `long` to this `MutBigInt`. */
+  public MutBigInt set(long value) {
+    if (value == 0) return setZero();
+    if (value > 0) {
+      neg = false;
+      mag.set((ulong) value);
+    } else {
+      neg = true;
+      mag.set(0ul - (ulong) value);
+    }
+    return this;
+  }
+
+  /** Assigns an immutable `BigInt` to this `MutBigInt`. */
+  public MutBigInt set(BigInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    neg = value.neg;
+    mag.set(value.mag);
+    normalizeSign();
+    return this;
+  }
+
+  /** Copies another `MutBigInt` into this `MutBigInt`. */
+  public MutBigInt set(MutBigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) return this;
+    neg = other.neg;
+    mag.set(other.mag);
+    normalizeSign();
+    return this;
+  }
+
+  /** Negates this value in place (`this = -this`). */
+  public MutBigInt negateInPlace() {
+    if (!mag.isZero) {
+      neg = !neg;
+    }
+    return this;
+  }
+
+  /** Replaces this value with `|this|` in place. */
+  public MutBigInt absInPlace() {
+    neg = false;
+    return this;
+  }
+
+  /** Increments in place (`this += 1`). */
+  public MutBigInt inc() { return addAssign(1); }
+  /** Decrements in place (`this -= 1`). */
+  public MutBigInt dec() { return subAssign(1); }
+
+  /** Adds a `long` in place (`this += other`). */
+  public MutBigInt addAssign(long other) {
+    if (other == 0) return this;
+    boolean oNeg = other < 0;
+    ulong absVal = oNeg ? (0ul - (ulong) other) : (ulong) other;
+    uint[2] tmp = { (uint) absVal, (uint) (absVal >> 32) };
+    ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
+    addSignedLimbsInPlace(oNeg, &tmp[0], tLen);
+    return this;
+  }
+
+  /** Adds an immutable `BigInt` in place (`this += other`). */
+  public MutBigInt addAssign(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    addSignedLimbsInPlace(other.neg, other.mag.limbs.buffer, other.mag.limbs.length);
+    return this;
+  }
+
+  /** Adds another `MutBigInt` in place (`this += other`). */
+  public MutBigInt addAssign(MutBigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) {
+      mag.shlAssign(1);
+      return this;
+    }
+    addSignedLimbsInPlace(other.neg, other.mag.buf.buffer, other.mag.len);
+    return this;
+  }
+
+  /** Subtracts a `long` in place (`this -= other`). */
+  public MutBigInt subAssign(long other) {
+    if (other == 0) return this;
+    boolean oNeg = other >= 0; // negating other!
+    ulong absVal = other < 0 ? (0ul - (ulong) other) : (ulong) other;
+    uint[2] tmp = { (uint) absVal, (uint) (absVal >> 32) };
+    ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
+    addSignedLimbsInPlace(oNeg, &tmp[0], tLen);
+    return this;
+  }
+
+  /** Subtracts an immutable `BigInt` in place (`this -= other`). */
+  public MutBigInt subAssign(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    addSignedLimbsInPlace(!other.neg, other.mag.limbs.buffer, other.mag.limbs.length);
+    return this;
+  }
+
+  /** Subtracts another `MutBigInt` in place (`this -= other`). */
+  public MutBigInt subAssign(MutBigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) return setZero();
+    addSignedLimbsInPlace(!other.neg, other.mag.buf.buffer, other.mag.len);
+    return this;
+  }
+
+  /** Multiplies in place by a `long` (`this *= other`). */
+  public MutBigInt mulAssign(long other) {
+    if (other == 0 || mag.isZero) return setZero();
+    boolean oNeg = other < 0;
+    ulong absVal = oNeg ? (0ul - (ulong) other) : (ulong) other;
+    neg = (neg != oNeg);
+    mag.mulAssign(absVal);
+    normalizeSign();
+    return this;
+  }
+
+  /** Multiplies in place by an immutable `BigInt` (`this *= other`). */
+  public MutBigInt mulAssign(BigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other.isZero || mag.isZero) return setZero();
+    neg = (neg != other.neg);
+    mag.mulAssign(other.mag);
+    normalizeSign();
+    return this;
+  }
+
+  /** Multiplies in place by another `MutBigInt` (`this *= other`). */
+  public MutBigInt mulAssign(MutBigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other.isZero || mag.isZero) return setZero();
+    boolean resNeg = (other === this) ? false : (neg != other.neg);
+    mag.mulAssign(other.mag);
+    neg = resNeg;
+    normalizeSign();
+    return this;
+  }
+
+  /** Squares this value in place (`this = this * this`). */
+  public MutBigInt squareInPlace() {
+    return mulAssign(this);
+  }
+
+  /** Truncated division in place (`this /= divisor`). */
+  public MutBigInt divAssign(BigInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    return set(toBigInt().div(divisor));
+  }
+
+  /** Truncated division in place (`this /= divisor`). */
+  public MutBigInt divAssign(MutBigInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    return set(toBigInt().div(divisor.toBigInt()));
+  }
+
+  /** Truncated remainder in place (`this %= divisor`). */
+  public MutBigInt remAssign(BigInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    return set(toBigInt().rem(divisor));
+  }
+
+  /** Truncated remainder in place (`this %= divisor`). */
+  public MutBigInt remAssign(MutBigInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    return set(toBigInt().rem(divisor.toBigInt()));
+  }
+
+  /** Replaces this value with non-negative mathematical `this mod modulus`. */
+  public MutBigInt modAssign(BigInt modulus) {
+    if (modulus == null) throw new NullPointerException("modulus must not be null.");
+    return set(toBigInt().mod(modulus));
+  }
+
+  /** Left-shifts in place (`this <<= bits`). */
+  public MutBigInt shlAssign(ulong bits) {
+    mag.shlAssign(bits);
+    return this;
+  }
+
+  /** Arithmetic right-shift in place (`floor(this / 2^bits)`). */
+  public MutBigInt shrAssign(ulong bits) {
+    if (mag.isZero || bits == 0) return this;
+    if (!neg) {
+      mag.shrAssign(bits);
+    } else {
+      mag.dec();
+      mag.shrAssign(bits);
+      mag.inc();
+    }
+    normalizeSign();
+    return this;
+  }
+
+  /** Raises this value in place to `exponent`. */
+  public MutBigInt powAssign(ulong exponent) {
+    return set(toBigInt().pow(exponent));
+  }
+
+  // ==================== Properties, Snapshots & Standard Contracts ====================
+
+  public boolean isZero => mag.isZero;
+  public boolean isPositive => !neg && !mag.isZero;
+  public boolean isNegative => neg;
+  public int signum => mag.isZero ? 0 : (neg ? -1 : 1);
+  public boolean isEven => mag.isEven;
+  public boolean isOdd => mag.isOdd;
+  public ulong bitLength => mag.bitLength;
+
+  /** Materializes an immutable `BigInt` snapshot of the current value. */
+  public BigInt toBigInt() {
+    if (mag.isZero) return BigInt.ZERO;
+    return new BigInt(neg, mag.toBigUInt());
+  }
+
+  /** Materializes an immutable `BigUInt` snapshot of `|this|`. */
+  public BigUInt toBigUInt() {
+    return mag.toBigUInt();
+  }
+
+  public long toLong() { return toBigInt().toLong(); }
+  public long toLongExact() { return toBigInt().toLongExact(); }
+  public ubyte[] toSignedBytesBE() { return toBigInt().toSignedBytesBE(); }
+  public string toHex() { return toBigInt().toHex(); }
+  public string toString(uint radix) { return toBigInt().toString(radix); }
+
+  @Override
+  public MutBigInt clone() {
+    MutBigInt copy = new MutBigInt();
+    copy.neg = neg;
+    copy.mag = mag.clone();
+    return copy;
+  }
+
+  @Override
+  public int compareTo(MutBigInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (neg != other.neg) return neg ? -1 : 1;
+    int mCmp = mag.compareTo(other.mag);
+    return neg ? -mCmp : mCmp;
+  }
+
+  @Override
+  public boolean equals(MutBigInt other) {
+    if (other == null) return false;
+    return neg == other.neg && mag.equals(other.mag);
+  }
+
+  @Override
+  public long hashCode() {
+    long h = mag.hashCode();
+    return neg ? (h ^ 0x5555_5555_5555_5555l) : h;
+  }
+
+  @Override
+  public string toString() {
+    return toBigInt().toString();
+  }
+}

@@ -1,0 +1,616 @@
+import parent security;
+
+// ==================== Field Element GF(2^255 - 19) in 5x51-bit Limbs ====================
+
+private const ulong FE25519_MASK51 = 0x7FFFF_FFFF_FFFFul;
+private const SecureRandom CURVE_RNG = new SecureRandom();
+
+/**
+ * Generates `count` cryptographically secure random bytes backed by the OS CSPRNG.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] secure_random_bytes(ulong count) {
+  return CURVE_RNG.randBytes(count);
+}
+
+private struct Fe25519 {
+  public ulong l0;
+  public ulong l1;
+  public ulong l2;
+  public ulong l3;
+  public ulong l4;
+
+  public Fe25519() {
+    this.l0 = 0; this.l1 = 0; this.l2 = 0; this.l3 = 0; this.l4 = 0;
+  }
+
+  public Fe25519(ulong l0, ulong l1, ulong l2, ulong l3, ulong l4) {
+    this.l0 = l0; this.l1 = l1; this.l2 = l2; this.l3 = l3; this.l4 = l4;
+  }
+}
+
+@Inline(InlineMode.ALWAYS)
+private Fe25519 fe_zero() { return Fe25519(0, 0, 0, 0, 0); }
+
+@Inline(InlineMode.ALWAYS)
+private Fe25519 fe_one() { return Fe25519(1, 0, 0, 0, 0); }
+
+private Fe25519 fe_carry(Fe25519 h) {
+  ulong h0 = h.l0; ulong h1 = h.l1; ulong h2 = h.l2; ulong h3 = h.l3; ulong h4 = h.l4;
+  for (ulong pass = 0; pass < 2; pass++) {
+    ulong c = h0 >> 51; h0 &= FE25519_MASK51; h1 += c;
+    c = h1 >> 51; h1 &= FE25519_MASK51; h2 += c;
+    c = h2 >> 51; h2 &= FE25519_MASK51; h3 += c;
+    c = h3 >> 51; h3 &= FE25519_MASK51; h4 += c;
+    c = h4 >> 51; h4 &= FE25519_MASK51; h0 += c * 19;
+  }
+  return Fe25519(h0, h1, h2, h3, h4);
+}
+
+private Fe25519 fe_from_bytes(const ubyte* b) {
+  ulong t0 = bytes.read_u64_le(b);
+  ulong t1 = bytes.read_u64_le(b + 8);
+  ulong t2 = bytes.read_u64_le(b + 16);
+  ulong t3 = bytes.read_u64_le(b + 24);
+  return Fe25519(
+    t0 & FE25519_MASK51,
+    ((t0 >> 51) | (t1 << 13)) & FE25519_MASK51,
+    ((t1 >> 38) | (t2 << 26)) & FE25519_MASK51,
+    ((t2 >> 25) | (t3 << 39)) & FE25519_MASK51,
+    (t3 >> 12) & FE25519_MASK51
+  );
+}
+
+private void fe_to_bytes(Fe25519 x, ubyte* out) {
+  Fe25519 h = fe_carry(x);
+  ulong h0 = h.l0; ulong h1 = h.l1; ulong h2 = h.l2; ulong h3 = h.l3; ulong h4 = h.l4;
+  // Canonical reduction mod 2^255 - 19: q = (h + 19) >> 255
+  ulong q = (h0 + 19) >> 51;
+  q = (h1 + q) >> 51;
+  q = (h2 + q) >> 51;
+  q = (h3 + q) >> 51;
+  q = (h4 + q) >> 51;
+
+  h0 += 19 * q;
+  ulong c = h0 >> 51; h0 &= FE25519_MASK51; h1 += c;
+  c = h1 >> 51; h1 &= FE25519_MASK51; h2 += c;
+  c = h2 >> 51; h2 &= FE25519_MASK51; h3 += c;
+  c = h3 >> 51; h3 &= FE25519_MASK51; h4 += c;
+  h4 &= FE25519_MASK51;
+
+  bytes.write_u64_le(out,      h0 | (h1 << 51));
+  bytes.write_u64_le(out + 8,  (h1 >> 13) | (h2 << 38));
+  bytes.write_u64_le(out + 16, (h2 >> 26) | (h3 << 25));
+  bytes.write_u64_le(out + 24, (h3 >> 39) | (h4 << 12));
+}
+
+private Fe25519 fe_add(Fe25519 a, Fe25519 b) {
+  return fe_carry(Fe25519(a.l0 + b.l0, a.l1 + b.l1, a.l2 + b.l2, a.l3 + b.l3, a.l4 + b.l4));
+}
+
+private Fe25519 fe_sub(Fe25519 a, Fe25519 b) {
+  // Add 2*p to prevent unsigned underflow
+  return fe_carry(Fe25519(
+    a.l0 + 0xFFFF_FFFF_FFFD_Aul - b.l0,
+    a.l1 + 0xFFFF_FFFF_FFFF_Eul - b.l1,
+    a.l2 + 0xFFFF_FFFF_FFFF_Eul - b.l2,
+    a.l3 + 0xFFFF_FFFF_FFFF_Eul - b.l3,
+    a.l4 + 0xFFFF_FFFF_FFFF_Eul - b.l4
+  ));
+}
+
+private Fe25519 fe_neg(Fe25519 a) {
+  return fe_sub(fe_zero(), a);
+}
+
+private Fe25519 fe_mul(Fe25519 a, Fe25519 b) {
+  ucent a0 = (ucent) a.l0; ucent a1 = (ucent) a.l1; ucent a2 = (ucent) a.l2; ucent a3 = (ucent) a.l3; ucent a4 = (ucent) a.l4;
+  ucent b0 = (ucent) b.l0; ucent b1 = (ucent) b.l1; ucent b2 = (ucent) b.l2; ucent b3 = (ucent) b.l3; ucent b4 = (ucent) b.l4;
+  ucent b1_19 = b1 * 19u128;
+  ucent b2_19 = b2 * 19u128;
+  ucent b3_19 = b3 * 19u128;
+  ucent b4_19 = b4 * 19u128;
+
+  ucent t0 = a0 * b0 + a1 * b4_19 + a2 * b3_19 + a3 * b2_19 + a4 * b1_19;
+  ucent t1 = a0 * b1 + a1 * b0    + a2 * b4_19 + a3 * b3_19 + a4 * b2_19;
+  ucent t2 = a0 * b2 + a1 * b1    + a2 * b0    + a3 * b4_19 + a4 * b3_19;
+  ucent t3 = a0 * b3 + a1 * b2    + a2 * b1    + a3 * b0    + a4 * b4_19;
+  ucent t4 = a0 * b4 + a1 * b3    + a2 * b2    + a3 * b1    + a4 * b0;
+
+  ucent mask = (ucent) FE25519_MASK51;
+  ucent c = t0 >> 51u128; ulong r0 = (ulong) (t0 & mask); t1 += c;
+  c = t1 >> 51u128; ulong r1 = (ulong) (t1 & mask); t2 += c;
+  c = t2 >> 51u128; ulong r2 = (ulong) (t2 & mask); t3 += c;
+  c = t3 >> 51u128; ulong r3 = (ulong) (t3 & mask); t4 += c;
+  c = t4 >> 51u128; ulong r4 = (ulong) (t4 & mask);
+  ulong r0Plus = r0 + (ulong) (c * 19u128);
+  ulong c2 = r0Plus >> 51;
+  r0 = r0Plus & FE25519_MASK51;
+  r1 += c2;
+  return Fe25519(r0, r1, r2, r3, r4);
+}
+
+private Fe25519 fe_sq(Fe25519 a) {
+  return fe_mul(a, a);
+}
+
+private Fe25519 fe_sq_n(Fe25519 a, ulong times) {
+  Fe25519 r = a;
+  for (ulong i = 0; i < times; i++) {
+    r = fe_sq(r);
+  }
+  return r;
+}
+
+private Fe25519 fe_invert(Fe25519 z) {
+  Fe25519 z2 = fe_sq(z);
+  Fe25519 z9 = fe_mul(fe_sq_n(z2, 2), z);
+  Fe25519 z11 = fe_mul(z9, z2);
+  Fe25519 z_5_0 = fe_mul(fe_sq(z11), z9);
+  Fe25519 z_10_0 = fe_mul(fe_sq_n(z_5_0, 5), z_5_0);
+  Fe25519 z_20_0 = fe_mul(fe_sq_n(z_10_0, 10), z_10_0);
+  Fe25519 z_40_0 = fe_mul(fe_sq_n(z_20_0, 20), z_20_0);
+  Fe25519 z_50_0 = fe_mul(fe_sq_n(z_40_0, 10), z_10_0);
+  Fe25519 z_100_0 = fe_mul(fe_sq_n(z_50_0, 50), z_50_0);
+  Fe25519 z_200_0 = fe_mul(fe_sq_n(z_100_0, 100), z_100_0);
+  Fe25519 z_250_0 = fe_mul(fe_sq_n(z_200_0, 50), z_50_0);
+  return fe_mul(fe_sq_n(z_250_0, 5), z11);
+}
+
+private Fe25519 fe_pow22523(Fe25519 z) {
+  Fe25519 z2 = fe_sq(z);
+  Fe25519 z9 = fe_mul(fe_sq_n(z2, 2), z);
+  Fe25519 z11 = fe_mul(z9, z2);
+  Fe25519 z_5_0 = fe_mul(fe_sq(z11), z9);
+  Fe25519 z_10_0 = fe_mul(fe_sq_n(z_5_0, 5), z_5_0);
+  Fe25519 z_20_0 = fe_mul(fe_sq_n(z_10_0, 10), z_10_0);
+  Fe25519 z_40_0 = fe_mul(fe_sq_n(z_20_0, 20), z_20_0);
+  Fe25519 z_50_0 = fe_mul(fe_sq_n(z_40_0, 10), z_10_0);
+  Fe25519 z_100_0 = fe_mul(fe_sq_n(z_50_0, 50), z_50_0);
+  Fe25519 z_200_0 = fe_mul(fe_sq_n(z_100_0, 100), z_100_0);
+  Fe25519 z_250_0 = fe_mul(fe_sq_n(z_200_0, 50), z_50_0);
+  return fe_mul(fe_sq_n(z_250_0, 2), z);
+}
+
+@Inline(InlineMode.ALWAYS)
+private void fe_cswap(Fe25519* a, Fe25519* b, ulong cond) {
+  ulong mask = 0ul - (cond & 1ul);
+  ulong t0 = mask & (a.l0 ^ b.l0); a.l0 ^= t0; b.l0 ^= t0;
+  ulong t1 = mask & (a.l1 ^ b.l1); a.l1 ^= t1; b.l1 ^= t1;
+  ulong t2 = mask & (a.l2 ^ b.l2); a.l2 ^= t2; b.l2 ^= t2;
+  ulong t3 = mask & (a.l3 ^ b.l3); a.l3 ^= t3; b.l3 ^= t3;
+  ulong t4 = mask & (a.l4 ^ b.l4); a.l4 ^= t4; b.l4 ^= t4;
+}
+
+// ==================== X25519 Key Exchange (RFC 7748) ====================
+
+/**
+ * X25519 Diffie–Hellman key pair (32-byte private key + 32-byte public u-coordinate).
+ *
+ * @see x25519_generate_keypair
+ * @see x25519_shared_secret
+ * @since 0.1.7
+ */
+public struct X25519KeyPair {
+  /** 32-byte private scalar. */
+  public ubyte[] privateKey;
+  /** 32-byte public u-coordinate. */
+  public ubyte[] publicKey;
+
+  public X25519KeyPair() {
+    this.privateKey = new ubyte[0];
+    this.publicKey = new ubyte[0];
+  }
+
+  public X25519KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
+    this.privateKey = privateKey;
+    this.publicKey = publicKey;
+  }
+}
+
+/**
+ * Raw RFC 7748 §5 **X25519** scalar multiplication `X25519(k, u)` using a
+ * constant-time Montgomery ladder over $GF(2^{255}-19)$.
+ *
+ * @throws IllegalArgumentException If either slice is not 32 bytes.
+ * @since 0.1.7
+ */
+public ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) {
+  if (scalar32.length != 32) {
+    throw new IllegalArgumentException("X25519 scalar must be 32 bytes (got \{scalar32.length})");
+  }
+  if (uCoord32.length != 32) {
+    throw new IllegalArgumentException("X25519 u-coordinate must be 32 bytes (got \{uCoord32.length})");
+  }
+
+  ubyte[32] k = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  mem.copy((void*) &k[0], (const void*) scalar32.buffer, 32);
+  k[0] &= 248;
+  k[31] &= 127;
+  k[31] |= 64;
+
+  Fe25519 x1 = fe_from_bytes(uCoord32.buffer);
+  Fe25519 x2 = fe_one();
+  Fe25519 z2 = fe_zero();
+  Fe25519 x3 = x1;
+  Fe25519 z3 = fe_one();
+  Fe25519 a24 = Fe25519(121665, 0, 0, 0, 0);
+
+  ulong swapFlag = 0;
+  ulong t = 255;
+  while (t > 0) {
+    t--;
+    ulong kt = ((ulong) (k[t >> 3] >> (ubyte) (t & 7))) & 1ul;
+    swapFlag ^= kt;
+    fe_cswap(&x2, &x3, swapFlag);
+    fe_cswap(&z2, &z3, swapFlag);
+    swapFlag = kt;
+
+    Fe25519 A = fe_add(x2, z2);
+    Fe25519 AA = fe_sq(A);
+    Fe25519 B = fe_sub(x2, z2);
+    Fe25519 BB = fe_sq(B);
+    Fe25519 E = fe_sub(AA, BB);
+    Fe25519 C = fe_add(x3, z3);
+    Fe25519 D = fe_sub(x3, z3);
+    Fe25519 DA = fe_mul(D, A);
+    Fe25519 CB = fe_mul(C, B);
+    x3 = fe_sq(fe_add(DA, CB));
+    z3 = fe_mul(x1, fe_sq(fe_sub(DA, CB)));
+    x2 = fe_mul(AA, BB);
+    z2 = fe_mul(E, fe_add(AA, fe_mul(a24, E)));
+  }
+  fe_cswap(&x2, &x3, swapFlag);
+  fe_cswap(&z2, &z3, swapFlag);
+  secure_zero(&k[0], 32);
+
+  ubyte[] out = new ubyte[32];
+  fe_to_bytes(fe_mul(x2, fe_invert(z2)), out.buffer);
+  return out;
+}
+
+/** Derives the 32-byte X25519 public key from a 32-byte private key. */
+public ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
+  ubyte[32] basepoint = {
+    9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  return x25519(privateKey32, basepoint);
+}
+
+/** Generates a fresh random X25519 key pair using the OS CSPRNG. */
+public X25519KeyPair x25519_generate_keypair() {
+  ubyte[] priv = secure_random_bytes(32);
+  ubyte[] pub = x25519_public_key(priv);
+  return X25519KeyPair(priv, pub);
+}
+
+/**
+ * Computes the 32-byte X25519 ECDH shared secret and rejects all-zero low-order
+ * outputs as required by RFC 7748 §6.1.
+ *
+ * @throws SecurityException If the derived shared secret is all zeros (low-order peer key).
+ */
+public ubyte[] x25519_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey32) {
+  ubyte[] secret = x25519(privateKey32, peerPublicKey32);
+  ubyte[32] zeros = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  if (constant_time_equal(secret, zeros)) {
+    secure_zero(secret);
+    throw new SecurityException("X25519 shared secret is all zeros (low-order peer public key)");
+  }
+  return secret;
+}
+
+// ==================== Ed25519 Digital Signatures (RFC 8032) ====================
+
+private struct EdPoint {
+  public Fe25519 x;
+  public Fe25519 y;
+  public Fe25519 z;
+  public Fe25519 t;
+
+  public EdPoint() {
+    this.x = fe_zero(); this.y = fe_one(); this.z = fe_one(); this.t = fe_zero();
+  }
+
+  public EdPoint(Fe25519 x, Fe25519 y, Fe25519 z, Fe25519 t) {
+    this.x = x; this.y = y; this.z = z; this.t = t;
+  }
+}
+
+@Inline(InlineMode.ALWAYS)
+private Fe25519 ed_fe_d() {
+  return Fe25519(0x34dca135978a3ul, 0x1a8283b156ebdul, 0x5e7a26001c029ul, 0x739c663a03cbbul, 0x52036cee2b6fful);
+}
+
+@Inline(InlineMode.ALWAYS)
+private Fe25519 ed_fe_d2() {
+  return Fe25519(0x69b9426b2f159ul, 0x35050762add7aul, 0x3cf44c0038052ul, 0x6738cc7407977ul, 0x2406d9dc56dfful);
+}
+
+@Inline(InlineMode.ALWAYS)
+private Fe25519 ed_fe_sqrt_m1() {
+  return Fe25519(0x61b274a0ea0b0ul, 0x0d5a5fc8f189dul, 0x7ef5e9cbd0c60ul, 0x78595a6804c9eul, 0x2b8324804fc1dul);
+}
+
+@Inline(InlineMode.ALWAYS)
+private EdPoint ed_basepoint() {
+  return EdPoint(
+    Fe25519(0x62d608f25d51aul, 0x412a4b4f6592aul, 0x75b7171a4b31dul, 0x1ff60527118feul, 0x216936d3cd6e5ul),
+    Fe25519(0x6666666666658ul, 0x4ccccccccccccul, 0x1999999999999ul, 0x3333333333333ul, 0x6666666666666ul),
+    fe_one(),
+    Fe25519(0x68ab3a5b7dda3ul, 0x00eea2a5eadbbul, 0x2af8df483c27eul, 0x332b375274732ul, 0x67875f0fd78b7ul)
+  );
+}
+
+private EdPoint ed_add(EdPoint p, EdPoint q) {
+  Fe25519 A = fe_mul(fe_sub(p.y, p.x), fe_sub(q.y, q.x));
+  Fe25519 B = fe_mul(fe_add(p.y, p.x), fe_add(q.y, q.x));
+  Fe25519 C = fe_mul(fe_mul(p.t, ed_fe_d2()), q.t);
+  Fe25519 D = fe_mul(fe_add(p.z, p.z), q.z);
+  Fe25519 E = fe_sub(B, A);
+  Fe25519 F = fe_sub(D, C);
+  Fe25519 G = fe_add(D, C);
+  Fe25519 H = fe_add(B, A);
+  return EdPoint(fe_mul(E, F), fe_mul(G, H), fe_mul(F, G), fe_mul(E, H));
+}
+
+private void ed_cswap(EdPoint* p, EdPoint* q, ulong cond) {
+  fe_cswap(&p.x, &q.x, cond);
+  fe_cswap(&p.y, &q.y, cond);
+  fe_cswap(&p.z, &q.z, cond);
+  fe_cswap(&p.t, &q.t, cond);
+}
+
+private EdPoint ed_scalarmult(EdPoint point, const ubyte* scalarLe32) {
+  EdPoint r0 = EdPoint();
+  EdPoint r1 = point;
+  ulong t = 256;
+  while (t > 0) {
+    t--;
+    ulong bit = ((ulong) (scalarLe32[t >> 3] >> (ubyte) (t & 7))) & 1ul;
+    ed_cswap(&r0, &r1, bit);
+    r1 = ed_add(r0, r1);
+    r0 = ed_add(r0, r0);
+    ed_cswap(&r0, &r1, bit);
+  }
+  return r0;
+}
+
+private ubyte[] ed_encode_point(EdPoint p) {
+  Fe25519 zi = fe_invert(p.z);
+  ubyte[32] xBytes = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  fe_to_bytes(fe_mul(p.x, zi), &xBytes[0]);
+  ubyte[] out = new ubyte[32];
+  fe_to_bytes(fe_mul(p.y, zi), out.buffer);
+  out[31] |= (xBytes[0] & 1) << 7;
+  return out;
+}
+
+private Maybe<EdPoint> ed_decode_point(Slice<const ubyte> enc) {
+  if (enc.length != 32) {
+    return Maybe<EdPoint>.none();
+  }
+  ubyte signBit = (enc.buffer[31] >> 7) & 1;
+
+  // RFC 8032 §5.1.3: reject non-canonical y >= 2^255 - 19
+  ubyte[32] yCheck = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  mem.copy((void*) &yCheck[0], (const void*) enc.buffer, 32);
+  yCheck[31] &= 0x7F;
+  BigUInt yInt = BigUInt.fromBytesLE(yCheck);
+  BigUInt p25519 = BigUInt.ONE.shl(255).sub(BigUInt.of(19));
+  if (yInt.compareTo(p25519) >= 0) {
+    return Maybe<EdPoint>.none();
+  }
+
+  Fe25519 y = fe_from_bytes(enc.buffer);
+  Fe25519 y2 = fe_sq(y);
+  Fe25519 u = fe_sub(y2, fe_one());
+  Fe25519 v = fe_add(fe_mul(y2, ed_fe_d()), fe_one());
+  Fe25519 v3 = fe_mul(fe_sq(v), v);
+  Fe25519 v7 = fe_mul(fe_sq(v3), v);
+  Fe25519 x = fe_mul(fe_mul(u, v3), fe_pow22523(fe_mul(u, v7)));
+
+  Fe25519 vx2 = fe_mul(v, fe_sq(x));
+  ubyte[32] bVx2 = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  ubyte[32] bU = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  fe_to_bytes(vx2, &bVx2[0]);
+  fe_to_bytes(u, &bU[0]);
+  if (!constant_time_equal(bVx2, bU)) {
+    ubyte[32] bSum = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    ubyte[32] zeros = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    fe_to_bytes(fe_add(vx2, u), &bSum[0]);
+    if (constant_time_equal(bSum, zeros)) {
+      x = fe_mul(x, ed_fe_sqrt_m1());
+    } else {
+      return Maybe<EdPoint>.none();
+    }
+  }
+
+  ubyte[32] xBytes = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  ubyte[32] zeros2 = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  fe_to_bytes(x, &xBytes[0]);
+  if (constant_time_equal(xBytes, zeros2) && signBit == 1) {
+    return Maybe<EdPoint>.none();
+  }
+  if ((xBytes[0] & 1) != signBit) {
+    x = fe_neg(x);
+  }
+  return some(EdPoint(x, y, fe_one(), fe_mul(x, y)));
+}
+
+private BigUInt ed_group_order_l() {
+  return BigUInt.fromHex("1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed");
+}
+
+/**
+ * Ed25519 digital signature key pair (32-byte secret seed + 32-byte public key).
+ *
+ * @see ed25519_generate_keypair
+ * @see ed25519_sign
+ * @see ed25519_verify
+ * @since 0.1.7
+ */
+public struct Ed25519KeyPair {
+  /** 32-byte private seed (RFC 8032). */
+  public ubyte[] seed;
+  /** 32-byte compressed Edwards25519 public key. */
+  public ubyte[] publicKey;
+
+  public Ed25519KeyPair() {
+    this.seed = new ubyte[0];
+    this.publicKey = new ubyte[0];
+  }
+
+  public Ed25519KeyPair(ubyte[] seed, ubyte[] publicKey) {
+    this.seed = seed;
+    this.publicKey = publicKey;
+  }
+}
+
+/** Derives the 32-byte Ed25519 public key from a 32-byte private seed. */
+public ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
+  if (seed32.length != 32) {
+    throw new IllegalArgumentException("Ed25519 seed must be 32 bytes (got \{seed32.length})");
+  }
+  ubyte[] h = sha512(seed32);
+  ubyte[32] a = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  mem.copy((void*) &a[0], (const void*) h.buffer, 32);
+  secure_zero(h);
+  a[0] &= 248;
+  a[31] &= 63;
+  a[31] |= 64;
+  ubyte[] pub = ed_encode_point(ed_scalarmult(ed_basepoint(), &a[0]));
+  secure_zero(&a[0], 32);
+  return pub;
+}
+
+/** Generates a fresh random Ed25519 key pair using the OS CSPRNG. */
+public Ed25519KeyPair ed25519_generate_keypair() {
+  ubyte[] seed = secure_random_bytes(32);
+  ubyte[] pub = ed25519_public_key(seed);
+  return Ed25519KeyPair(seed, pub);
+}
+
+/**
+ * Signs `message` with a 32-byte Ed25519 `seed32` (RFC 8032 §5.1.6), returning
+ * a deterministic 64-byte signature `R || S`.
+ */
+public ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> message) {
+  if (seed32.length != 32) {
+    throw new IllegalArgumentException("Ed25519 seed must be 32 bytes (got \{seed32.length})");
+  }
+  BigUInt L = ed_group_order_l();
+
+  ubyte[] h = sha512(seed32);
+  ubyte[32] aBytes = {
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+  };
+  mem.copy((void*) &aBytes[0], (const void*) h.buffer, 32);
+  aBytes[0] &= 248;
+  aBytes[31] &= 63;
+  aBytes[31] |= 64;
+
+  ubyte[] pub = ed_encode_point(ed_scalarmult(ed_basepoint(), &aBytes[0]));
+
+  // r = SHA512(prefix || message) mod L
+  Sha512 rHash = new Sha512();
+  rHash.update(h[32..64]);
+  rHash.update(message);
+  ubyte[] rDigest = rHash.digest();
+  BigUInt rScalar = BigUInt.fromBytesLE(rDigest).rem(L);
+  ubyte[] rScalarBytes = rScalar.toBytesLE(32);
+  ubyte[] R = ed_encode_point(ed_scalarmult(ed_basepoint(), rScalarBytes.buffer));
+
+  // k = SHA512(R || pub || message) mod L
+  Sha512 kHash = new Sha512();
+  kHash.update(R);
+  kHash.update(pub);
+  kHash.update(message);
+  ubyte[] kDigest = kHash.digest();
+  BigUInt kScalar = BigUInt.fromBytesLE(kDigest).rem(L);
+
+  BigUInt aScalar = BigUInt.fromBytesLE(aBytes);
+  BigUInt sScalar = rScalar.add(kScalar.mul(aScalar)).rem(L);
+  ubyte[] S = sScalar.toBytesLE(32);
+
+  secure_zero(h);
+  secure_zero(&aBytes[0], 32);
+  secure_zero(rDigest);
+  secure_zero(rScalarBytes);
+
+  return bytes.bytes_concat(R, S);
+}
+
+/**
+ * Verifies a 64-byte Ed25519 signature against `publicKey32` and `message`
+ * per RFC 8032 §5.1.7 (enforces canonical $S < L$ and canonical point encodings).
+ */
+public boolean ed25519_verify(Slice<const ubyte> publicKey32, Slice<const ubyte> message, Slice<const ubyte> signature64) {
+  if (publicKey32.length != 32 || signature64.length != 64) {
+    return false;
+  }
+  BigUInt L = ed_group_order_l();
+  BigUInt sScalar = BigUInt.fromBytesLE(signature64[32..64]);
+  if (sScalar.compareTo(L) >= 0) {
+    return false;
+  }
+
+  Maybe<EdPoint> optA = ed_decode_point(publicKey32);
+  if (!optA.isPresent) {
+    return false;
+  }
+  Maybe<EdPoint> optR = ed_decode_point(signature64[0..32]);
+  if (!optR.isPresent) {
+    return false;
+  }
+
+  Sha512 kHash = new Sha512();
+  kHash.update(signature64[0..32]);
+  kHash.update(publicKey32);
+  kHash.update(message);
+  ubyte[] kDigest = kHash.digest();
+  BigUInt kScalar = BigUInt.fromBytesLE(kDigest).rem(L);
+  ubyte[] kBytes = kScalar.toBytesLE(32);
+
+  ubyte[] sBytes = sScalar.toBytesLE(32);
+  ubyte[] lhs = ed_encode_point(ed_scalarmult(ed_basepoint(), sBytes.buffer));
+  EdPoint kA = ed_scalarmult(optA.unwrap(), kBytes.buffer);
+  ubyte[] rhs = ed_encode_point(ed_add(optR.unwrap(), kA));
+  return constant_time_equal(lhs, rhs);
+}

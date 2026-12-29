@@ -1,0 +1,83 @@
+import parent security;
+
+private volatile ubyte ct_zero_sink = 0;
+
+/**
+ * Compares two byte slices in constant time with respect to their contents
+ * (never short-circuiting on the first differing byte) to resist timing
+ * side-channel attacks during MAC, tag, and password verification.
+ *
+ * Returns `false` immediately only if `a.length != b.length`.
+ *
+ * @since 0.1.7
+ */
+public boolean constant_time_equal(Slice<const ubyte> a, Slice<const ubyte> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  const ubyte* pa = a.buffer;
+  const ubyte* pb = b.buffer;
+  uint diff = 0;
+  for (ulong i = 0; i < a.length; i++) {
+    diff |= (uint) (pa[i] ^ pb[i]);
+  }
+  return diff == 0;
+}
+
+/** Constant-time equality comparison for UTF-8 strings. */
+public boolean constant_time_equal(string a, string b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  const ubyte* pa = a.buffer;
+  const ubyte* pb = b.buffer;
+  uint diff = 0;
+  for (ulong i = 0; i < a.length; i++) {
+    diff |= (uint) (pa[i] ^ pb[i]);
+  }
+  return diff == 0;
+}
+
+/** Branchless constant-time select: returns `ifTrue` when `cond` is `true`, else `ifFalse`. */
+@Inline(InlineMode.ALWAYS)
+public ubyte constant_time_select(boolean cond, ubyte ifTrue, ubyte ifFalse) {
+  uint mask = 0u32 - (cond ? 1u32 : 0u32);
+  return (ubyte) ((((uint) ifTrue) & mask) | (((uint) ifFalse) & (~mask)));
+}
+
+/** Branchless constant-time select for 32-bit unsigned integers. */
+@Inline(InlineMode.ALWAYS)
+public uint constant_time_select(boolean cond, uint ifTrue, uint ifFalse) {
+  uint mask = 0u32 - (cond ? 1u32 : 0u32);
+  return (ifTrue & mask) | (ifFalse & (~mask));
+}
+
+/** Branchless constant-time select for 64-bit unsigned integers. */
+@Inline(InlineMode.ALWAYS)
+public ulong constant_time_select(boolean cond, ulong ifTrue, ulong ifFalse) {
+  ulong mask = 0ul - (cond ? 1ul : 0ul);
+  return (ifTrue & mask) | (ifFalse & (~mask));
+}
+
+/**
+ * Overwrites `len` bytes at `ptr` with zeros using a volatile memory barrier
+ * so dead-store elimination cannot strip wiping of secret keys or buffers.
+ *
+ * @since 0.1.7
+ */
+public void secure_zero(ubyte* ptr, ulong len) {
+  if (ptr == null || len == 0) {
+    return;
+  }
+  ubyte acc = 0;
+  for (ulong i = 0; i < len; i++) {
+    ptr[i] = 0;
+    acc |= ptr[i];
+  }
+  ct_zero_sink = acc;
+}
+
+/** Overwrites every byte in `buf` with zeros using a volatile barrier. */
+public void secure_zero(Slice<ubyte> buf) {
+  secure_zero(buf.buffer, buf.length);
+}

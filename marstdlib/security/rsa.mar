@@ -1,0 +1,415 @@
+import parent security;
+
+// ==================== RSA Key Types ====================
+
+/**
+ * Immutable RSA public key `(n, e)` powered by `math.BigUInt`.
+ *
+ * @see RsaPrivateKey
+ * @see rsa_pkcs1v15_verify
+ * @see rsa_pss_verify
+ * @since 0.1.7
+ */
+public class RsaPublicKey {
+  private BigUInt modN;
+  private BigUInt expE;
+
+  /** Creates an `RsaPublicKey` from modulus `n` and public exponent `e`. */
+  public RsaPublicKey(BigUInt n, BigUInt e) {
+    if (n == null || e == null) {
+      throw new NullPointerException("RSA modulus and exponent must not be null.");
+    }
+    if (n.bitLength < 512) {
+      throw new IllegalArgumentException("RSA modulus must be at least 512 bits (got \{n.bitLength})");
+    }
+    if (e.compareTo(BigUInt.of(3)) < 0 || e.isEven) {
+      throw new IllegalArgumentException("RSA public exponent must be an odd integer >= 3");
+    }
+    this.modN = n;
+    this.expE = e;
+  }
+
+  /** Creates an `RsaPublicKey` from big-endian unsigned byte arrays. */
+  public static RsaPublicKey fromBytesBE(Slice<const ubyte> nBytes, Slice<const ubyte> eBytes) {
+    return new RsaPublicKey(BigUInt.fromBytesBE(nBytes), BigUInt.fromBytesBE(eBytes));
+  }
+
+  /** Modulus `n`. */
+  public BigUInt modulus => modN;
+  /** Public exponent `e`. */
+  public BigUInt exponent => expE;
+  /** Bit length of modulus `n`. */
+  public ulong modulusBits => modN.bitLength;
+  /** Byte length `k = ceil(bitLength(n) / 8)` of RSA signatures and ciphertexts. */
+  public ulong modulusBytes => (modN.bitLength + 7) / 8;
+
+  /** Raw RSA public operation `m^e mod n`. */
+  public BigUInt publicOp(BigUInt m) {
+    if (m.compareTo(modN) >= 0) {
+      throw new IllegalArgumentException("RSA message representative out of range");
+    }
+    return m.modPow(expE, modN);
+  }
+}
+
+/**
+ * Immutable RSA private key `(n, e, d)` with optional CRT parameters
+ * `(p, q, dp, dq, qInv)` for ~4x faster signing.
+ *
+ * @see RsaPublicKey
+ * @see rsa_pkcs1v15_sign
+ * @see rsa_pss_sign
+ * @since 0.1.7
+ */
+public class RsaPrivateKey {
+  private BigUInt modN;
+  private BigUInt expE;
+  private BigUInt expD;
+  private boolean hasCrt;
+  private BigUInt primeP;
+  private BigUInt primeQ;
+  private BigUInt crtDp;
+  private BigUInt crtDq;
+  private BigUInt crtQInv;
+
+  /** Creates an `RsaPrivateKey` from `(n, e, d)`. */
+  public RsaPrivateKey(BigUInt n, BigUInt e, BigUInt d) {
+    if (n == null || e == null || d == null) {
+      throw new NullPointerException("RSA key parameters must not be null.");
+    }
+    if (n.bitLength < 512) {
+      throw new IllegalArgumentException("RSA modulus must be at least 512 bits (got \{n.bitLength})");
+    }
+    if (d.isZero || d.compareTo(n) >= 0) {
+      throw new IllegalArgumentException("RSA private exponent out of range");
+    }
+    this.modN = n;
+    this.expE = e;
+    this.expD = d;
+    this.hasCrt = false;
+    this.primeP = BigUInt.ZERO;
+    this.primeQ = BigUInt.ZERO;
+    this.crtDp = BigUInt.ZERO;
+    this.crtDq = BigUInt.ZERO;
+    this.crtQInv = BigUInt.ZERO;
+  }
+
+  /** Creates an `RsaPrivateKey` with full CRT parameters `(p, q, dp, dq, qInv)`. */
+  public RsaPrivateKey(
+      BigUInt n, BigUInt e, BigUInt d,
+      BigUInt p, BigUInt q, BigUInt dp, BigUInt dq, BigUInt qInv
+  ) {
+    this(n, e, d);
+    if (p == null || q == null || dp == null || dq == null || qInv == null) {
+      throw new NullPointerException("RSA CRT parameters must not be null.");
+    }
+    this.hasCrt = true;
+    this.primeP = p;
+    this.primeQ = q;
+    this.crtDp = dp;
+    this.crtDq = dq;
+    this.crtQInv = qInv;
+  }
+
+  /** Modulus `n`. */
+  public BigUInt modulus => modN;
+  /** Public exponent `e`. */
+  public BigUInt exponent => expE;
+  /** Private exponent `d`. */
+  public BigUInt privateExponent => expD;
+  /** Bit length of modulus `n`. */
+  public ulong modulusBits => modN.bitLength;
+  /** Byte length `k = ceil(bitLength(n) / 8)`. */
+  public ulong modulusBytes => (modN.bitLength + 7) / 8;
+
+  /** Derives the matching `RsaPublicKey`. */
+  public RsaPublicKey publicKey() {
+    return new RsaPublicKey(modN, expE);
+  }
+
+  /** Raw RSA private operation `c^d mod n` (uses CRT when available). */
+  public BigUInt privateOp(BigUInt c) {
+    if (c.compareTo(modN) >= 0) {
+      throw new IllegalArgumentException("RSA representative out of range");
+    }
+    if (!hasCrt) {
+      return c.modPow(expD, modN);
+    }
+    BigUInt m1 = c.rem(primeP).modPow(crtDp, primeP);
+    BigUInt m2 = c.rem(primeQ).modPow(crtDq, primeQ);
+    BigUInt diff = m1.compareTo(m2.rem(primeP)) >= 0
+      ? m1.sub(m2.rem(primeP))
+      : m1.add(primeP).sub(m2.rem(primeP));
+    BigUInt h = crtQInv.mul(diff).rem(primeP);
+    return m2.add(h.mul(primeQ));
+  }
+}
+
+// ==================== MGF1 Mask Generation Function (RFC 8017 §B.2.1) ====================
+
+/**
+ * Computes `maskLen` bytes using **MGF1** (RFC 8017 Appendix B.2.1) with `alg`.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] mgf1(HashAlgorithm alg, Slice<const ubyte> seed, ulong maskLen) {
+  if (maskLen == 0) {
+    return new ubyte[0];
+  }
+  Hasher h = new_hasher(alg);
+  ulong hLen = h.digestSize();
+  ubyte[] out = new ubyte[maskLen];
+  ulong written = 0;
+  uint counter = 0u32;
+  ubyte[4] ctrBe = { 0, 0, 0, 0 };
+
+  while (written < maskLen) {
+    bytes.write_u32_be(&ctrBe[0], counter);
+    h.reset();
+    h.update(seed);
+    h.update(ctrBe);
+    ubyte[] block = h.digest();
+    ulong take = (maskLen - written) < hLen ? (maskLen - written) : hLen;
+    mem.copy((void*) (out.buffer + written), (const void*) block.buffer, take);
+    written += take;
+    counter++;
+  }
+  return out;
+}
+
+// ==================== RSASSA-PKCS1-v1_5 (RFC 8017 §8.2) ====================
+
+private ubyte[] rsa_pkcs1v15_digest_info_prefix(HashAlgorithm alg) {
+  switch (alg) {
+    case HashAlgorithm.SHA1:
+      return (ubyte[]) {
+        0x30,0x21,0x30,0x09,0x06,0x05,0x2b,0x0e,0x03,0x02,0x1a,0x05,0x00,0x04,0x14
+      };
+    case HashAlgorithm.SHA256:
+      return (ubyte[]) {
+        0x30,0x31,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01,0x05,0x00,0x04,0x20
+      };
+    case HashAlgorithm.SHA384:
+      return (ubyte[]) {
+        0x30,0x41,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x02,0x05,0x00,0x04,0x30
+      };
+    case HashAlgorithm.SHA512:
+      return (ubyte[]) {
+        0x30,0x51,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x03,0x05,0x00,0x04,0x40
+      };
+    default:
+      throw new IllegalArgumentException("RSASSA-PKCS1-v1_5 requires SHA1, SHA256, SHA384, or SHA512");
+  }
+}
+
+private ubyte[] emsa_pkcs1v15_encode(HashAlgorithm alg, Slice<const ubyte> digest, ulong emLen) {
+  ubyte[] prefix = rsa_pkcs1v15_digest_info_prefix(alg);
+  ulong tLen = prefix.length + digest.length;
+  if (emLen < tLen + 11) {
+    throw new IllegalArgumentException("RSA modulus too short for PKCS#1 v1.5 signature encoding");
+  }
+  ulong psLen = emLen - tLen - 3;
+  ubyte[] em = new ubyte[emLen];
+  em[0] = 0x00;
+  em[1] = 0x01;
+  for (ulong i = 0; i < psLen; i++) {
+    em[2 + i] = 0xFF;
+  }
+  em[2 + psLen] = 0x00;
+  mem.copy((void*) (em.buffer + 3 + psLen), (const void*) prefix.buffer, prefix.length);
+  mem.copy((void*) (em.buffer + 3 + psLen + prefix.length), (const void*) digest.buffer, digest.length);
+  return em;
+}
+
+/** Signs `message` using **RSASSA-PKCS1-v1_5** (RFC 8017 §8.2.1). */
+public ubyte[] rsa_pkcs1v15_sign(RsaPrivateKey key, HashAlgorithm alg, Slice<const ubyte> message) {
+  if (key == null) throw new NullPointerException("key must not be null.");
+  ubyte[] digest = hash_bytes(alg, message);
+  ulong k = key.modulusBytes;
+  ubyte[] em = emsa_pkcs1v15_encode(alg, digest, k);
+  BigUInt sigInt = key.privateOp(BigUInt.fromBytesBE(em));
+  return sigInt.toBytesBE(k);
+}
+
+/** Verifies an **RSASSA-PKCS1-v1_5** signature over a precomputed `digest`. */
+public boolean rsa_pkcs1v15_verify_digest(
+    RsaPublicKey key,
+    HashAlgorithm alg,
+    Slice<const ubyte> digest,
+    Slice<const ubyte> signature
+) {
+  if (key == null) return false;
+  ulong k = key.modulusBytes;
+  if (signature.length != k) {
+    return false;
+  }
+  BigUInt sInt = BigUInt.fromBytesBE(signature);
+  if (sInt.compareTo(key.modulus) >= 0) {
+    return false;
+  }
+  ubyte[] expected = emsa_pkcs1v15_encode(alg, digest, k);
+  ubyte[] actual = key.publicOp(sInt).toBytesBE(k);
+  return constant_time_equal(expected, actual);
+}
+
+/** Verifies an **RSASSA-PKCS1-v1_5** signature over `message` (RFC 8017 §8.2.2). */
+public boolean rsa_pkcs1v15_verify(
+    RsaPublicKey key,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> signature
+) {
+  return rsa_pkcs1v15_verify_digest(key, alg, hash_bytes(alg, message), signature);
+}
+
+// ==================== RSASSA-PSS (RFC 8017 §8.1 — TLS 1.3 Mandatory RSA) ====================
+
+/**
+ * Signs `message` using **RSASSA-PSS** with an explicit `salt` (useful for
+ * deterministic RFC 8017 / CAVP test vectors).
+ */
+public ubyte[] rsa_pss_sign_with_salt(
+    RsaPrivateKey key,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> salt
+) {
+  if (key == null) throw new NullPointerException("key must not be null.");
+  ubyte[] mHash = hash_bytes(alg, message);
+  ulong hLen = mHash.length;
+  ulong sLen = salt.length;
+  ulong emBits = key.modulusBits - 1;
+  ulong emLen = (emBits + 7) / 8;
+  if (emLen < hLen + sLen + 2) {
+    throw new IllegalArgumentException("RSA modulus too short for PSS encoding");
+  }
+
+  // H = Hash(0x00*8 || mHash || salt)
+  ubyte[8] zeroPad = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  Hasher h = new_hasher(alg);
+  h.update(zeroPad);
+  h.update(mHash);
+  if (sLen > 0) {
+    h.update(salt);
+  }
+  ubyte[] H = h.digest();
+
+  // DB = PS || 0x01 || salt
+  ulong dbLen = emLen - hLen - 1;
+  ulong psLen = emLen - sLen - hLen - 2;
+  ubyte[] db = new ubyte[dbLen];
+  for (ulong i = 0; i < psLen; i++) db[i] = 0;
+  db[psLen] = 0x01;
+  if (sLen > 0) {
+    mem.copy((void*) (db.buffer + psLen + 1), (const void*) salt.buffer, sLen);
+  }
+
+  ubyte[] dbMask = mgf1(alg, H, dbLen);
+  ubyte[] em = new ubyte[emLen];
+  for (ulong i = 0; i < dbLen; i++) {
+    em[i] = db[i] ^ dbMask[i];
+  }
+  ulong topZeroBits = 8 * emLen - emBits;
+  if (topZeroBits > 0) {
+    em[0] &= (ubyte) (0xFFu32 >> (uint) topZeroBits);
+  }
+  mem.copy((void*) (em.buffer + dbLen), (const void*) H.buffer, hLen);
+  em[emLen - 1] = 0xBC;
+
+  BigUInt sigInt = key.privateOp(BigUInt.fromBytesBE(em));
+  return sigInt.toBytesBE(key.modulusBytes);
+}
+
+/** Signs `message` using **RSASSA-PSS** with a random `saltLen = hashLen` salt (TLS 1.3 standard). */
+public ubyte[] rsa_pss_sign(RsaPrivateKey key, HashAlgorithm alg, Slice<const ubyte> message) {
+  ulong hLen = new_hasher(alg).digestSize();
+  ubyte[] salt = secure_random_bytes(hLen);
+  return rsa_pss_sign_with_salt(key, alg, message, salt);
+}
+
+/** Verifies an **RSASSA-PSS** signature over `message` with explicit expected `saltLen`. */
+public boolean rsa_pss_verify(
+    RsaPublicKey key,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> signature,
+    ulong saltLen
+) {
+  if (key == null) return false;
+  ulong k = key.modulusBytes;
+  if (signature.length != k) {
+    return false;
+  }
+  BigUInt sInt = BigUInt.fromBytesBE(signature);
+  if (sInt.compareTo(key.modulus) >= 0) {
+    return false;
+  }
+
+  ubyte[] mHash = hash_bytes(alg, message);
+  ulong hLen = mHash.length;
+  ulong emBits = key.modulusBits - 1;
+  ulong emLen = (emBits + 7) / 8;
+  if (emLen < hLen + saltLen + 2) {
+    return false;
+  }
+
+  BigUInt mInt = key.publicOp(sInt);
+  if (mInt.bitLength > emBits) {
+    return false;
+  }
+  ubyte[] em = mInt.toBytesBE(emLen);
+  if (em[emLen - 1] != 0xBC) {
+    return false;
+  }
+
+  ulong topZeroBits = 8 * emLen - emBits;
+  if (topZeroBits > 0) {
+    ubyte mask = (ubyte) (~(0xFFu32 >> (uint) topZeroBits));
+    if ((em[0] & mask) != 0) {
+      return false;
+    }
+  }
+
+  ulong dbLen = emLen - hLen - 1;
+  ubyte[] H = new ubyte[hLen];
+  mem.copy((void*) H.buffer, (const void*) (em.buffer + dbLen), hLen);
+  ubyte[] dbMask = mgf1(alg, H, dbLen);
+  ubyte[] db = new ubyte[dbLen];
+  for (ulong i = 0; i < dbLen; i++) {
+    db[i] = em[i] ^ dbMask[i];
+  }
+  if (topZeroBits > 0) {
+    db[0] &= (ubyte) (0xFFu32 >> (uint) topZeroBits);
+  }
+
+  ulong psLen = emLen - saltLen - hLen - 2;
+  for (ulong i = 0; i < psLen; i++) {
+    if (db[i] != 0) {
+      return false;
+    }
+  }
+  if (db[psLen] != 0x01) {
+    return false;
+  }
+
+  ubyte[8] zeroPad = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  Hasher h = new_hasher(alg);
+  h.update(zeroPad);
+  h.update(mHash);
+  if (saltLen > 0) {
+    h.update(db[(dbLen - saltLen)..dbLen]);
+  }
+  ubyte[] expectedH = h.digest();
+  return constant_time_equal(H, expectedH);
+}
+
+/** Verifies an **RSASSA-PSS** signature assuming `saltLen == hashLen` (TLS 1.3 standard). */
+public boolean rsa_pss_verify(
+    RsaPublicKey key,
+    HashAlgorithm alg,
+    Slice<const ubyte> message,
+    Slice<const ubyte> signature
+) {
+  ulong hLen = new_hasher(alg).digestSize();
+  return rsa_pss_verify(key, alg, message, signature, hLen);
+}

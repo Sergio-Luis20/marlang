@@ -13,7 +13,11 @@ import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
 import com.mar.compiler.semantic.pass.LiteralDecoder;
 import com.mar.compiler.semantic.type.TargetPlatform;
 
+import java.lang.ref.Reference;
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,10 +44,59 @@ public final class PlatformFilter {
     public record FilePlatformDirective(Position pos, List<FilePlatformArg> arguments) {
     }
 
-    private static final Map<Statement, List<FilePlatformDirective>> FILE_PLATFORM_DIRECTIVES =
-            Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Statement, Integer> EFFECTIVE_PLATFORM_MASKS =
-            Collections.synchronizedMap(new WeakHashMap<>());
+    private static final WeakIdentityMap<Statement, List<FilePlatformDirective>> FILE_PLATFORM_DIRECTIVES =
+            new WeakIdentityMap<>();
+    private static final WeakIdentityMap<Statement, Integer> EFFECTIVE_PLATFORM_MASKS =
+            new WeakIdentityMap<>();
+
+    private static final class WeakIdentityMap<K, V> {
+        private final ReferenceQueue<K> queue = new ReferenceQueue<>();
+        private final ConcurrentHashMap<Key<K>, V> map = new ConcurrentHashMap<>();
+
+        private static final class Key<K> extends WeakReference<K> {
+            private final int identityHash;
+
+            Key(K referent, ReferenceQueue<K> queue) {
+                super(referent, queue);
+                this.identityHash = System.identityHashCode(referent);
+            }
+
+            @Override
+            public int hashCode() {
+                return identityHash;
+            }
+
+            @Override
+            public boolean equals(Object obj) {
+                if (this == obj) {
+                    return true;
+                }
+                if (!(obj instanceof Key<?> other)) {
+                    return false;
+                }
+                Object a = this.get();
+                Object b = other.get();
+                return a != null && a == b;
+            }
+        }
+
+        private void expungeStale() {
+            Reference<? extends K> ref;
+            while ((ref = queue.poll()) != null) {
+                map.remove(ref);
+            }
+        }
+
+        void put(K key, V value) {
+            expungeStale();
+            map.put(new Key<>(key, queue), value);
+        }
+
+        V get(K key) {
+            expungeStale();
+            return map.get(new Key<>(key, null));
+        }
+    }
 
     private static final Pattern FILE_OR_PARENT_PLATFORM_PATTERN = Pattern.compile(
             "@(?:file:)?Platform\\s*\\(([^)]*)\\)"

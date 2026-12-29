@@ -540,3 +540,75 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   }
   return new SynchronizedNavigableMap<K, V>(map);
 }
+
+// ==================== Map-Backed Set Adapter ====================
+
+private class MapBackedSet<T> implements Set<T> {
+  private Map<T, boolean> map;
+
+  public MapBackedSet(Map<T, boolean> map) {
+    this.map = map;
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new HashSetIterator<T>(map.iterator());
+  }
+}
+
+/**
+ * Returns a `Set<T>` backed by the specified empty `Map<T, boolean>`, inheriting
+ * its ordering, concurrency, equality/identity, and weak-reference semantics
+ * (analogous to Java's `Collections.newSetFromMap`).
+ *
+ * The supplied `map` must be empty when passed and should not be accessed
+ * directly after this call to preserve set invariants.
+ *
+ * @throws NullPointerException If `map` is `null`.
+ * @throws IllegalArgumentException If `map` is not empty.
+ * @since 0.1.7
+ */
+<T> Set<T> new_set_from_map(Map<T, boolean> map) {
+  if (map == null) {
+    throw new NullPointerException("map must not be null.");
+  }
+  if (!map.isEmpty()) {
+    throw new IllegalArgumentException("Map must be empty when passed to new_set_from_map.");
+  }
+  return new MapBackedSet<T>(map);
+}

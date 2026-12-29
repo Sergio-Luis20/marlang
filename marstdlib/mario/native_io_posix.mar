@@ -9,12 +9,17 @@ private extern int* __errno_location();
 @Platform(os = "macos")
 private extern int* __error();
 
+@Expect
+private int io_posix_errno();
+
 @Platform(os = "linux")
+@Actual
 private int io_posix_errno() {
   return *__errno_location();
 }
 
 @Platform(os = "macos")
+@Actual
 private int io_posix_errno() {
   return *__error();
 }

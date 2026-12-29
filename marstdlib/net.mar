@@ -1,0 +1,38 @@
+/**module
+ * Cross-platform TCP, UDP, TLS 1.3, Proxy (SOCKS5 / HTTP CONNECT), IP addressing,
+ * and DNS networking library for Mar.
+ *
+ * Provides:
+ * - Typed network addresses: `Ipv4Addr`, `Ipv6Addr` (RFC 4291 / RFC 5952),
+ *   `IpVersion`, `IpAddr`, and `SocketAddr`;
+ * - Structured network exceptions: `NetException`, `UnknownHostException`,
+ *   `ConnectException`, `BindException`, `SocketTimeoutException`,
+ *   `TlsException`, and `ProxyException`;
+ * - DNS host resolution: `resolve_host`, `resolve_host_v4`, `resolve_host_v6`,
+ *   `resolve_socket_addr`, and `resolve_first`;
+ * - TCP client & server sockets: `TcpStream` (integrated with `mario.InputStream`
+ *   and `mario.OutputStream`), `TcpListener`, and `ShutdownMode`;
+ * - UDP datagram sockets: `UdpSocket`, `UdpRecvResult`, and `UdpPacket`;
+ * - Pure-Mar **TLS 1.3** (RFC 8446): `TlsStream`, `TlsConfig`, `TlsServerConfig`,
+ *   `TlsServerIdentity`, `TlsCipherSuite`, `TlsNamedGroup`, ALPN, SNI, X25519 /
+ *   P-256 ECDHE, Ed25519 / ECDSA P-256 / RSA-PSS verification, and X.509 chain
+ *   + hostname validation backed by `security`;
+ * - Network proxies: `ProxyConfig`, `ProxyType`, `ProxyAuth`, **SOCKS5**
+ *   (RFC 1928 / RFC 1929) and **HTTP `CONNECT`** tunnels (RFC 9110) with
+ *   seamless TLS tunneling (`connectTls`).
+ *
+ * Native backends are isolated via `@file:Platform` / `@Expect` / `@Actual`
+ * (Windows dynamic Winsock2 `ws2_32.dll` + POSIX BSD sockets on Linux/macOS).
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import collections;
+import mario;
+import mem;
+import security;
+import strings;
+import time;
+
+import child net.*;

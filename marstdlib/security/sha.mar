@@ -1,0 +1,633 @@
+import parent security;
+
+// ==================== SHA-1 (FIPS 180-4) ====================
+
+/**
+ * Streaming **SHA-1** (160-bit / 20-byte) cryptographic hash (FIPS 180-4).
+ *
+ * Provided for protocol compatibility (e.g., WebSocket `Sec-WebSocket-Accept`,
+ * HMAC-SHA1, legacy signatures). Prefer `Sha256`, `Sha512`, or `Blake2b` for
+ * new collision-resistant designs.
+ *
+ * @see sha1
+ * @see sha1_hex
+ * @since 0.1.7
+ */
+public class Sha1 implements Hasher {
+  public static const ulong DIGEST_SIZE = 20;
+  public static const ulong BLOCK_SIZE  = 64;
+
+  private uint[5] state;
+  private ubyte[64] block;
+  private ulong blockLen;
+  private ulong totalBytes;
+
+  public Sha1() {
+    reset();
+  }
+
+  @Override
+  public ulong digestSize() { return DIGEST_SIZE; }
+
+  @Override
+  public ulong blockSize() { return BLOCK_SIZE; }
+
+  @Override
+  public void reset() {
+    state[0] = 0x67452301u32;
+    state[1] = 0xEFCDAB89u32;
+    state[2] = 0x98BADCFEu32;
+    state[3] = 0x10325476u32;
+    state[4] = 0xC3D2E1F0u32;
+    for (ulong i = 0; i < 64; i++) {
+      block[i] = 0;
+    }
+    blockLen = 0;
+    totalBytes = 0;
+  }
+
+  private void compress(const ubyte* ptr) {
+    uint[80] w = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    for (ulong i = 0; i < 16; i++) {
+      w[i] = bytes.read_u32_be(ptr + i * 4);
+    }
+    for (ulong i = 16; i < 80; i++) {
+      w[i] = bytes.rotate_left(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1u32);
+    }
+
+    uint a = state[0];
+    uint b = state[1];
+    uint c = state[2];
+    uint d = state[3];
+    uint e = state[4];
+
+    for (ulong i = 0; i < 80; i++) {
+      uint f = 0;
+      uint k = 0;
+      if (i < 20) {
+        f = (b & c) | ((~b) & d);
+        k = 0x5A827999u32;
+      } else if (i < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ED9EBA1u32;
+      } else if (i < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8F1BBCDCu32;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xCA62C1D6u32;
+      }
+      uint temp = bytes.rotate_left(a, 5u32) + f + e + k + w[i];
+      e = d;
+      d = c;
+      c = bytes.rotate_left(b, 30u32);
+      b = a;
+      a = temp;
+    }
+
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+  }
+
+  @Override
+  public void update(Slice<const ubyte> data) {
+    const ubyte* ptr = data.buffer;
+    ulong len = data.length;
+    ulong off = 0;
+    totalBytes += len;
+
+    if (blockLen > 0) {
+      ulong take = 64 - blockLen;
+      if (take > len) take = len;
+      mem.copy((void*) (&block[0] + blockLen), (const void*) ptr, take);
+      blockLen += take;
+      off += take;
+      if (blockLen == 64) {
+        compress(&block[0]);
+        blockLen = 0;
+      }
+    }
+    while (off + 64 <= len) {
+      compress(ptr + off);
+      off += 64;
+    }
+    if (off < len) {
+      ulong rem = len - off;
+      mem.copy((void*) &block[0], (const void*) (ptr + off), rem);
+      blockLen = rem;
+    }
+  }
+
+  @Override
+  public ubyte[] digest() {
+    ulong totalBits = totalBytes << 3;
+    block[blockLen] = 0x80;
+    blockLen++;
+    if (blockLen > 56) {
+      while (blockLen < 64) {
+        block[blockLen] = 0;
+        blockLen++;
+      }
+      compress(&block[0]);
+      blockLen = 0;
+    }
+    while (blockLen < 56) {
+      block[blockLen] = 0;
+      blockLen++;
+    }
+    bytes.write_u64_be(&block[0] + 56, totalBits);
+    compress(&block[0]);
+
+    ubyte[] out = new ubyte[20];
+    for (ulong i = 0; i < 5; i++) {
+      bytes.write_u32_be(out.buffer + i * 4, state[i]);
+    }
+    reset();
+    return out;
+  }
+}
+
+/** Computes the 20-byte SHA-1 digest of `data`. */
+public ubyte[] sha1(Slice<const ubyte> data) {
+  Sha1 h = new Sha1();
+  h.update(data);
+  return h.digest();
+}
+
+/** Computes the 20-byte SHA-1 digest of UTF-8 `text`. */
+public ubyte[] sha1(string text) {
+  return sha1(text.toBytes());
+}
+
+/** Computes the lowercase 40-character hexadecimal SHA-1 digest of `data`. */
+public string sha1_hex(Slice<const ubyte> data) {
+  return bytes.hex_encode(sha1(data));
+}
+
+/** Computes the lowercase 40-character hexadecimal SHA-1 digest of `text`. */
+public string sha1_hex(string text) {
+  return bytes.hex_encode(sha1(text));
+}
+
+// ==================== SHA-256 (FIPS 180-4) ====================
+
+private const uint[64] SHA256_K = {
+  0x428a2f98u32, 0x71374491u32, 0xb5c0fbcfu32, 0xe9b5dba5u32,
+  0x3956c25bu32, 0x59f111f1u32, 0x923f82a4u32, 0xab1c5ed5u32,
+  0xd807aa98u32, 0x12835b01u32, 0x243185beu32, 0x550c7dc3u32,
+  0x72be5d74u32, 0x80deb1feu32, 0x9bdc06a7u32, 0xc19bf174u32,
+  0xe49b69c1u32, 0xefbe4786u32, 0x0fc19dc6u32, 0x240ca1ccu32,
+  0x2de92c6fu32, 0x4a7484aau32, 0x5cb0a9dcu32, 0x76f988dau32,
+  0x983e5152u32, 0xa831c66du32, 0xb00327c8u32, 0xbf597fc7u32,
+  0xc6e00bf3u32, 0xd5a79147u32, 0x06ca6351u32, 0x14292967u32,
+  0x27b70a85u32, 0x2e1b2138u32, 0x4d2c6dfcu32, 0x53380d13u32,
+  0x650a7354u32, 0x766a0abbu32, 0x81c2c92eu32, 0x92722c85u32,
+  0xa2bfe8a1u32, 0xa81a664bu32, 0xc24b8b70u32, 0xc76c51a3u32,
+  0xd192e819u32, 0xd6990624u32, 0xf40e3585u32, 0x106aa070u32,
+  0x19a4c116u32, 0x1e376c08u32, 0x2748774cu32, 0x34b0bcb5u32,
+  0x391c0cb3u32, 0x4ed8aa4au32, 0x5b9cca4fu32, 0x682e6ff3u32,
+  0x748f82eeu32, 0x78a5636fu32, 0x84c87814u32, 0x8cc70208u32,
+  0x90befffau32, 0xa4506cebu32, 0xbef9a3f7u32, 0xc67178f2u32
+};
+
+/**
+ * Streaming **SHA-256** (256-bit / 32-byte) cryptographic hash (FIPS 180-4).
+ *
+ * @see sha256
+ * @see sha256_hex
+ * @since 0.1.7
+ */
+public class Sha256 implements Hasher {
+  public static const ulong DIGEST_SIZE = 32;
+  public static const ulong BLOCK_SIZE  = 64;
+
+  private uint[8] state;
+  private ubyte[64] block;
+  private ulong blockLen;
+  private ulong totalBytes;
+
+  public Sha256() {
+    reset();
+  }
+
+  @Override
+  public ulong digestSize() { return DIGEST_SIZE; }
+
+  @Override
+  public ulong blockSize() { return BLOCK_SIZE; }
+
+  @Override
+  public void reset() {
+    state[0] = 0x6a09e667u32;
+    state[1] = 0xbb67ae85u32;
+    state[2] = 0x3c6ef372u32;
+    state[3] = 0xa54ff53au32;
+    state[4] = 0x510e527fu32;
+    state[5] = 0x9b05688cu32;
+    state[6] = 0x1f83d9abu32;
+    state[7] = 0x5be0cd19u32;
+    for (ulong i = 0; i < 64; i++) {
+      block[i] = 0;
+    }
+    blockLen = 0;
+    totalBytes = 0;
+  }
+
+  private void compress(const ubyte* ptr) {
+    uint[64] w = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    for (ulong i = 0; i < 16; i++) {
+      w[i] = bytes.read_u32_be(ptr + i * 4);
+    }
+    for (ulong i = 16; i < 64; i++) {
+      uint s0 = bytes.rotate_right(w[i - 15], 7u32) ^ bytes.rotate_right(w[i - 15], 18u32) ^ (w[i - 15] >> 3u32);
+      uint s1 = bytes.rotate_right(w[i - 2], 17u32) ^ bytes.rotate_right(w[i - 2], 19u32) ^ (w[i - 2] >> 10u32);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint a = state[0];
+    uint b = state[1];
+    uint c = state[2];
+    uint d = state[3];
+    uint e = state[4];
+    uint f = state[5];
+    uint g = state[6];
+    uint h = state[7];
+
+    for (ulong i = 0; i < 64; i++) {
+      uint S1 = bytes.rotate_right(e, 6u32) ^ bytes.rotate_right(e, 11u32) ^ bytes.rotate_right(e, 25u32);
+      uint ch = (e & f) ^ ((~e) & g);
+      uint temp1 = h + S1 + ch + SHA256_K[i] + w[i];
+      uint S0 = bytes.rotate_right(a, 2u32) ^ bytes.rotate_right(a, 13u32) ^ bytes.rotate_right(a, 22u32);
+      uint maj = (a & b) ^ (a & c) ^ (b & c);
+      uint temp2 = S0 + maj;
+
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2;
+    }
+
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+  }
+
+  @Override
+  public void update(Slice<const ubyte> data) {
+    const ubyte* ptr = data.buffer;
+    ulong len = data.length;
+    ulong off = 0;
+    totalBytes += len;
+
+    if (blockLen > 0) {
+      ulong take = 64 - blockLen;
+      if (take > len) take = len;
+      mem.copy((void*) (&block[0] + blockLen), (const void*) ptr, take);
+      blockLen += take;
+      off += take;
+      if (blockLen == 64) {
+        compress(&block[0]);
+        blockLen = 0;
+      }
+    }
+    while (off + 64 <= len) {
+      compress(ptr + off);
+      off += 64;
+    }
+    if (off < len) {
+      ulong rem = len - off;
+      mem.copy((void*) &block[0], (const void*) (ptr + off), rem);
+      blockLen = rem;
+    }
+  }
+
+  @Override
+  public ubyte[] digest() {
+    ulong totalBits = totalBytes << 3;
+    block[blockLen] = 0x80;
+    blockLen++;
+    if (blockLen > 56) {
+      while (blockLen < 64) {
+        block[blockLen] = 0;
+        blockLen++;
+      }
+      compress(&block[0]);
+      blockLen = 0;
+    }
+    while (blockLen < 56) {
+      block[blockLen] = 0;
+      blockLen++;
+    }
+    bytes.write_u64_be(&block[0] + 56, totalBits);
+    compress(&block[0]);
+
+    ubyte[] out = new ubyte[32];
+    for (ulong i = 0; i < 8; i++) {
+      bytes.write_u32_be(out.buffer + i * 4, state[i]);
+    }
+    reset();
+    return out;
+  }
+}
+
+/** Computes the 32-byte SHA-256 digest of `data`. */
+public ubyte[] sha256(Slice<const ubyte> data) {
+  Sha256 h = new Sha256();
+  h.update(data);
+  return h.digest();
+}
+
+/** Computes the 32-byte SHA-256 digest of UTF-8 `text`. */
+public ubyte[] sha256(string text) {
+  return sha256(text.toBytes());
+}
+
+/** Computes the lowercase 64-character hexadecimal SHA-256 digest of `data`. */
+public string sha256_hex(Slice<const ubyte> data) {
+  return bytes.hex_encode(sha256(data));
+}
+
+/** Computes the lowercase 64-character hexadecimal SHA-256 digest of `text`. */
+public string sha256_hex(string text) {
+  return bytes.hex_encode(sha256(text));
+}
+
+// ==================== SHA-512 & SHA-384 (FIPS 180-4) ====================
+
+private const ulong[80] SHA512_K = {
+  0x428a2f98d728ae22ul, 0x7137449123ef65cdul, 0xb5c0fbcfec4d3b2ful, 0xe9b5dba58189dbbcul,
+  0x3956c25bf348b538ul, 0x59f111f1b605d019ul, 0x923f82a4af194f9bul, 0xab1c5ed5da6d8118ul,
+  0xd807aa98a3030242ul, 0x12835b0145706fbeul, 0x243185be4ee4b28cul, 0x550c7dc3d5ffb4e2ul,
+  0x72be5d74f27b896ful, 0x80deb1fe3b1696b1ul, 0x9bdc06a725c71235ul, 0xc19bf174cf692694ul,
+  0xe49b69c19ef14ad2ul, 0xefbe4786384f25e3ul, 0x0fc19dc68b8cd5b5ul, 0x240ca1cc77ac9c65ul,
+  0x2de92c6f592b0275ul, 0x4a7484aa6ea6e483ul, 0x5cb0a9dcbd41fbd4ul, 0x76f988da831153b5ul,
+  0x983e5152ee66dfabul, 0xa831c66d2db43210ul, 0xb00327c898fb213ful, 0xbf597fc7beef0ee4ul,
+  0xc6e00bf33da88fc2ul, 0xd5a79147930aa725ul, 0x06ca6351e003826ful, 0x142929670a0e6e70ul,
+  0x27b70a8546d22ffcul, 0x2e1b21385c26c926ul, 0x4d2c6dfc5ac42aedul, 0x53380d139d95b3dful,
+  0x650a73548baf63deul, 0x766a0abb3c77b2a8ul, 0x81c2c92e47edaee6ul, 0x92722c851482353bul,
+  0xa2bfe8a14cf10364ul, 0xa81a664bbc423001ul, 0xc24b8b70d0f89791ul, 0xc76c51a30654be30ul,
+  0xd192e819d6ef5218ul, 0xd69906245565a910ul, 0xf40e35855771202aul, 0x106aa07032bbd1b8ul,
+  0x19a4c116b8d2d0c8ul, 0x1e376c085141ab53ul, 0x2748774cdf8eeb99ul, 0x34b0bcb5e19b48a8ul,
+  0x391c0cb3c5c95a63ul, 0x4ed8aa4ae3418acbul, 0x5b9cca4f7763e373ul, 0x682e6ff3d6b2b8a3ul,
+  0x748f82ee5defb2fcul, 0x78a5636f43172f60ul, 0x84c87814a1f0ab72ul, 0x8cc702081a6439ecul,
+  0x90befffa23631e28ul, 0xa4506cebde82bde9ul, 0xbef9a3f7b2c67915ul, 0xc67178f2e372532bul,
+  0xca273eceea26619cul, 0xd186b8c721c0c207ul, 0xeada7dd6cde0eb1eul, 0xf57d4f7fee6ed178ul,
+  0x06f067aa72176fbaul, 0x0a637dc5a2c898a6ul, 0x113f9804bef90daeul, 0x1b710b35131c471bul,
+  0x28db77f523047d84ul, 0x32caab7b40c72493ul, 0x3c9ebe0a15c9bebcul, 0x431d67c49c100d4cul,
+  0x4cc5d4becb3e42b6ul, 0x597f299cfc657e2aul, 0x5fcb6fab3ad6faecul, 0x6c44198c4a475817ul
+};
+
+private class Sha512Core implements Hasher {
+  private boolean is384;
+  private ulong[8] state;
+  private ubyte[128] block;
+  private ulong blockLen;
+  private ucent totalBytes;
+
+  internal Sha512Core(boolean is384) {
+    this.is384 = is384;
+    reset();
+  }
+
+  @Override
+  public ulong digestSize() { return is384 ? 48ul : 64ul; }
+
+  @Override
+  public ulong blockSize() { return 128; }
+
+  @Override
+  public void reset() {
+    if (is384) {
+      state[0] = 0xcbbb9d5dc1059ed8ul;
+      state[1] = 0x629a292a367cd507ul;
+      state[2] = 0x9159015a3070dd17ul;
+      state[3] = 0x152fecd8f70e5939ul;
+      state[4] = 0x67332667ffc00b31ul;
+      state[5] = 0x8eb44a8768581511ul;
+      state[6] = 0xdb0c2e0d64f98fa7ul;
+      state[7] = 0x47b5481dbefa4fa4ul;
+    } else {
+      state[0] = 0x6a09e667f3bcc908ul;
+      state[1] = 0xbb67ae8584caa73bul;
+      state[2] = 0x3c6ef372fe94f82bul;
+      state[3] = 0xa54ff53a5f1d36f1ul;
+      state[4] = 0x510e527fade682d1ul;
+      state[5] = 0x9b05688c2b3e6c1ful;
+      state[6] = 0x1f83d9abfb41bd6bul;
+      state[7] = 0x5be0cd19137e2179ul;
+    }
+    for (ulong i = 0; i < 128; i++) {
+      block[i] = 0;
+    }
+    blockLen = 0;
+    totalBytes = 0u128;
+  }
+
+  private void compress(const ubyte* ptr) {
+    ulong[80] w = {
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+      0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    };
+    for (ulong i = 0; i < 16; i++) {
+      w[i] = bytes.read_u64_be(ptr + i * 8);
+    }
+    for (ulong i = 16; i < 80; i++) {
+      ulong s0 = bytes.rotate_right(w[i - 15], 1u32) ^ bytes.rotate_right(w[i - 15], 8u32) ^ (w[i - 15] >> 7ul);
+      ulong s1 = bytes.rotate_right(w[i - 2], 19u32) ^ bytes.rotate_right(w[i - 2], 61u32) ^ (w[i - 2] >> 6ul);
+      w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    ulong a = state[0];
+    ulong b = state[1];
+    ulong c = state[2];
+    ulong d = state[3];
+    ulong e = state[4];
+    ulong f = state[5];
+    ulong g = state[6];
+    ulong h = state[7];
+
+    for (ulong i = 0; i < 80; i++) {
+      ulong S1 = bytes.rotate_right(e, 14u32) ^ bytes.rotate_right(e, 18u32) ^ bytes.rotate_right(e, 41u32);
+      ulong ch = (e & f) ^ ((~e) & g);
+      ulong temp1 = h + S1 + ch + SHA512_K[i] + w[i];
+      ulong S0 = bytes.rotate_right(a, 28u32) ^ bytes.rotate_right(a, 34u32) ^ bytes.rotate_right(a, 39u32);
+      ulong maj = (a & b) ^ (a & c) ^ (b & c);
+      ulong temp2 = S0 + maj;
+
+      h = g;
+      g = f;
+      f = e;
+      e = d + temp1;
+      d = c;
+      c = b;
+      b = a;
+      a = temp1 + temp2;
+    }
+
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
+  }
+
+  @Override
+  public void update(Slice<const ubyte> data) {
+    const ubyte* ptr = data.buffer;
+    ulong len = data.length;
+    ulong off = 0;
+    totalBytes += (ucent) len;
+
+    if (blockLen > 0) {
+      ulong take = 128 - blockLen;
+      if (take > len) take = len;
+      mem.copy((void*) (&block[0] + blockLen), (const void*) ptr, take);
+      blockLen += take;
+      off += take;
+      if (blockLen == 128) {
+        compress(&block[0]);
+        blockLen = 0;
+      }
+    }
+    while (off + 128 <= len) {
+      compress(ptr + off);
+      off += 128;
+    }
+    if (off < len) {
+      ulong rem = len - off;
+      mem.copy((void*) &block[0], (const void*) (ptr + off), rem);
+      blockLen = rem;
+    }
+  }
+
+  @Override
+  public ubyte[] digest() {
+    ucent totalBits = totalBytes << 3u128;
+    block[blockLen] = 0x80;
+    blockLen++;
+    if (blockLen > 112) {
+      while (blockLen < 128) {
+        block[blockLen] = 0;
+        blockLen++;
+      }
+      compress(&block[0]);
+      blockLen = 0;
+    }
+    while (blockLen < 112) {
+      block[blockLen] = 0;
+      blockLen++;
+    }
+    bytes.write_u128_be(&block[0] + 112, totalBits);
+    compress(&block[0]);
+
+    ulong words = is384 ? 6ul : 8ul;
+    ubyte[] out = new ubyte[words * 8];
+    for (ulong i = 0; i < words; i++) {
+      bytes.write_u64_be(out.buffer + i * 8, state[i]);
+    }
+    reset();
+    return out;
+  }
+}
+
+/** Streaming **SHA-384** (384-bit / 48-byte) cryptographic hash (FIPS 180-4). */
+public class Sha384 extends Sha512Core {
+  public static const ulong DIGEST_SIZE = 48;
+  public static const ulong BLOCK_SIZE  = 128;
+
+  public Sha384() {
+    super(true);
+  }
+}
+
+/** Streaming **SHA-512** (512-bit / 64-byte) cryptographic hash (FIPS 180-4). */
+public class Sha512 extends Sha512Core {
+  public static const ulong DIGEST_SIZE = 64;
+  public static const ulong BLOCK_SIZE  = 128;
+
+  public Sha512() {
+    super(false);
+  }
+}
+
+/** Computes the 48-byte SHA-384 digest of `data`. */
+public ubyte[] sha384(Slice<const ubyte> data) {
+  Sha384 h = new Sha384();
+  h.update(data);
+  return h.digest();
+}
+
+/** Computes the 48-byte SHA-384 digest of UTF-8 `text`. */
+public ubyte[] sha384(string text) { return sha384(text.toBytes()); }
+/** Computes the lowercase hexadecimal SHA-384 digest of `data`. */
+public string sha384_hex(Slice<const ubyte> data) { return bytes.hex_encode(sha384(data)); }
+/** Computes the lowercase hexadecimal SHA-384 digest of `text`. */
+public string sha384_hex(string text) { return bytes.hex_encode(sha384(text)); }
+
+/** Computes the 64-byte SHA-512 digest of `data`. */
+public ubyte[] sha512(Slice<const ubyte> data) {
+  Sha512 h = new Sha512();
+  h.update(data);
+  return h.digest();
+}
+
+/** Computes the 64-byte SHA-512 digest of UTF-8 `text`. */
+public ubyte[] sha512(string text) { return sha512(text.toBytes()); }
+/** Computes the lowercase hexadecimal SHA-512 digest of `data`. */
+public string sha512_hex(Slice<const ubyte> data) { return bytes.hex_encode(sha512(data)); }
+/** Computes the lowercase hexadecimal SHA-512 digest of `text`. */
+public string sha512_hex(string text) { return bytes.hex_encode(sha512(text)); }
+
+// ==================== Generic Hasher Factory ====================
+
+/** Instantiates a fresh streaming `Hasher` for the requested `HashAlgorithm`. */
+public Hasher new_hasher(HashAlgorithm alg) {
+  switch (alg) {
+    case HashAlgorithm.SHA1:        return new Sha1();
+    case HashAlgorithm.SHA256:      return new Sha256();
+    case HashAlgorithm.SHA384:      return new Sha384();
+    case HashAlgorithm.SHA512:      return new Sha512();
+    case HashAlgorithm.BLAKE2B_256: return new Blake2b(32);
+    case HashAlgorithm.BLAKE2B_512: return new Blake2b(64);
+    default: throw new IllegalArgumentException("Unsupported HashAlgorithm");
+  }
+}
+
+/** One-shot digest computation for any `HashAlgorithm`. */
+public ubyte[] hash_bytes(HashAlgorithm alg, Slice<const ubyte> data) {
+  Hasher h = new_hasher(alg);
+  h.update(data);
+  return h.digest();
+}
+
+/** One-shot lowercase hexadecimal digest for any `HashAlgorithm`. */
+public string hash_hex(HashAlgorithm alg, Slice<const ubyte> data) {
+  return bytes.hex_encode(hash_bytes(alg, data));
+}

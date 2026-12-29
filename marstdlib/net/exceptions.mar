@@ -1,0 +1,158 @@
+import parent net;
+
+/**
+ * Base exception for socket, address, and DNS networking failures.
+ *
+ * Extends `mario.IOException` so network I/O integrates seamlessly with generic
+ * stream error handling while exposing the underlying OS error code (`errorCode`).
+ *
+ * @since 0.1.7
+ */
+public class NetException extends IOException {
+  private int code;
+
+  /** Underlying platform socket error code (Winsock WSA error or POSIX `errno`, `0` if none). */
+  public int errorCode => code;
+
+  public NetException(string message) {
+    super(message);
+    this.code = 0;
+  }
+
+  public NetException(string message, int errorCode) {
+    super(message);
+    this.code = errorCode;
+  }
+
+  public NetException(string message, Throwable cause) {
+    super(message, cause);
+    this.code = 0;
+  }
+}
+
+/**
+ * Thrown when DNS resolution cannot resolve a hostname or service.
+ *
+ * @since 0.1.7
+ */
+public class UnknownHostException extends NetException {
+  public UnknownHostException(string message) {
+    super(message);
+  }
+
+  public UnknownHostException(string message, int errorCode) {
+    super(message, errorCode);
+  }
+}
+
+/**
+ * Thrown when establishing a remote TCP connection fails (e.g. connection refused
+ * or host unreachable).
+ *
+ * @since 0.1.7
+ */
+public class ConnectException extends NetException {
+  public ConnectException(string message) {
+    super(message);
+  }
+
+  public ConnectException(string message, int errorCode) {
+    super(message, errorCode);
+  }
+}
+
+/**
+ * Thrown when binding a socket to a local address or port fails (e.g. address
+ * already in use or permission denied).
+ *
+ * @since 0.1.7
+ */
+public class BindException extends NetException {
+  public BindException(string message) {
+    super(message);
+  }
+
+  public BindException(string message, int errorCode) {
+    super(message, errorCode);
+  }
+}
+
+/**
+ * Thrown when a connect, accept, read, or write socket operation exceeds its
+ * configured `Duration` timeout.
+ *
+ * @since 0.1.7
+ */
+public class SocketTimeoutException extends NetException {
+  public SocketTimeoutException(string message) {
+    super(message);
+  }
+
+  public SocketTimeoutException(string message, int errorCode) {
+    super(message, errorCode);
+  }
+}
+
+/**
+ * Half-close direction passed to `TcpStream.shutdown(ShutdownMode)`.
+ *
+ * @since 0.1.7
+ */
+public enum ShutdownMode : int {
+  /** Disables further receives on the socket (`SHUT_RD` / `SD_RECEIVE`). */
+  READ = 0,
+  /** Disables further sends and transmits TCP FIN (`SHUT_WR` / `SD_SEND`). */
+  WRITE = 1,
+  /** Disables both sends and receives (`SHUT_RDWR` / `SD_BOTH`). */
+  BOTH = 2
+}
+
+/**
+ * Thrown when a TLS handshake, certificate/hostname verification, record
+ * decryption, or TLS alert fails.
+ *
+ * @since 0.1.7
+ */
+public class TlsException extends NetException {
+  private int alertVal;
+
+  /** RFC 8446 TLS AlertDescription code (`-1` if not associated with a wire alert). */
+  public int alertCode => alertVal;
+
+  public TlsException(string message) {
+    super(message);
+    this.alertVal = -1;
+  }
+
+  public TlsException(string message, int alertCode) {
+    super(message, alertCode);
+    this.alertVal = alertCode;
+  }
+
+  public TlsException(string message, Throwable cause) {
+    super(message, cause);
+    this.alertVal = -1;
+  }
+}
+
+/**
+ * Thrown when negotiating a SOCKS5 or HTTP `CONNECT` proxy tunnel fails.
+ *
+ * @since 0.1.7
+ */
+public class ProxyException extends NetException {
+  private int statusVal;
+
+  /** SOCKS5 reply code (`0x01..0x08`) or HTTP status code (e.g. `407`), or `0` if none. */
+  public int statusCode => statusVal;
+
+  public ProxyException(string message) {
+    super(message);
+    this.statusVal = 0;
+  }
+
+  public ProxyException(string message, int statusCode) {
+    super(message, statusCode);
+    this.statusVal = statusCode;
+  }
+}

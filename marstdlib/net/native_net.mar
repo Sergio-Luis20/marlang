@@ -1,0 +1,63 @@
+import parent net;
+
+internal const int NET_ERR_NONE       = 0;
+internal const int NET_ERR_WOULDBLOCK = 1;
+internal const int NET_ERR_TIMEOUT    = 2;
+internal const int NET_ERR_REFUSED    = 3;
+internal const int NET_ERR_ADDRINUSE  = 4;
+internal const int NET_ERR_RESET      = 5;
+internal const int NET_ERR_OTHER      = 6;
+
+internal struct NativeAcceptResult {
+  public long handle;
+  public SocketAddr peer;
+  public boolean hasResult;
+
+  public NativeAcceptResult() {
+    this.handle = -1;
+    this.peer = SocketAddr();
+    this.hasResult = false;
+  }
+
+  public NativeAcceptResult(long handle, SocketAddr peer, boolean hasResult) {
+    this.handle = handle;
+    this.peer = peer;
+    this.hasResult = hasResult;
+  }
+}
+
+internal struct NativeUdpRecv {
+  public ulong bytesRead;
+  public SocketAddr sender;
+
+  public NativeUdpRecv() {
+    this.bytesRead = 0;
+    this.sender = SocketAddr();
+  }
+
+  public NativeUdpRecv(ulong bytesRead, SocketAddr sender) {
+    this.bytesRead = bytesRead;
+    this.sender = sender;
+  }
+}
+
+@Expect internal IpAddr[] native_dns_resolve(string host);
+@Expect internal long native_socket_open(boolean isV6, boolean isUdp);
+@Expect internal void native_socket_close(long handle);
+@Expect internal void native_socket_bind(long handle, SocketAddr addr, boolean reuseAddr);
+@Expect internal void native_socket_listen(long handle, int backlog);
+@Expect internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis);
+@Expect internal NativeAcceptResult native_socket_accept(long handle, long timeoutMillis, boolean nonBlockingTry);
+@Expect internal ulong native_socket_recv(long handle, ubyte* buf, ulong len);
+@Expect internal ulong native_socket_send(long handle, const ubyte* buf, ulong len);
+@Expect internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len);
+@Expect internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target);
+@Expect internal void native_socket_shutdown(long handle, int mode);
+@Expect internal SocketAddr native_socket_local_addr(long handle);
+@Expect internal SocketAddr native_socket_peer_addr(long handle);
+@Expect internal void native_socket_set_timeout(long handle, boolean isRead, long timeoutMillis);
+@Expect internal void native_socket_set_nodelay(long handle, boolean enabled);
+@Expect internal boolean native_socket_get_nodelay(long handle);
+@Expect internal void native_socket_set_keepalive(long handle, boolean enabled);
+@Expect internal void native_socket_set_broadcast(long handle, boolean enabled);
+@Expect internal void native_socket_set_nonblocking(long handle, boolean enabled);

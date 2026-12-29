@@ -173,6 +173,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private final Set<CompositeSemanticType> neededBuiltins;
     private final Set<CompositeSemanticType> emittedBuiltins;
+    private final Set<String> emittedTypeNames;
     private final Set<FieldSymbol> constantInitializedStaticFields =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<VariableSymbol> constantInitializedGlobals =
@@ -314,6 +315,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.emittedComdats = new HashSet<>();
         this.neededBuiltins = new LinkedHashSet<>();
         this.emittedBuiltins = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.emittedTypeNames = new HashSet<>();
         this.ooMeta = new LlvmOoMetadataEmitter(this);
         this.hasGen = new LlvmHasCodegen(this);
         this.dummyGen = new LlvmDummyCodegen(this);
@@ -335,6 +337,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.emittedComdats = parent.emittedComdats;
         this.neededBuiltins = parent.neededBuiltins;
         this.emittedBuiltins = parent.emittedBuiltins;
+        this.emittedTypeNames = parent.emittedTypeNames;
         this.arcGen = parent.arcGen;
         this.ooMeta = new LlvmOoMetadataEmitter(this);
         this.hasGen = new LlvmHasCodegen(this);
@@ -384,7 +387,6 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             locallyEmittedSpecializedFunctions.add(spec.concreteSymbol());
         }
 
-        Set<String> emittedTypeNames = new HashSet<>();
         for (CompositeSemanticType composite : model.declaredTypes()) {
             emitTypeDefinitionIfNeeded(composite, emittedTypeNames);
         }
@@ -486,11 +488,44 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     ) {
         if (composite.isStruct() || composite.isUnion() || composite.isClass() || composite.isDummy()) {
             if (emittedTypeNames.add(composite.llvmTypeName())) {
+                for (FieldSymbol f : composite.instanceFields()) {
+                    ensureTypeDefinitionsFor(f.type());
+                }
                 module.addTypeDefinition(LlvmTypeMapper.defineCompositeType(composite));
             }
         } else if (composite.isEnum() && !composite.instanceFields().isEmpty()) {
             if (emittedTypeNames.add(composite.enumDataLlvmTypeName())) {
+                for (FieldSymbol f : composite.instanceFields()) {
+                    ensureTypeDefinitionsFor(f.type());
+                }
                 module.addTypeDefinition(LlvmTypeMapper.defineEnumDataType(composite));
+            }
+        }
+    }
+
+    void ensureTypeDefinitionsFor(SemanticType type) {
+        if (type == null || type.isError()) {
+            return;
+        }
+        SemanticType u = QualifiedSemanticType.unwrap(type);
+        if (u instanceof CompositeSemanticType comp) {
+            emitTypeDefinitionIfNeeded(comp, emittedTypeNames);
+        } else if (u instanceof OptionalSemanticType(SemanticType inner)) {
+            ensureTypeDefinitionsFor(inner);
+        } else if (u instanceof SliceSemanticType(SemanticType elem)) {
+            ensureTypeDefinitionsFor(elem);
+        } else if (u instanceof SliceViewSemanticType(SemanticType elem)) {
+            ensureTypeDefinitionsFor(elem);
+        } else if (u instanceof FixedArraySemanticType(SemanticType elem, long _)) {
+            ensureTypeDefinitionsFor(elem);
+        } else if (u instanceof PointerSemanticType(SemanticType pointee)) {
+            ensureTypeDefinitionsFor(pointee);
+        } else if (u instanceof ManagedRefSemanticType(SemanticType target)) {
+            ensureTypeDefinitionsFor(target);
+        } else if (u instanceof FunctionSemanticType fnSig) {
+            ensureTypeDefinitionsFor(fnSig.returnType());
+            for (SemanticType p : fnSig.parameterTypes()) {
+                ensureTypeDefinitionsFor(p);
             }
         }
     }
@@ -6018,6 +6053,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     String spillToTempSlot(LlvmValue val, FunctionBuilder fn) {
+        ensureTypeDefinitionsFor(val.semanticType());
         String slot = fn.emitEntryAlloca(val.llvmType(), "tmp.comp");
         fn.emit("store " + val.typed() + ", ptr " + slot);
         return slot;
@@ -6100,6 +6136,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (isDefinedInThisModule(owner) || locallyEmittedSpecializedFunctions.contains(target)) {
             return;
         }
+        ensureTypeDefinitionsFor(owner);
+        ensureTypeDefinitionsFor(target.signature());
         String mangled = NameMangler.mangleMemberFunction(owner, target, isConstructor, isStatic);
         FunctionSemanticType sig = target.signature();
         String retType = LlvmTypeMapper.map(sig.returnType());
@@ -6115,6 +6153,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     private void declareFunctionSignature(FunctionSymbol target) {
+        ensureTypeDefinitionsFor(target.signature());
         String mangled = NameMangler.mangleFunction(target, model);
         FunctionSemanticType sig = target.signature();
         String retType = LlvmTypeMapper.map(sig.returnType());

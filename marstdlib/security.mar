@@ -1,0 +1,33 @@
+/**module
+ * Pure-Mar cryptographic primitives, message digests, MACs, KDFs, AEAD ciphers,
+ * asymmetric key exchange/signatures, ASN.1/DER, PEM, X.509 v3 certificates,
+ * and OS trust store integration.
+ *
+ * Provides dependency-free, standards-compliant implementations of:
+ * - Constant-time utilities & CSPRNG bytes: `constant_time_equal`,
+ *   `constant_time_select`, `secure_zero`, `secure_random_bytes`;
+ * - Cryptographic hashes (`Hasher` & `HashAlgorithm`): **SHA-1** (FIPS 180-4),
+ *   **SHA-256**, **SHA-384**, **SHA-512** (FIPS 180-4), and **BLAKE2b** (RFC 7693);
+ * - Message authentication & key derivation: **HMAC** (RFC 2104), **HKDF** (RFC 5869),
+ *   and **PBKDF2-HMAC** (RFC 2898 / RFC 8018);
+ * - Symmetric & AEAD ciphers (`AeadSealed`): **AES-128 / AES-192 / AES-256** (FIPS 197),
+ *   **AES-CTR**, **AES-GCM** (NIST SP 800-38D), **ChaCha20**, **Poly1305**, and
+ *   **ChaCha20-Poly1305** (RFC 8439);
+ * - Asymmetric cryptography: **X25519** (RFC 7748), **Ed25519** (RFC 8032),
+ *   **NIST P-256** ECDHE & ECDSA with RFC 6979 deterministic nonces + DER codecs,
+ *   and **RSA** RSASSA-PKCS1-v1_5 & RSASSA-PSS with MGF1 (RFC 8017);
+ * - Certificates & PKI: strict **ASN.1/DER** (`Asn1Reader`, `Asn1Writer`),
+ *   **PEM** (`PemBlock`, `pem_decode_all`, `pem_encode`), **X.509 v3**
+ *   (`X509Certificate`, `TrustStore`, RFC 6125 hostname/wildcard & IP SAN matching,
+ *   chain verification, and cross-platform OS root CA trust store loading).
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import collections;
+import math;
+import mem;
+import random;
+
+import child security.*;

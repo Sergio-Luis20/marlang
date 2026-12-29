@@ -1,0 +1,227 @@
+import parent net;
+
+/**
+ * Result of `UdpSocket.recvFrom(Slice<ubyte>)`, holding the byte count written
+ * into the caller's buffer and the remote sender's `SocketAddr`.
+ *
+ * @see UdpSocket
+ * @see UdpPacket
+ * @since 0.1.7
+ */
+public struct UdpRecvResult {
+  /** Number of bytes received into the destination buffer. */
+  public ulong bytesRead;
+  /** Remote sender endpoint. */
+  public SocketAddr sender;
+
+  public UdpRecvResult() {
+    this.bytesRead = 0;
+    this.sender = SocketAddr();
+  }
+
+  public UdpRecvResult(ulong bytesRead, SocketAddr sender) {
+    this.bytesRead = bytesRead;
+    this.sender = sender;
+  }
+}
+
+/**
+ * Owned UDP datagram returned by `UdpSocket.recvPacket(ulong)`, pairing the
+ * received payload bytes with the sender's `SocketAddr`.
+ *
+ * @see UdpSocket
+ * @since 0.1.7
+ */
+public struct UdpPacket {
+  /** Exact bytes received in this datagram. */
+  public ubyte[] data;
+  /** Remote sender endpoint. */
+  public SocketAddr sender;
+
+  public UdpPacket() {
+    this.data = new ubyte[0];
+    this.sender = SocketAddr();
+  }
+
+  public UdpPacket(ubyte[] data, SocketAddr sender) {
+    this.data = data;
+    this.sender = sender;
+  }
+}
+
+/**
+ * Connectionless (or peer-connected) UDP datagram socket supporting IPv4 and IPv6.
+ *
+ * @see SocketAddr
+ * @see UdpRecvResult
+ * @see UdpPacket
+ * @since 0.1.7
+ */
+public class UdpSocket implements Closeable {
+  private long handle;
+  private boolean closed;
+  private boolean connected;
+  private SocketAddr boundAddr;
+  private SocketAddr remotePeer;
+
+  private UdpSocket(long handle) {
+    this.handle = handle;
+    this.closed = false;
+    this.connected = false;
+    this.boundAddr = native_socket_local_addr(handle);
+    this.remotePeer = SocketAddr();
+  }
+
+  /** Binds a UDP socket to `addr` (pass port `0` for an OS-assigned ephemeral port). */
+  public static UdpSocket bind(SocketAddr addr) {
+    long h = native_socket_open(addr.ip.isV6, true);
+    try {
+      native_socket_bind(h, addr, false);
+      return new UdpSocket(h);
+    } catch (Throwable ex) {
+      native_socket_close(h);
+      throw ex;
+    }
+  }
+
+  /** Resolves `host` and binds a UDP socket to `port`. */
+  public static UdpSocket bind(string host, ushort port) {
+    return bind(resolve_first(host, port));
+  }
+
+  /** Parses `"ip:port"` or `"[ipv6]:port"` and binds a UDP socket. */
+  public static UdpSocket bind(string addrText) {
+    return bind(SocketAddr.parse(addrText));
+  }
+
+  /** Binds an ephemeral IPv4 UDP socket (`0.0.0.0:0`). */
+  public static UdpSocket ephemeralV4() {
+    return bind(SocketAddr.of(IpAddr.UNSPECIFIED_V4, 0));
+  }
+
+  /** Binds an ephemeral IPv6 UDP socket (`[::]:0`). */
+  public static UdpSocket ephemeralV6() {
+    return bind(SocketAddr.of(IpAddr.UNSPECIFIED_V6, 0));
+  }
+
+  /** Local endpoint bound to this UDP socket. */
+  public SocketAddr localAddr => boundAddr;
+
+  /** Connected remote peer (if `connect(...)` was called), or `Maybe.none()`. */
+  public Maybe<SocketAddr> peerAddr => connected ? some(remotePeer) : Maybe<SocketAddr>.none();
+
+  /** Whether this socket has already been closed. */
+  public boolean isClosed => closed;
+
+  private void ensureOpen() {
+    if (closed || handle == -1) {
+      throw new IOException("UdpSocket is closed");
+    }
+  }
+
+  /**
+   * Associates a default remote peer with this UDP socket, filtering incoming
+   * datagrams to `remote` and enabling `send(...)` / `recv(...)`.
+   */
+  public void connect(SocketAddr remote) {
+    ensureOpen();
+    native_socket_connect(handle, remote, 0);
+    remotePeer = remote;
+    connected = true;
+    boundAddr = native_socket_local_addr(handle);
+  }
+
+  /** Sends a datagram containing `data` to `target`, returning bytes sent. */
+  public ulong sendTo(Slice<const ubyte> data, SocketAddr target) {
+    ensureOpen();
+    return native_socket_send_to(handle, data.buffer, data.length, target);
+  }
+
+  /** Sends the UTF-8 bytes of `text` as a datagram to `target`. */
+  public ulong sendTo(string text, SocketAddr target) {
+    ensureOpen();
+    return native_socket_send_to(handle, text.buffer, text.length, target);
+  }
+
+  /** Receives a single datagram into `buffer`, returning byte count and sender address. */
+  public UdpRecvResult recvFrom(Slice<ubyte> buffer) {
+    ensureOpen();
+    NativeUdpRecv r = native_socket_recv_from(handle, buffer.buffer, buffer.length);
+    return UdpRecvResult(r.bytesRead, r.sender);
+  }
+
+  /** Allocates a receive buffer of up to `maxBytes` and returns a trimmed `UdpPacket`. */
+  public UdpPacket recvPacket(ulong maxBytes) {
+    ensureOpen();
+    if (maxBytes == 0) {
+      throw new IllegalArgumentException("maxBytes must be greater than 0");
+    }
+    ubyte[] tmp = new ubyte[maxBytes];
+    NativeUdpRecv r = native_socket_recv_from(handle, tmp.buffer, maxBytes);
+    ubyte[] exact = new ubyte[r.bytesRead];
+    if (r.bytesRead > 0) {
+      mem.copy((void*) exact.buffer, (const void*) tmp.buffer, r.bytesRead);
+    }
+    return UdpPacket(exact, r.sender);
+  }
+
+  /** Sends `data` to the connected peer (requires prior `connect(...)`). */
+  public ulong send(Slice<const ubyte> data) {
+    ensureOpen();
+    if (!connected) {
+      throw new IllegalStateException("UdpSocket is not connected; call connect() or use sendTo()");
+    }
+    return native_socket_send(handle, data.buffer, data.length);
+  }
+
+  /** Sends UTF-8 `text` to the connected peer (requires prior `connect(...)`). */
+  public ulong send(string text) {
+    ensureOpen();
+    if (!connected) {
+      throw new IllegalStateException("UdpSocket is not connected; call connect() or use sendTo()");
+    }
+    return native_socket_send(handle, text.buffer, text.length);
+  }
+
+  /** Receives a datagram from the connected peer into `buffer`. */
+  public ulong recv(Slice<ubyte> buffer) {
+    ensureOpen();
+    return native_socket_recv(handle, buffer.buffer, buffer.length);
+  }
+
+  /** Sets the read (`SO_RCVTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
+  public void setReadTimeout(Duration timeout) {
+    ensureOpen();
+    native_socket_set_timeout(handle, true, duration_to_timeout_ms(timeout));
+  }
+
+  /** Clears any read timeout. */
+  public void clearReadTimeout() {
+    ensureOpen();
+    native_socket_set_timeout(handle, true, 0);
+  }
+
+  /** Sets the write (`SO_SNDTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
+  public void setWriteTimeout(Duration timeout) {
+    ensureOpen();
+    native_socket_set_timeout(handle, false, duration_to_timeout_ms(timeout));
+  }
+
+  /** Enables or disables IPv4 broadcast (`SO_BROADCAST`). */
+  public void setBroadcast(boolean enabled) {
+    ensureOpen();
+    native_socket_set_broadcast(handle, enabled);
+  }
+
+  /** Closes the UDP socket (idempotent). */
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    long h = handle;
+    handle = -1;
+    native_socket_close(h);
+  }
+}

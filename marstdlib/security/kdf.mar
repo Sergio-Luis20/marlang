@@ -1,0 +1,291 @@
+import parent security;
+
+// ==================== HMAC (RFC 2104) ====================
+
+/**
+ * Streaming **HMAC** (RFC 2104) keyed-hash message authentication code
+ * supporting any `HashAlgorithm`.
+ *
+ * @see hmac
+ * @see hmac_sha256
+ * @see hmac_verify
+ * @since 0.1.7
+ */
+public class Hmac {
+  private HashAlgorithm alg;
+  private Hasher innerHasher;
+  private Hasher outerHasher;
+  private ubyte[] iPad;
+  private ubyte[] oPad;
+
+  public Hmac(HashAlgorithm alg, Slice<const ubyte> key) {
+    this.alg = alg;
+    this.innerHasher = new_hasher(alg);
+    this.outerHasher = new_hasher(alg);
+    ulong bSize = innerHasher.blockSize();
+
+    ubyte[] keyBlock = new ubyte[bSize];
+    for (ulong i = 0; i < bSize; i++) keyBlock[i] = 0;
+
+    if (key.length > bSize) {
+      ubyte[] hashed = hash_bytes(alg, key);
+      mem.copy((void*) keyBlock.buffer, (const void*) hashed.buffer, hashed.length);
+      secure_zero(hashed);
+    } else if (key.length > 0) {
+      mem.copy((void*) keyBlock.buffer, (const void*) key.buffer, key.length);
+    }
+
+    this.iPad = new ubyte[bSize];
+    this.oPad = new ubyte[bSize];
+    for (ulong i = 0; i < bSize; i++) {
+      this.iPad[i] = keyBlock[i] ^ 0x36;
+      this.oPad[i] = keyBlock[i] ^ 0x5C;
+    }
+    secure_zero(keyBlock);
+    reset();
+  }
+
+  /** MAC output length in bytes. */
+  public ulong digestSize => innerHasher.digestSize();
+
+  /** Resets the HMAC state for computing a new tag with the same key. */
+  public void reset() {
+    innerHasher.reset();
+    innerHasher.update(iPad);
+  }
+
+  /** Absorbs message bytes into the HMAC state. */
+  public void update(Slice<const ubyte> data) {
+    innerHasher.update(data);
+  }
+
+  /** Absorbs UTF-8 text into the HMAC state. */
+  public void update(string text) {
+    innerHasher.update(text);
+  }
+
+  /** Finalizes and returns the MAC tag (resets internal state for reuse). */
+  public ubyte[] digest() {
+    ubyte[] inner = innerHasher.digest();
+    outerHasher.reset();
+    outerHasher.update(oPad);
+    outerHasher.update(inner);
+    ubyte[] tag = outerHasher.digest();
+    secure_zero(inner);
+    reset();
+    return tag;
+  }
+
+  /** Finalizes and verifies the computed MAC against `expectedTag` in constant time. */
+  public boolean verify(Slice<const ubyte> expectedTag) {
+    ubyte[] actual = digest();
+    boolean ok = constant_time_equal(actual, expectedTag);
+    secure_zero(actual);
+    return ok;
+  }
+
+  /** Securely wipes the derived key pads from memory. */
+  public void wipe() {
+    secure_zero(iPad);
+    secure_zero(oPad);
+  }
+}
+
+/** Computes a one-shot HMAC tag using `alg`. */
+public ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data) {
+  Hmac m = new Hmac(alg, key);
+  m.update(data);
+  ubyte[] tag = m.digest();
+  m.wipe();
+  return tag;
+}
+
+/** Computes HMAC-SHA1 (20 bytes). */
+public ubyte[] hmac_sha1(Slice<const ubyte> key, Slice<const ubyte> data) {
+  return hmac(HashAlgorithm.SHA1, key, data);
+}
+
+/** Computes HMAC-SHA256 (32 bytes). */
+public ubyte[] hmac_sha256(Slice<const ubyte> key, Slice<const ubyte> data) {
+  return hmac(HashAlgorithm.SHA256, key, data);
+}
+
+/** Computes HMAC-SHA384 (48 bytes). */
+public ubyte[] hmac_sha384(Slice<const ubyte> key, Slice<const ubyte> data) {
+  return hmac(HashAlgorithm.SHA384, key, data);
+}
+
+/** Computes HMAC-SHA512 (64 bytes). */
+public ubyte[] hmac_sha512(Slice<const ubyte> key, Slice<const ubyte> data) {
+  return hmac(HashAlgorithm.SHA512, key, data);
+}
+
+/** Verifies an HMAC tag in constant time. */
+public boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data, Slice<const ubyte> expectedTag) {
+  ubyte[] actual = hmac(alg, key, data);
+  boolean ok = constant_time_equal(actual, expectedTag);
+  secure_zero(actual);
+  return ok;
+}
+
+// ==================== HKDF (RFC 5869 — TLS 1.3 Key Schedule) ====================
+
+/**
+ * **HKDF-Extract** (RFC 5869 §2.2): `PRK = HMAC-Hash(salt, ikm)`.
+ * If `salt` is empty, uses a zero-filled salt of `HashLen` bytes per RFC 5869.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm) {
+  if (salt.length == 0) {
+    ulong hashLen = new_hasher(alg).digestSize();
+    ubyte[] zeroSalt = new ubyte[hashLen];
+    for (ulong i = 0; i < hashLen; i++) zeroSalt[i] = 0;
+    return hmac(alg, zeroSalt, ikm);
+  }
+  return hmac(alg, salt, ikm);
+}
+
+/**
+ * **HKDF-Expand** (RFC 5869 §2.3): derives `outLen` bytes of output keying
+ * material (`OKM`) from pseudorandom key `prk` and context `info`.
+ *
+ * @throws IllegalArgumentException If `outLen > 255 * HashLen`.
+ * @since 0.1.7
+ */
+public ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<const ubyte> info, ulong outLen) {
+  ulong hashLen = new_hasher(alg).digestSize();
+  ulong maxLen = 255 * hashLen;
+  if (outLen > maxLen) {
+    throw new IllegalArgumentException("HKDF output length \{outLen} exceeds maximum \{maxLen}");
+  }
+  if (outLen == 0) {
+    return new ubyte[0];
+  }
+
+  ulong blocks = (outLen + hashLen - 1) / hashLen;
+  ubyte[] okm = new ubyte[outLen];
+  ubyte[] prevT = new ubyte[0];
+  Hmac mac = new Hmac(alg, prk);
+  ulong written = 0;
+
+  for (ulong i = 1; i <= blocks; i++) {
+    mac.reset();
+    if (prevT.length > 0) {
+      mac.update(prevT);
+    }
+    if (info.length > 0) {
+      mac.update(info);
+    }
+    ubyte[1] ctr = { (ubyte) i };
+    mac.update(ctr);
+    ubyte[] curT = mac.digest();
+
+    ulong toCopy = (outLen - written) < curT.length ? (outLen - written) : curT.length;
+    mem.copy((void*) (okm.buffer + written), (const void*) curT.buffer, toCopy);
+    written += toCopy;
+    if (prevT.length > 0) {
+      secure_zero(prevT);
+    }
+    prevT = curT;
+  }
+
+  if (prevT.length > 0) {
+    secure_zero(prevT);
+  }
+  mac.wipe();
+  return okm;
+}
+
+/** Full **HKDF** (Extract + Expand, RFC 5869). */
+public ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+  ubyte[] prk = hkdf_extract(alg, salt, ikm);
+  ubyte[] okm = hkdf_expand(alg, prk, info, outLen);
+  secure_zero(prk);
+  return okm;
+}
+
+/** Convenience HKDF-SHA256. */
+public ubyte[] hkdf_sha256(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+  return hkdf(HashAlgorithm.SHA256, salt, ikm, info, outLen);
+}
+
+/** Convenience HKDF-SHA384. */
+public ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
+  return hkdf(HashAlgorithm.SHA384, salt, ikm, info, outLen);
+}
+
+// ==================== PBKDF2-HMAC (RFC 2898 / RFC 8018) ====================
+
+/**
+ * Derives a key of `outLen` bytes from `password` and `salt` using
+ * **PBKDF2-HMAC** with `iterations` rounds.
+ *
+ * @throws IllegalArgumentException If `iterations == 0`.
+ * @since 0.1.7
+ */
+public ubyte[] pbkdf2(
+    HashAlgorithm alg,
+    Slice<const ubyte> password,
+    Slice<const ubyte> salt,
+    uint iterations,
+    ulong outLen
+) {
+  if (iterations == 0) {
+    throw new IllegalArgumentException("PBKDF2 iterations must be >= 1");
+  }
+  if (outLen == 0) {
+    return new ubyte[0];
+  }
+
+  Hmac prf = new Hmac(alg, password);
+  ulong hLen = prf.digestSize;
+  ulong blocks = (outLen + hLen - 1) / hLen;
+  ubyte[] dk = new ubyte[outLen];
+  ulong written = 0;
+
+  for (ulong blk = 1; blk <= blocks; blk++) {
+    ubyte[4] idxBe = { 0, 0, 0, 0 };
+    bytes.write_u32_be(&idxBe[0], (uint) blk);
+
+    prf.reset();
+    if (salt.length > 0) {
+      prf.update(salt);
+    }
+    prf.update(idxBe);
+    ubyte[] u = prf.digest();
+
+    ubyte[] acc = new ubyte[hLen];
+    mem.copy((void*) acc.buffer, (const void*) u.buffer, hLen);
+
+    for (uint iter = 1; iter < iterations; iter++) {
+      prf.reset();
+      prf.update(u);
+      ubyte[] nextU = prf.digest();
+      secure_zero(u);
+      u = nextU;
+      for (ulong j = 0; j < hLen; j++) {
+        acc[j] ^= u[j];
+      }
+    }
+
+    ulong toCopy = (outLen - written) < hLen ? (outLen - written) : hLen;
+    mem.copy((void*) (dk.buffer + written), (const void*) acc.buffer, toCopy);
+    written += toCopy;
+    secure_zero(u);
+    secure_zero(acc);
+  }
+
+  prf.wipe();
+  return dk;
+}
+
+/** Convenience PBKDF2-HMAC-SHA256. */
+public ubyte[] pbkdf2_sha256(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
+  return pbkdf2(HashAlgorithm.SHA256, password, salt, iterations, outLen);
+}
+
+/** Convenience PBKDF2-HMAC-SHA512. */
+public ubyte[] pbkdf2_sha512(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
+  return pbkdf2(HashAlgorithm.SHA512, password, salt, iterations, outLen);
+}

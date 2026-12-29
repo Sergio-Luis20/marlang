@@ -1,0 +1,168 @@
+import bytes;
+import mario;
+import math;
+import security;
+import testing;
+
+const string TEST_ROOT_B64 =
+  "MIIB7jCCAVegAwIBAgICEAEwDQYJKoZIhvcNAQELBQAwMTEUMBIGA1UECgwLTWFyIFByb2plY3QxGTAXBgNVBAMMEE1hciBUZXN0IFJvb3QgQ0EwHhcNMjUwMTAxMDAwMDAwWhcNMzUwMTAxMDAwMDAwWjAxMRQwEgYDVQQKDAtNYXIgUHJvamVjdDEZMBcGA1UEAwwQTWFyIFRlc3QgUm9vdCBDQTCBnjANBgkqhkiG9w0BAQEFAAOBjAAwgYgCgYB1qJnWdCGT7OZJy+v4DCzBysDAUCacjfOgaE1iYOO03pBtIBpv5dXFxEp1Lc4C1/uO58xvBw2oORzcW42d6VrC2IuMPO82IlU/N3xM7gWcAcLXNtSbK52GQ0Hm08G3TtPQpjHGN/aXqGnyD6aw5WhrcBNpTHRNyrYr+GMdOgh5KQIDAQABoxYwFDASBgNVHRMBAf8ECDAGAQH/AgEBMA0GCSqGSIb3DQEBCwUAA4GBAGLVQXzP6vpqoNyFBxcf6ZeeN6o7P7RAs7kJqCX4i0UM7SwONK68NirmV2jEJxi1sb9YdFUYjNpRkgu+jsFDx5GDu+JKP1cCt9hxqXwIzOCvLQv9ESfuBMQCB/W091rMPrFt3m1xCvXueEhx/EI7WO+txca08nqdSetRXWfHxmWR";
+
+const string TEST_INTER_B64 =
+  "MIIBtDCCAR2gAwIBAgICEAIwDQYJKoZIhvcNAQELBQAwMTEUMBIGA1UECgwLTWFyIFByb2plY3QxGTAXBgNVBAMMEE1hciBUZXN0IFJvb3QgQ0EwIhgPMjAyNTAxMDEwMDAwMDBaGA8yMDM0MTIzMTIzNTk1OVowOTEUMBIGA1UECgwLTWFyIFByb2plY3QxITAfBgNVBAMMGE1hciBUZXN0IEludGVybWVkaWF0ZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGD+1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p+2eQP+EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpmjFjAUMBIGA1UdEwEB/wQIMAYBAf8CAQAwDQYJKoZIhvcNAQELBQADgYEAKUYzoVUPDWbmxWNmYAYLHpRUfpMPWGTvQwm3VXxqLGpLNRdTjWiXdDXBRnFyD9UFSHEGitDoorm/dLbjRsa/n99FlrDJUcBtg/eIz4RAe5PjJxeXQEw0aDeShLjCoKXrDJ4QvJyYYnar2EDEOwECOXiwOjaO7FgnRyCzCxaaQf8=";
+
+const string TEST_LEAF_B64 =
+  "MIIBgjCCASmgAwIBAgICEAMwCgYIKoZIzj0EAwIwOTEUMBIGA1UECgwLTWFyIFByb2plY3QxITAfBgNVBAMMGE1hciBUZXN0IEludGVybWVkaWF0ZSBDQTAeFw0yNTAxMDEwMDAwMDBaFw0zMDAxMDEwMDAwMDBaMDIxFDASBgNVBAoMC01hciBQcm9qZWN0MRowGAYDVQQDDBFsZWFmLm1hci1sYW5nLm9yZzAqMAUGAytlcAMhANdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Eao1cwVTAPBgNVHRMBAf8EBTADAQEAMEIGA1UdEQQ7MDmCDioubWFyLWxhbmcub3Jngg9hcGkuZXhhbXBsZS5jb22HBH8AAAGHEAAAAAAAAAAAAAAAAAAAAAEwCgYIKoZIzj0EAwIDRwAwRAIgKL9bwRQ9h8T+IR6pBlRaOAt2CgqrRc/S5Lfa6hHQpa0CIF1rJvc/eyahlxcOw9vAn59Q+bEgqwFd9JRRn24/UY5N";
+
+const string TEST_ED_B64 =
+  "MIIBNjCB6aADAgECAgIgATAFBgMrZXAwOjEZMBcGA1UECgwQTWFyIEVkMjU1MTkgVGVzdDEdMBsGA1UEAwwUZWQyNTUxOS5tYXItbGFuZy5vcmcwHhcNMjUwMTAxMDAwMDAwWhcNMzAwMTAxMDAwMDAwWjA6MRkwFwYDVQQKDBBNYXIgRWQyNTUxOSBUZXN0MR0wGwYDVQQDDBRlZDI1NTE5Lm1hci1sYW5nLm9yZzAqMAUGAytlcAMhANdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1EaoxMwETAPBgNVHRMBAf8EBTADAQH/MAUGAytlcANBAJh4FsV3NdCBdgQ+np4Wd8Yr4LCwsG3JG3y/MKSHYULiWD0s9/JuUZLHjLoat5lwt+6iYK1cvpC/EJ0rSLkebQw=";
+
+void test_asn1_der_roundtrip_and_strictness() {
+  Asn1Writer inner = new Asn1Writer();
+  inner.writeInteger(BigInt.of(42))
+       .writeInteger(BigInt.of(-129))
+       .writeBoolean(true)
+       .writeNull()
+       .writeOid(OID_SHA256_WITH_RSA)
+       .writeUtf8String("Mar ASN.1 DER")
+       .writeOctetString((ubyte[]) { 0xDE, 0xAD, 0xBE, 0xEF })
+       .writeBitString((ubyte[]) { 0xAA, 0x55 });
+
+  Asn1Writer outer = new Asn1Writer();
+  outer.writeSequence(inner.toBytes());
+  ubyte[] der = outer.toBytes();
+
+  Asn1Reader r = new Asn1Reader(der);
+  Asn1Reader seq = r.readSequence();
+  r.expectEnd();
+
+  assert_equals(BigInt.of(42), seq.readInteger());
+  assert_equals(BigInt.of(-129), seq.readInteger());
+  assert_true(seq.readBoolean());
+  seq.readNull();
+  assert_equals(OID_SHA256_WITH_RSA, seq.readOid());
+  assert_equals("Mar ASN.1 DER", seq.readString());
+  assert_true(bytes.bytes_equal((ubyte[]) { 0xDE, 0xAD, 0xBE, 0xEF }, seq.readOctetString()));
+  assert_true(bytes.bytes_equal((ubyte[]) { 0xAA, 0x55 }, seq.readBitStringBytes()));
+  seq.expectEnd();
+
+  // Strict DER rejections: indefinite length, non-minimal length, non-minimal INTEGER
+  assert_throws<Asn1Exception>(() -> { new Asn1Reader((ubyte[]) { 0x30, 0x80, 0x00, 0x00 }).readElement(); });
+  assert_throws<Asn1Exception>(() -> { new Asn1Reader((ubyte[]) { 0x04, 0x81, 0x01, 0xAA }).readElement(); });
+  assert_throws<Asn1Exception>(() -> { new Asn1Reader((ubyte[]) { 0x02, 0x02, 0x00, 0x01 }).readInteger(); });
+}
+
+void test_pem_codec() {
+  ubyte[] rootDer = bytes.base64_decode(TEST_ROOT_B64);
+  ubyte[] leafDer = bytes.base64_decode(TEST_LEAF_B64);
+
+  string pem1 = pem_encode("CERTIFICATE", rootDer);
+  string pem2 = pem_encode("CERTIFICATE", leafDer);
+  string bundle = "# Comment header ignored\n\{pem1}\nMore text\n\{pem2}";
+
+  PemBlock[] decoded = pem_decode_all(bundle);
+  assert_equals(2ul, decoded.length);
+  assert_equals("CERTIFICATE", decoded[0].label);
+  assert_equals("CERTIFICATE", decoded[1].label);
+  assert_true(bytes.bytes_equal(rootDer, decoded[0].data));
+  assert_true(bytes.bytes_equal(leafDer, decoded[1].data));
+
+  // Mismatched labels must fail
+  assert_throws<SecurityException>(() -> {
+    pem_decode_all("-----BEGIN CERTIFICATE-----\nAAAA\n-----END PRIVATE KEY-----\n");
+  });
+}
+
+void test_x509_parsing_and_3level_chain() {
+  X509Certificate root  = X509Certificate.fromDer(bytes.base64_decode(TEST_ROOT_B64));
+  X509Certificate inter = X509Certificate.fromDer(bytes.base64_decode(TEST_INTER_B64));
+  X509Certificate leaf  = X509Certificate.fromDer(bytes.base64_decode(TEST_LEAF_B64));
+  X509Certificate ed    = X509Certificate.fromDer(bytes.base64_decode(TEST_ED_B64));
+
+  // Check parsed metadata
+  assert_equals(3, root.version);
+  assert_equals(BigInt.of(0x1001), root.serialNumber);
+  assert_equals("Mar Test Root CA", root.subjectCommonName);
+  assert_equals("Mar Project", root.subjectOrganization);
+  assert_true(root.isCa);
+  assert_true(root.hasPathLenConstraint);
+  assert_equals(1, root.pathLenConstraint);
+  assert_equals(X509KeyAlgorithm.RSA, root.keyAlgorithm);
+  assert_equals(X509SignatureAlgorithm.RSA_PKCS1_SHA256, root.signatureAlgorithm);
+  assert_equals("53084845768c7e5017fdbbbf054c275a1e7dc8df60424b72009756c8c77f9963", root.fingerprintSha256Hex());
+
+  // Intermediate CA uses GeneralizedTime & P-256 public key signed by Root RSA
+  assert_equals("Mar Test Intermediate CA", inter.subjectCommonName);
+  assert_true(inter.isCa);
+  assert_equals(0, inter.pathLenConstraint);
+  assert_equals(X509KeyAlgorithm.EC_P256, inter.keyAlgorithm);
+  assert_equals(1735689600l, inter.notBeforeEpoch); // 2025-01-01T00:00:00Z
+  assert_equals(2051222399l, inter.notAfterEpoch);  // 2034-12-31T23:59:59Z
+
+  // Leaf cert uses Ed25519 public key signed by Intermediate P-256 ECDSA
+  assert_equals("leaf.mar-lang.org", leaf.subjectCommonName);
+  assert_false(leaf.isCa);
+  assert_equals(X509KeyAlgorithm.ED25519, leaf.keyAlgorithm);
+  assert_equals(X509SignatureAlgorithm.ECDSA_P256_SHA256, leaf.signatureAlgorithm);
+  assert_equals(2ul, leaf.sanDnsNames.length);
+  assert_equals(2ul, leaf.sanIpBytes.length);
+
+  // Direct cryptographic signature verification (RSA, ECDSA P-256, Ed25519)
+  assert_true(root.verifySignedBy(root));
+  assert_true(inter.verifySignedBy(root));
+  assert_true(leaf.verifySignedBy(inter));
+  assert_false(leaf.verifySignedBy(root)); // wrong issuer
+  assert_true(ed.verifySignedBy(ed));      // Ed25519 self-signed
+
+  // RFC 6125 Hostname / Wildcard / IPv4 / IPv6 SAN matching
+  assert_true(leaf.matchesHostname("sub.mar-lang.org"));
+  assert_true(leaf.matchesHostname("API.EXAMPLE.COM"));
+  assert_false(leaf.matchesHostname("mar-lang.org"));       // wildcard does not match apex
+  assert_false(leaf.matchesHostname("a.b.mar-lang.org"));   // wildcard is single-label only
+  assert_true(leaf.matchesHostname("127.0.0.1"));
+  assert_true(leaf.matchesHostname("::1"));
+  assert_false(leaf.matchesHostname("127.0.0.2"));
+  // Ed25519 cert has no SAN -> falls back to CN
+  assert_true(ed.matchesHostname("ed25519.mar-lang.org"));
+  assert_false(ed.matchesHostname("other.mar-lang.org"));
+
+  // Full TrustStore chain validation (leaf -> intermediate -> root anchor in store)
+  const long MID_2027 = 1813017600l; // 2027-06-15T00:00:00Z
+  TrustStore store = TrustStore.fromPem(pem_encode("CERTIFICATE", root.rawDer));
+  X509Certificate[] chain = (X509Certificate[]) { leaf, inter };
+  store.verifyChain(chain, "docs.mar-lang.org", MID_2027);
+  assert_true(store.isChainValid(chain, "127.0.0.1", MID_2027));
+  assert_true(store.isChainValid(chain, null, MID_2027));
+
+  // Reject wrong hostname, expired timestamp, missing intermediate, or untrusted root
+  assert_throws<SecurityException>(() -> { store.verifyChain(chain, "evil.example.com", MID_2027); });
+  assert_throws<SecurityException>(() -> { store.verifyChain(chain, "docs.mar-lang.org", 1900000000l); }); // 2030-03-19 (expired)
+  assert_throws<SecurityException>(() -> { store.verifyChain((X509Certificate[]) { leaf }, "docs.mar-lang.org", MID_2027); });
+  assert_throws<SecurityException>(() -> { TrustStore.empty().verifyChain(chain, "docs.mar-lang.org", MID_2027); });
+
+  // Verify PEM round-trip of Ed25519 self-signed trust anchor
+  TrustStore edStore = TrustStore.fromPem(pem_encode("CERTIFICATE", ed.rawDer));
+  edStore.verifyChain((X509Certificate[]) { ed }, "ed25519.mar-lang.org", MID_2027);
+}
+
+void test_system_trust_store_and_clock() {
+  long nowSecs = current_utc_epoch_seconds();
+  assert_true(nowSecs > 1700000000l); // sanity check: after Nov 2023
+
+  // Load host OS CA trust store (Windows ROOT store / Linux or macOS system PEM bundle)
+  TrustStore sys = TrustStore.system();
+  // On normal desktop/CI machines the OS trust store has dozens of root CAs;
+  // assert it loads cleanly without throwing and parses valid certificates.
+  if (sys.size > 0) {
+    X509Certificate[] all = sys.certificates();
+    assert_true(all[0].rawDer.length > 0);
+  }
+}
+
+int main() {
+  test_asn1_der_roundtrip_and_strictness();
+  test_pem_codec();
+  test_x509_parsing_and_3level_chain();
+  test_system_trust_store_and_clock();
+  stdout.println("ALL x509/asn1/pem tests passed!");
+  return 0;
+}

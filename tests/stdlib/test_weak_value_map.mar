@@ -1,0 +1,135 @@
+import collections;
+import mario;
+import testing;
+
+class StructurallyEqualNode {
+  public int id;
+
+  public StructurallyEqualNode(int id) {
+    this.id = id;
+  }
+
+  @Override
+  public boolean equals(StructurallyEqualNode other) {
+    return other != null && this.id == other.id;
+  }
+
+  @Override
+  public long hashCode() {
+    return (long) this.id;
+  }
+}
+
+void add_ephemeral_entry(WeakValueHashMap<StructurallyEqualNode, string> map, int id, string label) {
+  StructurallyEqualNode temp = new StructurallyEqualNode(id);
+  map.put(temp, label);
+  assert_equals(label, map[temp]);
+}
+
+void add_ephemeral_set_item(WeakValueHashSet<StructurallyEqualNode> set, int id) {
+  StructurallyEqualNode temp = new StructurallyEqualNode(id);
+  assert_true(set.add(temp));
+  assert_true(set.contains(temp));
+}
+
+void test_weak_value_hash_map() {
+  WeakValueHashMap<StructurallyEqualNode, string> map = new WeakValueHashMap<StructurallyEqualNode, string>();
+
+  // Structurally equal instances (a == b) MUST be distinct keys by reference identity (===)!
+  StructurallyEqualNode a = new StructurallyEqualNode(42);
+  StructurallyEqualNode b = new StructurallyEqualNode(42);
+  assert_equals(a, b);
+  assert_not_same(a, b);
+
+  map.put(a, "node-a");
+  map.put(b, "node-b");
+  assert_equals(2ul, map.size());
+  assert_equals("node-a", map[a]);
+  assert_equals("node-b", map[b]);
+
+  // Ephemeral key with the SAME structural value (id = 42) must NOT collide with `a` or `b`
+  // and must be automatically expunged by ARC as soon as the helper scope returns!
+  add_ephemeral_entry(map, 42, "ephemeral");
+  assert_equals(1ul, map.expungeStaleEntries());
+  assert_equals(2ul, map.size());
+  assert_equals("node-a", map[a]);
+  assert_equals("node-b", map[b]);
+
+  // Null keys are rejected
+  assert_throws<NullPointerException>(() -> { map.put(null, "nope"); });
+
+  // Clone preserves live entries without aliasing
+  WeakValueHashMap<StructurallyEqualNode, string> copy = map.clone();
+  assert_equals(2ul, copy.size());
+  assert_true(copy.remove(a).isPresent);
+  assert_equals(1ul, copy.size());
+  assert_equals(2ul, map.size());
+}
+
+void test_weak_value_hash_set() {
+  WeakValueHashSet<StructurallyEqualNode> set = new WeakValueHashSet<StructurallyEqualNode>();
+  StructurallyEqualNode a = new StructurallyEqualNode(7);
+  StructurallyEqualNode b = new StructurallyEqualNode(7);
+
+  assert_true(set.add(a));
+  assert_false(set.add(a));
+  assert_true(set.add(b));
+  assert_equals(2ul, set.size());
+  assert_true(set.contains(a));
+  assert_true(set.contains(b));
+
+  add_ephemeral_set_item(set, 7);
+  assert_equals(1ul, set.expungeStaleEntries());
+  assert_equals(2ul, set.size());
+}
+
+void test_new_set_from_map() {
+  // 1. Backed by LinkedHashMap -> preserves insertion order
+  LinkedHashMap<string, boolean> backing = new LinkedHashMap<string, boolean>();
+  Set<string> ordered = new_set_from_map(backing);
+  assert_true(ordered.isEmpty());
+  assert_true(ordered.add("first"));
+  assert_true(ordered.add("second"));
+  assert_true(ordered.add("third"));
+  assert_false(ordered.add("second"));
+  assert_equals(3ul, ordered.size());
+  assert_true(ordered.contains("second"));
+
+  string[] arr = ordered.toArray();
+  assert_equals(3ul, arr.length);
+  assert_equals("first", arr[0]);
+  assert_equals("second", arr[1]);
+  assert_equals("third", arr[2]);
+
+  // Iterator remove delegates to backing map
+  Iterator<string> it = ordered.iterator();
+  while (it.hasNext()) {
+    if (it.next() == "second") {
+      it.remove();
+    }
+  }
+  assert_equals(2ul, ordered.size());
+  assert_false(ordered.contains("second"));
+
+  // 2. Backed by WeakValueHashMap -> inherits weak identity semantics automatically!
+  Set<StructurallyEqualNode> weakIdSet = new_set_from_map(new WeakValueHashMap<StructurallyEqualNode, boolean>());
+  StructurallyEqualNode x = new StructurallyEqualNode(99);
+  StructurallyEqualNode y = new StructurallyEqualNode(99);
+  assert_true(weakIdSet.add(x));
+  assert_true(weakIdSet.add(y));
+  assert_equals(2ul, weakIdSet.size());
+
+  // 3. Rejects null or non-empty backing map
+  assert_throws<NullPointerException>(() -> { new_set_from_map<string>(null); });
+  HashMap<string, boolean> nonEmpty = new HashMap<string, boolean>();
+  nonEmpty.put("already", true);
+  assert_throws<IllegalArgumentException>(() -> { new_set_from_map(nonEmpty); });
+}
+
+int main() {
+  test_weak_value_hash_map();
+  test_weak_value_hash_set();
+  test_new_set_from_map();
+  stdout.println("ALL weak_value_map & new_set_from_map tests passed!");
+  return 0;
+}

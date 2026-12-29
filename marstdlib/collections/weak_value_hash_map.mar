@@ -1,0 +1,469 @@
+import parent collections;
+
+internal class WeakValueHashNode<K extends object, V> {
+  internal weak K key;
+  internal ulong hash;
+  internal V value;
+  internal WeakValueHashNode<K, V> next;
+
+  internal WeakValueHashNode(K key, ulong hash, V value, WeakValueHashNode<K, V> next) {
+    this.key = key;
+    this.hash = hash;
+    this.value = value;
+    this.next = next;
+  }
+}
+
+internal class WeakValueHashMapIterator<K extends object, V> implements Iterator<MapEntry<K, V>> {
+  private WeakValueHashMap<K, V> map;
+  private MapEntry<K, V>[] snapshot;
+  private ulong cursor;
+  private boolean hasLast;
+  private K lastKey;
+  private ulong expectedModCount;
+
+  internal WeakValueHashMapIterator(WeakValueHashMap<K, V> map) {
+    this.map = map;
+    this.snapshot = map.entries();
+    this.cursor = 0ul;
+    this.hasLast = false;
+    this.expectedModCount = map.modCount;
+  }
+
+  private void checkForComodification() {
+    if (map.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("WeakValueHashMap was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkForComodification();
+    return cursor < snapshot.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < snapshot.length;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkForComodification();
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("WeakValueHashMap iterator exhausted");
+    }
+    MapEntry<K, V> e = snapshot[cursor];
+    cursor++;
+    lastKey = e.key;
+    hasLast = true;
+    return e;
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("WeakValueHashMap iterator exhausted");
+    }
+    MapEntry<K, V> e = snapshot[cursor];
+    cursor++;
+    lastKey = e.key;
+    hasLast = true;
+    return e;
+  }
+
+  @Override
+  public void remove() {
+    checkForComodification();
+    if (!hasLast) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    hasLast = false;
+    map.remove(lastKey);
+    expectedModCount = map.modCount;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!hasLast) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    hasLast = false;
+    map.remove(lastKey);
+    expectedModCount = map.modCount;
+  }
+}
+
+/**
+ * Identity-based `Map<K, V>` whose keys are held via **weak ARC references** (`weak K`),
+ * combining the semantics of `WeakHashMap` and `ValueHashMap`.
+ *
+ * Keys are hashed by object identity (`((object) key).hashCode()`) and compared
+ * strictly by reference identity (`===`), ignoring custom `equals` / `hashCode`
+ * overrides. When all strong references to a key object are released, ARC destroys
+ * the key and the entry is automatically expunged on subsequent map operations or
+ * explicit calls to `expungeStaleEntries()`.
+ *
+ * Ideal for attaching out-of-band metadata to AST nodes, records, or value-like
+ * objects where structurally equal instances must never collide or share lifetimes.
+ * Does not permit `null` keys (throws `NullPointerException`).
+ *
+ * @see WeakValueHashSet
+ * @see WeakHashMap
+ * @see ValueHashMap
+ * @since 0.1.7
+ */
+class WeakValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
+  public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;
+  public static const ulong MAX_CAPACITY = 1ul << 62;
+  public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
+
+  private WeakValueHashNode<K, V>[] buckets;
+  private ulong count;
+  internal ulong modCount;
+
+  /** Approximate live entry count after expunging stale keys. */
+  public ulong length => size();
+
+  private static ulong capacityForEntries(ulong expectedEntries) {
+    if (expectedEntries > MAX_ENTRIES) {
+      throw new AllocationException("WeakValueHashMap capacity overflow");
+    }
+    if (expectedEntries <= 12ul) {
+      return DEFAULT_INITIAL_CAPACITY;
+    }
+    ulong cap = DEFAULT_INITIAL_CAPACITY;
+    while (((cap >> 2) * 3ul) < expectedEntries) {
+      cap <<= 1ul;
+    }
+    return cap;
+  }
+
+  private static ulong mixHash(ulong h) {
+    h ^= h >> 30;
+    h *= 0x2545_F491_4F6C_DD1Dul;
+    h ^= h >> 27;
+    h *= 0x4CF5_AD43_2745_937Ful;
+    h ^= h >> 31;
+    return h;
+  }
+
+  private static void checkNonNullKey(K key) {
+    if (key == null) {
+      throw new NullPointerException("WeakValueHashMap does not permit null keys.");
+    }
+  }
+
+  private ulong identityHashOf(K key) {
+    object obj = (object) key;
+    return mixHash((ulong) obj.hashCode());
+  }
+
+  /** Creates an empty `WeakValueHashMap<K, V>` with default capacity. */
+  public WeakValueHashMap() {
+    this(0ul);
+  }
+
+  /** Creates an empty `WeakValueHashMap<K, V>` pre-sized for `expectedEntries`. */
+  public WeakValueHashMap(ulong expectedEntries) {
+    ulong cap = capacityForEntries(expectedEntries);
+    this.buckets = new WeakValueHashNode<K, V>[cap];
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  /**
+   * Scans all buckets and removes entries whose weak keys have already been
+   * collected by ARC, returning the number of purged entries.
+   */
+  public ulong expungeStaleEntries() {
+    ulong removed = 0ul;
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> prev = null;
+      WeakValueHashNode<K, V> cur = buckets[i];
+      while (cur != null) {
+        WeakValueHashNode<K, V> nxt = cur.next;
+        K live = cur.key;
+        if (live == null) {
+          if (prev == null) {
+            buckets[i] = nxt;
+          } else {
+            prev.next = nxt;
+          }
+          cur.next = null;
+          count--;
+          removed++;
+        } else {
+          prev = cur;
+        }
+        cur = nxt;
+      }
+    }
+    return removed;
+  }
+
+  private void rehash(ulong newCap) {
+    WeakValueHashNode<K, V>[] nextBuckets = new WeakValueHashNode<K, V>[newCap];
+    ulong mask = newCap - 1ul;
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      buckets[i] = null;
+      while (cur != null) {
+        WeakValueHashNode<K, V> nxt = cur.next;
+        K live = cur.key;
+        if (live != null) {
+          ulong idx = cur.hash & mask;
+          cur.next = nextBuckets[idx];
+          nextBuckets[idx] = cur;
+        } else {
+          cur.next = null;
+          count--;
+        }
+        cur = nxt;
+      }
+    }
+    buckets = nextBuckets;
+  }
+
+  @Override
+  public ulong size() {
+    expungeStaleEntries();
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return size() == 0ul;
+  }
+
+  @Override
+  public V get(K key) {
+    Maybe<V> found = tryGet(key);
+    if (!found.isPresent) {
+      throw new NoSuchElementException("Key not found in WeakValueHashMap");
+    }
+    return found.unwrap();
+  }
+
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    if (key == null) {
+      return Maybe<V>();
+    }
+    ulong h = identityHashOf(key);
+    ulong idx = h & (buckets.length - 1ul);
+    WeakValueHashNode<K, V> prev = null;
+    WeakValueHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      WeakValueHashNode<K, V> nxt = cur.next;
+      K live = cur.key;
+      if (live == null) {
+        if (prev == null) {
+          buckets[idx] = nxt;
+        } else {
+          prev.next = nxt;
+        }
+        cur.next = null;
+        count--;
+      } else {
+        if (cur.hash == h && live === key) {
+          return Maybe<V>(cur.value);
+        }
+        prev = cur;
+      }
+      cur = nxt;
+    }
+    return Maybe<V>();
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    checkNonNullKey(key);
+    expungeStaleEntries();
+    ulong h = identityHashOf(key);
+    ulong idx = h & (buckets.length - 1ul);
+    WeakValueHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      K live = cur.key;
+      if (live != null && cur.hash == h && live === key) {
+        V old = cur.value;
+        cur.value = value;
+        return Maybe<V>(old);
+      }
+      cur = cur.next;
+    }
+
+    if (count + 1ul > ((buckets.length >> 2) * 3ul)) {
+      if (buckets.length >= MAX_CAPACITY) {
+        throw new AllocationException("WeakValueHashMap capacity overflow");
+      }
+      rehash(buckets.length << 1ul);
+      idx = h & (buckets.length - 1ul);
+    }
+
+    buckets[idx] = new WeakValueHashNode<K, V>(key, h, value, buckets[idx]);
+    count++;
+    modCount++;
+    return Maybe<V>();
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    checkNonNullKey(key);
+    if (containsKey(key)) {
+      return false;
+    }
+    put(key, value);
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    return tryGet(key).isPresent;
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    expungeStaleEntries();
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      while (cur != null) {
+        K live = cur.key;
+        if (live != null && cur.value == value) {
+          return true;
+        }
+        cur = cur.next;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    if (key == null) {
+      return Maybe<V>();
+    }
+    ulong h = identityHashOf(key);
+    ulong idx = h & (buckets.length - 1ul);
+    WeakValueHashNode<K, V> prev = null;
+    WeakValueHashNode<K, V> cur = buckets[idx];
+    while (cur != null) {
+      WeakValueHashNode<K, V> nxt = cur.next;
+      K live = cur.key;
+      if (live == null) {
+        if (prev == null) {
+          buckets[idx] = nxt;
+        } else {
+          prev.next = nxt;
+        }
+        cur.next = null;
+        count--;
+      } else if (cur.hash == h && live === key) {
+        V old = cur.value;
+        if (prev == null) {
+          buckets[idx] = nxt;
+        } else {
+          prev.next = nxt;
+        }
+        cur.next = null;
+        count--;
+        modCount++;
+        return Maybe<V>(old);
+      } else {
+        prev = cur;
+      }
+      cur = nxt;
+    }
+    return Maybe<V>();
+  }
+
+  @Override
+  public void clear() {
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      buckets[i] = null;
+      while (cur != null) {
+        WeakValueHashNode<K, V> nxt = cur.next;
+        cur.next = null;
+        cur.key = null;
+        cur = nxt;
+      }
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public K[] keys() {
+    ArrayList<K> acc = new ArrayList<K>();
+    expungeStaleEntries();
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      while (cur != null) {
+        K live = cur.key;
+        if (live != null) {
+          acc.add(live);
+        }
+        cur = cur.next;
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public V[] values() {
+    ArrayList<V> acc = new ArrayList<V>();
+    expungeStaleEntries();
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      while (cur != null) {
+        K live = cur.key;
+        if (live != null) {
+          acc.add(cur.value);
+        }
+        cur = cur.next;
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    ArrayList<MapEntry<K, V>> acc = new ArrayList<MapEntry<K, V>>();
+    expungeStaleEntries();
+    for (ulong i = 0ul; i < buckets.length; i++) {
+      WeakValueHashNode<K, V> cur = buckets[i];
+      while (cur != null) {
+        K live = cur.key;
+        if (live != null) {
+          acc.add(MapEntry<K, V>(live, cur.value));
+        }
+        cur = cur.next;
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new WeakValueHashMapIterator<K, V>(this);
+  }
+
+  @Override
+  public WeakValueHashMap<K, V> clone() {
+    MapEntry<K, V>[] snap = entries();
+    WeakValueHashMap<K, V> copy = new WeakValueHashMap<K, V>(snap.length);
+    for (ulong i = 0ul; i < snap.length; i++) {
+      copy.put(snap[i].key, snap[i].value);
+    }
+    return copy;
+  }
+}

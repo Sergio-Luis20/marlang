@@ -1,0 +1,532 @@
+@file:Platform(os = "windows")
+import parent net;
+
+// ==================== Windows Dynamic Winsock2 Bindings (Zero Extra Linker Flags) ====================
+
+private extern void* LoadLibraryA(const byte* lpLibFileName);
+private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
+
+private const ushort WIN_AF_INET     = 2;
+private const ushort WIN_AF_INET6    = 23;
+private const int WIN_SOCK_STREAM    = 1;
+private const int WIN_SOCK_DGRAM     = 2;
+private const int WIN_IPPROTO_TCP    = 6;
+private const int WIN_IPPROTO_UDP    = 17;
+private const int WIN_IPPROTO_IPV6   = 41;
+private const int WIN_SOL_SOCKET     = 0xFFFF;
+private const int WIN_SO_REUSEADDR   = 0x0004;
+private const int WIN_SO_KEEPALIVE   = 0x0008;
+private const int WIN_SO_BROADCAST   = 0x0020;
+private const int WIN_SO_SNDTIMEO    = 0x1005;
+private const int WIN_SO_RCVTIMEO    = 0x1006;
+private const int WIN_SO_ERROR       = 0x1007;
+private const int WIN_TCP_NODELAY    = 1;
+private const int WIN_IPV6_V6ONLY    = 27;
+private const uint WIN_FIONBIO       = 0x8004667Eu32;
+
+private const short WIN_POLLRDNORM   = 0x0100;
+private const short WIN_POLLWRNORM   = 0x0010;
+private const short WIN_POLLERR      = 0x0001;
+private const short WIN_POLLHUP      = 0x0002;
+private const short WIN_POLLNVAL     = 0x0004;
+
+private const int WSA_EINTR          = 10004;
+private const int WSA_EWOULDBLOCK    = 10035;
+private const int WSA_EINPROGRESS    = 10036;
+private const int WSA_EADDRINUSE     = 10048;
+private const int WSA_ECONNRESET     = 10054;
+private const int WSA_ETIMEDOUT      = 10060;
+private const int WSA_ECONNREFUSED   = 10061;
+private const ulong WIN_INVALID_SOCK = ~0ul;
+
+private struct WinAddrInfo {
+  public int ai_flags;
+  public int ai_family;
+  public int ai_socktype;
+  public int ai_protocol;
+  public ulong ai_addrlen;
+  public byte* ai_canonname;
+  public ubyte* ai_addr;
+  public WinAddrInfo* ai_next;
+}
+
+private struct WinPollFd {
+  public ulong fd;
+  public short events;
+  public short revents;
+}
+
+private class WinsockApi {
+  public boolean initialized;
+  public void* fnWSAStartup;
+  public void* fnWSAGetLastError;
+  public void* fnSocket;
+  public void* fnCloseSocket;
+  public void* fnBind;
+  public void* fnListen;
+  public void* fnAccept;
+  public void* fnConnect;
+  public void* fnSend;
+  public void* fnRecv;
+  public void* fnSendTo;
+  public void* fnRecvFrom;
+  public void* fnShutdown;
+  public void* fnSetSockOpt;
+  public void* fnGetSockOpt;
+  public void* fnGetSockName;
+  public void* fnGetPeerName;
+  public void* fnIoctlSocket;
+  public void* fnWSAPoll;
+  public void* fnGetAddrInfo;
+  public void* fnFreeAddrInfo;
+
+  public WinsockApi() {
+    this.initialized = false;
+  }
+
+  public synchronized void ensureLoaded() {
+    if (initialized) {
+      return;
+    }
+    void* mod = LoadLibraryA(c"ws2_32.dll");
+    if (mod == null) {
+      throw new NetException("Failed to load ws2_32.dll");
+    }
+    fnWSAStartup      = requireProc(mod, c"WSAStartup");
+    fnWSAGetLastError = requireProc(mod, c"WSAGetLastError");
+    fnSocket          = requireProc(mod, c"socket");
+    fnCloseSocket     = requireProc(mod, c"closesocket");
+    fnBind            = requireProc(mod, c"bind");
+    fnListen          = requireProc(mod, c"listen");
+    fnAccept          = requireProc(mod, c"accept");
+    fnConnect         = requireProc(mod, c"connect");
+    fnSend            = requireProc(mod, c"send");
+    fnRecv            = requireProc(mod, c"recv");
+    fnSendTo          = requireProc(mod, c"sendto");
+    fnRecvFrom        = requireProc(mod, c"recvfrom");
+    fnShutdown        = requireProc(mod, c"shutdown");
+    fnSetSockOpt      = requireProc(mod, c"setsockopt");
+    fnGetSockOpt      = requireProc(mod, c"getsockopt");
+    fnGetSockName     = requireProc(mod, c"getsockname");
+    fnGetPeerName     = requireProc(mod, c"getpeername");
+    fnIoctlSocket     = requireProc(mod, c"ioctlsocket");
+    fnWSAPoll         = requireProc(mod, c"WSAPoll");
+    fnGetAddrInfo     = requireProc(mod, c"getaddrinfo");
+    fnFreeAddrInfo    = requireProc(mod, c"freeaddrinfo");
+
+    ubyte[512] wsaData;
+    mem.fill((void*) &wsaData[0], 0, 512);
+    int(ushort, void*) startup = (int(ushort, void*)) fnWSAStartup;
+    int rc = startup(0x0202, (void*) &wsaData[0]);
+    if (rc != 0) {
+      throw new NetException("WSAStartup failed with code \{rc}", rc);
+    }
+    initialized = true;
+  }
+
+  private static void* requireProc(void* mod, const byte* name) {
+    void* p = GetProcAddress(mod, name);
+    if (p == null) {
+      throw new NetException("Missing Winsock2 symbol in ws2_32.dll");
+    }
+    return p;
+  }
+}
+
+private const WinsockApi WS = new WinsockApi();
+
+private int win_last_error() {
+  int() fn = (int()) WS.fnWSAGetLastError;
+  return fn();
+}
+
+private void win_throw_net_error(string op, int err) {
+  if (err == WSA_ETIMEDOUT) {
+    throw new SocketTimeoutException("\{op} timed out (WSA \{err})", err);
+  }
+  if (err == WSA_ECONNREFUSED) {
+    throw new ConnectException("\{op} failed: connection refused (WSA \{err})", err);
+  }
+  if (err == WSA_EADDRINUSE) {
+    throw new BindException("\{op} failed: address already in use (WSA \{err})", err);
+  }
+  throw new NetException("\{op} failed (WSA error \{err})", err);
+}
+
+private int win_encode_sockaddr(SocketAddr addr, ubyte* outBuf) {
+  mem.fill((void*) outBuf, 0, 128);
+  if (addr.ip.isV4) {
+    Ipv4Addr v4 = addr.ip.asV4();
+    bytes.write_u16_le(outBuf, WIN_AF_INET);
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    outBuf[4] = v4.a;
+    outBuf[5] = v4.b;
+    outBuf[6] = v4.c;
+    outBuf[7] = v4.d;
+    return 16;
+  } else {
+    Ipv6Addr v6 = addr.ip.asV6();
+    ubyte[] raw = v6.toBytes();
+    bytes.write_u16_le(outBuf, WIN_AF_INET6);
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    mem.copy((void*) (outBuf + 8), (const void*) raw.buffer, 16);
+    return 28;
+  }
+}
+
+private SocketAddr win_decode_sockaddr(const ubyte* buf) {
+  ushort af = bytes.read_u16_le(buf);
+  ushort port = bytes.read_u16_be(buf + 2);
+  if (af == WIN_AF_INET) {
+    return SocketAddr.v4(buf[4], buf[5], buf[6], buf[7], port);
+  }
+  if (af == WIN_AF_INET6) {
+    ubyte[] raw = new ubyte[16];
+    mem.copy((void*) raw.buffer, (const void*) (buf + 8), 16);
+    return SocketAddr.of(Ipv6Addr.fromBytes(raw), port);
+  }
+  throw new NetException("Unsupported socket address family: \{af}");
+}
+
+private void win_set_nb(ulong sock, boolean enabled) {
+  uint mode = enabled ? 1u32 : 0u32;
+  int(ulong, uint, uint*) ioctlFn = (int(ulong, uint, uint*)) WS.fnIoctlSocket;
+  if (ioctlFn(sock, WIN_FIONBIO, &mode) != 0) {
+    win_throw_net_error("ioctlsocket(FIONBIO)", win_last_error());
+  }
+}
+
+@Actual internal IpAddr[] native_dns_resolve(string host) {
+  WS.ensureLoaded();
+  WinAddrInfo hints;
+  mem.fill((void*) &hints, 0, sizeof(WinAddrInfo));
+  hints.ai_family = 0; // AF_UNSPEC
+  hints.ai_socktype = WIN_SOCK_STREAM;
+
+  WinAddrInfo* res = null;
+  int(const byte*, const byte*, const WinAddrInfo*, WinAddrInfo**) gaiFn =
+    (int(const byte*, const byte*, const WinAddrInfo*, WinAddrInfo**)) WS.fnGetAddrInfo;
+  int rc = gaiFn(host.cString(), null, &hints, &res);
+  if (rc != 0 || res == null) {
+    throw new UnknownHostException("Failed to resolve host '\{host}' (WSA \{rc})", rc);
+  }
+
+  void(WinAddrInfo*) freeFn = (void(WinAddrInfo*)) WS.fnFreeAddrInfo;
+  ArrayList<IpAddr> out = new ArrayList<IpAddr>();
+  try {
+    WinAddrInfo* cur = res;
+    while (cur != null) {
+      if (cur.ai_addr != null) {
+        if (cur.ai_family == (int) WIN_AF_INET) {
+          const ubyte* p = cur.ai_addr;
+          IpAddr ip = IpAddr.v4(p[4], p[5], p[6], p[7]);
+          if (!out.contains(ip)) {
+            out.add(ip);
+          }
+        } else if (cur.ai_family == (int) WIN_AF_INET6) {
+          ubyte[] raw = new ubyte[16];
+          mem.copy((void*) raw.buffer, (const void*) (cur.ai_addr + 8), 16);
+          IpAddr ip = IpAddr.of(Ipv6Addr.fromBytes(raw));
+          if (!out.contains(ip)) {
+            out.add(ip);
+          }
+        }
+      }
+      cur = cur.ai_next;
+    }
+  } finally {
+    freeFn(res);
+  }
+
+  if (out.isEmpty()) {
+    throw new UnknownHostException("No IPv4/IPv6 addresses found for host '\{host}'");
+  }
+  return out.toArray();
+}
+
+@Actual internal long native_socket_open(boolean isV6, boolean isUdp) {
+  WS.ensureLoaded();
+  int af = isV6 ? (int) WIN_AF_INET6 : (int) WIN_AF_INET;
+  int stype = isUdp ? WIN_SOCK_DGRAM : WIN_SOCK_STREAM;
+  int proto = isUdp ? WIN_IPPROTO_UDP : WIN_IPPROTO_TCP;
+  ulong(int, int, int) sockFn = (ulong(int, int, int)) WS.fnSocket;
+  ulong s = sockFn(af, stype, proto);
+  if (s == WIN_INVALID_SOCK) {
+    win_throw_net_error("socket", win_last_error());
+  }
+  return (long) s;
+}
+
+@Actual internal void native_socket_close(long handle) {
+  if (handle == -1) {
+    return;
+  }
+  WS.ensureLoaded();
+  int(ulong) closeFn = (int(ulong)) WS.fnCloseSocket;
+  closeFn((ulong) handle);
+}
+
+@Actual internal void native_socket_bind(long handle, SocketAddr addr, boolean reuseAddr) {
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  int(ulong, int, int, const void*, int) ssoFn = (int(ulong, int, int, const void*, int)) WS.fnSetSockOpt;
+  if (reuseAddr) {
+    int one = 1;
+    ssoFn(sock, WIN_SOL_SOCKET, WIN_SO_REUSEADDR, (const void*) &one, 4);
+  }
+  if (addr.ip.isV6) {
+    int v6only = 1;
+    ssoFn(sock, WIN_IPPROTO_IPV6, WIN_IPV6_V6ONLY, (const void*) &v6only, 4);
+  }
+  ubyte[128] sa;
+  int saLen = win_encode_sockaddr(addr, &sa[0]);
+  int(ulong, const void*, int) bindFn = (int(ulong, const void*, int)) WS.fnBind;
+  if (bindFn(sock, (const void*) &sa[0], saLen) != 0) {
+    int err = win_last_error();
+    if (err == WSA_EADDRINUSE) {
+      throw new BindException("Cannot bind to \{addr}: address already in use (WSA \{err})", err);
+    }
+    throw new BindException("Cannot bind to \{addr} (WSA error \{err})", err);
+  }
+}
+
+@Actual internal void native_socket_listen(long handle, int backlog) {
+  WS.ensureLoaded();
+  int(ulong, int) listenFn = (int(ulong, int)) WS.fnListen;
+  if (listenFn((ulong) handle, backlog) != 0) {
+    win_throw_net_error("listen", win_last_error());
+  }
+}
+
+@Actual internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis) {
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  ubyte[128] sa;
+  int saLen = win_encode_sockaddr(addr, &sa[0]);
+  int(ulong, const void*, int) connFn = (int(ulong, const void*, int)) WS.fnConnect;
+
+  if (timeoutMillis <= 0) {
+    if (connFn(sock, (const void*) &sa[0], saLen) != 0) {
+      int err = win_last_error();
+      throw new ConnectException("Failed to connect to \{addr} (WSA error \{err})", err);
+    }
+    return;
+  }
+
+  win_set_nb(sock, true);
+  try {
+    int rc = connFn(sock, (const void*) &sa[0], saLen);
+    if (rc == 0) {
+      return;
+    }
+    int err = win_last_error();
+    if (err != WSA_EWOULDBLOCK && err != WSA_EINPROGRESS) {
+      throw new ConnectException("Failed to connect to \{addr} (WSA error \{err})", err);
+    }
+
+    WinPollFd pfd;
+    pfd.fd = sock;
+    pfd.events = WIN_POLLWRNORM;
+    pfd.revents = 0;
+    int tms = timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis;
+    int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
+    int prc = pollFn(&pfd, 1u32, tms);
+    if (prc == 0) {
+      throw new SocketTimeoutException("Connect to \{addr} timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+    }
+    if (prc < 0) {
+      win_throw_net_error("WSAPoll(connect)", win_last_error());
+    }
+
+    int soErr = 0;
+    int optLen = 4;
+    int(ulong, int, int, void*, int*) gsoFn = (int(ulong, int, int, void*, int*)) WS.fnGetSockOpt;
+    if (gsoFn(sock, WIN_SOL_SOCKET, WIN_SO_ERROR, (void*) &soErr, &optLen) != 0) {
+      win_throw_net_error("getsockopt(SO_ERROR)", win_last_error());
+    }
+    if (soErr != 0) {
+      throw new ConnectException("Failed to connect to \{addr} (WSA error \{soErr})", soErr);
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
+}
+
+@Actual internal NativeAcceptResult native_socket_accept(long handle, long timeoutMillis, boolean nonBlockingTry) {
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+
+  if (nonBlockingTry || timeoutMillis > 0) {
+    WinPollFd pfd;
+    pfd.fd = sock;
+    pfd.events = WIN_POLLRDNORM;
+    pfd.revents = 0;
+    int tms = nonBlockingTry ? 0 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
+    int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
+    int prc = pollFn(&pfd, 1u32, tms);
+    if (prc == 0) {
+      if (nonBlockingTry) {
+        return NativeAcceptResult(-1, SocketAddr(), false);
+      }
+      throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+    }
+    if (prc < 0) {
+      win_throw_net_error("WSAPoll(accept)", win_last_error());
+    }
+  }
+
+  ubyte[128] sa;
+  int saLen = 128;
+  ulong(ulong, void*, int*) acceptFn = (ulong(ulong, void*, int*)) WS.fnAccept;
+  ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
+  if (client == WIN_INVALID_SOCK) {
+    int err = win_last_error();
+    if (nonBlockingTry && err == WSA_EWOULDBLOCK) {
+      return NativeAcceptResult(-1, SocketAddr(), false);
+    }
+    win_throw_net_error("accept", err);
+  }
+  return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
+}
+
+@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len) {
+  if (len == 0) {
+    return 0;
+  }
+  WS.ensureLoaded();
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  int(ulong, void*, int, int) recvFn = (int(ulong, void*, int, int)) WS.fnRecv;
+  int n = recvFn((ulong) handle, (void*) buf, chunk, 0);
+  if (n < 0) {
+    int err = win_last_error();
+    if (err == WSA_ECONNRESET) {
+      throw new NetException("Connection reset by peer (WSA \{err})", err);
+    }
+    win_throw_net_error("recv", err);
+  }
+  return (ulong) n;
+}
+
+@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len) {
+  if (len == 0) {
+    return 0;
+  }
+  WS.ensureLoaded();
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  int(ulong, const void*, int, int) sendFn = (int(ulong, const void*, int, int)) WS.fnSend;
+  int n = sendFn((ulong) handle, (const void*) buf, chunk, 0);
+  if (n < 0) {
+    win_throw_net_error("send", win_last_error());
+  }
+  return (ulong) n;
+}
+
+@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len) {
+  WS.ensureLoaded();
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  ubyte[128] sa;
+  int saLen = 128;
+  int(ulong, void*, int, int, void*, int*) rfFn = (int(ulong, void*, int, int, void*, int*)) WS.fnRecvFrom;
+  int n = rfFn((ulong) handle, (void*) buf, chunk, 0, (void*) &sa[0], &saLen);
+  if (n < 0) {
+    win_throw_net_error("recvfrom", win_last_error());
+  }
+  return NativeUdpRecv((ulong) n, win_decode_sockaddr(&sa[0]));
+}
+
+@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
+  WS.ensureLoaded();
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  ubyte[128] sa;
+  int saLen = win_encode_sockaddr(target, &sa[0]);
+  int(ulong, const void*, int, int, const void*, int) stFn =
+    (int(ulong, const void*, int, int, const void*, int)) WS.fnSendTo;
+  int n = stFn((ulong) handle, (const void*) buf, chunk, 0, (const void*) &sa[0], saLen);
+  if (n < 0) {
+    win_throw_net_error("sendto", win_last_error());
+  }
+  return (ulong) n;
+}
+
+@Actual internal void native_socket_shutdown(long handle, int mode) {
+  WS.ensureLoaded();
+  int(ulong, int) sdFn = (int(ulong, int)) WS.fnShutdown;
+  if (sdFn((ulong) handle, mode) != 0) {
+    win_throw_net_error("shutdown", win_last_error());
+  }
+}
+
+@Actual internal SocketAddr native_socket_local_addr(long handle) {
+  WS.ensureLoaded();
+  ubyte[128] sa;
+  int saLen = 128;
+  int(ulong, void*, int*) gsnFn = (int(ulong, void*, int*)) WS.fnGetSockName;
+  if (gsnFn((ulong) handle, (void*) &sa[0], &saLen) != 0) {
+    win_throw_net_error("getsockname", win_last_error());
+  }
+  return win_decode_sockaddr(&sa[0]);
+}
+
+@Actual internal SocketAddr native_socket_peer_addr(long handle) {
+  WS.ensureLoaded();
+  ubyte[128] sa;
+  int saLen = 128;
+  int(ulong, void*, int*) gpnFn = (int(ulong, void*, int*)) WS.fnGetPeerName;
+  if (gpnFn((ulong) handle, (void*) &sa[0], &saLen) != 0) {
+    win_throw_net_error("getpeername", win_last_error());
+  }
+  return win_decode_sockaddr(&sa[0]);
+}
+
+@Actual internal void native_socket_set_timeout(long handle, boolean isRead, long timeoutMillis) {
+  WS.ensureLoaded();
+  uint ms = timeoutMillis <= 0 ? 0u32 : (timeoutMillis > 0xFFFF_FFFFl ? 0xFFFF_FFFFu32 : (uint) timeoutMillis);
+  int opt = isRead ? WIN_SO_RCVTIMEO : WIN_SO_SNDTIMEO;
+  int(ulong, int, int, const void*, int) ssoFn = (int(ulong, int, int, const void*, int)) WS.fnSetSockOpt;
+  if (ssoFn((ulong) handle, WIN_SOL_SOCKET, opt, (const void*) &ms, 4) != 0) {
+    win_throw_net_error("setsockopt(timeout)", win_last_error());
+  }
+}
+
+@Actual internal void native_socket_set_nodelay(long handle, boolean enabled) {
+  WS.ensureLoaded();
+  int v = enabled ? 1 : 0;
+  int(ulong, int, int, const void*, int) ssoFn = (int(ulong, int, int, const void*, int)) WS.fnSetSockOpt;
+  if (ssoFn((ulong) handle, WIN_IPPROTO_TCP, WIN_TCP_NODELAY, (const void*) &v, 4) != 0) {
+    win_throw_net_error("setsockopt(TCP_NODELAY)", win_last_error());
+  }
+}
+
+@Actual internal boolean native_socket_get_nodelay(long handle) {
+  WS.ensureLoaded();
+  int v = 0;
+  int len = 4;
+  int(ulong, int, int, void*, int*) gsoFn = (int(ulong, int, int, void*, int*)) WS.fnGetSockOpt;
+  if (gsoFn((ulong) handle, WIN_IPPROTO_TCP, WIN_TCP_NODELAY, (void*) &v, &len) != 0) {
+    win_throw_net_error("getsockopt(TCP_NODELAY)", win_last_error());
+  }
+  return v != 0;
+}
+
+@Actual internal void native_socket_set_keepalive(long handle, boolean enabled) {
+  WS.ensureLoaded();
+  int v = enabled ? 1 : 0;
+  int(ulong, int, int, const void*, int) ssoFn = (int(ulong, int, int, const void*, int)) WS.fnSetSockOpt;
+  if (ssoFn((ulong) handle, WIN_SOL_SOCKET, WIN_SO_KEEPALIVE, (const void*) &v, 4) != 0) {
+    win_throw_net_error("setsockopt(SO_KEEPALIVE)", win_last_error());
+  }
+}
+
+@Actual internal void native_socket_set_broadcast(long handle, boolean enabled) {
+  WS.ensureLoaded();
+  int v = enabled ? 1 : 0;
+  int(ulong, int, int, const void*, int) ssoFn = (int(ulong, int, int, const void*, int)) WS.fnSetSockOpt;
+  if (ssoFn((ulong) handle, WIN_SOL_SOCKET, WIN_SO_BROADCAST, (const void*) &v, 4) != 0) {
+    win_throw_net_error("setsockopt(SO_BROADCAST)", win_last_error());
+  }
+}
+
+@Actual internal void native_socket_set_nonblocking(long handle, boolean enabled) {
+  WS.ensureLoaded();
+  win_set_nb((ulong) handle, enabled);
+}

@@ -1,0 +1,669 @@
+import parent math;
+
+/**
+ * Mutable arbitrary-precision unsigned integer with an auto-growing internal
+ * base-$2^{32}$ limb buffer.
+ *
+ * Ideal for tight accumulation loops (`addAssign`, `subAssign`, `mulAssign`,
+ * `shlAssign`, `shrAssign`, `inc`, `dec`, `divRemU32Assign`) where avoiding
+ * intermediate allocations matters. Convert to an immutable snapshot via
+ * `toBigUInt()`, or copy explicitly via `clone()`.
+ *
+ * @see BigUInt
+ * @see MutBigInt
+ * @see MutBigDec
+ * @since 0.1.7
+ */
+public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
+  internal uint[] buf;
+  internal ulong len;
+
+  /** Creates a mutable unsigned integer initialized to `0`. */
+  public MutBigUInt() {
+    this.buf = bu_alloc_zero(4);
+    this.len = 0;
+  }
+
+  /** Creates a mutable unsigned integer initialized to `value`. */
+  public MutBigUInt(ulong value) {
+    this.buf = bu_alloc_zero(4);
+    this.len = 0;
+    set(value);
+  }
+
+  /** Creates a mutable copy of an immutable `BigUInt`. */
+  public MutBigUInt(BigUInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    ulong cap = value.limbs.length < 4 ? 4ul : value.limbs.length;
+    this.buf = bu_alloc_zero(cap);
+    this.len = value.limbs.length;
+    for (ulong i = 0; i < this.len; i++) {
+      this.buf[i] = value.limbs[i];
+    }
+  }
+
+  /** Creates a mutable `0` pre-allocated to hold at least `limbCapacity` 32-bit limbs. */
+  public static MutBigUInt withCapacity(ulong limbCapacity) {
+    MutBigUInt m = new MutBigUInt();
+    m.reserve(limbCapacity);
+    return m;
+  }
+
+  /** Factory creating a `MutBigUInt` from a `ulong`. */
+  public static MutBigUInt of(ulong value) {
+    return new MutBigUInt(value);
+  }
+
+  /** Factory creating a `MutBigUInt` from a `ucent`. */
+  public static MutBigUInt ofUCent(ucent value) {
+    return new MutBigUInt(BigUInt.ofUCent(value));
+  }
+
+  /** Factory creating a `MutBigUInt` from an immutable `BigUInt`. */
+  public static MutBigUInt of(BigUInt value) {
+    return new MutBigUInt(value);
+  }
+
+  /** Parses a base-10 unsigned integer into a `MutBigUInt`. */
+  public static MutBigUInt parse(string text) {
+    return new MutBigUInt(BigUInt.parse(text));
+  }
+
+  /** Parses a base-`radix` (`2..36`) unsigned integer into a `MutBigUInt`. */
+  public static MutBigUInt parse(string text, uint radix) {
+    return new MutBigUInt(BigUInt.parse(text, radix));
+  }
+
+  /** Parses a hexadecimal unsigned integer into a `MutBigUInt`. */
+  public static MutBigUInt fromHex(string hex) {
+    return new MutBigUInt(BigUInt.fromHex(hex));
+  }
+
+  /** Decodes big-endian unsigned bytes into a `MutBigUInt`. */
+  public static MutBigUInt fromBytesBE(Slice<const ubyte> data) {
+    return new MutBigUInt(BigUInt.fromBytesBE(data));
+  }
+
+  /** Decodes little-endian unsigned bytes into a `MutBigUInt`. */
+  public static MutBigUInt fromBytesLE(Slice<const ubyte> data) {
+    return new MutBigUInt(BigUInt.fromBytesLE(data));
+  }
+
+  // ==================== Buffer & Normalization Helpers ====================
+
+  /** Ensures the internal buffer can hold at least `minLimbs` without reallocating. */
+  public void reserve(ulong minLimbs) {
+    if (minLimbs <= buf.length) {
+      return;
+    }
+    ulong cap = buf.length < 4 ? 4ul : buf.length;
+    while (cap < minLimbs) {
+      cap <<= 1;
+    }
+    uint[] next = bu_alloc_zero(cap);
+    for (ulong i = 0; i < len; i++) {
+      next[i] = buf[i];
+    }
+    buf = next;
+  }
+
+  internal void normalize() {
+    while (len > 0 && buf[len - 1] == 0u32) {
+      len--;
+    }
+  }
+
+  internal void setFromLimbs(const uint* src, ulong srcLen) {
+    ulong n = srcLen;
+    while (n > 0 && src[n - 1] == 0u32) {
+      n--;
+    }
+    reserve(n);
+    for (ulong i = 0; i < n; i++) {
+      buf[i] = src[i];
+    }
+    for (ulong i = n; i < len; i++) {
+      buf[i] = 0u32;
+    }
+    len = n;
+  }
+
+  internal int cmpWithLimbs(const uint* other, ulong otherLen) {
+    if (len != otherLen) {
+      return len < otherLen ? -1 : 1;
+    }
+    ulong i = len;
+    while (i > 0) {
+      i--;
+      if (buf[i] != other[i]) {
+        return buf[i] < other[i] ? -1 : 1;
+      }
+    }
+    return 0;
+  }
+
+  internal void addLimbsInPlace(const uint* other, ulong otherLen) {
+    if (otherLen == 0) {
+      return;
+    }
+    ulong maxLen = len > otherLen ? len : otherLen;
+    reserve(maxLen + 1);
+    for (ulong i = len; i < maxLen + 1; i++) {
+      buf[i] = 0u32;
+    }
+    ulong carry = 0;
+    for (ulong i = 0; i < otherLen; i++) {
+      ulong s = (ulong) buf[i] + (ulong) other[i] + carry;
+      buf[i] = (uint) s;
+      carry = s >> 32;
+    }
+    ulong idx = otherLen;
+    while (carry != 0 && idx < maxLen) {
+      ulong s = (ulong) buf[idx] + carry;
+      buf[idx] = (uint) s;
+      carry = s >> 32;
+      idx++;
+    }
+    if (carry != 0) {
+      buf[maxLen] = (uint) carry;
+      len = maxLen + 1;
+    } else {
+      len = maxLen;
+      normalize();
+    }
+  }
+
+  internal void subLimbsInPlace(const uint* other, ulong otherLen) {
+    int cmp = cmpWithLimbs(other, otherLen);
+    if (cmp < 0) {
+      throw new ArithmeticException("MutBigUInt subtraction underflow");
+    }
+    if (cmp == 0) {
+      setZero();
+      return;
+    }
+    ulong borrow = 0;
+    for (ulong i = 0; i < otherLen; i++) {
+      ulong av = (ulong) buf[i];
+      ulong bv = (ulong) other[i] + borrow;
+      if (av >= bv) {
+        buf[i] = (uint) (av - bv);
+        borrow = 0;
+      } else {
+        buf[i] = (uint) ((1ul << 32) + av - bv);
+        borrow = 1;
+      }
+    }
+    ulong idx = otherLen;
+    while (borrow != 0 && idx < len) {
+      ulong av = (ulong) buf[idx];
+      if (av >= borrow) {
+        buf[idx] = (uint) (av - borrow);
+        borrow = 0;
+      } else {
+        buf[idx] = (uint) ((1ul << 32) + av - borrow);
+        borrow = 1;
+      }
+      idx++;
+    }
+    normalize();
+  }
+
+  // ==================== Setters & In-Place Mutators ====================
+
+  /** Sets this value to `0` without releasing buffer capacity. */
+  public MutBigUInt setZero() {
+    for (ulong i = 0; i < len; i++) {
+      buf[i] = 0u32;
+    }
+    len = 0;
+    return this;
+  }
+
+  /** Assigns a 64-bit unsigned integer to this `MutBigUInt`. */
+  public MutBigUInt set(ulong value) {
+    if (value == 0) {
+      return setZero();
+    }
+    uint lo = (uint) value;
+    uint hi = (uint) (value >> 32);
+    if (hi == 0u32) {
+      reserve(1);
+      buf[0] = lo;
+      for (ulong i = 1; i < len; i++) buf[i] = 0u32;
+      len = 1;
+    } else {
+      reserve(2);
+      buf[0] = lo;
+      buf[1] = hi;
+      for (ulong i = 2; i < len; i++) buf[i] = 0u32;
+      len = 2;
+    }
+    return this;
+  }
+
+  /** Copies the value of an immutable `BigUInt` into this `MutBigUInt`. */
+  public MutBigUInt set(BigUInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    setFromLimbs(value.limbs.buffer, value.limbs.length);
+    return this;
+  }
+
+  /** Copies the value of another `MutBigUInt` into this `MutBigUInt`. */
+  public MutBigUInt set(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) return this;
+    setFromLimbs(other.buf.buffer, other.len);
+    return this;
+  }
+
+  /** Increments this value in place by `1` (`this += 1`). */
+  public MutBigUInt inc() {
+    return addAssign(1);
+  }
+
+  /** Decrements this value in place by `1` (`this -= 1`), throwing `ArithmeticException` if zero. */
+  public MutBigUInt dec() {
+    return subAssign(1);
+  }
+
+  /** Adds `other` in place (`this += other`). */
+  public MutBigUInt addAssign(ulong other) {
+    if (other == 0) return this;
+    uint[2] tmp = { (uint) other, (uint) (other >> 32) };
+    ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
+    addLimbsInPlace(&tmp[0], tLen);
+    return this;
+  }
+
+  /** Adds an immutable `BigUInt` in place (`this += other`). */
+  public MutBigUInt addAssign(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    addLimbsInPlace(other.limbs.buffer, other.limbs.length);
+    return this;
+  }
+
+  /** Adds another `MutBigUInt` in place (`this += other`), safely supporting self-aliasing (`x.addAssign(x)`). */
+  public MutBigUInt addAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) {
+      return shlAssign(1);
+    }
+    addLimbsInPlace(other.buf.buffer, other.len);
+    return this;
+  }
+
+  /** Subtracts `other` in place (`this -= other`), throwing `ArithmeticException` on underflow. */
+  public MutBigUInt subAssign(ulong other) {
+    if (other == 0) return this;
+    uint[2] tmp = { (uint) other, (uint) (other >> 32) };
+    ulong tLen = tmp[1] == 0u32 ? 1ul : 2ul;
+    subLimbsInPlace(&tmp[0], tLen);
+    return this;
+  }
+
+  /** Subtracts an immutable `BigUInt` in place (`this -= other`). */
+  public MutBigUInt subAssign(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    subLimbsInPlace(other.limbs.buffer, other.limbs.length);
+    return this;
+  }
+
+  /** Subtracts another `MutBigUInt` in place (`this -= other`). */
+  public MutBigUInt subAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) {
+      return setZero();
+    }
+    subLimbsInPlace(other.buf.buffer, other.len);
+    return this;
+  }
+
+  /** Multiplies in place by a `ulong` (`this *= other`), zero-allocation when `other <= uint.MAX_VALUE` and capacity suffices. */
+  public MutBigUInt mulAssign(ulong other) {
+    if (len == 0 || other == 1) return this;
+    if (other == 0) return setZero();
+    if (other <= 0xFFFF_FFFFul) {
+      reserve(len + 1);
+      ulong carry = 0;
+      for (ulong i = 0; i < len; i++) {
+        ulong p = (ulong) buf[i] * other + carry;
+        buf[i] = (uint) p;
+        carry = p >> 32;
+      }
+      if (carry != 0) {
+        buf[len] = (uint) carry;
+        len++;
+      }
+      return this;
+    }
+    return mulAssign(BigUInt.of(other));
+  }
+
+  /** Multiplies in place by an immutable `BigUInt` (`this *= other`). */
+  public MutBigUInt mulAssign(BigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (len == 0 || other.isZero) return setZero();
+    if (other.isOne) return this;
+    uint[] prod = bu_mul_limbs(bu_normalize_copy(buf, len), other.limbs);
+    setFromLimbs(prod.buffer, prod.length);
+    return this;
+  }
+
+  /** Multiplies in place by another `MutBigUInt` (`this *= other`). */
+  public MutBigUInt mulAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (len == 0 || other.len == 0) return setZero();
+    uint[] a = bu_normalize_copy(buf, len);
+    uint[] b = other === this ? a : bu_normalize_copy(other.buf, other.len);
+    uint[] prod = bu_mul_limbs(a, b);
+    setFromLimbs(prod.buffer, prod.length);
+    return this;
+  }
+
+  /** Squares this value in place (`this = this * this`). */
+  public MutBigUInt squareInPlace() {
+    return mulAssign(this);
+  }
+
+  /**
+   * Divides in place by a 32-bit unsigned divisor (`this /= d`) and returns
+   * the remainder `this % d` with zero heap allocation.
+   *
+   * @throws ArithmeticException If `d == 0`.
+   */
+  public uint divRemU32Assign(uint d) {
+    if (d == 0u32) {
+      throw new ArithmeticException("MutBigUInt division by zero");
+    }
+    if (len == 0) {
+      return 0u32;
+    }
+    uint rem = bu_div_u32_in_place(buf, len, d);
+    normalize();
+    return rem;
+  }
+
+  /** Divides in place by an immutable `BigUInt` (`this /= divisor`). */
+  public MutBigUInt divAssign(BigUInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    BigUInt q = toBigUInt().div(divisor);
+    return set(q);
+  }
+
+  /** Divides in place by another `MutBigUInt` (`this /= divisor`). */
+  public MutBigUInt divAssign(MutBigUInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.isZero) throw new ArithmeticException("MutBigUInt division by zero");
+    if (divisor === this) return set(1);
+    return divAssign(divisor.toBigUInt());
+  }
+
+  /** Replaces this value with `this % divisor`. */
+  public MutBigUInt remAssign(BigUInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    BigUInt r = toBigUInt().rem(divisor);
+    return set(r);
+  }
+
+  /** Replaces this value with `this % divisor`. */
+  public MutBigUInt remAssign(MutBigUInt divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.isZero) throw new ArithmeticException("MutBigUInt division by zero");
+    if (divisor === this) return setZero();
+    return remAssign(divisor.toBigUInt());
+  }
+
+  /** Left-shifts in place (`this <<= bits`). */
+  public MutBigUInt shlAssign(ulong bits) {
+    if (len == 0 || bits == 0) return this;
+    ulong wordShift = bits >> 5;
+    uint bitShift = (uint) (bits & 31);
+    ulong outLen = len + wordShift + (bitShift == 0u32 ? 0ul : 1ul);
+    reserve(outLen);
+    if (bitShift == 0u32) {
+      ulong i = len;
+      while (i > 0) {
+        i--;
+        buf[i + wordShift] = buf[i];
+      }
+      for (ulong z = 0; z < wordShift; z++) buf[z] = 0u32;
+    } else {
+      uint rshift = 32u32 - bitShift;
+      buf[len + wordShift] = buf[len - 1] >> rshift;
+      ulong i = len - 1;
+      while (i > 0) {
+        buf[i + wordShift] = (buf[i] << bitShift) | (buf[i - 1] >> rshift);
+        i--;
+      }
+      buf[wordShift] = buf[0] << bitShift;
+      for (ulong z = 0; z < wordShift; z++) buf[z] = 0u32;
+    }
+    len = outLen;
+    normalize();
+    return this;
+  }
+
+  /** Right-shifts in place (`this >>= bits`). */
+  public MutBigUInt shrAssign(ulong bits) {
+    if (len == 0 || bits == 0) return this;
+    ulong wordShift = bits >> 5;
+    if (wordShift >= len) {
+      return setZero();
+    }
+    uint bitShift = (uint) (bits & 31);
+    ulong outLen = len - wordShift;
+    if (bitShift == 0u32) {
+      for (ulong i = 0; i < outLen; i++) {
+        buf[i] = buf[i + wordShift];
+      }
+    } else {
+      uint lshift = 32u32 - bitShift;
+      for (ulong i = 0; i < outLen; i++) {
+        uint lo = buf[i + wordShift] >> bitShift;
+        uint hi = (i + wordShift + 1 < len) ? (buf[i + wordShift + 1] << lshift) : 0u32;
+        buf[i] = lo | hi;
+      }
+    }
+    for (ulong i = outLen; i < len; i++) {
+      buf[i] = 0u32;
+    }
+    len = outLen;
+    normalize();
+    return this;
+  }
+
+  /** Bitwise AND in place (`this &= other`). */
+  public MutBigUInt andAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) return this;
+    ulong minLen = len < other.len ? len : other.len;
+    for (ulong i = 0; i < minLen; i++) {
+      buf[i] &= other.buf[i];
+    }
+    for (ulong i = minLen; i < len; i++) {
+      buf[i] = 0u32;
+    }
+    len = minLen;
+    normalize();
+    return this;
+  }
+
+  /** Bitwise OR in place (`this |= other`). */
+  public MutBigUInt orAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this || other.len == 0) return this;
+    reserve(other.len);
+    for (ulong i = len; i < other.len; i++) buf[i] = 0u32;
+    for (ulong i = 0; i < other.len; i++) {
+      buf[i] |= other.buf[i];
+    }
+    if (other.len > len) len = other.len;
+    normalize();
+    return this;
+  }
+
+  /** Bitwise XOR in place (`this ^= other`). */
+  public MutBigUInt xorAssign(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (other === this) return setZero();
+    if (other.len == 0) return this;
+    reserve(other.len);
+    for (ulong i = len; i < other.len; i++) buf[i] = 0u32;
+    for (ulong i = 0; i < other.len; i++) {
+      buf[i] ^= other.buf[i];
+    }
+    if (other.len > len) len = other.len;
+    normalize();
+    return this;
+  }
+
+  /** Sets bit `bitIndex` to `1` in place. */
+  public MutBigUInt setBitInPlace(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    uint mask = 1u32 << (uint) (bitIndex & 31);
+    if (word >= len) {
+      reserve(word + 1);
+      for (ulong i = len; i <= word; i++) buf[i] = 0u32;
+      len = word + 1;
+    }
+    buf[word] |= mask;
+    return this;
+  }
+
+  /** Clears bit `bitIndex` to `0` in place. */
+  public MutBigUInt clearBitInPlace(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    if (word < len) {
+      buf[word] &= ~(1u32 << (uint) (bitIndex & 31));
+      normalize();
+    }
+    return this;
+  }
+
+  /** Toggles bit `bitIndex` in place. */
+  public MutBigUInt flipBitInPlace(ulong bitIndex) {
+    return testBit(bitIndex) ? clearBitInPlace(bitIndex) : setBitInPlace(bitIndex);
+  }
+
+  /** Raises this value in place to `exponent`. */
+  public MutBigUInt powAssign(ulong exponent) {
+    return set(toBigUInt().pow(exponent));
+  }
+
+  /** Replaces this value with `(this ^ exponent) % modulus`. */
+  public MutBigUInt modPowAssign(BigUInt exponent, BigUInt modulus) {
+    return set(toBigUInt().modPow(exponent, modulus));
+  }
+
+  // ==================== Properties, Snapshots & Standard Contracts ====================
+
+  /** Whether this value is `0`. */
+  public boolean isZero => len == 0;
+  /** Whether this value is `1`. */
+  public boolean isOne => len == 1 && buf[0] == 1u32;
+  /** Whether this value is even. */
+  public boolean isEven => len == 0 || (buf[0] & 1u32) == 0u32;
+  /** Whether this value is odd. */
+  public boolean isOdd => len > 0 && (buf[0] & 1u32) == 1u32;
+  /** Active number of 32-bit limbs. */
+  public ulong limbCount => len;
+  /** Allocated capacity in 32-bit limbs. */
+  public ulong capacity => buf.length;
+
+  /** Bit length of this value (`0` for zero). */
+  public ulong bitLength {
+    get {
+      if (len == 0) return 0;
+      return (len - 1) * 32 + (ulong) (32u32 - bu_leading_zeros_u32(buf[len - 1]));
+    }
+  }
+
+  /** Number of trailing zero bits (`0` for zero). */
+  public ulong trailingZeros {
+    get {
+      for (ulong i = 0; i < len; i++) {
+        if (buf[i] != 0u32) {
+          return i * 32 + (ulong) bu_trailing_zeros_u32(buf[i]);
+        }
+      }
+      return 0;
+    }
+  }
+
+  /** Returns `true` if bit `bitIndex` is set. */
+  public boolean testBit(ulong bitIndex) {
+    ulong word = bitIndex >> 5;
+    if (word >= len) return false;
+    return ((buf[word] >> (uint) (bitIndex & 31)) & 1u32) != 0u32;
+  }
+
+  /** Materializes an immutable `BigUInt` snapshot of the current value. */
+  public BigUInt toBigUInt() {
+    if (len == 0) return BigUInt.ZERO;
+    return new BigUInt(bu_normalize_copy(buf, len));
+  }
+
+  /** Returns the low 64 bits. */
+  public ulong toULong() {
+    if (len == 0) return 0;
+    if (len == 1) return (ulong) buf[0];
+    return (ulong) buf[0] | (((ulong) buf[1]) << 32);
+  }
+
+  /** Converts to `ulong` with overflow checking. */
+  public ulong toULongExact() {
+    if (len > 2) throw new ArithmeticException("MutBigUInt exceeds ulong.MAX_VALUE");
+    return toULong();
+  }
+
+  /** Returns the low 128 bits. */
+  public ucent toUCent() {
+    return toBigUInt().toUCent();
+  }
+
+  /** Encodes as big-endian unsigned bytes. */
+  public ubyte[] toBytesBE() { return toBigUInt().toBytesBE(); }
+  /** Encodes as fixed-width big-endian unsigned bytes. */
+  public ubyte[] toBytesBE(ulong fixedLen) { return toBigUInt().toBytesBE(fixedLen); }
+  /** Encodes as little-endian unsigned bytes. */
+  public ubyte[] toBytesLE() { return toBigUInt().toBytesLE(); }
+  /** Formats in lowercase hexadecimal. */
+  public string toHex() { return toBigUInt().toHex(); }
+  /** Formats in base `radix` (`2..36`). */
+  public string toString(uint radix) { return toBigUInt().toString(radix); }
+
+  @Override
+  public MutBigUInt clone() {
+    MutBigUInt copy = MutBigUInt.withCapacity(len < 4 ? 4ul : len);
+    copy.setFromLimbs(buf.buffer, len);
+    return copy;
+  }
+
+  @Override
+  public int compareTo(MutBigUInt other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return cmpWithLimbs(other.buf.buffer, other.len);
+  }
+
+  @Override
+  public boolean equals(MutBigUInt other) {
+    if (other == null) return false;
+    return cmpWithLimbs(other.buf.buffer, other.len) == 0;
+  }
+
+  @Override
+  public long hashCode() {
+    ulong h = 0xCBF2_9CE4_8422_2325ul;
+    for (ulong i = 0; i < len; i++) {
+      h ^= (ulong) buf[i];
+      h *= 0x1000_0000_01B3ul;
+    }
+    return (long) h;
+  }
+
+  @Override
+  public string toString() {
+    return toBigUInt().toString();
+  }
+}

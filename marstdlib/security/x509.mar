@@ -1,0 +1,886 @@
+import parent security;
+
+// ==================== X.509 Enums & Helpers ====================
+
+/** Public key algorithm carried in an X.509 `SubjectPublicKeyInfo`. */
+public enum X509KeyAlgorithm : ubyte {
+  UNKNOWN = 0,
+  RSA     = 1,
+  EC_P256 = 2,
+  ED25519 = 3
+}
+
+/** Signature algorithm used to sign an X.509 certificate. */
+public enum X509SignatureAlgorithm : ubyte {
+  UNKNOWN          = 0,
+  RSA_PKCS1_SHA1   = 1,
+  RSA_PKCS1_SHA256 = 2,
+  RSA_PKCS1_SHA384 = 3,
+  RSA_PKCS1_SHA512 = 4,
+  RSA_PSS_SHA256   = 5,
+  RSA_PSS_SHA384   = 6,
+  RSA_PSS_SHA512   = 7,
+  ECDSA_P256_SHA256 = 8,
+  ED25519          = 9
+}
+
+private long x509_utc_civil_to_epoch(long year, long month, long day, long hour, long minute, long second) {
+  long y = year - (month <= 2 ? 1l : 0l);
+  long era = (y >= 0 ? y : y - 399) / 400;
+  long yoe = y - era * 400;
+  long mp = month + (month <= 2 ? 9l : -3l);
+  long doy = (153 * mp + 2) / 5 + day - 1;
+  long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  long days = era * 146097 + doe - 719468;
+  return days * 86400 + hour * 3600 + minute * 60 + second;
+}
+
+private long x509_parse_2digits(const ubyte* p) {
+  ubyte a = p[0];
+  ubyte b = p[1];
+  if (a < 48 || a > 57 || b < 48 || b > 57) {
+    throw new Asn1Exception("Invalid digit in X.509 timestamp");
+  }
+  return (long) ((a - 48) * 10 + (b - 48));
+}
+
+private long x509_parse_time(Asn1Reader reader) {
+  Asn1Element el = reader.readElement();
+  const ubyte* p = el.content.buffer;
+  ulong n = el.content.length;
+  long year = 0;
+  ulong off = 0;
+
+  if (el.tag == ASN1_TAG_UTC_TIME) {
+    // YYMMDDHHMMSSZ (13 bytes)
+    if (n != 13 || p[12] != 90) { // 'Z'
+      throw new Asn1Exception("Invalid X.509 UTCTime format");
+    }
+    long yy = x509_parse_2digits(p);
+    // RFC 5280 §4.1.2.5.1: 00..49 -> 2000..2049, 50..99 -> 1950..1999
+    year = yy >= 50 ? (1900 + yy) : (2000 + yy);
+    off = 2;
+  } else if (el.tag == ASN1_TAG_GENERALIZED_TIME) {
+    // YYYYMMDDHHMMSSZ (15 bytes)
+    if (n != 15 || p[14] != 90) { // 'Z'
+      throw new Asn1Exception("Invalid X.509 GeneralizedTime format");
+    }
+    year = x509_parse_2digits(p) * 100 + x509_parse_2digits(p + 2);
+    off = 4;
+  } else {
+    throw new Asn1Exception("Expected UTCTime or GeneralizedTime in X.509 validity");
+  }
+
+  long month = x509_parse_2digits(p + off);
+  long day   = x509_parse_2digits(p + off + 2);
+  long hour  = x509_parse_2digits(p + off + 4);
+  long min   = x509_parse_2digits(p + off + 6);
+  long sec   = x509_parse_2digits(p + off + 8);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || min > 59 || sec > 60) {
+    throw new Asn1Exception("Out-of-range X.509 timestamp field");
+  }
+  return x509_utc_civil_to_epoch(year, month, day, hour, min, sec);
+}
+
+private X509SignatureAlgorithm x509_parse_sig_alg(Asn1Reader algSeq) {
+  string oid = algSeq.readOid();
+  if (oid == OID_SHA1_WITH_RSA)     return X509SignatureAlgorithm.RSA_PKCS1_SHA1;
+  if (oid == OID_SHA256_WITH_RSA)   return X509SignatureAlgorithm.RSA_PKCS1_SHA256;
+  if (oid == OID_SHA384_WITH_RSA)   return X509SignatureAlgorithm.RSA_PKCS1_SHA384;
+  if (oid == OID_SHA512_WITH_RSA)   return X509SignatureAlgorithm.RSA_PKCS1_SHA512;
+  if (oid == OID_ECDSA_WITH_SHA256) return X509SignatureAlgorithm.ECDSA_P256_SHA256;
+  if (oid == OID_ED25519)           return X509SignatureAlgorithm.ED25519;
+
+  if (oid == OID_RSASSA_PSS) {
+    // Parse RSASSA-PSS-params [0] hashAlgorithm (default SHA-1 if omitted, usually SHA-256/384/512)
+    X509SignatureAlgorithm pssAlg = X509SignatureAlgorithm.RSA_PSS_SHA256;
+    if (algSeq.hasMore && algSeq.peekTag() == ASN1_TAG_SEQUENCE) {
+      Asn1Reader pssParams = algSeq.readSequence();
+      if (pssParams.hasMore && pssParams.peekTag() == 0xA0) {
+        Asn1Element ctx0 = pssParams.readElement();
+        Asn1Reader hAlg = new Asn1Reader(ctx0.content).readSequence();
+        string hOid = hAlg.readOid();
+        if (hOid == OID_SHA256) pssAlg = X509SignatureAlgorithm.RSA_PSS_SHA256;
+        else if (hOid == OID_SHA384) pssAlg = X509SignatureAlgorithm.RSA_PSS_SHA384;
+        else if (hOid == OID_SHA512) pssAlg = X509SignatureAlgorithm.RSA_PSS_SHA512;
+        else return X509SignatureAlgorithm.UNKNOWN;
+      }
+    }
+    return pssAlg;
+  }
+  return X509SignatureAlgorithm.UNKNOWN;
+}
+
+private struct ParsedNameSummary {
+  public string cn;
+  public string org;
+  public ParsedNameSummary() { this.cn = ""; this.org = ""; }
+}
+
+private ParsedNameSummary x509_parse_dn_summary(Slice<const ubyte> nameContent) {
+  ParsedNameSummary out = ParsedNameSummary();
+  Asn1Reader rdnSeq = new Asn1Reader(nameContent);
+  while (rdnSeq.hasMore) {
+    Asn1Reader rdnSet = rdnSeq.readSet();
+    while (rdnSet.hasMore) {
+      Asn1Reader atv = rdnSet.readSequence();
+      string oid = atv.readOid();
+      if (oid == OID_CN || oid == OID_ORG) {
+        string val = atv.readString();
+        if (oid == OID_CN && out.cn.length == 0) out.cn = val;
+        if (oid == OID_ORG && out.org.length == 0) out.org = val;
+      }
+    }
+  }
+  return out;
+}
+
+// ==================== Hostname & IP Matching Helpers (RFC 6125) ====================
+
+private ubyte x509_ascii_lower(ubyte ch) {
+  return (ch >= 65 && ch <= 90) ? (ubyte) (ch + 32) : ch;
+}
+
+private boolean x509_eq_ignore_case(string a, string b) {
+  if (a.length != b.length) return false;
+  for (ulong i = 0; i < a.length; i++) {
+    if (x509_ascii_lower(a.buffer[i]) != x509_ascii_lower(b.buffer[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Matches a DNS SAN pattern (exact or single-label leftmost wildcard `*.example.com`)
+ * against `host` per RFC 6125 §6.4.3.
+ */
+private boolean x509_match_dns_pattern(string pattern, string host) {
+  if (pattern.length == 0 || host.length == 0) return false;
+  // Strip optional single trailing dot on FQDN
+  ulong pLen = pattern.length;
+  ulong hLen = host.length;
+  if (pLen > 1 && pattern.buffer[pLen - 1] == 46) pLen--;
+  if (hLen > 1 && host.buffer[hLen - 1] == 46) hLen--;
+
+  // Exact case-insensitive match
+  if (pLen == hLen) {
+    boolean eq = true;
+    for (ulong i = 0; i < pLen; i++) {
+      if (x509_ascii_lower(pattern.buffer[i]) != x509_ascii_lower(host.buffer[i])) {
+        eq = false;
+        break;
+      }
+    }
+    if (eq) return true;
+  }
+
+  // Leftmost single-label wildcard: "*.suffix" (must have at least one dot in suffix, e.g. "*.example.com")
+  if (pLen >= 3 && pattern.buffer[0] == 42 && pattern.buffer[1] == 46) {
+    ulong suffixStart = 1; // starts at '.'
+    ulong suffixLen = pLen - suffixStart;
+    // Reject overly broad wildcards like "*.com" without another dot after the first '.'
+    boolean hasInnerDot = false;
+    for (ulong i = 2; i < pLen; i++) {
+      if (pattern.buffer[i] == 46) {
+        hasInnerDot = true;
+        break;
+      }
+    }
+    if (!hasInnerDot) return false;
+
+    // Find first '.' in host — must have a non-empty leftmost label and remaining suffix matching pattern[1..pLen)
+    ulong firstDot = 0;
+    boolean foundDot = false;
+    for (ulong i = 0; i < hLen; i++) {
+      if (host.buffer[i] == 46) {
+        firstDot = i;
+        foundDot = true;
+        break;
+      }
+    }
+    if (!foundDot || firstDot == 0) return false;
+    if (hLen - firstDot != suffixLen) return false;
+    for (ulong i = 0; i < suffixLen; i++) {
+      if (x509_ascii_lower(pattern.buffer[suffixStart + i]) != x509_ascii_lower(host.buffer[firstDot + i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+private Maybe<ubyte[]> x509_try_parse_ipv4_bytes(string text) {
+  if (text.length < 7 || text.length > 15) return Maybe<ubyte[]>.none();
+  const ubyte* ptr = text.buffer;
+  ulong n = text.length;
+  ulong pos = 0;
+  ubyte[] out = new ubyte[4];
+  for (ulong oct = 0; oct < 4; oct++) {
+    if (pos >= n) return Maybe<ubyte[]>.none();
+    ulong start = pos;
+    uint val = 0;
+    while (pos < n && ptr[pos] != 46) {
+      ubyte ch = ptr[pos];
+      if (ch < 48 || ch > 57) return Maybe<ubyte[]>.none();
+      val = val * 10 + (uint) (ch - 48);
+      if (val > 255) return Maybe<ubyte[]>.none();
+      pos++;
+    }
+    ulong digits = pos - start;
+    if (digits == 0 || digits > 3 || (digits > 1 && ptr[start] == 48)) return Maybe<ubyte[]>.none();
+    out[oct] = (ubyte) val;
+    if (oct < 3) {
+      if (pos >= n || ptr[pos] != 46) return Maybe<ubyte[]>.none();
+      pos++;
+    } else if (pos != n) {
+      return Maybe<ubyte[]>.none();
+    }
+  }
+  return some(out);
+}
+
+private Maybe<ubyte[]> x509_try_parse_ipv6_bytes(string text) {
+  if (text.length < 2 || text.length > 45) return Maybe<ubyte[]>.none();
+  const ubyte* ptr = text.buffer;
+  ulong n = text.length;
+  if (ptr[0] == 58 && (n < 2 || ptr[1] != 58)) return Maybe<ubyte[]>.none();
+  if (ptr[n - 1] == 58 && (n < 2 || ptr[n - 2] != 58)) return Maybe<ubyte[]>.none();
+
+  ushort[8] head = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  ushort[8] tail = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  ulong headLen = 0;
+  ulong tailLen = 0;
+  boolean seenDouble = false;
+  ulong pos = 0;
+  if (ptr[0] == 58 && ptr[1] == 58) {
+    seenDouble = true;
+    pos = 2;
+  }
+  while (pos < n) {
+    ulong segEnd = pos;
+    while (segEnd < n && ptr[segEnd] != 58) segEnd++;
+    ulong slen = segEnd - pos;
+    if (slen == 0 || slen > 4) return Maybe<ubyte[]>.none();
+    uint val = 0;
+    for (ulong i = pos; i < segEnd; i++) {
+      ubyte ch = ptr[i];
+      uint d = 99u32;
+      if (ch >= 48 && ch <= 57) d = (uint) (ch - 48);
+      else if (ch >= 97 && ch <= 102) d = (uint) (ch - 97) + 10u32;
+      else if (ch >= 65 && ch <= 70) d = (uint) (ch - 65) + 10u32;
+      if (d > 15u32) return Maybe<ubyte[]>.none();
+      val = (val << 4) | d;
+    }
+    if (!seenDouble) {
+      if (headLen >= 8) return Maybe<ubyte[]>.none();
+      head[headLen] = (ushort) val; headLen++;
+    } else {
+      if (tailLen >= 8) return Maybe<ubyte[]>.none();
+      tail[tailLen] = (ushort) val; tailLen++;
+    }
+    if (segEnd == n) break;
+    pos = segEnd + 1;
+    if (pos < n && ptr[pos] == 58) {
+      if (seenDouble) return Maybe<ubyte[]>.none();
+      seenDouble = true;
+      pos++;
+      if (pos == n) break;
+    }
+  }
+  ushort[8] segs = { 0, 0, 0, 0, 0, 0, 0, 0 };
+  if (!seenDouble) {
+    if (headLen != 8) return Maybe<ubyte[]>.none();
+    for (ulong i = 0; i < 8; i++) segs[i] = head[i];
+  } else {
+    if (headLen + tailLen >= 8) return Maybe<ubyte[]>.none();
+    for (ulong i = 0; i < headLen; i++) segs[i] = head[i];
+    ulong tailStart = 8 - tailLen;
+    for (ulong i = 0; i < tailLen; i++) segs[tailStart + i] = tail[i];
+  }
+  ubyte[] out = new ubyte[16];
+  for (ulong i = 0; i < 8; i++) {
+    bytes.write_u16_be(out.buffer + i * 2, segs[i]);
+  }
+  return some(out);
+}
+
+// ==================== X509Certificate ====================
+
+/**
+ * Parsed immutable **X.509 v3** certificate (RFC 5280) with cryptographic
+ * signature verification (`RSA PKCS#1 v1.5`, `RSA-PSS`, `ECDSA P-256`,
+ * `Ed25519`), RFC 6125 hostname/wildcard & IP SAN matching, and chain checks.
+ *
+ * @see TrustStore
+ * @see Asn1Reader
+ * @since 0.1.7
+ */
+public class X509Certificate {
+  private int certVersion;
+  private BigInt serialVal;
+  private X509SignatureAlgorithm sigAlgVal;
+  private ubyte[] issuerDer;
+  private ubyte[] subjectDer;
+  private string issuerCnVal;
+  private string issuerOrgVal;
+  private string subjectCnVal;
+  private string subjectOrgVal;
+  private long notBeforeVal;
+  private long notAfterVal;
+  private ubyte[] tbsDer;
+  private ubyte[] sigBytesVal;
+  private X509KeyAlgorithm keyAlgVal;
+  private ubyte[] spkiDer;
+  private RsaPublicKey rsaPubVal;
+  private ubyte[] ecPubVal;
+  private boolean isCaVal;
+  private boolean hasPathLenVal;
+  private int pathLenVal;
+  private boolean hasSanExt;
+  private string[] sanDnsList;
+  private ubyte[][] sanIpList;
+  private ubyte[] rawDerVal;
+
+  private X509Certificate(
+      int certVersion,
+      BigInt serialVal,
+      X509SignatureAlgorithm sigAlgVal,
+      ubyte[] issuerDer,
+      ubyte[] subjectDer,
+      string issuerCnVal,
+      string issuerOrgVal,
+      string subjectCnVal,
+      string subjectOrgVal,
+      long notBeforeVal,
+      long notAfterVal,
+      ubyte[] tbsDer,
+      ubyte[] sigBytesVal,
+      X509KeyAlgorithm keyAlgVal,
+      ubyte[] spkiDer,
+      RsaPublicKey rsaPubVal,
+      ubyte[] ecPubVal,
+      boolean isCaVal,
+      boolean hasPathLenVal,
+      int pathLenVal,
+      boolean hasSanExt,
+      string[] sanDnsList,
+      ubyte[][] sanIpList,
+      ubyte[] rawDerVal
+  ) {
+    this.certVersion = certVersion;
+    this.serialVal = serialVal;
+    this.sigAlgVal = sigAlgVal;
+    this.issuerDer = issuerDer;
+    this.subjectDer = subjectDer;
+    this.issuerCnVal = issuerCnVal;
+    this.issuerOrgVal = issuerOrgVal;
+    this.subjectCnVal = subjectCnVal;
+    this.subjectOrgVal = subjectOrgVal;
+    this.notBeforeVal = notBeforeVal;
+    this.notAfterVal = notAfterVal;
+    this.tbsDer = tbsDer;
+    this.sigBytesVal = sigBytesVal;
+    this.keyAlgVal = keyAlgVal;
+    this.spkiDer = spkiDer;
+    this.rsaPubVal = rsaPubVal;
+    this.ecPubVal = ecPubVal;
+    this.isCaVal = isCaVal;
+    this.hasPathLenVal = hasPathLenVal;
+    this.pathLenVal = pathLenVal;
+    this.hasSanExt = hasSanExt;
+    this.sanDnsList = sanDnsList;
+    this.sanIpList = sanIpList;
+    this.rawDerVal = rawDerVal;
+  }
+
+  /** Parses a single DER-encoded X.509 certificate. */
+  public static X509Certificate fromDer(Slice<const ubyte> der) {
+    ubyte[] rawCopy = new ubyte[der.length];
+    if (der.length > 0) {
+      mem.copy((void*) rawCopy.buffer, (const void*) der.buffer, der.length);
+    }
+    Asn1Reader root = new Asn1Reader(der);
+    Asn1Reader certSeq = root.readSequence();
+    root.expectEnd();
+
+    // 1. tbsCertificate (capture exact raw TLV for signature verification!)
+    Asn1Element tbsEl = certSeq.readTag(ASN1_TAG_SEQUENCE);
+    Asn1Reader tbs = new Asn1Reader(tbsEl.content);
+
+    // 2. outer signatureAlgorithm + signatureValue
+    X509SignatureAlgorithm outerSigAlg = x509_parse_sig_alg(certSeq.readSequence());
+    ubyte[] sigBytes = certSeq.readBitStringBytes();
+    certSeq.expectEnd();
+
+    // Parse TBSCertificate fields
+    int version = 1;
+    if (tbs.hasMore && tbs.peekTag() == 0xA0) {
+      Asn1Element verWrap = tbs.readElement();
+      BigInt vInt = new Asn1Reader(verWrap.content).readInteger();
+      version = (int) vInt.toLongExact() + 1;
+    }
+    BigInt serial = tbs.readInteger();
+    // Skip inner signatureAlgorithm (check matches or proceed with outer)
+    X509SignatureAlgorithm innerSigAlg = x509_parse_sig_alg(tbs.readSequence());
+    X509SignatureAlgorithm sigAlg = outerSigAlg != X509SignatureAlgorithm.UNKNOWN ? outerSigAlg : innerSigAlg;
+
+    Asn1Element issuerEl = tbs.readTag(ASN1_TAG_SEQUENCE);
+    ParsedNameSummary issuerSum = x509_parse_dn_summary(issuerEl.content);
+
+    Asn1Reader validity = tbs.readSequence();
+    long notBefore = x509_parse_time(validity);
+    long notAfter = x509_parse_time(validity);
+    validity.expectEnd();
+
+    Asn1Element subjectEl = tbs.readTag(ASN1_TAG_SEQUENCE);
+    ParsedNameSummary subjectSum = x509_parse_dn_summary(subjectEl.content);
+
+    // SubjectPublicKeyInfo
+    Asn1Element spkiEl = tbs.readTag(ASN1_TAG_SEQUENCE);
+    Asn1Reader spki = new Asn1Reader(spkiEl.content);
+    Asn1Reader pkAlgSeq = spki.readSequence();
+    string pkOid = pkAlgSeq.readOid();
+    ubyte[] pkBits = spki.readBitStringBytes();
+
+    X509KeyAlgorithm keyAlg = X509KeyAlgorithm.UNKNOWN;
+    RsaPublicKey rsaPub = null;
+    ubyte[] ecPub = new ubyte[0];
+
+    if (pkOid == OID_RSA_ENCRYPTION) {
+      keyAlg = X509KeyAlgorithm.RSA;
+      Asn1Reader rsaSeq = new Asn1Reader(pkBits).readSequence();
+      BigUInt n = rsaSeq.readUnsignedInteger();
+      BigUInt e = rsaSeq.readUnsignedInteger();
+      rsaPub = new RsaPublicKey(n, e);
+    } else if (pkOid == OID_EC_PUBLIC_KEY) {
+      if (pkAlgSeq.hasMore && pkAlgSeq.peekTag() == ASN1_TAG_OID) {
+        string curveOid = pkAlgSeq.readOid();
+        if (curveOid == OID_PRIME256V1) {
+          keyAlg = X509KeyAlgorithm.EC_P256;
+          ecPub = pkBits;
+        }
+      }
+    } else if (pkOid == OID_ED25519) {
+      keyAlg = X509KeyAlgorithm.ED25519;
+      ecPub = pkBits;
+    }
+
+    // Optional fields: issuerUniqueID [1], subjectUniqueID [2], extensions [3]
+    boolean isCa = false;
+    boolean hasPathLen = false;
+    int pathLen = -1;
+    boolean hasSan = false;
+    ArrayList<string> sanDns = new ArrayList<string>(4);
+    ArrayList<ubyte[]> sanIps = new ArrayList<ubyte[]>(2);
+
+    while (tbs.hasMore) {
+      ubyte tag = tbs.peekTag();
+      if (tag == 0x81 || tag == 0x82 || tag == 0xA1 || tag == 0xA2) {
+        tbs.readElement();
+      } else if (tag == 0xA3) {
+        Asn1Element extsWrap = tbs.readElement();
+        Asn1Reader extsSeq = new Asn1Reader(extsWrap.content).readSequence();
+        while (extsSeq.hasMore) {
+          Asn1Reader extSeq = extsSeq.readSequence();
+          string extOid = extSeq.readOid();
+          if (extSeq.hasMore && extSeq.peekTag() == ASN1_TAG_BOOLEAN) {
+            extSeq.readBoolean();
+          }
+          ubyte[] extVal = extSeq.readOctetString();
+
+          if (extOid == OID_EXT_BASIC_CONSTR) {
+            Asn1Reader bc = new Asn1Reader(extVal).readSequence();
+            if (bc.hasMore && bc.peekTag() == ASN1_TAG_BOOLEAN) {
+              isCa = bc.readBoolean();
+            }
+            if (bc.hasMore && bc.peekTag() == ASN1_TAG_INTEGER) {
+              hasPathLen = true;
+              pathLen = (int) bc.readInteger().toLongExact();
+            }
+          } else if (extOid == OID_EXT_SAN) {
+            hasSan = true;
+            Asn1Reader sanSeq = new Asn1Reader(extVal).readSequence();
+            while (sanSeq.hasMore) {
+              Asn1Element gn = sanSeq.readElement();
+              if (gn.tag == 0x82) { // dNSName [2] IMPLICIT IA5String
+                sanDns.add(string.fromBytes(gn.content));
+              } else if (gn.tag == 0x87) { // iPAddress [7] IMPLICIT OCTET STRING
+                if (gn.content.length == 4 || gn.content.length == 16) {
+                  sanIps.add(gn.content);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        tbs.readElement();
+      }
+    }
+
+    return new X509Certificate(
+      version, serial, sigAlg,
+      issuerEl.raw, subjectEl.raw,
+      issuerSum.cn, issuerSum.org,
+      subjectSum.cn, subjectSum.org,
+      notBefore, notAfter,
+      tbsEl.raw, sigBytes,
+      keyAlg, spkiEl.raw, rsaPub, ecPub,
+      isCa, hasPathLen, pathLen,
+      hasSan, sanDns.toArray(), sanIps.toArray(),
+      rawCopy
+    );
+  }
+
+  /** Parses the first `CERTIFICATE` PEM block in `pemText`. */
+  public static X509Certificate fromPem(string pemText) {
+    PemBlock[] blocks = pem_decode_all(pemText);
+    for (ulong i = 0; i < blocks.length; i++) {
+      if (blocks[i].label == "CERTIFICATE") {
+        return fromDer(blocks[i].data);
+      }
+    }
+    throw new SecurityException("No CERTIFICATE block found in PEM input");
+  }
+
+  /** Parses all `CERTIFICATE` PEM blocks in `pemBundle` (e.g., certificate chains or CA bundles). */
+  public static X509Certificate[] listFromPem(string pemBundle) {
+    PemBlock[] blocks = pem_decode_all(pemBundle);
+    ArrayList<X509Certificate> list = new ArrayList<X509Certificate>(blocks.length);
+    for (ulong i = 0; i < blocks.length; i++) {
+      if (blocks[i].label == "CERTIFICATE") {
+        list.add(fromDer(blocks[i].data));
+      }
+    }
+    return list.toArray();
+  }
+
+  // ==================== Properties ====================
+
+  /** X.509 certificate version (`1`, `2`, or `3`). */
+  public int version => certVersion;
+  /** Certificate serial number. */
+  public BigInt serialNumber => serialVal;
+  /** Signature algorithm used by the issuer. */
+  public X509SignatureAlgorithm signatureAlgorithm => sigAlgVal;
+  /** Exact DER-encoded issuer `Name` bytes. */
+  public ubyte[] issuerRaw => issuerDer;
+  /** Exact DER-encoded subject `Name` bytes. */
+  public ubyte[] subjectRaw => subjectDer;
+  /** Issuer Common Name (`CN`), or `""` if absent. */
+  public string issuerCommonName => issuerCnVal;
+  /** Issuer Organization (`O`), or `""` if absent. */
+  public string issuerOrganization => issuerOrgVal;
+  /** Subject Common Name (`CN`), or `""` if absent. */
+  public string subjectCommonName => subjectCnVal;
+  /** Subject Organization (`O`), or `""` if absent. */
+  public string subjectOrganization => subjectOrgVal;
+  /** Validity start timestamp in UTC Unix epoch seconds. */
+  public long notBeforeEpoch => notBeforeVal;
+  /** Validity end timestamp in UTC Unix epoch seconds. */
+  public long notAfterEpoch => notAfterVal;
+  /** Exact DER-encoded `TBSCertificate` bytes covered by `signatureBytes`. */
+  public ubyte[] tbsBytes => tbsDer;
+  /** Raw signature bytes extracted from `signatureValue`. */
+  public ubyte[] signatureBytes => sigBytesVal;
+  /** Public key algorithm (`RSA`, `EC_P256`, `ED25519`, or `UNKNOWN`). */
+  public X509KeyAlgorithm keyAlgorithm => keyAlgVal;
+  /** Parsed `RsaPublicKey` when `keyAlgorithm == RSA`, otherwise `null`. */
+  public RsaPublicKey rsaPublicKey => rsaPubVal;
+  /** Raw public key bytes (SEC1 for P-256, 32-byte key for Ed25519). */
+  public ubyte[] ecPublicKeyBytes => ecPubVal;
+  /** Whether `BasicConstraints` marks this certificate as a Certificate Authority (`cA = TRUE`). */
+  public boolean isCa => isCaVal;
+  /** Whether `BasicConstraints` specifies a `pathLenConstraint`. */
+  public boolean hasPathLenConstraint => hasPathLenVal;
+  /** Maximum number of non-self-issued intermediate CAs that may follow this CA (`-1` if absent). */
+  public int pathLenConstraint => pathLenVal;
+  /** Subject Alternative Name DNS entries (`dNSName`). */
+  public string[] sanDnsNames => sanDnsList;
+  /** Subject Alternative Name IP entries (`iPAddress`, 4 bytes for IPv4 or 16 bytes for IPv6). */
+  public ubyte[][] sanIpBytes => sanIpList;
+  /** Original DER-encoded certificate bytes. */
+  public ubyte[] rawDer => rawDerVal;
+
+  /** Computes the 32-byte SHA-256 fingerprint of this certificate's DER encoding. */
+  public ubyte[] fingerprintSha256() {
+    return sha256(rawDerVal);
+  }
+
+  /** Computes the lowercase 64-char hexadecimal SHA-256 fingerprint. */
+  public string fingerprintSha256Hex() {
+    return bytes.hex_encode(sha256(rawDerVal));
+  }
+
+  /** Returns `true` if `utcEpochSeconds` falls within `[notBeforeEpoch, notAfterEpoch]`. */
+  public boolean isValidAt(long utcEpochSeconds) {
+    return utcEpochSeconds >= notBeforeVal && utcEpochSeconds <= notAfterVal;
+  }
+
+  /** Returns `true` if this certificate is valid at the current OS UTC clock. */
+  public boolean isValidNow() {
+    return isValidAt(native_security_utc_epoch_seconds());
+  }
+
+  /** Returns `true` if this certificate has a matching SAN `iPAddress` entry. */
+  public boolean matchesIpBytes(Slice<const ubyte> ipBytes) {
+    for (ulong i = 0; i < sanIpList.length; i++) {
+      if (bytes.bytes_equal(sanIpList[i], ipBytes)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Checks whether this certificate is valid for `host` (DNS hostname or literal
+   * IPv4/IPv6 address) per RFC 6125:
+   * - If `host` parses as IPv4 or IPv6, matches against SAN `iPAddress` entries;
+   * - Otherwise matches against SAN `dNSName` entries (including leftmost wildcard `*.example.com`);
+   * - Falls back to `subjectCommonName` only when no SAN extension is present.
+   */
+  public boolean matchesHostname(string host) {
+    if (host.length == 0) {
+      return false;
+    }
+    Maybe<ubyte[]> ip4 = x509_try_parse_ipv4_bytes(host);
+    if (ip4.isPresent) {
+      return matchesIpBytes(ip4.unwrap());
+    }
+    Maybe<ubyte[]> ip6 = x509_try_parse_ipv6_bytes(host);
+    if (ip6.isPresent) {
+      return matchesIpBytes(ip6.unwrap());
+    }
+
+    if (hasSanExt) {
+      for (ulong i = 0; i < sanDnsList.length; i++) {
+        if (x509_match_dns_pattern(sanDnsList[i], host)) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return subjectCnVal.length > 0 && x509_match_dns_pattern(subjectCnVal, host);
+  }
+
+  /**
+   * Cryptographically verifies that `this` certificate's `tbsBytes` were signed
+   * by `issuer`'s public key.
+   */
+  public boolean verifySignedBy(X509Certificate issuer) {
+    if (issuer == null) {
+      return false;
+    }
+    switch (sigAlgVal) {
+      case X509SignatureAlgorithm.RSA_PKCS1_SHA1:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pkcs1v15_verify(issuer.rsaPubVal, HashAlgorithm.SHA1, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PKCS1_SHA256:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pkcs1v15_verify(issuer.rsaPubVal, HashAlgorithm.SHA256, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PKCS1_SHA384:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pkcs1v15_verify(issuer.rsaPubVal, HashAlgorithm.SHA384, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PKCS1_SHA512:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pkcs1v15_verify(issuer.rsaPubVal, HashAlgorithm.SHA512, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PSS_SHA256:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pss_verify(issuer.rsaPubVal, HashAlgorithm.SHA256, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PSS_SHA384:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pss_verify(issuer.rsaPubVal, HashAlgorithm.SHA384, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.RSA_PSS_SHA512:
+        return issuer.keyAlgVal == X509KeyAlgorithm.RSA && issuer.rsaPubVal != null
+          && rsa_pss_verify(issuer.rsaPubVal, HashAlgorithm.SHA512, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.ECDSA_P256_SHA256:
+        return issuer.keyAlgVal == X509KeyAlgorithm.EC_P256
+          && p256_ecdsa_verify_der(issuer.ecPubVal, tbsDer, sigBytesVal);
+      case X509SignatureAlgorithm.ED25519:
+        return issuer.keyAlgVal == X509KeyAlgorithm.ED25519
+          && ed25519_verify(issuer.ecPubVal, tbsDer, sigBytesVal);
+      default:
+        return false;
+    }
+  }
+}
+
+// ==================== TrustStore & Certificate Chain Validation ====================
+
+/**
+ * Collection of trusted root Certificate Authorities capable of loading the
+ * host operating system's CA trust store (`TrustStore.system()`) and validating
+ * X.509 certificate chains for TLS/HTTPS.
+ *
+ * @see X509Certificate
+ * @since 0.1.7
+ */
+public class TrustStore {
+  private ArrayList<X509Certificate> roots;
+
+  private TrustStore() {
+    this.roots = new ArrayList<X509Certificate>(16);
+  }
+
+  /** Creates an empty `TrustStore`. */
+  public static TrustStore empty() {
+    return new TrustStore();
+  }
+
+  /** Creates a `TrustStore` populated from a PEM bundle of root CA certificates. */
+  public static TrustStore fromPem(string pemBundle) {
+    TrustStore ts = new TrustStore();
+    ts.addPem(pemBundle);
+    return ts;
+  }
+
+  /**
+   * Loads trusted root CA certificates from the host operating system
+   * (Windows `ROOT` CryptoAPI store via `crypt32.dll`, or Linux/macOS system CA
+   * PEM bundles / `SSL_CERT_FILE`), gracefully skipping certificates with
+   * unsupported key algorithms or exotic DER extensions.
+   */
+  public static TrustStore system() {
+    TrustStore ts = new TrustStore();
+    ubyte[][] ders = native_load_system_root_certs_der();
+    for (ulong i = 0; i < ders.length; i++) {
+      try {
+        ts.roots.add(X509Certificate.fromDer(ders[i]));
+      } catch (Throwable ignored) {
+        // Skip root certs using unsupported curves/legacy ASN.1 extensions
+      }
+    }
+    return ts;
+  }
+
+  /** Number of root certificates loaded in this trust store. */
+  public ulong size => roots.size();
+
+  /** Adds a parsed root CA certificate to this trust store. */
+  public void addCertificate(X509Certificate cert) {
+    if (cert == null) throw new NullPointerException("cert must not be null.");
+    roots.add(cert);
+  }
+
+  /** Parses and adds all `CERTIFICATE` PEM blocks from `pemBundle`. */
+  public void addPem(string pemBundle) {
+    X509Certificate[] list = X509Certificate.listFromPem(pemBundle);
+    for (ulong i = 0; i < list.length; i++) {
+      roots.add(list[i]);
+    }
+  }
+
+  /** Returns a copy of all trusted root certificates. */
+  public X509Certificate[] certificates() {
+    return roots.toArray();
+  }
+
+  private boolean containsExactCert(X509Certificate cert) {
+    for (ulong i = 0; i < roots.size(); i++) {
+      if (bytes.bytes_equal(roots[i].rawDer, cert.rawDer)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Validates `chain` (ordered leaf-first: `[leaf, intermediate1, ..., optionalRoot]`)
+   * against this `TrustStore`, checking:
+   * 1. Validity window (`[notBefore, notAfter]`) of every certificate at `utcEpochSeconds`;
+   * 2. Hostname / IP SAN match against `expectedHost` (when `expectedHost != null`);
+   * 3. Issuer/Subject DN chaining, CA `BasicConstraints`, `pathLenConstraint`,
+   *    and cryptographic signature verification up to a trusted root anchor.
+   *
+   * @throws SecurityException If any validation step fails.
+   */
+  public void verifyChain(X509Certificate[] chain, string? expectedHost, long utcEpochSeconds) {
+    if (chain.length == 0) {
+      throw new SecurityException("Certificate chain cannot be empty");
+    }
+    X509Certificate leaf = chain[0];
+    if (!leaf.isValidAt(utcEpochSeconds)) {
+      throw new SecurityException("Leaf certificate '\{leaf.subjectCommonName}' is expired or not yet valid");
+    }
+    if (expectedHost != null && !leaf.matchesHostname(expectedHost!)) {
+      throw new SecurityException("Certificate '\{leaf.subjectCommonName}' does not match host '\{expectedHost!}'");
+    }
+
+    // If the leaf itself is pinned as a trusted anchor, verify self-signature if self-issued
+    if (containsExactCert(leaf)) {
+      if (bytes.bytes_equal(leaf.issuerRaw, leaf.subjectRaw) && !leaf.verifySignedBy(leaf)) {
+        throw new SecurityException("Trusted leaf certificate failed self-signature verification");
+      }
+      return;
+    }
+
+    // Walk up the provided chain [0 -> 1 -> ... -> k]
+    for (ulong i = 0; i + 1 < chain.length; i++) {
+      X509Certificate child = chain[i];
+      X509Certificate parent = chain[i + 1];
+
+      if (!parent.isValidAt(utcEpochSeconds)) {
+        throw new SecurityException("Issuer certificate '\{parent.subjectCommonName}' is expired or not yet valid");
+      }
+      if (!parent.isCa) {
+        throw new SecurityException("Issuer certificate '\{parent.subjectCommonName}' is not a CA");
+      }
+      // Number of intermediate CAs strictly below `parent` is `i`
+      if (parent.hasPathLenConstraint && (long) i > (long) parent.pathLenConstraint) {
+        throw new SecurityException("CA '\{parent.subjectCommonName}' pathLenConstraint (\{parent.pathLenConstraint}) violated");
+      }
+      if (!bytes.bytes_equal(child.issuerRaw, parent.subjectRaw)) {
+        throw new SecurityException("Certificate chain DN mismatch between '\{child.subjectCommonName}' and '\{parent.subjectCommonName}'");
+      }
+      if (!child.verifySignedBy(parent)) {
+        throw new SecurityException("Invalid certificate signature on '\{child.subjectCommonName}'");
+      }
+
+      if (containsExactCert(parent)) {
+        return;
+      }
+    }
+
+    // Topmost cert in provided chain must be signed by a trusted root in this TrustStore
+    X509Certificate top = chain[chain.length - 1];
+    ulong intermediatesBelowRoot = chain.length - 1;
+    for (ulong i = 0; i < roots.size(); i++) {
+      X509Certificate root = roots[i];
+      if (!bytes.bytes_equal(top.issuerRaw, root.subjectRaw)) {
+        continue;
+      }
+      if (!root.isValidAt(utcEpochSeconds) || !root.isCa) {
+        continue;
+      }
+      if (root.hasPathLenConstraint && (long) intermediatesBelowRoot > (long) root.pathLenConstraint) {
+        continue;
+      }
+      if (top.verifySignedBy(root)) {
+        return;
+      }
+    }
+
+    throw new SecurityException("Unable to verify certificate chain against any trusted root CA");
+  }
+
+  /** Validates `chain` at the current OS UTC clock. */
+  public void verifyChainNow(X509Certificate[] chain, string? expectedHost) {
+    verifyChain(chain, expectedHost, native_security_utc_epoch_seconds());
+  }
+
+  /** Non-throwing boolean wrapper around `verifyChain`. */
+  public boolean isChainValid(X509Certificate[] chain, string? expectedHost, long utcEpochSeconds) {
+    try {
+      verifyChain(chain, expectedHost, utcEpochSeconds);
+      return true;
+    } catch (SecurityException ex) {
+      return false;
+    }
+  }
+}
+
+/** Returns the current UTC Unix timestamp in seconds from the OS clock. */
+public long current_utc_epoch_seconds() {
+  return native_security_utc_epoch_seconds();
+}

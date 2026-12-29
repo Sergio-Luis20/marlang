@@ -25,10 +25,15 @@ private extern PosixTm* localtime_r(const long* timep, PosixTm* result);
 
 private const int POSIX_CLOCK_REALTIME = 0;
 
+@Expect
+private const int POSIX_CLOCK_MONOTONIC;
+
 @Platform(os = "linux")
+@Actual
 private const int POSIX_CLOCK_MONOTONIC = 1;
 
 @Platform(os = "macos")
+@Actual
 private const int POSIX_CLOCK_MONOTONIC = 6;
 
 @Actual internal ulong native_monotonic_nanos() {

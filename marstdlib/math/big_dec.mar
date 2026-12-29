@@ -1,0 +1,690 @@
+import parent math;
+
+/**
+ * Rounding behavior applied by `BigDec` scaling, division, and square-root operations.
+ *
+ * @see BigDec
+ * @since 0.1.7
+ */
+public enum RoundingMode : ubyte {
+  /** Rounds away from zero. */
+  UP = 0,
+  /** Rounds toward zero (truncation). */
+  DOWN = 1,
+  /** Rounds toward positive infinity (`+inf`). */
+  CEILING = 2,
+  /** Rounds toward negative infinity (`-inf`). */
+  FLOOR = 3,
+  /** Rounds to nearest neighbor; ties round away from zero. */
+  HALF_UP = 4,
+  /** Rounds to nearest neighbor; ties round toward zero. */
+  HALF_DOWN = 5,
+  /** Rounds to nearest neighbor; ties round to the even neighbor (banker's rounding). */
+  HALF_EVEN = 6,
+  /** Asserts that the result is exact; throws `ArithmeticException` if rounding would be needed. */
+  UNNECESSARY = 7
+}
+
+internal BigUInt bd_pow10(ulong exp) {
+  return BigUInt.of(10).pow(exp);
+}
+
+internal BigInt bd_round_quotient(boolean neg, BigUInt qMag, BigUInt rMag, BigUInt dMag, RoundingMode mode) {
+  if (rMag.isZero) {
+    return new BigInt(neg, qMag);
+  }
+  if (mode == RoundingMode.UNNECESSARY) {
+    throw new ArithmeticException("BigDec rounding necessary under RoundingMode.UNNECESSARY");
+  }
+  boolean inc = false;
+  switch (mode) {
+    case RoundingMode.UP:
+      inc = true;
+      break;
+    case RoundingMode.DOWN:
+      inc = false;
+      break;
+    case RoundingMode.CEILING:
+      inc = !neg;
+      break;
+    case RoundingMode.FLOOR:
+      inc = neg;
+      break;
+    case RoundingMode.HALF_UP:
+    case RoundingMode.HALF_DOWN:
+    case RoundingMode.HALF_EVEN: {
+      int cmp = rMag.shl(1).compareTo(dMag);
+      if (cmp > 0) {
+        inc = true;
+      } else if (cmp < 0) {
+        inc = false;
+      } else {
+        if (mode == RoundingMode.HALF_UP) {
+          inc = true;
+        } else if (mode == RoundingMode.HALF_DOWN) {
+          inc = false;
+        } else {
+          inc = qMag.isOdd;
+        }
+      }
+      break;
+    }
+    default:
+      throw new IllegalArgumentException("Unsupported RoundingMode");
+  }
+  BigUInt res = inc ? qMag.add(BigUInt.ONE) : qMag;
+  return new BigInt(neg, res);
+}
+
+internal int bd_checked_scale(long s) {
+  if (s < (long) int.MIN_VALUE || s > (long) int.MAX_VALUE) {
+    throw new ArithmeticException("BigDec scale overflow: \{s}");
+  }
+  return (int) s;
+}
+
+/**
+ * Immutable arbitrary-precision signed decimal number represented as
+ * $\text{unscaledValue} \times 10^{-\text{scale}}$.
+ *
+ * Designed for exact financial, scientific, and base-10 arithmetic without
+ * binary floating-point rounding drift.
+ *
+ * Equality (`equals`, `hashCode`, `compareTo`) compares **numerical value**
+ * (`1.0 == 1.00`), keeping `HashMap`/`HashSet` consistent with `TreeMap`/`TreeSet`.
+ * Use `strictEquals(BigDec)` when scale equality is also required.
+ *
+ * @see RoundingMode
+ * @see BigInt
+ * @see BigUInt
+ * @since 0.1.7
+ */
+public class BigDec implements Comparable<BigDec> {
+  /** Decimal `0` (scale `0`). */
+  public static const BigDec ZERO = new BigDec(new BigInt(false, new BigUInt(new uint[0])), 0);
+  /** Decimal `1` (scale `0`). */
+  public static const BigDec ONE  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 1u32 })), 0);
+  /** Decimal `2` (scale `0`). */
+  public static const BigDec TWO  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 2u32 })), 0);
+  /** Decimal `10` (scale `0`). */
+  public static const BigDec TEN  = new BigDec(new BigInt(false, new BigUInt((uint[]) { 10u32 })), 0);
+
+  private BigInt unscaledVal;
+  private int scaleVal;
+
+  internal BigDec(BigInt unscaledVal, int scaleVal) {
+    this.unscaledVal = unscaledVal;
+    this.scaleVal = scaleVal;
+  }
+
+  // ==================== Factories & Parsing ====================
+
+  /** Creates `unscaled * 10^(-scale)`. */
+  public static BigDec of(BigInt unscaled, int scale) {
+    if (unscaled == null) throw new NullPointerException("unscaled must not be null.");
+    return new BigDec(unscaled, scale);
+  }
+
+  /** Creates a `BigDec` from a `BigInt` with scale `0`. */
+  public static BigDec of(BigInt value) {
+    if (value == null) throw new NullPointerException("value must not be null.");
+    return new BigDec(value, 0);
+  }
+
+  /** Creates a `BigDec` from a `long` with scale `0`. */
+  public static BigDec of(long value) {
+    return new BigDec(BigInt.of(value), 0);
+  }
+
+  /** Creates a `BigDec` from a `ulong` with scale `0`. */
+  public static BigDec ofULong(ulong value) {
+    return new BigDec(BigInt.ofULong(value), 0);
+  }
+
+  /** Creates `unscaled * 10^(-scale)` from a `long`. */
+  public static BigDec of(long unscaled, int scale) {
+    return new BigDec(BigInt.of(unscaled), scale);
+  }
+
+  /**
+   * Creates a `BigDec` from the canonical decimal representation of `value`.
+   *
+   * @throws IllegalArgumentException If `value` is `NaN` or infinite.
+   */
+  public static BigDec ofDouble(double value) {
+    if (value != value || value == double.POS_INF || value == double.NEG_INF) {
+      throw new IllegalArgumentException("Cannot create BigDec from NaN or Infinity");
+    }
+    if (value == 0.0) {
+      return ZERO;
+    }
+    return parse(value.toString());
+  }
+
+  /**
+   * Parses decimal and scientific-notation strings (e.g. `"-123.450"`,
+   * `"1.5e-8"`, `"1_000_000.25"`), returning `Maybe.none()` if invalid.
+   */
+  public static Maybe<BigDec> tryParse(string text) {
+    if (text.length == 0) {
+      return Maybe<BigDec>.none();
+    }
+    const ubyte* ptr = text.buffer;
+    ulong n = text.length;
+    ulong pos = 0;
+
+    boolean isNeg = false;
+    if (ptr[pos] == 45) { // '-'
+      isNeg = true;
+      pos++;
+    } else if (ptr[pos] == 43) { // '+'
+      pos++;
+    }
+    if (pos >= n) {
+      return Maybe<BigDec>.none();
+    }
+
+    ubyte[] digits = new ubyte[n];
+    ulong dLen = 0;
+    boolean sawDot = false;
+    long fracDigits = 0;
+
+    while (pos < n) {
+      ubyte ch = ptr[pos];
+      if (ch == 101 || ch == 69) { // 'e' or 'E'
+        break;
+      }
+      pos++;
+      if (ch == 95) { // '_'
+        continue;
+      }
+      if (ch == 46) { // '.'
+        if (sawDot) {
+          return Maybe<BigDec>.none();
+        }
+        sawDot = true;
+        continue;
+      }
+      if (ch < 48 || ch > 57) {
+        return Maybe<BigDec>.none();
+      }
+      digits[dLen] = ch;
+      dLen++;
+      if (sawDot) {
+        fracDigits++;
+      }
+    }
+
+    if (dLen == 0) {
+      return Maybe<BigDec>.none();
+    }
+
+    long expVal = 0;
+    if (pos < n && (ptr[pos] == 101 || ptr[pos] == 69)) {
+      pos++;
+      if (pos >= n) {
+        return Maybe<BigDec>.none();
+      }
+      boolean expNeg = false;
+      if (ptr[pos] == 45) {
+        expNeg = true;
+        pos++;
+      } else if (ptr[pos] == 43) {
+        pos++;
+      }
+      boolean sawExpDigit = false;
+      while (pos < n) {
+        ubyte ch = ptr[pos];
+        pos++;
+        if (ch == 95) continue;
+        if (ch < 48 || ch > 57) {
+          return Maybe<BigDec>.none();
+        }
+        sawExpDigit = true;
+        if (expVal > 1_000_000_000l) {
+          return Maybe<BigDec>.none();
+        }
+        expVal = expVal * 10 + (long) (ch - 48);
+      }
+      if (!sawExpDigit) {
+        return Maybe<BigDec>.none();
+      }
+      if (expNeg) {
+        expVal = -expVal;
+      }
+    }
+
+    long finalScaleLong = fracDigits - expVal;
+    if (finalScaleLong < (long) int.MIN_VALUE || finalScaleLong > (long) int.MAX_VALUE) {
+      return Maybe<BigDec>.none();
+    }
+
+    ubyte[] exactDigits = new ubyte[dLen];
+    for (ulong i = 0; i < dLen; i++) exactDigits[i] = digits[i];
+    Maybe<BigUInt> magOpt = BigUInt.tryParse(string.fromBytes(exactDigits), 10u32);
+    if (!magOpt.isPresent) {
+      return Maybe<BigDec>.none();
+    }
+    BigInt unscaled = new BigInt(isNeg, magOpt.unwrap());
+    return some(new BigDec(unscaled, (int) finalScaleLong));
+  }
+
+  /** Parses a decimal/scientific string, throwing `IllegalArgumentException` if invalid. */
+  public static BigDec parse(string text) {
+    Maybe<BigDec> parsed = tryParse(text);
+    if (!parsed.isPresent) {
+      throw new IllegalArgumentException("Invalid BigDec literal: '\{text}'");
+    }
+    return parsed.unwrap();
+  }
+
+  // ==================== Properties & Scaling ====================
+
+  /** Unscaled integer significand (`this == unscaledValue * 10^(-scale)`). */
+  public BigInt unscaledValue => unscaledVal;
+
+  /** Decimal scale (number of digits right of the decimal point when positive). */
+  public int scale => scaleVal;
+
+  /** Number of significant decimal digits (`1` for zero). */
+  public ulong precision {
+    get {
+      if (unscaledVal.isZero) return 1;
+      return unscaledVal.mag.toString().length;
+    }
+  }
+
+  /** Whether this decimal equals `0`. */
+  public boolean isZero => unscaledVal.isZero;
+
+  /** Whether this decimal is strictly `> 0`. */
+  public boolean isPositive => unscaledVal.isPositive;
+
+  /** Whether this decimal is strictly `< 0`. */
+  public boolean isNegative => unscaledVal.isNegative;
+
+  /** Returns `-1`, `0`, or `+1`. */
+  public int signum => unscaledVal.signum;
+
+  /** Returns `|this|` preserving scale. */
+  public BigDec abs() {
+    return unscaledVal.neg ? new BigDec(unscaledVal.abs(), scaleVal) : this;
+  }
+
+  /** Returns `-this` preserving scale. */
+  public BigDec negate() {
+    return unscaledVal.isZero ? this : new BigDec(unscaledVal.negate(), scaleVal);
+  }
+
+  /** Returns a `BigDec` scaled to `newScale`, applying `mode` if precision is reduced. */
+  public BigDec setScale(int newScale, RoundingMode mode) {
+    if (newScale == scaleVal) {
+      return this;
+    }
+    if (unscaledVal.isZero) {
+      return new BigDec(BigInt.ZERO, newScale);
+    }
+    long diff = (long) newScale - (long) scaleVal;
+    if (diff > 0) {
+      BigUInt factor = bd_pow10((ulong) diff);
+      return new BigDec(new BigInt(unscaledVal.neg, unscaledVal.mag.mul(factor)), newScale);
+    }
+    BigUInt divisor = bd_pow10((ulong) (-diff));
+    BigUIntDivRem dr = unscaledVal.mag.divRem(divisor);
+    BigInt rounded = bd_round_quotient(unscaledVal.neg, dr.quotient, dr.remainder, divisor, mode);
+    return new BigDec(rounded, newScale);
+  }
+
+  /** Returns a `BigDec` scaled to `newScale`, throwing `ArithmeticException` if rounding is required. */
+  public BigDec setScale(int newScale) {
+    return setScale(newScale, RoundingMode.UNNECESSARY);
+  }
+
+  /** Removes trailing decimal zeros from `unscaledValue` (returning `BigDec.ZERO` with scale `0` if zero). */
+  public BigDec stripTrailingZeros() {
+    if (unscaledVal.isZero) {
+      return ZERO;
+    }
+    BigUInt cur = unscaledVal.mag;
+    long sc = (long) scaleVal;
+    BigUInt ten = BigUInt.TEN;
+    while (!cur.isZero) {
+      BigUIntDivRem dr = cur.divRem(ten);
+      if (!dr.remainder.isZero) {
+        break;
+      }
+      cur = dr.quotient;
+      sc--;
+    }
+    return new BigDec(new BigInt(unscaledVal.neg, cur), bd_checked_scale(sc));
+  }
+
+  /** Equivalent to `this * 10^n`. */
+  public BigDec scaleByPowerOfTen(int n) {
+    return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal - (long) n));
+  }
+
+  /** Moves the decimal point `n` places to the left (`this * 10^(-n)`). */
+  public BigDec movePointLeft(int n) {
+    return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal + (long) n));
+  }
+
+  /** Moves the decimal point `n` places to the right (`this * 10^n`). */
+  public BigDec movePointRight(int n) {
+    return new BigDec(unscaledVal, bd_checked_scale((long) scaleVal - (long) n));
+  }
+
+  // ==================== Arithmetic ====================
+
+  /** Returns exact `this + other` with scale `max(this.scale, other.scale)`. */
+  public BigDec add(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    if (this.scaleVal == other.scaleVal) {
+      return new BigDec(this.unscaledVal.add(other.unscaledVal), this.scaleVal);
+    }
+    if (this.scaleVal < other.scaleVal) {
+      ulong diff = (ulong) ((long) other.scaleVal - (long) this.scaleVal);
+      BigInt scaledA = this.unscaledVal.mul(new BigInt(false, bd_pow10(diff)));
+      return new BigDec(scaledA.add(other.unscaledVal), other.scaleVal);
+    }
+    ulong diff = (ulong) ((long) this.scaleVal - (long) other.scaleVal);
+    BigInt scaledB = other.unscaledVal.mul(new BigInt(false, bd_pow10(diff)));
+    return new BigDec(this.unscaledVal.add(scaledB), this.scaleVal);
+  }
+
+  /** Returns exact `this - other` with scale `max(this.scale, other.scale)`. */
+  public BigDec sub(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return add(other.negate());
+  }
+
+  /** Returns exact `this * other` with scale `this.scale + other.scale`. */
+  public BigDec mul(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    int newScale = bd_checked_scale((long) this.scaleVal + (long) other.scaleVal);
+    return new BigDec(this.unscaledVal.mul(other.unscaledVal), newScale);
+  }
+
+  /**
+   * Computes `this / divisor` rounded to `targetScale` using `mode`.
+   *
+   * @throws ArithmeticException If `divisor` is zero, or if `mode == UNNECESSARY` and quotient is not exact.
+   */
+  public BigDec div(BigDec divisor, int targetScale, RoundingMode mode) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.isZero) {
+      throw new ArithmeticException("BigDec division by zero");
+    }
+    if (this.isZero) {
+      return new BigDec(BigInt.ZERO, targetScale);
+    }
+    // Exact ratio: (u1 / u2) * 10^(s2 - s1) = q_unscaled * 10^(-targetScale)
+    // => q_unscaled = (u1 / u2) * 10^(targetScale + s2 - s1)
+    long shift = (long) targetScale + (long) divisor.scaleVal - (long) this.scaleVal;
+    BigUInt num = this.unscaledVal.mag;
+    BigUInt den = divisor.unscaledVal.mag;
+    if (shift > 0) {
+      num = num.mul(bd_pow10((ulong) shift));
+    } else if (shift < 0) {
+      den = den.mul(bd_pow10((ulong) (-shift)));
+    }
+    BigUIntDivRem dr = num.divRem(den);
+    boolean resNeg = this.unscaledVal.neg != divisor.unscaledVal.neg;
+    BigInt q = bd_round_quotient(resNeg, dr.quotient, dr.remainder, den, mode);
+    return new BigDec(q, targetScale);
+  }
+
+  /** Computes `this / divisor` retaining `this.scale` using `mode`. */
+  public BigDec div(BigDec divisor, RoundingMode mode) {
+    return div(divisor, this.scaleVal, mode);
+  }
+
+  /**
+   * Computes the exact terminating decimal quotient `this / divisor`.
+   *
+   * @throws ArithmeticException If `divisor` is zero or the exact decimal expansion is non-terminating.
+   */
+  public BigDec divExact(BigDec divisor) {
+    if (divisor == null) throw new NullPointerException("divisor must not be null.");
+    if (divisor.isZero) {
+      throw new ArithmeticException("BigDec division by zero");
+    }
+    if (this.isZero) {
+      return ZERO;
+    }
+    BigUInt g = BigUInt.gcd(this.unscaledVal.mag, divisor.unscaledVal.mag);
+    BigUInt reducedDen = divisor.unscaledVal.mag.div(g);
+    BigUInt tmp = reducedDen;
+    ulong twos = tmp.trailingZeros;
+    tmp = tmp.shr(twos);
+    ulong fives = 0;
+    BigUInt five = BigUInt.of(5);
+    while (!tmp.isOne) {
+      BigUIntDivRem dr = tmp.divRem(five);
+      if (!dr.remainder.isZero) {
+        throw new ArithmeticException("Non-terminating decimal expansion in divExact");
+      }
+      tmp = dr.quotient;
+      fives++;
+    }
+    ulong extraDigits = twos > fives ? twos : fives;
+    long preferredScale = (long) this.scaleVal - (long) divisor.scaleVal + (long) extraDigits;
+    return div(divisor, bd_checked_scale(preferredScale), RoundingMode.UNNECESSARY).stripTrailingZeros();
+  }
+
+  /** Returns the truncated integer part of `this / divisor` (scale `0`). */
+  public BigDec divIntegral(BigDec divisor) {
+    return div(divisor, 0, RoundingMode.DOWN);
+  }
+
+  /** Returns the remainder `this - divIntegral(divisor) * divisor`. */
+  public BigDec rem(BigDec divisor) {
+    BigDec q = divIntegral(divisor);
+    return sub(q.mul(divisor));
+  }
+
+  /**
+   * Returns exact `this^exponent` for non-negative `exponent`.
+   *
+   * @throws IllegalArgumentException If `exponent < 0` (use `pow(exponent, targetScale, mode)`).
+   */
+  public BigDec pow(int exponent) {
+    if (exponent < 0) {
+      throw new IllegalArgumentException("Negative BigDec exponent requires targetScale and RoundingMode");
+    }
+    if (exponent == 0) {
+      return ONE;
+    }
+    ulong e = (ulong) exponent;
+    int newScale = bd_checked_scale((long) this.scaleVal * (long) exponent);
+    return new BigDec(this.unscaledVal.pow(e), newScale);
+  }
+
+  /** Computes `this^exponent` (supports negative exponents via rounded reciprocal). */
+  public BigDec pow(int exponent, int targetScale, RoundingMode mode) {
+    if (exponent >= 0) {
+      return pow(exponent).setScale(targetScale, mode);
+    }
+    BigDec posPow = pow(-exponent);
+    return ONE.div(posPow, targetScale, mode);
+  }
+
+  /**
+   * Computes `sqrt(this)` rounded to `targetScale` fractional digits using `mode`.
+   *
+   * @throws ArithmeticException If `this < 0`.
+   */
+  public BigDec sqrt(int targetScale, RoundingMode mode) {
+    if (this.isNegative) {
+      throw new ArithmeticException("Square root of negative BigDec");
+    }
+    if (this.isZero) {
+      return new BigDec(BigInt.ZERO, targetScale);
+    }
+    // We want floor(sqrt(this) * 10^targetScale) and rounding remainder.
+    // Compute with 1 extra guard digit for exact rounding of ties/remainders!
+    long extraScale = (long) targetScale + 1;
+    // sqrt(u * 10^(-s)) * 10^extraScale = sqrt(u * 10^(2*extraScale - s))
+    long shift = 2 * extraScale - (long) this.scaleVal;
+    BigUInt scaledMag = this.unscaledVal.mag;
+    BigUInt rad = BigUInt.ZERO;
+    boolean exact = true;
+    if (shift >= 0) {
+      rad = scaledMag.mul(bd_pow10((ulong) shift));
+    } else {
+      BigUInt div10 = bd_pow10((ulong) (-shift));
+      BigUIntDivRem dr = scaledMag.divRem(div10);
+      rad = dr.quotient;
+      if (!dr.remainder.isZero) exact = false;
+    }
+    BigUInt root10 = rad.isqrt();
+    if (!root10.square().equals(rad)) {
+      exact = false;
+    }
+    // Split root10 = q * 10 + lastDigit; true fractional remainder in [0, 10) is lastDigit + (exact ? 0 : eps)
+    BigUIntDivRem qdr = root10.divRem(BigUInt.TEN);
+    BigUInt q = qdr.quotient;
+    ulong lastDigit = qdr.remainder.toULong();
+
+    if (lastDigit == 0 && exact) {
+      return new BigDec(new BigInt(false, q), targetScale);
+    }
+    if (mode == RoundingMode.UNNECESSARY) {
+      throw new ArithmeticException("BigDec sqrt is not exact under RoundingMode.UNNECESSARY");
+    }
+    // Represent remainder against denominator 20 so exact midpoint (5, exact) is 10/20,
+    // and (5, !exact) is 11/20 (strictly > half)!
+    ulong rem20 = lastDigit * 2 + (exact ? 0ul : 1ul);
+    BigInt rounded = bd_round_quotient(false, q, BigUInt.of(rem20), BigUInt.of(20), mode);
+    return new BigDec(rounded, targetScale);
+  }
+
+  /** Returns the smaller of `this` and `other`. */
+  public BigDec min(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) <= 0 ? this : other;
+  }
+
+  /** Returns the larger of `this` and `other`. */
+  public BigDec max(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    return compareTo(other) >= 0 ? this : other;
+  }
+
+  // ==================== Conversions & Formatting ====================
+
+  /** Returns a mutable copy (`MutBigDec`) initialized to this value. */
+  public MutBigDec toMut() {
+    return new MutBigDec(this);
+  }
+
+  /** Truncates any fractional part toward zero and returns a `BigInt`. */
+  public BigInt toBigInt() {
+    return setScale(0, RoundingMode.DOWN).unscaledVal;
+  }
+
+  /** Truncates any fractional part toward zero and converts to `long` (exact range check). */
+  public long toLong() {
+    return toBigInt().toLongExact();
+  }
+
+  /** Approximates this decimal as an IEEE 754 `double`. */
+  public double toDouble() {
+    if (isZero) return 0.0;
+    return double.parse(toPlainString());
+  }
+
+  /** Formats without scientific notation (e.g., `"-0.0045"`, `"12000"`). */
+  public string toPlainString() {
+    string digits = unscaledVal.mag.toString();
+    string sign = unscaledVal.neg ? "-" : "";
+    if (scaleVal == 0) {
+      return "\{sign}\{digits}";
+    }
+    if (scaleVal < 0) {
+      if (unscaledVal.isZero) {
+        return "0";
+      }
+      ulong zeros = (ulong) (-(long) scaleVal);
+      ulong total = sign.length + digits.length + zeros;
+      ubyte[] out = new ubyte[total];
+      ulong p = 0;
+      if (unscaledVal.neg) { out[p] = 45; p++; }
+      for (ulong i = 0; i < digits.length; i++) { out[p] = digits.buffer[i]; p++; }
+      for (ulong i = 0; i < zeros; i++) { out[p] = 48; p++; }
+      return string.fromBytes(out);
+    }
+    ulong sc = (ulong) scaleVal;
+    if (digits.length > sc) {
+      ulong intPart = digits.length - sc;
+      ulong total = sign.length + digits.length + 1;
+      ubyte[] out = new ubyte[total];
+      ulong p = 0;
+      if (unscaledVal.neg) { out[p] = 45; p++; }
+      for (ulong i = 0; i < intPart; i++) { out[p] = digits.buffer[i]; p++; }
+      out[p] = 46; p++; // '.'
+      for (ulong i = intPart; i < digits.length; i++) { out[p] = digits.buffer[i]; p++; }
+      return string.fromBytes(out);
+    }
+    ulong leadingZeros = sc - digits.length;
+    ulong total = sign.length + 2 + leadingZeros + digits.length;
+    ubyte[] out = new ubyte[total];
+    ulong p = 0;
+    if (unscaledVal.neg) { out[p] = 45; p++; }
+    out[p] = 48; p++; // '0'
+    out[p] = 46; p++; // '.'
+    for (ulong i = 0; i < leadingZeros; i++) { out[p] = 48; p++; }
+    for (ulong i = 0; i < digits.length; i++) { out[p] = digits.buffer[i]; p++; }
+    return string.fromBytes(out);
+  }
+
+  /** Scale-sensitive equality: returns `true` iff both `unscaledValue` and `scale` match. */
+  public boolean strictEquals(BigDec other) {
+    if (other == null) return false;
+    return this.scaleVal == other.scaleVal && this.unscaledVal.equals(other.unscaledVal);
+  }
+
+  @Override
+  public int compareTo(BigDec other) {
+    if (other == null) throw new NullPointerException("other must not be null.");
+    int s1 = this.signum;
+    int s2 = other.signum;
+    if (s1 != s2) {
+      return s1 < s2 ? -1 : 1;
+    }
+    if (s1 == 0) {
+      return 0;
+    }
+    if (this.scaleVal == other.scaleVal) {
+      return this.unscaledVal.compareTo(other.unscaledVal);
+    }
+    if (this.scaleVal < other.scaleVal) {
+      ulong diff = (ulong) ((long) other.scaleVal - (long) this.scaleVal);
+      BigInt aScaled = this.unscaledVal.mul(new BigInt(false, bd_pow10(diff)));
+      return aScaled.compareTo(other.unscaledVal);
+    }
+    ulong diff = (ulong) ((long) this.scaleVal - (long) other.scaleVal);
+    BigInt bScaled = other.unscaledVal.mul(new BigInt(false, bd_pow10(diff)));
+    return this.unscaledVal.compareTo(bScaled);
+  }
+
+  /** Numerical equality consistent with `compareTo` and `hashCode` (`1.0 == 1.00`). */
+  @Override
+  public boolean equals(BigDec other) {
+    if (other == null) return false;
+    return compareTo(other) == 0;
+  }
+
+  /** Hash code computed on the stripped canonical form so numerically equal decimals share the same hash. */
+  @Override
+  public long hashCode() {
+    BigDec canon = stripTrailingZeros();
+    long h = canon.unscaledVal.hashCode();
+    return h * 31l + (long) canon.scaleVal;
+  }
+
+  @Override
+  public string toString() {
+    return toPlainString();
+  }
+}

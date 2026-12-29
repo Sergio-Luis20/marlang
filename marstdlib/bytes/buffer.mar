@@ -59,6 +59,9 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /** Allocates a zero-initialized fixed-capacity `ByteBuffer` with explicit `order`. */
   public static ByteBuffer allocate(ulong capacity, ByteOrder order) {
     ubyte[] data = new ubyte[capacity];
+    if (capacity > 0ul) {
+      mem.fill((void*) data.buffer, 0u8, capacity);
+    }
     return new ByteBuffer(data, 0ul, capacity, 0ul, capacity, order, false, false);
   }
 

@@ -1,0 +1,362 @@
+import bytes;
+import mario;
+import math;
+import net;
+import security;
+import testing;
+import time;
+
+// Same real 3-level X.509 v3 test chain (Root RSA-1024 -> Inter P-256 -> Leaf Ed25519)
+const string TLS_TEST_ROOT_B64 =
+  "MIIB7jCCAVegAwIBAgICEAEwDQYJKoZIhvcNAQELBQAwMTEUMBIGA1UECgwLTWFyIFByb2plY3QxGTAXBgNVBAMMEE1hciBUZXN0IFJvb3QgQ0EwHhcNMjUwMTAxMDAwMDAwWhcNMzUwMTAxMDAwMDAwWjAxMRQwEgYDVQQKDAtNYXIgUHJvamVjdDEZMBcGA1UEAwwQTWFyIFRlc3QgUm9vdCBDQTCBnjANBgkqhkiG9w0BAQEFAAOBjAAwgYgCgYB1qJnWdCGT7OZJy+v4DCzBysDAUCacjfOgaE1iYOO03pBtIBpv5dXFxEp1Lc4C1/uO58xvBw2oORzcW42d6VrC2IuMPO82IlU/N3xM7gWcAcLXNtSbK52GQ0Hm08G3TtPQpjHGN/aXqGnyD6aw5WhrcBNpTHRNyrYr+GMdOgh5KQIDAQABoxYwFDASBgNVHRMBAf8ECDAGAQH/AgEBMA0GCSqGSIb3DQEBCwUAA4GBAGLVQXzP6vpqoNyFBxcf6ZeeN6o7P7RAs7kJqCX4i0UM7SwONK68NirmV2jEJxi1sb9YdFUYjNpRkgu+jsFDx5GDu+JKP1cCt9hxqXwIzOCvLQv9ESfuBMQCB/W091rMPrFt3m1xCvXueEhx/EI7WO+txca08nqdSetRXWfHxmWR";
+
+const string TLS_TEST_INTER_B64 =
+  "MIIBtDCCAR2gAwIBAgICEAIwDQYJKoZIhvcNAQELBQAwMTEUMBIGA1UECgwLTWFyIFByb2plY3QxGTAXBgNVBAMMEE1hciBUZXN0IFJvb3QgQ0EwIhgPMjAyNTAxMDEwMDAwMDBaGA8yMDM0MTIzMTIzNTk1OVowOTEUMBIGA1UECgwLTWFyIFByb2plY3QxITAfBgNVBAMMGE1hciBUZXN0IEludGVybWVkaWF0ZSBDQTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGD+1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p+2eQP+EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpmjFjAUMBIGA1UdEwEB/wQIMAYBAf8CAQAwDQYJKoZIhvcNAQELBQADgYEAKUYzoVUPDWbmxWNmYAYLHpRUfpMPWGTvQwm3VXxqLGpLNRdTjWiXdDXBRnFyD9UFSHEGitDoorm/dLbjRsa/n99FlrDJUcBtg/eIz4RAe5PjJxeXQEw0aDeShLjCoKXrDJ4QvJyYYnar2EDEOwECOXiwOjaO7FgnRyCzCxaaQf8=";
+
+const string TLS_TEST_LEAF_B64 =
+  "MIIBgjCCASmgAwIBAgICEAMwCgYIKoZIzj0EAwIwOTEUMBIGA1UECgwLTWFyIFByb2plY3QxITAfBgNVBAMMGE1hciBUZXN0IEludGVybWVkaWF0ZSBDQTAeFw0yNTAxMDEwMDAwMDBaFw0zMDAxMDEwMDAwMDBaMDIxFDASBgNVBAoMC01hciBQcm9qZWN0MRowGAYDVQQDDBFsZWFmLm1hci1sYW5nLm9yZzAqMAUGAytlcAMhANdamAGCsQq31Uv+08lkBzoO4XLz2qYjJa8CGmj3B1Eao1cwVTAPBgNVHRMBAf8EBTADAQEAMEIGA1UdEQQ7MDmCDioubWFyLWxhbmcub3Jngg9hcGkuZXhhbXBsZS5jb22HBH8AAAGHEAAAAAAAAAAAAAAAAAAAAAEwCgYIKoZIzj0EAwIDRwAwRAIgKL9bwRQ9h8T+IR6pBlRaOAt2CgqrRc/S5Lfa6hHQpa0CIF1rJvc/eyahlxcOw9vAn59Q+bEgqwFd9JRRn24/UY5N";
+
+const long TEST_EPOCH_2027 = 1813017600l; // 2027-06-15T00:00:00Z
+
+void test_rfc8448_tls13_key_schedule() {
+  ubyte[] z32 = bytes.bytes_repeat((ubyte[]) { 0 }, 32);
+  ubyte[] emptyHash = sha256(new ubyte[0]);
+
+  ubyte[] earlySecret = hkdf_extract(HashAlgorithm.SHA256, z32, z32);
+  assert_equals("33ad0a1c607ec03b09e6cd9893680ce210adf300aa1f2660e1b22e10f170f92a", bytes.hex_encode(earlySecret));
+
+  ubyte[] derivedEarly = tls13_derive_secret(HashAlgorithm.SHA256, earlySecret, "derived", emptyHash);
+  assert_equals("6f2615a108c702c5678f54fc9dbab69716c076189c48250cebeac3576c3611ba", bytes.hex_encode(derivedEarly));
+
+  ubyte[] shared = bytes.hex_decode("8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d");
+  ubyte[] hsSecret = hkdf_extract(HashAlgorithm.SHA256, derivedEarly, shared);
+  assert_equals("1dc826e93606aa6fdc0aadc12f741b01046aa6b99f691ed221a9f0ca043fbeac", bytes.hex_encode(hsSecret));
+
+  ubyte[] chShHash = bytes.hex_decode("860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8");
+  ubyte[] cHs = tls13_derive_secret(HashAlgorithm.SHA256, hsSecret, "c hs traffic", chShHash);
+  ubyte[] sHs = tls13_derive_secret(HashAlgorithm.SHA256, hsSecret, "s hs traffic", chShHash);
+  assert_equals("b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21", bytes.hex_encode(cHs));
+  assert_equals("b67b7d690cc16c4e75e54213cb2d37b4e9c912bcded9105d42befd59d391ad38", bytes.hex_encode(sHs));
+
+  ubyte[] sKey = tls13_hkdf_expand_label(HashAlgorithm.SHA256, sHs, "key", new ubyte[0], 16);
+  ubyte[] sIv  = tls13_hkdf_expand_label(HashAlgorithm.SHA256, sHs, "iv",  new ubyte[0], 12);
+  assert_equals("3fce516009c21727d0f2e4e86ee403bc", bytes.hex_encode(sKey));
+  assert_equals("5d313eb2671276ee13000b30", bytes.hex_encode(sIv));
+
+  ubyte[] derivedHs = tls13_derive_secret(HashAlgorithm.SHA256, hsSecret, "derived", emptyHash);
+  ubyte[] masterSecret = hkdf_extract(HashAlgorithm.SHA256, derivedHs, z32);
+  assert_equals("18df06843d13a08bf2a449844c5f8a478001bc4d4c627984d5a41da8d0402919", bytes.hex_encode(masterSecret));
+}
+
+void test_tls13_end_to_end_ed25519_aes128_and_fragmentation() {
+  X509Certificate root  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_ROOT_B64));
+  X509Certificate inter = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_INTER_B64));
+  X509Certificate leaf  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_LEAF_B64));
+  ubyte[] leafSeed = bytes.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+
+  TrustStore trust = TrustStore.empty();
+  trust.addCertificate(root);
+
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519((X509Certificate[]) { leaf, inter }, leafSeed);
+  TlsServerConfig serverCfg = new TlsServerConfig(id)
+    .withAlpn((string[]) { "h2", "http/1.1" })
+    .withCipherSuites((TlsCipherSuite[]) { TlsCipherSuite.TLS_AES_128_GCM_SHA256 });
+
+  TlsConfig clientCfg = TlsConfig.defaultConfig()
+    .withTrustStore(trust)
+    .withAlpn((string[]) { "http/1.1", "h2" })
+    .withVerifyTimeEpoch(TEST_EPOCH_2027);
+
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream rawClient = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream rawServer = listener.accept()) {
+        try (TlsStream client = TlsStream.createClient(rawClient, "app.mar-lang.org", clientCfg)) {
+          try (TlsStream server = TlsStream.createServer(rawServer, serverCfg)) {
+            // Single-threaded full TLS 1.3 wire handshake over loopback TCP!
+            client.writeClientHello();
+            server.acceptClientHelloAndSendServerFlight();
+            client.readServerFlightAndSendFinished();
+            server.readClientFinished();
+
+            assert_true(client.isHandshakeComplete);
+            assert_true(server.isHandshakeComplete);
+            assert_equals(TlsCipherSuite.TLS_AES_128_GCM_SHA256, client.negotiatedCipherSuite);
+            assert_equals(TlsNamedGroup.X25519, client.negotiatedGroup);
+            assert_equals("h2", client.negotiatedAlpn);
+            assert_equals("h2", server.negotiatedAlpn);
+            assert_equals(2ul, client.peerCertificates.length);
+
+            // Bidirectional stream I/O with BufferedReader/BufferedOutputStream
+            BufferedOutputStream cOut = new BufferedOutputStream(client.outputStream);
+            cOut.println("GET /health HTTP/1.1");
+            cOut.println("Host: app.mar-lang.org");
+            cOut.flush();
+
+            BufferedReader sIn = new BufferedReader(new InputStreamReader(server.inputStream));
+            assert_equals("GET /health HTTP/1.1", sIn.readLine()!);
+            assert_equals("Host: app.mar-lang.org", sIn.readLine()!);
+
+            // Large payload (> 16 KiB) exercising multi-record TLS 1.3 fragmentation!
+            ubyte[] bigPayload = bytes.bytes_repeat("MAR-TLS-13-BLOCK!".toBytes(), 1200); // 20,400 bytes
+            server.write(bigPayload);
+
+            ubyte[] recvBuf = new ubyte[bigPayload.length];
+            ulong got = 0;
+            while (got < recvBuf.length) {
+              ulong n = client.read(recvBuf[got..recvBuf.length]);
+              assert_true(n > 0);
+              got += n;
+            }
+            assert_true(bytes.bytes_equal(bigPayload, recvBuf));
+          }
+        }
+      }
+    }
+  }
+}
+
+void test_tls13_p256_chacha20_and_rsa_pss_sha384() {
+  X509Certificate root  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_ROOT_B64));
+  X509Certificate inter = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_INTER_B64));
+
+  // 1. P-256 ECDHE + ChaCha20-Poly1305 + ECDSA P-256 CertificateVerify
+  ubyte[] interPriv = bytes.hex_decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+  TrustStore trust = TrustStore.empty();
+  trust.addCertificate(root);
+
+  TlsServerConfig p256ServerCfg = new TlsServerConfig(
+      TlsServerIdentity.fromP256((X509Certificate[]) { inter }, interPriv)
+    ).withCipherSuites((TlsCipherSuite[]) { TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256 });
+
+  TlsConfig p256ClientCfg = TlsConfig.defaultConfig()
+    .withTrustStore(trust)
+    .withVerifyHostname(false)
+    .withNamedGroups((TlsNamedGroup[]) { TlsNamedGroup.SECP256R1 })
+    .withCipherSuites((TlsCipherSuite[]) { TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256 })
+    .withVerifyTimeEpoch(TEST_EPOCH_2027);
+
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream rc = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream rs = listener.accept()) {
+        try (TlsStream c = TlsStream.createClient(rc, "inter.test", p256ClientCfg)) {
+          try (TlsStream s = TlsStream.createServer(rs, p256ServerCfg)) {
+            c.writeClientHello();
+            s.acceptClientHelloAndSendServerFlight();
+            c.readServerFlightAndSendFinished();
+            s.readClientFinished();
+
+            assert_equals(TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256, c.negotiatedCipherSuite);
+            assert_equals(TlsNamedGroup.SECP256R1, c.negotiatedGroup);
+
+            c.write("chacha-ping");
+            ubyte[32] buf = {
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            };
+            ulong n = s.read(buf);
+            assert_equals("chacha-ping", string.fromBytes(&buf[0], n));
+          }
+        }
+      }
+    }
+  }
+
+  // 2. TLS_AES_256_GCM_SHA384 + RSA-PSS SHA-384 CertificateVerify (using Root RSA-1024 cert as self-signed anchor)
+  BigUInt rp = BigUInt.fromHex("da5da281593a02e113bcaa87573fa6f98614d124ad98c7c1193a1dab37672121215e99a9d41a5a509a102e61badb731dc0dafc279a34b76d792323be11dee573");
+  BigUInt rq = BigUInt.fromHex("89efbc1bd95c4cf9997d9cee2bdc233cbabda64b60ad8da1a1ed49f600d64428184f6ddce573c25d47608285da442bc79f66d9f1e9d2afa15bc399a1e6b55ff3");
+  BigUInt rn = BigUInt.fromHex("75a899d6742193ece649cbebf80c2cc1cac0c050269c8df3a0684d6260e3b4de906d201a6fe5d5c5c44a752dce02d7fb8ee7cc6f070da8391cdc5b8d9de95ac2d88b8c3cef3622553f377c4cee059c01c2d736d49b2b9d864341e6d3c1b74ed3d0a631c637f697a869f20fa6b0e5686b7013694c744dcab62bf8631d3a087929");
+  BigUInt re = BigUInt.of(65537);
+  BigUInt rd = BigUInt.fromHex("105231fcd8a12bc6e9ef04b597f40065657db56fa8db80a971efe60426928fad6bf56745a38e0b4862c13d5dfc3cd2bf1784ba0c10bb69417aea6a5ccbb1ea1ff9c3024b2d3c3253445b0e706f693debeffe3e9a711d0113c4b6803c7f6b84e4efaa3f1a0dabea9b444245e556b1ea1189b235ac143e7f666022978e183d494d");
+  BigUInt rdp = BigUInt.fromHex("65d66d472db9a4461bd24d2539477233c49848c176445e446be3729abb07d9a77dcc84957359a6ed182c9bb4f0540fe7bc5d646383c33a184ffa575cf9309e89");
+  BigUInt rdq = BigUInt.fromHex("120769b8e222345573807da08bcf0c3405dc7ffdde37110a0d562c92a0ed609f34fe3cc7e09dcecbce6688e8e1ec8324666b55154f90a030210461f24d6b6b8d");
+  BigUInt rqInv = BigUInt.fromHex("6cb10c736929b94b84c546d04db74edeeb40bdb09906d1a0d120d7ca448fd22779ac98cb972181712fa7c3c0a35aa600f595c2314f80c5730a5796bd251dc123");
+  RsaPrivateKey rsaPriv = new RsaPrivateKey(rn, re, rd, rp, rq, rdp, rdq, rqInv);
+
+  TlsServerConfig rsaServerCfg = new TlsServerConfig(
+      TlsServerIdentity.fromRsa((X509Certificate[]) { root }, rsaPriv)
+    ).withCipherSuites((TlsCipherSuite[]) { TlsCipherSuite.TLS_AES_256_GCM_SHA384 });
+
+  TlsConfig rsaClientCfg = TlsConfig.defaultConfig()
+    .withTrustStore(trust)
+    .withVerifyHostname(false)
+    .withCipherSuites((TlsCipherSuite[]) { TlsCipherSuite.TLS_AES_256_GCM_SHA384 })
+    .withVerifyTimeEpoch(TEST_EPOCH_2027);
+
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream rc = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream rs = listener.accept()) {
+        try (TlsStream c = TlsStream.createClient(rc, "root.test", rsaClientCfg)) {
+          try (TlsStream s = TlsStream.createServer(rs, rsaServerCfg)) {
+            c.writeClientHello();
+            s.acceptClientHelloAndSendServerFlight();
+            c.readServerFlightAndSendFinished();
+            s.readClientFinished();
+
+            assert_equals(TlsCipherSuite.TLS_AES_256_GCM_SHA384, c.negotiatedCipherSuite);
+            s.write("aes256-sha384-ok");
+            ubyte[32] buf = {
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            };
+            ulong n = c.read(buf);
+            assert_equals("aes256-sha384-ok", string.fromBytes(&buf[0], n));
+          }
+        }
+      }
+    }
+  }
+}
+
+void test_tls13_security_rejections() {
+  X509Certificate root  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_ROOT_B64));
+  X509Certificate inter = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_INTER_B64));
+  X509Certificate leaf  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_LEAF_B64));
+  ubyte[] leafSeed = bytes.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+  TlsServerConfig serverCfg = new TlsServerConfig(TlsServerIdentity.fromEd25519((X509Certificate[]) { leaf, inter }, leafSeed));
+
+  TrustStore trust = TrustStore.empty();
+  trust.addCertificate(root);
+
+  // 1. Mismatched hostname must throw TlsException
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream rc = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream rs = listener.accept()) {
+        TlsConfig badHostCfg = TlsConfig.defaultConfig().withTrustStore(trust).withVerifyTimeEpoch(TEST_EPOCH_2027);
+        try (TlsStream c = TlsStream.createClient(rc, "evil.example.com", badHostCfg)) {
+          try (TlsStream s = TlsStream.createServer(rs, serverCfg)) {
+            c.writeClientHello();
+            s.acceptClientHelloAndSendServerFlight();
+            assert_throws<TlsException>(() -> { c.readServerFlightAndSendFinished(); });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Empty TrustStore (untrusted root) must throw TlsException
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream rc = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream rs = listener.accept()) {
+        TlsConfig emptyTrustCfg = TlsConfig.defaultConfig().withTrustStore(TrustStore.empty()).withVerifyTimeEpoch(TEST_EPOCH_2027);
+        try (TlsStream c = TlsStream.createClient(rc, "app.mar-lang.org", emptyTrustCfg)) {
+          try (TlsStream s = TlsStream.createServer(rs, serverCfg)) {
+            c.writeClientHello();
+            s.acceptClientHelloAndSendServerFlight();
+            assert_throws<TlsException>(() -> { c.readServerFlightAndSendFinished(); });
+          }
+        }
+      }
+    }
+  }
+}
+
+void test_socks5_and_http_connect_proxies() {
+  // 1. SOCKS5 with RFC 1929 username/password auth over loopback TCP
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream clientSide = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream proxySide = listener.accept()) {
+        // Pre-seed proxy responses into TCP kernel send buffer (greeting reply -> auth OK -> CONNECT reply)
+        proxySide.write((ubyte[]) { 0x05, 0x02 }); // pick USER/PASS auth
+        proxySide.write((ubyte[]) { 0x01, 0x00 }); // auth success
+        proxySide.write((ubyte[]) { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x01, 0xBB }); // CONNECT OK
+
+        socks5_handshake(clientSide, "api.example.com", 443, ProxyAuth("alice", "s3cr3t"));
+
+        // Verify what client sent to proxy!
+        ubyte[64] rec = {
+          0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+          0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+        };
+        ulong n = proxySide.read(rec);
+        assert_true(n >= 40ul);
+        // Greeting: 05 02 00 02
+        assert_equals(0x05u8, rec[0]);
+        assert_equals(0x02u8, rec[1]);
+        // Auth: 01 05 "alice" 06 "s3cr3t"
+        assert_equals(0x01u8, rec[4]);
+        assert_equals(0x05u8, rec[5]);
+        assert_equals("alice", string.fromBytes(&rec[6], 5));
+        assert_equals(0x06u8, rec[11]);
+        assert_equals("s3cr3t", string.fromBytes(&rec[12], 6));
+        // Request: 05 01 00 03 0F "api.example.com" 01 BB
+        assert_equals(0x05u8, rec[18]);
+        assert_equals(0x01u8, rec[19]);
+        assert_equals(0x03u8, rec[21]);
+        assert_equals(15u8, rec[22]);
+        assert_equals("api.example.com", string.fromBytes(&rec[23], 15));
+        assert_equals(0x01u8, rec[38]);
+        assert_equals(0xBBu8, rec[39]);
+      }
+    }
+  }
+
+  // 2. HTTP CONNECT tunnel with Basic Auth + TLS 1.3 running INSIDE the tunnel!
+  X509Certificate root  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_ROOT_B64));
+  X509Certificate inter = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_INTER_B64));
+  X509Certificate leaf  = X509Certificate.fromDer(bytes.base64_decode(TLS_TEST_LEAF_B64));
+  ubyte[] leafSeed = bytes.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+  TrustStore trust = TrustStore.empty();
+  trust.addCertificate(root);
+
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream clientSock = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream proxySock = listener.accept()) {
+        proxySock.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: MarProxy\r\n\r\n");
+        http_proxy_handshake(clientSock, "api.example.com", 443, ProxyAuth("bob", "pass"));
+
+        // Drain CONNECT request on server side and verify Basic auth header
+        BufferedReader pr = new BufferedReader(new InputStreamReader(proxySock.inputStream));
+        assert_equals("CONNECT api.example.com:443 HTTP/1.1", pr.readLine()!);
+        assert_equals("Host: api.example.com:443", pr.readLine()!);
+        assert_equals("Proxy-Authorization: Basic Ym9iOnBhc3M=", pr.readLine()!);
+        assert_equals("", pr.readLine()!);
+
+        // Now run a full TLS 1.3 session right over that HTTP CONNECT tunnel!
+        TlsConfig cCfg = TlsConfig.defaultConfig().withTrustStore(trust).withVerifyTimeEpoch(TEST_EPOCH_2027);
+        TlsServerConfig sCfg = new TlsServerConfig(TlsServerIdentity.fromEd25519((X509Certificate[]) { leaf, inter }, leafSeed));
+        try (TlsStream tlsC = TlsStream.createClient(clientSock, "api.example.com", cCfg)) {
+          try (TlsStream tlsS = TlsStream.createServer(proxySock, sCfg)) {
+            tlsC.writeClientHello();
+            tlsS.acceptClientHelloAndSendServerFlight();
+            tlsC.readServerFlightAndSendFinished();
+            tlsS.readClientFinished();
+
+            tlsC.write("tunneled-secret");
+            ubyte[32] buf = {
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+              0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+            };
+            ulong n = tlsS.read(buf);
+            assert_equals("tunneled-secret", string.fromBytes(&buf[0], n));
+          }
+        }
+      }
+    }
+  }
+
+  // 3. HTTP CONNECT 407 rejection throws ProxyException with statusCode == 407
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    try (TcpStream clientSock = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream proxySock = listener.accept()) {
+        proxySock.write("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n");
+        boolean caught407 = false;
+        try {
+          http_proxy_handshake(clientSock, "api.example.com", 443, null);
+        } catch (ProxyException ex) {
+          caught407 = (ex.statusCode == 407);
+        }
+        assert_true(caught407);
+      }
+    }
+  }
+}
+
+int main() {
+  test_rfc8448_tls13_key_schedule();
+  test_tls13_end_to_end_ed25519_aes128_and_fragmentation();
+  test_tls13_p256_chacha20_and_rsa_pss_sha384();
+  test_tls13_security_rejections();
+  test_socks5_and_http_connect_proxies();
+  stdout.println("ALL tls13 & proxy tests passed!");
+  return 0;
+}

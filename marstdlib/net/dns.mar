@@ -1,0 +1,84 @@
+import parent net;
+
+/**
+ * Resolves `host` (a DNS hostname or literal IPv4/IPv6 address) into a
+ * deduplicated list of `IpAddr` entries using the OS resolver (`getaddrinfo`).
+ *
+ * @throws IllegalArgumentException If `host` is empty.
+ * @throws UnknownHostException If the host cannot be resolved.
+ * @since 0.1.7
+ */
+public IpAddr[] resolve_host(string host) {
+  if (host.length == 0) {
+    throw new IllegalArgumentException("Host name cannot be empty");
+  }
+  Maybe<IpAddr> literal = IpAddr.tryParse(host);
+  if (literal.isPresent) {
+    return (IpAddr[]) { literal.unwrap() };
+  }
+  return native_dns_resolve(host);
+}
+
+/**
+ * Resolves `host` and returns only IPv4 addresses.
+ *
+ * @throws UnknownHostException If no IPv4 addresses exist for `host`.
+ * @since 0.1.7
+ */
+public Ipv4Addr[] resolve_host_v4(string host) {
+  IpAddr[] all = resolve_host(host);
+  ArrayList<Ipv4Addr> v4s = new ArrayList<Ipv4Addr>();
+  for (ulong i = 0; i < all.length; i++) {
+    if (all[i].isV4) {
+      v4s.add(all[i].asV4());
+    }
+  }
+  if (v4s.isEmpty()) {
+    throw new UnknownHostException("No IPv4 addresses found for host '\{host}'");
+  }
+  return v4s.toArray();
+}
+
+/**
+ * Resolves `host` and returns only IPv6 addresses.
+ *
+ * @throws UnknownHostException If no IPv6 addresses exist for `host`.
+ * @since 0.1.7
+ */
+public Ipv6Addr[] resolve_host_v6(string host) {
+  IpAddr[] all = resolve_host(host);
+  ArrayList<Ipv6Addr> v6s = new ArrayList<Ipv6Addr>();
+  for (ulong i = 0; i < all.length; i++) {
+    if (all[i].isV6) {
+      v6s.add(all[i].asV6());
+    }
+  }
+  if (v6s.isEmpty()) {
+    throw new UnknownHostException("No IPv6 addresses found for host '\{host}'");
+  }
+  return v6s.toArray();
+}
+
+/**
+ * Resolves `host` and pairs every returned IP address with `port`.
+ *
+ * @since 0.1.7
+ */
+public SocketAddr[] resolve_socket_addr(string host, ushort port) {
+  IpAddr[] ips = resolve_host(host);
+  SocketAddr[] out = new SocketAddr[ips.length];
+  for (ulong i = 0; i < ips.length; i++) {
+    out[i] = SocketAddr(ips[i], port);
+  }
+  return out;
+}
+
+/**
+ * Resolves `host` and returns the first `SocketAddr` paired with `port`.
+ *
+ * @since 0.1.7
+ */
+public SocketAddr resolve_first(string host, ushort port) {
+  SocketAddr[] addrs = resolve_socket_addr(host, port);
+  return addrs[0];
+}

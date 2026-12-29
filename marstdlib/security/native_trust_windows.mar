@@ -1,0 +1,71 @@
+@file:Platform(os = "windows")
+import parent security;
+
+private extern void* LoadLibraryA(const byte* lpLibFileName);
+private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
+private extern void GetSystemTimeAsFileTime(WinFileTimeSec* lpSystemTimeAsFileTime);
+
+private struct WinFileTimeSec {
+  public uint dwLowDateTime;
+  public uint dwHighDateTime;
+}
+
+private struct WinCertContext {
+  public uint dwCertEncodingType;
+  public ubyte* pbCertEncoded;
+  public uint cbCertEncoded;
+  public void* pCertInfo;
+  public void* hCertStore;
+}
+
+@Actual internal long native_security_utc_epoch_seconds() {
+  WinFileTimeSec ft;
+  GetSystemTimeAsFileTime(&ft);
+  ulong ticks100ns = (((ulong) ft.dwHighDateTime) << 32) | (ulong) ft.dwLowDateTime;
+  // Windows FILETIME epoch (1601-01-01) to Unix epoch (1970-01-01): 11644473600 seconds
+  const ulong EPOCH_DIFF_SECS = 11644473600ul;
+  ulong secsSince1601 = ticks100ns / 10_000_000ul;
+  return (long) (secsSince1601 - EPOCH_DIFF_SECS);
+}
+
+@Actual internal ubyte[][] native_load_system_root_certs_der() {
+  ArrayList<ubyte[]> certs = new ArrayList<ubyte[]>(64);
+  void* mod = LoadLibraryA(c"crypt32.dll");
+  if (mod == null) {
+    return certs.toArray();
+  }
+  void* pOpen = GetProcAddress(mod, c"CertOpenSystemStoreA");
+  void* pEnum = GetProcAddress(mod, c"CertEnumCertificatesInStore");
+  void* pClose = GetProcAddress(mod, c"CertCloseStore");
+  if (pOpen == null || pEnum == null || pClose == null) {
+    return certs.toArray();
+  }
+
+  void*(void*, const byte*) openFn = (void*(void*, const byte*)) pOpen;
+  WinCertContext*(void*, WinCertContext*) enumFn = (WinCertContext*(void*, WinCertContext*)) pEnum;
+  int(void*, uint) closeFn = (int(void*, uint)) pClose;
+
+  void* store = openFn(null, c"ROOT");
+  if (store == null) {
+    return certs.toArray();
+  }
+
+  try {
+    WinCertContext* ctx = null;
+    while (true) {
+      ctx = enumFn(store, ctx);
+      if (ctx == null) {
+        break;
+      }
+      if (ctx.pbCertEncoded != null && ctx.cbCertEncoded > 0u32) {
+        ulong len = (ulong) ctx.cbCertEncoded;
+        ubyte[] der = new ubyte[len];
+        mem.copy((void*) der.buffer, (const void*) ctx.pbCertEncoded, len);
+        certs.add(der);
+      }
+    }
+  } finally {
+    closeFn(store, 0u32);
+  }
+  return certs.toArray();
+}

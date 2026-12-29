@@ -1,0 +1,396 @@
+import bytes;
+import mario;
+import math;
+import mem;
+import security;
+import testing;
+
+void test_constant_time_and_zero() {
+  ubyte[] a = { 1, 2, 3, 4 };
+  ubyte[] b = { 1, 2, 3, 4 };
+  ubyte[] c = { 1, 2, 9, 4 };
+  ubyte[] d = { 1, 2, 3 };
+  assert_true(constant_time_equal(a, b));
+  assert_false(constant_time_equal(a, c));
+  assert_false(constant_time_equal(a, d));
+  assert_true(constant_time_equal("secret-token", "secret-token"));
+  assert_false(constant_time_equal("secret-token", "secret-tokeN"));
+
+  assert_equals(0xAAu8, constant_time_select(true, 0xAAu8, 0x55u8));
+  assert_equals(0x55u8, constant_time_select(false, 0xAAu8, 0x55u8));
+  assert_equals(123u32, constant_time_select(true, 123u32, 456u32));
+  assert_equals(456u32, constant_time_select(false, 123u32, 456u32));
+
+  secure_zero(a);
+  for (ulong i = 0; i < a.length; i++) {
+    assert_equals(0u8, a[i]);
+  }
+}
+
+void test_sha_and_blake2b_vectors() {
+  // FIPS 180-4 SHA-1
+  assert_equals("da39a3ee5e6b4b0d3255bfef95601890afd80709", sha1_hex(""));
+  assert_equals("a9993e364706816aba3e25717850c26c9cd0d89d", sha1_hex("abc"));
+  assert_equals("84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+    sha1_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"));
+
+  // FIPS 180-4 SHA-256 (one-shot + streaming multi-chunk)
+  assert_equals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", sha256_hex(""));
+  assert_equals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", sha256_hex("abc"));
+  string longMsg = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+  assert_equals("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", sha256_hex(longMsg));
+
+  Hasher stream = new_hasher(HashAlgorithm.SHA256);
+  stream.update("abcdbcdecdefdefgefgh");
+  stream.update("fghighijhijkijkljklm");
+  stream.update("klmnlmnomnopnopq");
+  assert_equals("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1", stream.hexDigest());
+
+  // FIPS 180-4 SHA-384 & SHA-512
+  assert_equals(
+    "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b",
+    sha384_hex("")
+  );
+  assert_equals(
+    "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7",
+    sha384_hex("abc")
+  );
+  assert_equals(
+    "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e",
+    sha512_hex("")
+  );
+  assert_equals(
+    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
+    sha512_hex("abc")
+  );
+
+  // RFC 7693 BLAKE2b (unkeyed 512/256 + keyed MAC)
+  assert_equals(
+    "786a02f742015903c6c6fd852552d272912f4740e15847618a86e217f71f5419d25e1031afee585313896444934eb04b903a685b1448b755d56f701afe9be2ce",
+    bytes.hex_encode(blake2b_512(""))
+  );
+  assert_equals(
+    "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923",
+    bytes.hex_encode(blake2b_512("abc"))
+  );
+  assert_equals(
+    "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319",
+    bytes.hex_encode(blake2b_256("abc"))
+  );
+  assert_equals(
+    "cc803b138cd6c939a140e625fcc06976b86dd0f6524143707cda767a4b912cf7",
+    bytes.hex_encode(blake2b_keyed("secret-key".toBytes(), "The quick brown fox".toBytes(), 32))
+  );
+}
+
+void test_hmac_hkdf_and_pbkdf2() {
+  // RFC 4231 HMAC-SHA256 Test Cases 1 & 2
+  ubyte[] key1 = bytes.bytes_repeat((ubyte[]) { 0x0b }, 20);
+  ubyte[] mac1 = hmac_sha256(key1, "Hi There".toBytes());
+  assert_equals("b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7", bytes.hex_encode(mac1));
+  assert_true(hmac_verify(HashAlgorithm.SHA256, key1, "Hi There".toBytes(), mac1));
+  mac1[0] ^= 1;
+  assert_false(hmac_verify(HashAlgorithm.SHA256, key1, "Hi There".toBytes(), mac1));
+
+  assert_equals(
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    bytes.hex_encode(hmac_sha256("Jefe".toBytes(), "what do ya want for nothing?".toBytes()))
+  );
+  assert_equals(
+    "164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737",
+    bytes.hex_encode(hmac_sha512("Jefe".toBytes(), "what do ya want for nothing?".toBytes()))
+  );
+
+  // RFC 5869 HKDF-SHA256 Test Case 1
+  ubyte[] ikm  = bytes.bytes_repeat((ubyte[]) { 0x0b }, 22);
+  ubyte[] salt = bytes.hex_decode("000102030405060708090a0b0c");
+  ubyte[] info = bytes.hex_decode("f0f1f2f3f4f5f6f7f8f9");
+  ubyte[] prk  = hkdf_extract(HashAlgorithm.SHA256, salt, ikm);
+  assert_equals("077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5", bytes.hex_encode(prk));
+  ubyte[] okm  = hkdf_sha256(salt, ikm, info, 42);
+  assert_equals(
+    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865",
+    bytes.hex_encode(okm)
+  );
+
+  // PBKDF2-HMAC-SHA256 & SHA1
+  assert_equals(
+    "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+    bytes.hex_encode(pbkdf2_sha256("password".toBytes(), "salt".toBytes(), 1u32, 32))
+  );
+  assert_equals(
+    "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43",
+    bytes.hex_encode(pbkdf2_sha256("password".toBytes(), "salt".toBytes(), 2u32, 32))
+  );
+  assert_equals(
+    "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957",
+    bytes.hex_encode(pbkdf2(HashAlgorithm.SHA1, "password".toBytes(), "salt".toBytes(), 2u32, 20))
+  );
+}
+
+void test_aes_and_aes_gcm() {
+  // FIPS 197 Appendix C.1 / C.2 / C.3 (AES-128, AES-192, AES-256)
+  ubyte[] pt = bytes.hex_decode("00112233445566778899aabbccddeeff");
+
+  AesCipher aes128 = new AesCipher(bytes.hex_decode("000102030405060708090a0b0c0d0e0f"));
+  ubyte[] ct128 = aes128.encryptBlock(pt);
+  assert_equals("69c4e0d86a7b0430d8cdb78070b4c55a", bytes.hex_encode(ct128));
+  assert_true(bytes.bytes_equal(pt, aes128.decryptBlock(ct128)));
+
+  AesCipher aes192 = new AesCipher(bytes.hex_decode("000102030405060708090a0b0c0d0e0f1011121314151617"));
+  ubyte[] ct192 = aes192.encryptBlock(pt);
+  assert_equals("dda97ca4864cdfe06eaf70a0ec0d7191", bytes.hex_encode(ct192));
+  assert_true(bytes.bytes_equal(pt, aes192.decryptBlock(ct192)));
+
+  AesCipher aes256 = new AesCipher(bytes.hex_decode("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"));
+  ubyte[] ct256 = aes256.encryptBlock(pt);
+  assert_equals("8ea2b7ca516745bfeafc49904b496089", bytes.hex_encode(ct256));
+  assert_true(bytes.bytes_equal(pt, aes256.decryptBlock(ct256)));
+
+  // AES-CTR round-trip
+  ubyte[] ctrKey = bytes.hex_decode("000102030405060708090a0b0c0d0e0f");
+  ubyte[] ctrIv  = bytes.hex_decode("f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff");
+  ubyte[] ctrMsg = "AES-CTR streaming round-trip in pure Mar!".toBytes();
+  ubyte[] ctrCt  = aes_ctr_xor(ctrKey, ctrIv, ctrMsg);
+  assert_false(bytes.bytes_equal(ctrMsg, ctrCt));
+  assert_true(bytes.bytes_equal(ctrMsg, aes_ctr_xor(ctrKey, ctrIv, ctrCt)));
+
+  // NIST SP 800-38D AES-128-GCM Test Case 2 (all zeros)
+  ubyte[] z16 = bytes.bytes_repeat((ubyte[]) { 0 }, 16);
+  ubyte[] z12 = bytes.bytes_repeat((ubyte[]) { 0 }, 12);
+  AeadSealed g2 = aes_gcm_seal(z16, z12, z16, new ubyte[0]);
+  assert_equals("0388dace60b6a392f328c2b971b2fe78", bytes.hex_encode(g2.ciphertext));
+  assert_equals("ab6e47d42cec13bdf53a67b21257bddf", bytes.hex_encode(g2.tag));
+  assert_true(bytes.bytes_equal(z16, aes_gcm_open(z16, z12, g2.ciphertext, g2.tag, new ubyte[0])));
+
+  // NIST SP 800-38D AES-128-GCM Test Case 4 (with AAD)
+  ubyte[] k4   = bytes.hex_decode("feffe9928665731c6d6a8f9467308308");
+  ubyte[] iv4  = bytes.hex_decode("cafebabefacedbaddecaf888");
+  ubyte[] pt4  = bytes.hex_decode("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+  ubyte[] aad4 = bytes.hex_decode("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+  AeadSealed g4 = aes_gcm_seal(k4, iv4, pt4, aad4);
+  assert_equals(
+    "42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091",
+    bytes.hex_encode(g4.ciphertext)
+  );
+  assert_equals("5bc94fbc3221a5db94fae95ae7121a47", bytes.hex_encode(g4.tag));
+  assert_true(bytes.bytes_equal(pt4, aes_gcm_open(k4, iv4, g4.ciphertext, g4.tag, aad4)));
+
+  // NIST SP 800-38D AES-256-GCM Test Case 16 (with AAD + combined API + tamper detection)
+  ubyte[] k16 = bytes.hex_decode("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+  AeadSealed g16 = aes_gcm_seal(k16, iv4, pt4, aad4);
+  assert_equals(
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662",
+    bytes.hex_encode(g16.ciphertext)
+  );
+  assert_equals("76fc6ece0f4e1768cddf8853bb2d551b", bytes.hex_encode(g16.tag));
+
+  ubyte[] combined = aes_gcm_encrypt_combined(k16, iv4, pt4, aad4);
+  assert_true(bytes.bytes_equal(pt4, aes_gcm_decrypt_combined(k16, iv4, combined, aad4)));
+
+  // Tampering with ciphertext, tag, or AAD must throw AuthenticationException
+  ubyte[] badCt = g16.ciphertext.clone();
+  badCt[0] ^= 0x01;
+  assert_throws<AuthenticationException>(() -> { aes_gcm_open(k16, iv4, badCt, g16.tag, aad4); });
+  ubyte[] badAad = aad4.clone();
+  badAad[0] ^= 0x01;
+  assert_throws<AuthenticationException>(() -> { aes_gcm_open(k16, iv4, g16.ciphertext, g16.tag, badAad); });
+}
+
+void test_chacha20_poly1305() {
+  // RFC 8439 Section 2.5.2 Poly1305
+  ubyte[] pk = bytes.hex_decode("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
+  assert_equals(
+    "a8061dc1305136c6c22b8baf0c0127a9",
+    bytes.hex_encode(poly1305_mac(pk, "Cryptographic Forum Research Group".toBytes()))
+  );
+
+  // RFC 8439 Section 2.8.2 ChaCha20-Poly1305 AEAD
+  ubyte[] key   = bytes.hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
+  ubyte[] nonce = bytes.hex_decode("070000004041424344454647");
+  ubyte[] aad   = bytes.hex_decode("50515253c0c1c2c3c4c5c6c7");
+  ubyte[] pt    = "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.".toBytes();
+
+  AeadSealed enc = chacha20_poly1305_seal(key, nonce, pt, aad);
+  assert_equals(
+    "d31a8d34648e60db7b86afbc53ef7ec2a4aded51296e08fea9e2b5a736ee62d63dbea45e8ca9671282fafb69da92728b1a71de0a9e060b2905d6a5b67ecd3b3692ddbd7f2d778b8c9803aee328091b58fab324e4fad675945585808b4831d7bc3ff4def08e4b7a9de576d26586cec64b6116",
+    bytes.hex_encode(enc.ciphertext)
+  );
+  assert_equals("1ae10b594f09e26a7e902ecbd0600691", bytes.hex_encode(enc.tag));
+  assert_true(bytes.bytes_equal(pt, chacha20_poly1305_open(key, nonce, enc.ciphertext, enc.tag, aad)));
+
+  // Combined API & tamper rejection
+  ubyte[] combined = chacha20_poly1305_encrypt_combined(key, nonce, pt, aad);
+  assert_true(bytes.bytes_equal(pt, chacha20_poly1305_decrypt_combined(key, nonce, combined, aad)));
+
+  ubyte[] badTag = enc.tag.clone();
+  badTag[15] ^= 0x80;
+  assert_throws<AuthenticationException>(() -> { chacha20_poly1305_open(key, nonce, enc.ciphertext, badTag, aad); });
+}
+
+void test_x25519_and_ed25519() {
+  // RFC 7748 Section 5.2 scalar mult vector
+  ubyte[] k1 = bytes.hex_decode("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4");
+  ubyte[] u1 = bytes.hex_decode("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c");
+  assert_equals(
+    "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+    bytes.hex_encode(x25519(k1, u1))
+  );
+
+  // RFC 7748 Section 6.1 Diffie-Hellman Alice & Bob
+  ubyte[] aPriv = bytes.hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
+  ubyte[] bPriv = bytes.hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb");
+  ubyte[] aPub  = x25519_public_key(aPriv);
+  ubyte[] bPub  = x25519_public_key(bPriv);
+  assert_equals("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a", bytes.hex_encode(aPub));
+  assert_equals("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f", bytes.hex_encode(bPub));
+  ubyte[] shA = x25519_shared_secret(aPriv, bPub);
+  ubyte[] shB = x25519_shared_secret(bPriv, aPub);
+  assert_equals("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742", bytes.hex_encode(shA));
+  assert_true(constant_time_equal(shA, shB));
+
+  // Random X25519 key exchange + low-order all-zero rejection
+  X25519KeyPair kp1 = x25519_generate_keypair();
+  X25519KeyPair kp2 = x25519_generate_keypair();
+  assert_true(constant_time_equal(
+    x25519_shared_secret(kp1.privateKey, kp2.publicKey),
+    x25519_shared_secret(kp2.privateKey, kp1.publicKey)
+  ));
+  ubyte[] lowOrder = bytes.bytes_repeat((ubyte[]) { 0 }, 32);
+  assert_throws<SecurityException>(() -> { x25519_shared_secret(kp1.privateKey, lowOrder); });
+
+  // RFC 8032 Section 7.1 Ed25519 Test 1 (empty message)
+  ubyte[] edSeed1 = bytes.hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+  ubyte[] edPub1  = ed25519_public_key(edSeed1);
+  assert_equals("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", bytes.hex_encode(edPub1));
+  ubyte[] edSig1 = ed25519_sign(edSeed1, new ubyte[0]);
+  assert_equals(
+    "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b",
+    bytes.hex_encode(edSig1)
+  );
+  assert_true(ed25519_verify(edPub1, new ubyte[0], edSig1));
+  assert_false(ed25519_verify(edPub1, "x".toBytes(), edSig1));
+
+  // RFC 8032 Section 7.1 Ed25519 Test 2 (1-byte 0x72)
+  ubyte[] edSeed2 = bytes.hex_decode("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+  ubyte[] edPub2  = ed25519_public_key(edSeed2);
+  assert_equals("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", bytes.hex_encode(edPub2));
+  ubyte[] edMsg2 = (ubyte[]) { 0x72 };
+  ubyte[] edSig2 = ed25519_sign(edSeed2, edMsg2);
+  assert_equals(
+    "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00",
+    bytes.hex_encode(edSig2)
+  );
+  assert_true(ed25519_verify(edPub2, edMsg2, edSig2));
+  ubyte[] badEdSig = edSig2.clone();
+  badEdSig[0] ^= 0x01;
+  assert_false(ed25519_verify(edPub2, edMsg2, badEdSig));
+
+  // Random Ed25519 keypair sign/verify
+  Ed25519KeyPair edKp = ed25519_generate_keypair();
+  ubyte[] randSig = ed25519_sign(edKp.seed, "Mar Ed25519".toBytes());
+  assert_true(ed25519_verify(edKp.publicKey, "Mar Ed25519".toBytes(), randSig));
+}
+
+void test_p256_ecdhe_and_ecdsa() {
+  // RFC 6979 Appendix A.2.5 (P-256 + SHA-256)
+  ubyte[] priv = bytes.hex_decode("c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721");
+  ubyte[] pub  = p256_public_key(priv);
+  assert_equals(
+    "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+    bytes.hex_encode(pub)
+  );
+
+  EcdsaSignature sigSample = p256_ecdsa_sign(priv, "sample".toBytes());
+  assert_equals("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716", bytes.hex_encode(sigSample.r));
+  assert_equals("f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8", bytes.hex_encode(sigSample.s));
+  assert_true(p256_ecdsa_verify(pub, "sample".toBytes(), sigSample));
+  assert_false(p256_ecdsa_verify(pub, "Sample".toBytes(), sigSample));
+
+  // DER encode/decode & compressed public key verification (0x03 || X since Y is odd)
+  ubyte[] derSig = sigSample.toDer();
+  assert_true(p256_ecdsa_verify_der(pub, "sample".toBytes(), derSig));
+  ubyte[] compPub = new ubyte[33];
+  compPub[0] = (pub[64] & 1) != 0 ? 0x03u8 : 0x02u8;
+  mem.copy((void*) (compPub.buffer + 1), (const void*) (pub.buffer + 1), 32);
+  assert_true(p256_ecdsa_verify_der(compPub, "sample".toBytes(), derSig));
+
+  EcdsaSignature sigTest = p256_ecdsa_sign(priv, "test".toBytes());
+  assert_equals("f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367", bytes.hex_encode(sigTest.r));
+  assert_equals("019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083", bytes.hex_encode(sigTest.s));
+  assert_true(p256_ecdsa_verify(pub, "test".toBytes(), sigTest));
+
+  // P-256 ECDHE deterministic + random round-trips + off-curve rejection
+  ubyte[] dA = bytes.hex_decode("70a12c2db16845ed56ff68cfc21a472b3f04d7d6851bf6349f2d7d5b3452b38a");
+  ubyte[] dB = bytes.hex_decode("c88f01f510d9ac3f70a292daa2316de544e9aab8afe84049c62a9c57862d1433");
+  ubyte[] qA = p256_public_key(dA);
+  ubyte[] qB = p256_public_key(dB);
+  ubyte[] sAB = p256_shared_secret(dA, qB);
+  ubyte[] sBA = p256_shared_secret(dB, qA);
+  assert_equals("72b76dfca21a41fe9296958741564ce226562d3c02344041c694c6c5e899bd50", bytes.hex_encode(sAB));
+  assert_true(constant_time_equal(sAB, sBA));
+
+  P256KeyPair kpA = p256_generate_keypair();
+  P256KeyPair kpB = p256_generate_keypair();
+  assert_true(constant_time_equal(
+    p256_shared_secret(kpA.privateKey, kpB.publicKey),
+    p256_shared_secret(kpB.privateKey, kpA.publicKey)
+  ));
+
+  ubyte[] badPt = qB.clone();
+  badPt[64] ^= 0x01; // off-curve!
+  assert_throws<SecurityException>(() -> { p256_shared_secret(dA, badPt); });
+}
+
+void test_rsa_pkcs1v15_and_pss() {
+  BigUInt p = BigUInt.fromHex("da5da281593a02e113bcaa87573fa6f98614d124ad98c7c1193a1dab37672121215e99a9d41a5a509a102e61badb731dc0dafc279a34b76d792323be11dee573");
+  BigUInt q = BigUInt.fromHex("89efbc1bd95c4cf9997d9cee2bdc233cbabda64b60ad8da1a1ed49f600d64428184f6ddce573c25d47608285da442bc79f66d9f1e9d2afa15bc399a1e6b55ff3");
+  BigUInt n = BigUInt.fromHex("75a899d6742193ece649cbebf80c2cc1cac0c050269c8df3a0684d6260e3b4de906d201a6fe5d5c5c44a752dce02d7fb8ee7cc6f070da8391cdc5b8d9de95ac2d88b8c3cef3622553f377c4cee059c01c2d736d49b2b9d864341e6d3c1b74ed3d0a631c637f697a869f20fa6b0e5686b7013694c744dcab62bf8631d3a087929");
+  BigUInt e = BigUInt.of(65537);
+  BigUInt d = BigUInt.fromHex("105231fcd8a12bc6e9ef04b597f40065657db56fa8db80a971efe60426928fad6bf56745a38e0b4862c13d5dfc3cd2bf1784ba0c10bb69417aea6a5ccbb1ea1ff9c3024b2d3c3253445b0e706f693debeffe3e9a711d0113c4b6803c7f6b84e4efaa3f1a0dabea9b444245e556b1ea1189b235ac143e7f666022978e183d494d");
+  BigUInt dp = BigUInt.fromHex("65d66d472db9a4461bd24d2539477233c49848c176445e446be3729abb07d9a77dcc84957359a6ed182c9bb4f0540fe7bc5d646383c33a184ffa575cf9309e89");
+  BigUInt dq = BigUInt.fromHex("120769b8e222345573807da08bcf0c3405dc7ffdde37110a0d562c92a0ed609f34fe3cc7e09dcecbce6688e8e1ec8324666b55154f90a030210461f24d6b6b8d");
+  BigUInt qInv = BigUInt.fromHex("6cb10c736929b94b84c546d04db74edeeb40bdb09906d1a0d120d7ca448fd22779ac98cb972181712fa7c3c0a35aa600f595c2314f80c5730a5796bd251dc123");
+
+  RsaPrivateKey privCrt = new RsaPrivateKey(n, e, d, p, q, dp, dq, qInv);
+  RsaPublicKey pub = privCrt.publicKey();
+  ubyte[] msg = "Hello Mar RSA PKCS#1 v1.5 and PSS!".toBytes();
+
+  // RSASSA-PKCS1-v1_5 golden vector + tamper rejection
+  ubyte[] sigV15 = rsa_pkcs1v15_sign(privCrt, HashAlgorithm.SHA256, msg);
+  assert_equals(
+    "40d1c4282cf7c858a6003a23619fe66960c9158a5326ecf956b5315536095b8da18f9089d32ec183a211145f7fc5e77fb831387c379109bbbe8f00b83738bde1e509c0b10c32109223d080810d92f41e39ce67b3ad3abea43abee371eed45aea070eded40a88259a5ce24522e7f7fcaf6df14dd3b055dfe94e24e4b9657a1969",
+    bytes.hex_encode(sigV15)
+  );
+  assert_true(rsa_pkcs1v15_verify(pub, HashAlgorithm.SHA256, msg, sigV15));
+  assert_false(rsa_pkcs1v15_verify(pub, HashAlgorithm.SHA256, "Tampered".toBytes(), sigV15));
+
+  // RSASSA-PSS deterministic golden vector + random salt round-trip + tamper rejection
+  ubyte[] salt = bytes.hex_decode("0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20");
+  ubyte[] sigPss = rsa_pss_sign_with_salt(privCrt, HashAlgorithm.SHA256, msg, salt);
+  assert_equals(
+    "28ce5f60b2b0d3afab9696067595d599133513e8f3481a92d5fbd559fd686d05e9707097301d9e7c70d8a52bff6d7aa91d15b34ca2e6cce9ece7e2600ca7c37e0924679424fa52c63564ac7d5b5ba4161e1ce374d94dc2432d1972ee8ed79b7ed98037cfc5cef7c3553ff947fb7daa988a2c3ba923a4e833fe5679b61e96c08a",
+    bytes.hex_encode(sigPss)
+  );
+  assert_true(rsa_pss_verify(pub, HashAlgorithm.SHA256, msg, sigPss));
+  ubyte[] badPss = sigPss.clone();
+  badPss[10] ^= 0x04;
+  assert_false(rsa_pss_verify(pub, HashAlgorithm.SHA256, msg, badPss));
+
+  // Randomized RSA-PSS with SHA-384
+  ubyte[] pss384 = rsa_pss_sign(privCrt, HashAlgorithm.SHA384, msg);
+  assert_true(rsa_pss_verify(pub, HashAlgorithm.SHA384, msg, pss384));
+}
+
+int main() {
+  test_constant_time_and_zero();
+  test_sha_and_blake2b_vectors();
+  test_hmac_hkdf_and_pbkdf2();
+  test_aes_and_aes_gcm();
+  test_chacha20_poly1305();
+  test_x25519_and_ed25519();
+  test_p256_ecdhe_and_ecdsa();
+  test_rsa_pkcs1v15_and_pss();
+  stdout.println("ALL security tests passed!");
+  return 0;
+}

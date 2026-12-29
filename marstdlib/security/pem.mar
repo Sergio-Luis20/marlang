@@ -1,0 +1,189 @@
+import parent security;
+
+/**
+ * Decoded RFC 7468 PEM block pairing its armor `label` (e.g., `"CERTIFICATE"`,
+ * `"PRIVATE KEY"`) with its Base64-decoded binary `data`.
+ *
+ * @see pem_decode_all
+ * @see pem_encode
+ * @since 0.1.7
+ */
+public struct PemBlock {
+  /** PEM armor label between `-----BEGIN ` and `-----`. */
+  public string label;
+  /** Decoded DER payload bytes. */
+  public ubyte[] data;
+
+  public PemBlock() {
+    this.label = "";
+    this.data = new ubyte[0];
+  }
+
+  public PemBlock(string label, ubyte[] data) {
+    this.label = label;
+    this.data = data;
+  }
+}
+
+private boolean pem_starts_with(const ubyte* ptr, ulong len, ulong off, string prefix) {
+  if (off + prefix.length > len) {
+    return false;
+  }
+  for (ulong i = 0; i < prefix.length; i++) {
+    if (ptr[off + i] != prefix.buffer[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+private boolean pem_ends_with(const ubyte* ptr, ulong start, ulong end, string suffix) {
+  if (end < start || (end - start) < suffix.length) {
+    return false;
+  }
+  ulong base = end - suffix.length;
+  for (ulong i = 0; i < suffix.length; i++) {
+    if (ptr[base + i] != suffix.buffer[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+private boolean pem_is_ws(ubyte ch) {
+  return ch == 32 || ch == 9 || ch == 10 || ch == 13;
+}
+
+/**
+ * Decodes all PEM blocks found inside `pemText` (RFC 7468), ignoring non-PEM
+ * commentary outside `-----BEGIN ...-----` / `-----END ...-----` delimiters.
+ *
+ * @throws SecurityException If a PEM block is malformed or has mismatched labels.
+ * @since 0.1.7
+ */
+public PemBlock[] pem_decode_all(string pemText) {
+  const ubyte* ptr = pemText.buffer;
+  ulong n = pemText.length;
+  ulong pos = 0;
+  ArrayList<PemBlock> blocks = new ArrayList<PemBlock>(4);
+
+  const string beginPrefix = "-----BEGIN ";
+  const string endPrefix   = "-----END ";
+  const string dashes      = "-----";
+
+  while (pos < n) {
+    // Read one line [lineStart, lineEnd)
+    ulong lineStart = pos;
+    while (pos < n && ptr[pos] != 10) {
+      pos++;
+    }
+    ulong lineEnd = pos;
+    if (pos < n && ptr[pos] == 10) {
+      pos++;
+    }
+    // Trim leading/trailing whitespace on header line
+    while (lineStart < lineEnd && pem_is_ws(ptr[lineStart])) lineStart++;
+    while (lineEnd > lineStart && pem_is_ws(ptr[lineEnd - 1])) lineEnd--;
+
+    if (!pem_starts_with(ptr, lineEnd, lineStart, beginPrefix)
+        || !pem_ends_with(ptr, lineStart, lineEnd, dashes)
+        || (lineEnd - lineStart) <= beginPrefix.length + dashes.length) {
+      continue;
+    }
+
+    ulong lblStart = lineStart + beginPrefix.length;
+    ulong lblEnd = lineEnd - dashes.length;
+    ubyte[] lblBytes = new ubyte[lblEnd - lblStart];
+    mem.copy((void*) lblBytes.buffer, (const void*) (ptr + lblStart), lblBytes.length);
+    string label = string.fromBytes(lblBytes);
+
+    ArrayList<ubyte> b64 = new ArrayList<ubyte>(256);
+    boolean foundEnd = false;
+    while (pos < n) {
+      ulong bStart = pos;
+      while (pos < n && ptr[pos] != 10) {
+        pos++;
+      }
+      ulong bEnd = pos;
+      if (pos < n && ptr[pos] == 10) {
+        pos++;
+      }
+      ulong tStart = bStart;
+      ulong tEnd = bEnd;
+      while (tStart < tEnd && pem_is_ws(ptr[tStart])) tStart++;
+      while (tEnd > tStart && pem_is_ws(ptr[tEnd - 1])) tEnd--;
+
+      if (pem_starts_with(ptr, tEnd, tStart, endPrefix)
+          && pem_ends_with(ptr, tStart, tEnd, dashes)
+          && (tEnd - tStart) > endPrefix.length + dashes.length) {
+        ulong eLblStart = tStart + endPrefix.length;
+        ulong eLblEnd = tEnd - dashes.length;
+        ubyte[] eLblBytes = new ubyte[eLblEnd - eLblStart];
+        mem.copy((void*) eLblBytes.buffer, (const void*) (ptr + eLblStart), eLblBytes.length);
+        string endLabel = string.fromBytes(eLblBytes);
+        if (endLabel != label) {
+          throw new SecurityException("Mismatched PEM labels: BEGIN '\{label}' vs END '\{endLabel}'");
+        }
+        foundEnd = true;
+        break;
+      }
+
+      // Skip optional legacy RFC 1421 header lines containing ':'
+      boolean isHeader = false;
+      for (ulong i = tStart; i < tEnd; i++) {
+        if (ptr[i] == 58) { // ':'
+          isHeader = true;
+          break;
+        }
+      }
+      if (isHeader) {
+        continue;
+      }
+      for (ulong i = tStart; i < tEnd; i++) {
+        if (!pem_is_ws(ptr[i])) {
+          b64.add(ptr[i]);
+        }
+      }
+    }
+
+    if (!foundEnd) {
+      throw new SecurityException("Unterminated PEM block for label '\{label}'");
+    }
+    ubyte[] decoded = bytes.base64_decode(string.fromBytes(b64.toArray()));
+    blocks.add(PemBlock(label, decoded));
+  }
+
+  return blocks.toArray();
+}
+
+/** Decodes the first PEM block in `pemText`, or returns `Maybe.none()` if none is present. */
+public Maybe<PemBlock> pem_decode_first(string pemText) {
+  PemBlock[] all = pem_decode_all(pemText);
+  if (all.length == 0) {
+    return Maybe<PemBlock>.none();
+  }
+  return some(all[0]);
+}
+
+/** Encodes `derBytes` as an RFC 7468 PEM block with standard 64-character line wrapping. */
+public string pem_encode(string label, Slice<const ubyte> derBytes) {
+  string b64 = bytes.base64_encode(derBytes);
+  ArrayList<ubyte> out = new ArrayList<ubyte>(b64.length + label.length * 2 + 48);
+
+  string hdr = "-----BEGIN \{label}-----\n";
+  for (ulong i = 0; i < hdr.length; i++) out.add(hdr.buffer[i]);
+
+  ulong off = 0;
+  while (off < b64.length) {
+    ulong take = (b64.length - off) < 64 ? (b64.length - off) : 64;
+    for (ulong j = 0; j < take; j++) {
+      out.add(b64.buffer[off + j]);
+    }
+    out.add(10); // '\n'
+    off += take;
+  }
+
+  string ftr = "-----END \{label}-----\n";
+  for (ulong i = 0; i < ftr.length; i++) out.add(ftr.buffer[i]);
+  return string.fromBytes(out.toArray());
+}

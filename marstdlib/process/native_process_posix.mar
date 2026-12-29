@@ -7,12 +7,17 @@ private extern int* __errno_location();
 @Platform(os = "macos")
 private extern int* __error();
 
+@Expect
+private int proc_posix_errno();
+
 @Platform(os = "linux")
+@Actual
 private int proc_posix_errno() {
   return *__errno_location();
 }
 
 @Platform(os = "macos")
+@Actual
 private int proc_posix_errno() {
   return *__error();
 }
@@ -55,27 +60,33 @@ private const short POSIX_POLLNVAL = (short) 32;
 private const int POSIX_O_RDONLY   = 0x0000;
 private const int POSIX_O_WRONLY   = 0x0001;
 
+@Expect private const int POSIX_EAGAIN;
+@Expect private const int POSIX_O_NONBLOCK;
+@Expect private const int POSIX_O_CREAT;
+@Expect private const int POSIX_O_TRUNC;
+@Expect private const int POSIX_O_APPEND;
+
 @Platform(os = "linux")
-private const int POSIX_EAGAIN     = 11;
+@Actual private const int POSIX_EAGAIN     = 11;
 @Platform(os = "linux")
-private const int POSIX_O_NONBLOCK = 0x0800;
+@Actual private const int POSIX_O_NONBLOCK = 0x0800;
 @Platform(os = "linux")
-private const int POSIX_O_CREAT    = 0x0040;
+@Actual private const int POSIX_O_CREAT    = 0x0040;
 @Platform(os = "linux")
-private const int POSIX_O_TRUNC    = 0x0200;
+@Actual private const int POSIX_O_TRUNC    = 0x0200;
 @Platform(os = "linux")
-private const int POSIX_O_APPEND   = 0x0400;
+@Actual private const int POSIX_O_APPEND   = 0x0400;
 
 @Platform(os = "macos")
-private const int POSIX_EAGAIN     = 35;
+@Actual private const int POSIX_EAGAIN     = 35;
 @Platform(os = "macos")
-private const int POSIX_O_NONBLOCK = 0x0004;
+@Actual private const int POSIX_O_NONBLOCK = 0x0004;
 @Platform(os = "macos")
-private const int POSIX_O_APPEND   = 0x0008;
+@Actual private const int POSIX_O_APPEND   = 0x0008;
 @Platform(os = "macos")
-private const int POSIX_O_CREAT    = 0x0200;
+@Actual private const int POSIX_O_CREAT    = 0x0200;
 @Platform(os = "macos")
-private const int POSIX_O_TRUNC    = 0x0400;
+@Actual private const int POSIX_O_TRUNC    = 0x0400;
 
 private int open_posix_stdio_file(Stdio s, boolean isInput) {
   if (s.kind == StdioKind.DISCARD) {

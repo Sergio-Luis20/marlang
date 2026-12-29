@@ -1,0 +1,1866 @@
+import parent net;
+
+// ==================== TLS 1.3 Protocol Constants (RFC 8446) ====================
+
+private const ubyte TLS_RECORD_CCS         = 20;
+private const ubyte TLS_RECORD_ALERT       = 21;
+private const ubyte TLS_RECORD_HANDSHAKE   = 22;
+private const ubyte TLS_RECORD_APPDATA     = 23;
+
+private const ubyte TLS_HS_CLIENT_HELLO        = 1;
+private const ubyte TLS_HS_SERVER_HELLO        = 2;
+private const ubyte TLS_HS_NEW_SESSION_TICKET  = 4;
+private const ubyte TLS_HS_ENCRYPTED_EXTS      = 8;
+private const ubyte TLS_HS_CERTIFICATE         = 11;
+private const ubyte TLS_HS_CERT_REQUEST        = 13;
+private const ubyte TLS_HS_CERT_VERIFY         = 15;
+private const ubyte TLS_HS_FINISHED            = 20;
+private const ubyte TLS_HS_KEY_UPDATE          = 24;
+private const ubyte TLS_HS_MESSAGE_HASH        = 254;
+
+private const ushort TLS_EXT_SERVER_NAME        = 0x0000;
+private const ushort TLS_EXT_SUPPORTED_GROUPS   = 0x000A;
+private const ushort TLS_EXT_SIGNATURE_ALGS     = 0x000D;
+private const ushort TLS_EXT_ALPN               = 0x0010;
+private const ushort TLS_EXT_SUPPORTED_VERSIONS = 0x002B;
+private const ushort TLS_EXT_COOKIE             = 0x002C;
+private const ushort TLS_EXT_KEY_SHARE          = 0x0033;
+
+private const ushort TLS_SIG_RSA_PKCS1_SHA256   = 0x0401;
+private const ushort TLS_SIG_ECDSA_P256_SHA256  = 0x0403;
+private const ushort TLS_SIG_RSA_PKCS1_SHA384   = 0x0501;
+private const ushort TLS_SIG_RSA_PKCS1_SHA512   = 0x0601;
+private const ushort TLS_SIG_RSA_PSS_SHA256     = 0x0804;
+private const ushort TLS_SIG_RSA_PSS_SHA384     = 0x0805;
+private const ushort TLS_SIG_RSA_PSS_SHA512     = 0x0806;
+private const ushort TLS_SIG_ED25519            = 0x0807;
+
+private const ulong TLS_MAX_PLAINTEXT_LEN       = 16384;
+private const ulong TLS_MAX_CIPHERTEXT_LEN      = 16384ul + 256ul;
+
+// RFC 8446 §4.1.3 HelloRetryRequest sentinel ServerRandom
+private const ubyte[32] TLS_HRR_RANDOM = {
+  0xCF, 0x21, 0xAD, 0x74, 0xE5, 0x9A, 0x61, 0x11,
+  0xBE, 0x1D, 0x8C, 0x02, 0x1E, 0x65, 0xB8, 0x91,
+  0xC2, 0xA2, 0x11, 0x16, 0x7A, 0xBB, 0x8C, 0x5E,
+  0x07, 0x9E, 0x09, 0xE2, 0xC8, 0xA8, 0x33, 0x9C
+};
+
+/**
+ * TLS 1.3 AEAD cipher suites defined in RFC 8446 Appendix B.4.
+ *
+ * @since 0.1.7
+ */
+public enum TlsCipherSuite : ushort {
+  /** AES-128-GCM with SHA-256 (`0x1301`). */
+  TLS_AES_128_GCM_SHA256       = 0x1301,
+  /** AES-256-GCM with SHA-384 (`0x1302`). */
+  TLS_AES_256_GCM_SHA384       = 0x1302,
+  /** ChaCha20-Poly1305 with SHA-256 (`0x1303`). */
+  TLS_CHACHA20_POLY1305_SHA256 = 0x1303
+}
+
+/**
+ * Supported TLS 1.3 ECDHE named key-exchange groups (RFC 8446 §4.2.7).
+ *
+ * @since 0.1.7
+ */
+public enum TlsNamedGroup : ushort {
+  /** NIST P-256 / secp256r1 (`0x0017`). */
+  SECP256R1 = 0x0017,
+  /** Curve25519 / X25519 (`0x001D`). */
+  X25519    = 0x001D
+}
+
+private HashAlgorithm tls_suite_hash(TlsCipherSuite suite) {
+  return suite == TlsCipherSuite.TLS_AES_256_GCM_SHA384 ? HashAlgorithm.SHA384 : HashAlgorithm.SHA256;
+}
+
+private ulong tls_suite_hash_len(TlsCipherSuite suite) {
+  return suite == TlsCipherSuite.TLS_AES_256_GCM_SHA384 ? 48ul : 32ul;
+}
+
+private ulong tls_suite_key_len(TlsCipherSuite suite) {
+  return suite == TlsCipherSuite.TLS_AES_128_GCM_SHA256 ? 16ul : 32ul;
+}
+
+private Maybe<TlsCipherSuite> tls_suite_from_u16(ushort code) {
+  if (code == 0x1301) return some(TlsCipherSuite.TLS_AES_128_GCM_SHA256);
+  if (code == 0x1302) return some(TlsCipherSuite.TLS_AES_256_GCM_SHA384);
+  if (code == 0x1303) return some(TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256);
+  return Maybe<TlsCipherSuite>.none();
+}
+
+private Maybe<TlsNamedGroup> tls_group_from_u16(ushort code) {
+  if (code == 0x001D) return some(TlsNamedGroup.X25519);
+  if (code == 0x0017) return some(TlsNamedGroup.SECP256R1);
+  return Maybe<TlsNamedGroup>.none();
+}
+
+// ==================== TLS 1.3 Key Schedule Helpers (RFC 8446 §7.1) ====================
+
+/**
+ * Computes RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] tls13_hkdf_expand_label(
+    HashAlgorithm alg,
+    Slice<const ubyte> secret,
+    string label,
+    Slice<const ubyte> context,
+    ulong length
+) {
+  string fullLabel = "tls13 \{label}";
+  if (fullLabel.length > 255 || context.length > 255) {
+    throw new TlsException("TLS 1.3 HKDF label or context exceeds 255 bytes");
+  }
+  ulong infoLen = 3ul + fullLabel.length + 1ul + context.length;
+  ubyte[] info = new ubyte[infoLen];
+  ulong p = 0;
+  bytes.write_u16_be(info.buffer + p, (ushort) length); p += 2;
+  info[p] = (ubyte) fullLabel.length; p++;
+  mem.copy((void*) (info.buffer + p), (const void*) fullLabel.buffer, fullLabel.length); p += fullLabel.length;
+  info[p] = (ubyte) context.length; p++;
+  if (context.length > 0) {
+    mem.copy((void*) (info.buffer + p), (const void*) context.buffer, context.length);
+  }
+  return hkdf_expand(alg, secret, info, length);
+}
+
+/**
+ * Computes RFC 8446 §7.1 `Derive-Secret(Secret, Label, TranscriptHash)`.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] tls13_derive_secret(
+    HashAlgorithm alg,
+    Slice<const ubyte> secret,
+    string label,
+    Slice<const ubyte> transcriptHash
+) {
+  ulong hLen = new_hasher(alg).digestSize();
+  return tls13_hkdf_expand_label(alg, secret, label, transcriptHash, hLen);
+}
+
+private ubyte[] tls13_cert_verify_input(string contextStr, Slice<const ubyte> transcriptHash) {
+  ulong total = 64 + contextStr.length + 1 + transcriptHash.length;
+  ubyte[] out = new ubyte[total];
+  for (ulong i = 0; i < 64; i++) {
+    out[i] = 0x20;
+  }
+  mem.copy((void*) (out.buffer + 64), (const void*) contextStr.buffer, contextStr.length);
+  out[64 + contextStr.length] = 0x00;
+  mem.copy((void*) (out.buffer + 65 + contextStr.length), (const void*) transcriptHash.buffer, transcriptHash.length);
+  return out;
+}
+
+private ubyte[] tls13_compute_finished(HashAlgorithm alg, Slice<const ubyte> trafficSecret, Slice<const ubyte> transcriptHash) {
+  ulong hLen = new_hasher(alg).digestSize();
+  ubyte[] finKey = tls13_hkdf_expand_label(alg, trafficSecret, "finished", new ubyte[0], hLen);
+  ubyte[] verifyData = hmac(alg, finKey, transcriptHash);
+  secure_zero(finKey);
+  return verifyData;
+}
+
+// ==================== Internal Byte Buffer Helpers ====================
+
+private void tls_buf_push_u8(ArrayList<ubyte> b, ubyte v) {
+  b.add(v);
+}
+
+private void tls_buf_push_u16(ArrayList<ubyte> b, ushort v) {
+  b.add((ubyte) (v >> 8));
+  b.add((ubyte) (v & 0xFF));
+}
+
+private void tls_buf_push_u24(ArrayList<ubyte> b, ulong v) {
+  b.add((ubyte) ((v >> 16) & 0xFF));
+  b.add((ubyte) ((v >> 8) & 0xFF));
+  b.add((ubyte) (v & 0xFF));
+}
+
+private void tls_buf_push_bytes(ArrayList<ubyte> b, Slice<const ubyte> data) {
+  for (ulong i = 0; i < data.length; i++) {
+    b.add(data.buffer[i]);
+  }
+}
+
+private ubyte[] tls_wrap_handshake(ubyte msgType, Slice<const ubyte> body) {
+  ubyte[] out = new ubyte[4 + body.length];
+  out[0] = msgType;
+  out[1] = (ubyte) ((body.length >> 16) & 0xFF);
+  out[2] = (ubyte) ((body.length >> 8) & 0xFF);
+  out[3] = (ubyte) (body.length & 0xFF);
+  if (body.length > 0) {
+    mem.copy((void*) (out.buffer + 4), (const void*) body.buffer, body.length);
+  }
+  return out;
+}
+
+private void tls_read_exact(TcpStream sock, ubyte* dst, ulong len) {
+  ulong done = 0;
+  while (done < len) {
+    ulong n = sock.readRaw(dst + done, len - done);
+    if (n == 0) {
+      throw new TlsException("Unexpected EOF on underlying TCP stream during TLS I/O");
+    }
+    done += n;
+  }
+}
+
+private void tls_send_plaintext_record(TcpStream sock, ubyte contentType, ushort legacyVer, Slice<const ubyte> payload) {
+  ulong total = 5 + payload.length;
+  ubyte[] rec = new ubyte[total];
+  rec[0] = contentType;
+  bytes.write_u16_be(rec.buffer + 1, legacyVer);
+  bytes.write_u16_be(rec.buffer + 3, (ushort) payload.length);
+  if (payload.length > 0) {
+    mem.copy((void*) (rec.buffer + 5), (const void*) payload.buffer, payload.length);
+  }
+  sock.writeAllRaw(rec.buffer, rec.length);
+}
+
+// ==================== TLS 1.3 Record Traffic Cipher State ====================
+
+private struct TlsPlainRecord {
+  public ubyte contentType;
+  public ubyte[] payload;
+
+  public TlsPlainRecord() {
+    this.contentType = 0;
+    this.payload = new ubyte[0];
+  }
+
+  public TlsPlainRecord(ubyte contentType, ubyte[] payload) {
+    this.contentType = contentType;
+    this.payload = payload;
+  }
+}
+
+private class TlsTrafficState {
+  private TlsCipherSuite suite;
+  private ubyte[] secret;
+  private ubyte[12] iv;
+  private ulong seq;
+  private AesGcm aesGcm;
+  private ChaCha20Poly1305 chacha;
+
+  public TlsTrafficState(TlsCipherSuite suite, Slice<const ubyte> trafficSecret) {
+    this.suite = suite;
+    this.secret = new ubyte[trafficSecret.length];
+    if (trafficSecret.length > 0) {
+      mem.copy((void*) this.secret.buffer, (const void*) trafficSecret.buffer, trafficSecret.length);
+    }
+    this.seq = 0;
+    this.aesGcm = null;
+    this.chacha = null;
+    initKeys();
+  }
+
+  private void initKeys() {
+    HashAlgorithm alg = tls_suite_hash(suite);
+    ulong keyLen = tls_suite_key_len(suite);
+    ubyte[] key = tls13_hkdf_expand_label(alg, secret, "key", new ubyte[0], keyLen);
+    ubyte[] ivBytes = tls13_hkdf_expand_label(alg, secret, "iv", new ubyte[0], 12);
+    mem.copy((void*) &iv[0], (const void*) ivBytes.buffer, 12);
+    secure_zero(ivBytes);
+
+    if (aesGcm != null) { aesGcm.wipe(); aesGcm = null; }
+    if (chacha != null) { chacha.wipe(); chacha = null; }
+
+    if (suite == TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256) {
+      chacha = new ChaCha20Poly1305(key);
+    } else {
+      aesGcm = new AesGcm(key);
+    }
+    secure_zero(key);
+    seq = 0;
+  }
+
+  public void updateTrafficSecret() {
+    HashAlgorithm alg = tls_suite_hash(suite);
+    ulong hLen = tls_suite_hash_len(suite);
+    ubyte[] nextSecret = tls13_hkdf_expand_label(alg, secret, "traffic upd", new ubyte[0], hLen);
+    secure_zero(secret);
+    secret = nextSecret;
+    initKeys();
+  }
+
+  private void buildNonce(ubyte* out12) {
+    mem.copy((void*) out12, (const void*) &iv[0], 12);
+    ubyte[8] seqBe = { 0, 0, 0, 0, 0, 0, 0, 0 };
+    bytes.write_u64_be(&seqBe[0], seq);
+    for (ulong i = 0; i < 8; i++) {
+      out12[4 + i] ^= seqBe[i];
+    }
+  }
+
+  public ubyte[] encryptRecord(ubyte innerType, Slice<const ubyte> payload) {
+    if (seq == ulong.MAX_VALUE) {
+      throw new TlsException("TLS 1.3 sequence number overflow");
+    }
+    ulong innerLen = payload.length + 1;
+    ubyte[] inner = new ubyte[innerLen];
+    if (payload.length > 0) {
+      mem.copy((void*) inner.buffer, (const void*) payload.buffer, payload.length);
+    }
+    inner[payload.length] = innerType;
+
+    ulong ctLen = innerLen + 16;
+    ubyte[5] hdr = { TLS_RECORD_APPDATA, 0x03, 0x03, (ubyte) (ctLen >> 8), (ubyte) (ctLen & 0xFF) };
+    ubyte[12] nonce = { 0,0,0,0,0,0,0,0,0,0,0,0 };
+    buildNonce(&nonce[0]);
+
+    ubyte[] enc = chacha != null
+      ? chacha.encryptCombined(nonce, inner, hdr)
+      : aesGcm.encryptCombined(nonce, inner, hdr);
+    seq++;
+
+    ubyte[] rec = new ubyte[5 + enc.length];
+    mem.copy((void*) rec.buffer, (const void*) &hdr[0], 5);
+    mem.copy((void*) (rec.buffer + 5), (const void*) enc.buffer, enc.length);
+    return rec;
+  }
+
+  public TlsPlainRecord decryptRecord(Slice<const ubyte> hdr5, Slice<const ubyte> ctAndTag) {
+    if (ctAndTag.length < 17) {
+      throw new TlsException("TLS 1.3 encrypted record too short", 50);
+    }
+    if (seq == ulong.MAX_VALUE) {
+      throw new TlsException("TLS 1.3 sequence number overflow");
+    }
+    ubyte[12] nonce = { 0,0,0,0,0,0,0,0,0,0,0,0 };
+    buildNonce(&nonce[0]);
+
+    ubyte[] plain = new ubyte[0];
+    try {
+      plain = chacha != null
+        ? chacha.decryptCombined(nonce, ctAndTag, hdr5)
+        : aesGcm.decryptCombined(nonce, ctAndTag, hdr5);
+    } catch (AuthenticationException ex) {
+      throw new TlsException("TLS 1.3 record decryption failed (bad_record_mac)", 20);
+    }
+    seq++;
+
+    // Strip zero padding from the right to find inner ContentType (RFC 8446 §5.4)
+    ulong end = plain.length;
+    while (end > 0 && plain[end - 1] == 0) {
+      end--;
+    }
+    if (end == 0) {
+      throw new TlsException("TLS 1.3 inner plaintext has no content type", 10);
+    }
+    ubyte innerType = plain[end - 1];
+    ulong contentLen = end - 1;
+    ubyte[] content = new ubyte[contentLen];
+    if (contentLen > 0) {
+      mem.copy((void*) content.buffer, (const void*) plain.buffer, contentLen);
+    }
+    return TlsPlainRecord(innerType, content);
+  }
+
+  public void wipe() {
+    secure_zero(secret);
+    secure_zero(&iv[0], 12);
+    if (aesGcm != null) { aesGcm.wipe(); aesGcm = null; }
+    if (chacha != null) { chacha.wipe(); chacha = null; }
+  }
+}
+
+// ==================== Client & Server Configuration ====================
+
+/**
+ * Configuration for TLS 1.3 client connections (`TlsStream.connect` / `wrapClient`).
+ *
+ * Defaults to verifying the server certificate chain against the host OS
+ * `TrustStore.system()`, verifying RFC 6125 hostname/IP matching, and offering
+ * all three standard TLS 1.3 cipher suites.
+ *
+ * @see TlsStream
+ * @see TrustStore
+ * @since 0.1.7
+ */
+public class TlsConfig {
+  internal TrustStore trustStoreVal;
+  internal boolean verifyCertVal;
+  internal boolean verifyHostVal;
+  internal string[] alpnList;
+  internal Duration? timeoutVal;
+  internal TlsCipherSuite[] suitesList;
+  internal TlsNamedGroup[] groupsList;
+  internal long? verifyEpochVal;
+
+  public TlsConfig() {
+    this.trustStoreVal = null;
+    this.verifyCertVal = true;
+    this.verifyHostVal = true;
+    this.alpnList = new string[0];
+    this.timeoutVal = null;
+    this.suitesList = (TlsCipherSuite[]) {
+      TlsCipherSuite.TLS_AES_128_GCM_SHA256,
+      TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+      TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256
+    };
+    this.groupsList = (TlsNamedGroup[]) {
+      TlsNamedGroup.X25519,
+      TlsNamedGroup.SECP256R1
+    };
+    this.verifyEpochVal = null;
+  }
+
+  /** Creates a default TLS 1.3 client configuration. */
+  public static TlsConfig defaultConfig() {
+    return new TlsConfig();
+  }
+
+  /** Sets a custom `TrustStore` (if `null`, `TrustStore.system()` is loaded on connect). */
+  public TlsConfig withTrustStore(TrustStore store) {
+    this.trustStoreVal = store;
+    return this;
+  }
+
+  /** Enables or disables X.509 certificate chain verification (disable only for local testing). */
+  public TlsConfig withVerifyCertificate(boolean verify) {
+    this.verifyCertVal = verify;
+    return this;
+  }
+
+  /** Enables or disables RFC 6125 server hostname / IP SAN verification. */
+  public TlsConfig withVerifyHostname(boolean verify) {
+    this.verifyHostVal = verify;
+    return this;
+  }
+
+  /** Configures ALPN protocol preferences (e.g. `{ "h2", "http/1.1" }`). */
+  public TlsConfig withAlpn(string[] protocols) {
+    this.alpnList = protocols;
+    return this;
+  }
+
+  /** Sets a TCP connect timeout for `TlsStream.connect(...)`. */
+  public TlsConfig withConnectTimeout(Duration timeout) {
+    this.timeoutVal = timeout;
+    return this;
+  }
+
+  /** Restricts or reorders offered TLS 1.3 cipher suites. */
+  public TlsConfig withCipherSuites(TlsCipherSuite[] suites) {
+    if (suites.length == 0) {
+      throw new IllegalArgumentException("TlsConfig requires at least one cipher suite");
+    }
+    this.suitesList = suites;
+    return this;
+  }
+
+  /** Restricts or reorders offered key-exchange groups (`X25519`, `SECP256R1`). */
+  public TlsConfig withNamedGroups(TlsNamedGroup[] groups) {
+    if (groups.length == 0) {
+      throw new IllegalArgumentException("TlsConfig requires at least one named group");
+    }
+    this.groupsList = groups;
+    return this;
+  }
+
+  /** Overrides the UTC epoch timestamp used for certificate validity checks (useful for deterministic tests). */
+  public TlsConfig withVerifyTimeEpoch(long utcEpochSeconds) {
+    this.verifyEpochVal = utcEpochSeconds;
+    return this;
+  }
+}
+
+/**
+ * Server certificate chain and matching private signing key for TLS 1.3 servers.
+ *
+ * @see TlsServerConfig
+ * @see TlsStream
+ * @since 0.1.7
+ */
+public class TlsServerIdentity {
+  internal X509Certificate[] certChain;
+  internal X509KeyAlgorithm keyAlg;
+  internal ubyte[] ecPrivBytes;
+  internal RsaPrivateKey rsaPriv;
+
+  private TlsServerIdentity(
+      X509Certificate[] certChain,
+      X509KeyAlgorithm keyAlg,
+      ubyte[] ecPrivBytes,
+      RsaPrivateKey rsaPriv
+  ) {
+    if (certChain.length == 0) {
+      throw new IllegalArgumentException("Server certificate chain cannot be empty");
+    }
+    this.certChain = certChain;
+    this.keyAlg = keyAlg;
+    this.ecPrivBytes = ecPrivBytes;
+    this.rsaPriv = rsaPriv;
+  }
+
+  /** Creates a TLS 1.3 server identity backed by an Ed25519 32-byte private seed. */
+  public static TlsServerIdentity fromEd25519(X509Certificate[] chain, Slice<const ubyte> seed32) {
+    if (seed32.length != 32) throw new IllegalArgumentException("Ed25519 seed must be 32 bytes");
+    ubyte[] copy = new ubyte[32];
+    mem.copy((void*) copy.buffer, (const void*) seed32.buffer, 32);
+    return new TlsServerIdentity(chain, X509KeyAlgorithm.ED25519, copy, null);
+  }
+
+  /** Creates a TLS 1.3 server identity backed by a NIST P-256 32-byte private scalar. */
+  public static TlsServerIdentity fromP256(X509Certificate[] chain, Slice<const ubyte> privateKey32) {
+    if (privateKey32.length != 32) throw new IllegalArgumentException("P-256 private key must be 32 bytes");
+    ubyte[] copy = new ubyte[32];
+    mem.copy((void*) copy.buffer, (const void*) privateKey32.buffer, 32);
+    return new TlsServerIdentity(chain, X509KeyAlgorithm.EC_P256, copy, null);
+  }
+
+  /** Creates a TLS 1.3 server identity backed by an `RsaPrivateKey` (uses RSA-PSS in TLS 1.3). */
+  public static TlsServerIdentity fromRsa(X509Certificate[] chain, RsaPrivateKey privateKey) {
+    if (privateKey == null) throw new NullPointerException("privateKey must not be null.");
+    return new TlsServerIdentity(chain, X509KeyAlgorithm.RSA, new ubyte[0], privateKey);
+  }
+}
+
+/**
+ * Configuration for TLS 1.3 server connections (`TlsStream.wrapServer`).
+ *
+ * @see TlsServerIdentity
+ * @see TlsStream
+ * @since 0.1.7
+ */
+public class TlsServerConfig {
+  internal TlsServerIdentity identityVal;
+  internal string[] alpnList;
+  internal TlsCipherSuite[] suitesList;
+
+  public TlsServerConfig(TlsServerIdentity identity) {
+    if (identity == null) throw new NullPointerException("identity must not be null.");
+    this.identityVal = identity;
+    this.alpnList = new string[0];
+    this.suitesList = (TlsCipherSuite[]) {
+      TlsCipherSuite.TLS_AES_128_GCM_SHA256,
+      TlsCipherSuite.TLS_AES_256_GCM_SHA384,
+      TlsCipherSuite.TLS_CHACHA20_POLY1305_SHA256
+    };
+  }
+
+  public TlsServerConfig withAlpn(string[] protocols) {
+    this.alpnList = protocols;
+    return this;
+  }
+
+  public TlsServerConfig withCipherSuites(TlsCipherSuite[] suites) {
+    if (suites.length == 0) throw new IllegalArgumentException("TlsServerConfig requires at least one cipher suite");
+    this.suitesList = suites;
+    return this;
+  }
+}
+
+// ==================== mario Stream Adapters for TlsStream ====================
+
+private class TlsInputStream extends InputStream {
+  private TlsStream owner;
+
+  public TlsInputStream(TlsStream owner) {
+    super(-1);
+    this.ownsFd = false;
+    this.owner = owner;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed || owner.isClosed) {
+      throw new IOException("TlsInputStream is closed");
+    }
+  }
+
+  @Override
+  public ulong available {
+    get {
+      ensureOpen();
+      return owner.bufferedReadableBytes();
+    }
+  }
+
+  @Override
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) return 0;
+    if (ptr == null) throw new IllegalArgumentException("Destination buffer pointer cannot be null");
+    return owner.readRaw((ubyte*) (ptr + offset), length);
+  }
+
+  @Override
+  public synchronized ubyte? readByte() {
+    ensureOpen();
+    ubyte b = 0;
+    ulong n = owner.readRaw(&b, 1);
+    if (n == 0) return null;
+    return b;
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+private class TlsOutputStream extends OutputStream {
+  private TlsStream owner;
+
+  public TlsOutputStream(TlsStream owner) {
+    super(-1);
+    this.ownsFd = false;
+    this.owner = owner;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed || owner.isClosed) {
+      throw new IOException("TlsOutputStream is closed");
+    }
+  }
+
+  @Override
+  public synchronized ulong write(const byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    if (length == 0) return 0;
+    if (ptr == null) throw new IllegalArgumentException("Source buffer pointer cannot be null");
+    return owner.writeRaw((const ubyte*) (ptr + offset), length);
+  }
+
+  @Override
+  public synchronized void writeByte(ubyte value) {
+    ensureOpen();
+    owner.writeRaw(&value, 1);
+  }
+
+  @Override
+  public synchronized void flush() {
+    ensureOpen();
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+// ==================== TlsStream (RFC 8446 Client & Server) ====================
+
+private struct TlsHsMessage {
+  public ubyte msgType;
+  public ubyte[] body;
+  public ubyte[] raw;
+
+  public TlsHsMessage() {
+    this.msgType = 0;
+    this.body = new ubyte[0];
+    this.raw = new ubyte[0];
+  }
+
+  public TlsHsMessage(ubyte msgType, ubyte[] body, ubyte[] raw) {
+    this.msgType = msgType;
+    this.body = body;
+    this.raw = raw;
+  }
+}
+
+/**
+ * Pure-Mar **TLS 1.3** (RFC 8446) encrypted stream wrapping a `TcpStream` and
+ * exposing full `mario.InputStream` / `mario.OutputStream` integration.
+ *
+ * Supports:
+ * - Cipher suites: `TLS_AES_128_GCM_SHA256`, `TLS_AES_256_GCM_SHA384`,
+ *   `TLS_CHACHA20_POLY1305_SHA256`;
+ * - Key exchange: **X25519** and **NIST P-256** (including `HelloRetryRequest`);
+ * - Server authentication: **Ed25519**, **ECDSA P-256**, and **RSA-PSS** (SHA-256/384/512)
+ *   plus X.509 v3 chain & RFC 6125 hostname/IP validation via `security.TrustStore`;
+ * - Extensions: **SNI**, **ALPN**, `supported_versions`, `supported_groups`,
+ *   `signature_algorithms`, `key_share`, `KeyUpdate`, and `close_notify`.
+ *
+ * @see TlsConfig
+ * @see TlsServerConfig
+ * @see TcpStream
+ * @since 0.1.7
+ */
+public class TlsStream implements Closeable {
+  private TcpStream sock;
+  private boolean isClientMode;
+  private string serverNameVal;
+  private TlsConfig clientCfg;
+  private TlsServerConfig serverCfg;
+
+  private boolean handshakeDone;
+  private boolean closed;
+  private boolean peerClosed;
+
+  // Negotiated session metadata
+  private TlsCipherSuite activeSuite;
+  private TlsNamedGroup activeGroup;
+  private string negotiatedAlpnVal;
+  private X509Certificate[] peerCertsVal;
+
+  // Handshake ephemeral state (wiped after handshake)
+  private ubyte[] clientSessionId;
+  private ubyte[] x25519Priv;
+  private ubyte[] x25519Pub;
+  private ubyte[] p256Priv;
+  private ubyte[] p256Pub;
+  private ArrayList<ubyte> transcript;
+  private ubyte[] serverExpectedClientFin;
+  private ubyte[] serverAppWriteSecret;
+  private ubyte[] serverAppReadSecret;
+
+  // Active record-layer traffic ciphers
+  private TlsTrafficState readCipher;
+  private TlsTrafficState writeCipher;
+
+  // Buffered handshake & decrypted application bytes
+  private ArrayList<ubyte> hsInBuf;
+  private ubyte[] appInBuf;
+  private ulong appInPos;
+
+  private TlsStream(TcpStream sock, boolean isClientMode, string serverName, TlsConfig clientCfg, TlsServerConfig serverCfg) {
+    if (sock == null) throw new NullPointerException("TcpStream cannot be null.");
+    this.sock = sock;
+    this.isClientMode = isClientMode;
+    this.serverNameVal = serverName;
+    this.clientCfg = clientCfg;
+    this.serverCfg = serverCfg;
+    this.handshakeDone = false;
+    this.closed = false;
+    this.peerClosed = false;
+    this.activeSuite = TlsCipherSuite.TLS_AES_128_GCM_SHA256;
+    this.activeGroup = TlsNamedGroup.X25519;
+    this.negotiatedAlpnVal = "";
+    this.peerCertsVal = new X509Certificate[0];
+    this.clientSessionId = new ubyte[0];
+    this.x25519Priv = new ubyte[0];
+    this.x25519Pub = new ubyte[0];
+    this.p256Priv = new ubyte[0];
+    this.p256Pub = new ubyte[0];
+    this.transcript = new ArrayList<ubyte>(1024);
+    this.serverExpectedClientFin = new ubyte[0];
+    this.serverAppWriteSecret = new ubyte[0];
+    this.serverAppReadSecret = new ubyte[0];
+    this.readCipher = null;
+    this.writeCipher = null;
+    this.hsInBuf = new ArrayList<ubyte>(1024);
+    this.appInBuf = new ubyte[0];
+    this.appInPos = 0;
+  }
+
+  // ==================== Public Factories ====================
+
+  /** Connects over TCP to `host:port` and completes a TLS 1.3 handshake using default settings. */
+  public static TlsStream connect(string host, ushort port) {
+    return connect(host, port, TlsConfig.defaultConfig());
+  }
+
+  /** Connects over TCP to `host:port` and completes a TLS 1.3 handshake using `config`. */
+  public static TlsStream connect(string host, ushort port, TlsConfig config) {
+    TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
+    TcpStream tcp = cfg.timeoutVal != null
+      ? TcpStream.connect(host, port, cfg.timeoutVal!)
+      : TcpStream.connect(host, port);
+    try {
+      return wrapClient(tcp, host, cfg);
+    } catch (Throwable ex) {
+      tcp.close();
+      throw ex;
+    }
+  }
+
+  /** Upgrades an already-connected `TcpStream` to TLS 1.3 (e.g. after a proxy `CONNECT` or `STARTTLS`). */
+  public static TlsStream wrapClient(TcpStream socket, string serverName) {
+    return wrapClient(socket, serverName, TlsConfig.defaultConfig());
+  }
+
+  /** Upgrades an already-connected `TcpStream` to TLS 1.3 with custom `TlsConfig`. */
+  public static TlsStream wrapClient(TcpStream socket, string serverName, TlsConfig config) {
+    TlsStream tls = createClient(socket, serverName, config);
+    tls.handshake();
+    return tls;
+  }
+
+  /** Accepts a TLS 1.3 handshake on an already-accepted server-side `TcpStream`. */
+  public static TlsStream wrapServer(TcpStream socket, TlsServerConfig config) {
+    TlsStream tls = createServer(socket, config);
+    tls.handshake();
+    return tls;
+  }
+
+  /**
+   * Creates an un-handshaked TLS 1.3 client over `socket` so callers can drive
+   * `writeClientHello()` and `readServerFlightAndSendFinished()` separately
+   * (useful for single-threaded loopback tests or custom drivers).
+   */
+  public static TlsStream createClient(TcpStream socket, string serverName, TlsConfig config) {
+    TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
+    return new TlsStream(socket, true, serverName, cfg, null);
+  }
+
+  /**
+   * Creates an un-handshaked TLS 1.3 server over `socket` so callers can drive
+   * `acceptClientHelloAndSendServerFlight()` and `readClientFinished()` separately.
+   */
+  public static TlsStream createServer(TcpStream socket, TlsServerConfig config) {
+    if (config == null) throw new NullPointerException("TlsServerConfig cannot be null.");
+    return new TlsStream(socket, false, "", null, config);
+  }
+
+  // ==================== Properties ====================
+
+  public TlsCipherSuite negotiatedCipherSuite => activeSuite;
+  public TlsNamedGroup negotiatedGroup => activeGroup;
+  public string negotiatedAlpn => negotiatedAlpnVal;
+  public X509Certificate[] peerCertificates => peerCertsVal;
+  public TcpStream underlyingSocket => sock;
+  public boolean isHandshakeComplete => handshakeDone;
+  public boolean isClosed => closed;
+
+  /** Returns a `mario.InputStream` view reading decrypted application bytes. */
+  public InputStream inputStream => new TlsInputStream(this);
+
+  /** Returns a `mario.OutputStream` view writing encrypted application bytes. */
+  public OutputStream outputStream => new TlsOutputStream(this);
+
+  internal ulong bufferedReadableBytes() {
+    return appInBuf.length - appInPos;
+  }
+
+  // ==================== Low-Level Record & Handshake Framing ====================
+
+  private void appendTranscript(Slice<const ubyte> msg) {
+    for (ulong i = 0; i < msg.length; i++) {
+      transcript.add(msg.buffer[i]);
+    }
+  }
+
+  private ubyte[] currentTranscriptHash(HashAlgorithm alg) {
+    return hash_bytes(alg, transcript.toArray());
+  }
+
+  private void sendEncryptedRecord(ubyte innerType, Slice<const ubyte> payload) {
+    ubyte[] rec = writeCipher.encryptRecord(innerType, payload);
+    sock.writeAllRaw(rec.buffer, rec.length);
+  }
+
+  private void sendAlert(ubyte level, ubyte desc) {
+    ubyte[2] body = { level, desc };
+    try {
+      if (writeCipher != null) {
+        sendEncryptedRecord(TLS_RECORD_ALERT, body);
+      } else {
+        tls_send_plaintext_record(sock, TLS_RECORD_ALERT, 0x0303, body);
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private TlsPlainRecord readNextRecord(boolean allowEncrypted) {
+    while (true) {
+      ubyte[5] hdr = { 0, 0, 0, 0, 0 };
+      tls_read_exact(sock, &hdr[0], 5);
+      ubyte recType = hdr[0];
+      ulong recLen = (ulong) bytes.read_u16_be(&hdr[0] + 3);
+      if (recLen > TLS_MAX_CIPHERTEXT_LEN) {
+        throw new TlsException("TLS record exceeds maximum length (\{recLen})", 22);
+      }
+      ubyte[] payload = new ubyte[recLen];
+      if (recLen > 0) {
+        tls_read_exact(sock, payload.buffer, recLen);
+      }
+
+      // RFC 8446 §5: silently ignore middlebox compatibility ChangeCipherSpec records
+      if (recType == TLS_RECORD_CCS) {
+        continue;
+      }
+
+      if (recType == TLS_RECORD_APPDATA && allowEncrypted && readCipher != null) {
+        TlsPlainRecord dec = readCipher.decryptRecord(hdr, payload);
+        if (dec.contentType == TLS_RECORD_ALERT) {
+          handleAlertPayload(dec.payload);
+          if (peerClosed) {
+            return TlsPlainRecord(TLS_RECORD_APPDATA, new ubyte[0]);
+          }
+          continue;
+        }
+        return dec;
+      }
+
+      if (recType == TLS_RECORD_ALERT) {
+        handleAlertPayload(payload);
+        if (peerClosed) {
+          return TlsPlainRecord(TLS_RECORD_APPDATA, new ubyte[0]);
+        }
+        continue;
+      }
+
+      return TlsPlainRecord(recType, payload);
+    }
+  }
+
+  private void handleAlertPayload(Slice<const ubyte> alertBytes) {
+    if (alertBytes.length < 2) {
+      throw new TlsException("Malformed TLS alert record", 50);
+    }
+    ubyte level = alertBytes.buffer[0];
+    ubyte desc  = alertBytes.buffer[1];
+    if (desc == 0) { // close_notify
+      peerClosed = true;
+      return;
+    }
+    if (level == 1) { // warning (non-fatal)
+      return;
+    }
+    throw new TlsException("Received fatal TLS alert (code \{desc})", (int) desc);
+  }
+
+  private TlsHsMessage readHandshakeMessage(boolean encrypted) {
+    while (true) {
+      if (hsInBuf.size() >= 4) {
+        ulong bodyLen = (((ulong) hsInBuf[1]) << 16) | (((ulong) hsInBuf[2]) << 8) | (ulong) hsInBuf[3];
+        ulong totalLen = 4 + bodyLen;
+        if (hsInBuf.size() >= totalLen) {
+          ubyte msgType = hsInBuf[0];
+          ubyte[] raw = new ubyte[totalLen];
+          for (ulong i = 0; i < totalLen; i++) {
+            raw[i] = hsInBuf[i];
+          }
+          ubyte[] body = new ubyte[bodyLen];
+          if (bodyLen > 0) {
+            mem.copy((void*) body.buffer, (const void*) (raw.buffer + 4), bodyLen);
+          }
+          // Compact remaining bytes in hsInBuf
+          ulong rem = hsInBuf.size() - totalLen;
+          ArrayList<ubyte> nextBuf = new ArrayList<ubyte>(rem > 64 ? rem : 64ul);
+          for (ulong i = 0; i < rem; i++) {
+            nextBuf.add(hsInBuf[totalLen + i]);
+          }
+          hsInBuf = nextBuf;
+          return TlsHsMessage(msgType, body, raw);
+        }
+      }
+
+      TlsPlainRecord rec = readNextRecord(encrypted);
+      if (rec.contentType != TLS_RECORD_HANDSHAKE) {
+        throw new TlsException("Expected TLS handshake record (22), got \{rec.contentType}", 10);
+      }
+      for (ulong i = 0; i < rec.payload.length; i++) {
+        hsInBuf.add(rec.payload[i]);
+      }
+    }
+  }
+
+  // ==================== Client Handshake ====================
+
+  private ubyte[] buildClientHelloBytes(TlsNamedGroup[] sendGroups, Slice<const ubyte> hrrCookie) {
+    ArrayList<ubyte> body = new ArrayList<ubyte>(256);
+    tls_buf_push_u16(body, 0x0303); // legacy_version = TLS 1.2
+    tls_buf_push_bytes(body, secure_random_bytes(32)); // random
+    tls_buf_push_u8(body, (ubyte) clientSessionId.length);
+    tls_buf_push_bytes(body, clientSessionId);
+
+    // cipher_suites
+    tls_buf_push_u16(body, (ushort) (clientCfg.suitesList.length * 2));
+    for (ulong i = 0; i < clientCfg.suitesList.length; i++) {
+      tls_buf_push_u16(body, clientCfg.suitesList[i].value());
+    }
+    // legacy_compression_methods = { 0 }
+    tls_buf_push_u8(body, 1);
+    tls_buf_push_u8(body, 0);
+
+    // Build extensions
+    ArrayList<ubyte> exts = new ArrayList<ubyte>(200);
+
+    // 1. SNI (only for non-IP hostnames per RFC 6066 §3)
+    if (serverNameVal.length > 0 && !IpAddr.tryParse(serverNameVal).isPresent) {
+      ArrayList<ubyte> sni = new ArrayList<ubyte>(serverNameVal.length + 5);
+      tls_buf_push_u16(sni, (ushort) (serverNameVal.length + 3));
+      tls_buf_push_u8(sni, 0); // host_name
+      tls_buf_push_u16(sni, (ushort) serverNameVal.length);
+      tls_buf_push_bytes(sni, serverNameVal.toBytes());
+      tls_buf_push_u16(exts, TLS_EXT_SERVER_NAME);
+      tls_buf_push_u16(exts, (ushort) sni.size());
+      tls_buf_push_bytes(exts, sni.toArray());
+    }
+
+    // 2. supported_versions = [TLS 1.3 (0x0304)]
+    tls_buf_push_u16(exts, TLS_EXT_SUPPORTED_VERSIONS);
+    tls_buf_push_u16(exts, 3);
+    tls_buf_push_u8(exts, 2);
+    tls_buf_push_u16(exts, 0x0304);
+
+    // 3. supported_groups
+    tls_buf_push_u16(exts, TLS_EXT_SUPPORTED_GROUPS);
+    tls_buf_push_u16(exts, (ushort) (2 + clientCfg.groupsList.length * 2));
+    tls_buf_push_u16(exts, (ushort) (clientCfg.groupsList.length * 2));
+    for (ulong i = 0; i < clientCfg.groupsList.length; i++) {
+      tls_buf_push_u16(exts, clientCfg.groupsList[i].value());
+    }
+
+    // 4. signature_algorithms
+    ushort[8] sigAlgs = {
+      TLS_SIG_ECDSA_P256_SHA256,
+      TLS_SIG_ED25519,
+      TLS_SIG_RSA_PSS_SHA256,
+      TLS_SIG_RSA_PSS_SHA384,
+      TLS_SIG_RSA_PSS_SHA512,
+      TLS_SIG_RSA_PKCS1_SHA256,
+      TLS_SIG_RSA_PKCS1_SHA384,
+      TLS_SIG_RSA_PKCS1_SHA512
+    };
+    tls_buf_push_u16(exts, TLS_EXT_SIGNATURE_ALGS);
+    tls_buf_push_u16(exts, 18);
+    tls_buf_push_u16(exts, 16);
+    for (ulong i = 0; i < 8; i++) {
+      tls_buf_push_u16(exts, sigAlgs[i]);
+    }
+
+    // 5. ALPN (if configured)
+    if (clientCfg.alpnList.length > 0) {
+      ArrayList<ubyte> protoList = new ArrayList<ubyte>(32);
+      for (ulong i = 0; i < clientCfg.alpnList.length; i++) {
+        string proto = clientCfg.alpnList[i];
+        tls_buf_push_u8(protoList, (ubyte) proto.length);
+        tls_buf_push_bytes(protoList, proto.toBytes());
+      }
+      tls_buf_push_u16(exts, TLS_EXT_ALPN);
+      tls_buf_push_u16(exts, (ushort) (2 + protoList.size()));
+      tls_buf_push_u16(exts, (ushort) protoList.size());
+      tls_buf_push_bytes(exts, protoList.toArray());
+    }
+
+    // 6. Optional HelloRetryRequest cookie
+    if (hrrCookie.length > 0) {
+      tls_buf_push_u16(exts, TLS_EXT_COOKIE);
+      tls_buf_push_u16(exts, (ushort) (2 + hrrCookie.length));
+      tls_buf_push_u16(exts, (ushort) hrrCookie.length);
+      tls_buf_push_bytes(exts, hrrCookie);
+    }
+
+    // 7. key_share entries
+    ArrayList<ubyte> ksEntries = new ArrayList<ubyte>(112);
+    for (ulong i = 0; i < sendGroups.length; i++) {
+      if (sendGroups[i] == TlsNamedGroup.X25519) {
+        tls_buf_push_u16(ksEntries, TlsNamedGroup.X25519.value());
+        tls_buf_push_u16(ksEntries, (ushort) x25519Pub.length);
+        tls_buf_push_bytes(ksEntries, x25519Pub);
+      } else if (sendGroups[i] == TlsNamedGroup.SECP256R1) {
+        tls_buf_push_u16(ksEntries, TlsNamedGroup.SECP256R1.value());
+        tls_buf_push_u16(ksEntries, (ushort) p256Pub.length);
+        tls_buf_push_bytes(ksEntries, p256Pub);
+      }
+    }
+    tls_buf_push_u16(exts, TLS_EXT_KEY_SHARE);
+    tls_buf_push_u16(exts, (ushort) (2 + ksEntries.size()));
+    tls_buf_push_u16(exts, (ushort) ksEntries.size());
+    tls_buf_push_bytes(exts, ksEntries.toArray());
+
+    tls_buf_push_u16(body, (ushort) exts.size());
+    tls_buf_push_bytes(body, exts.toArray());
+    return tls_wrap_handshake(TLS_HS_CLIENT_HELLO, body.toArray());
+  }
+
+  /** Step 1 of client handshake: generates ephemeral key shares and sends `ClientHello`. */
+  public void writeClientHello() {
+    if (!isClientMode) throw new TlsException("writeClientHello() is only valid on TLS clients");
+    clientSessionId = secure_random_bytes(32);
+
+    // Pre-generate ephemeral key pairs for all configured groups
+    for (ulong i = 0; i < clientCfg.groupsList.length; i++) {
+      if (clientCfg.groupsList[i] == TlsNamedGroup.X25519 && x25519Priv.length == 0) {
+        X25519KeyPair kp = x25519_generate_keypair();
+        x25519Priv = kp.privateKey;
+        x25519Pub = kp.publicKey;
+      } else if (clientCfg.groupsList[i] == TlsNamedGroup.SECP256R1 && p256Priv.length == 0) {
+        P256KeyPair kp = p256_generate_keypair();
+        p256Priv = kp.privateKey;
+        p256Pub = kp.publicKey;
+      }
+    }
+
+    ubyte[] ch = buildClientHelloBytes(clientCfg.groupsList, new ubyte[0]);
+    appendTranscript(ch);
+    tls_send_plaintext_record(sock, TLS_RECORD_HANDSHAKE, 0x0301, ch);
+  }
+
+  private boolean verifyServerCertVerify(X509Certificate leaf, ushort scheme, Slice<const ubyte> sig, Slice<const ubyte> transcriptHash) {
+    ubyte[] content = tls13_cert_verify_input("TLS 1.3, server CertificateVerify", transcriptHash);
+    switch (scheme) {
+      case TLS_SIG_ECDSA_P256_SHA256:
+        return leaf.keyAlgorithm == X509KeyAlgorithm.EC_P256
+          && p256_ecdsa_verify_der(leaf.ecPublicKeyBytes, content, sig);
+      case TLS_SIG_ED25519:
+        return leaf.keyAlgorithm == X509KeyAlgorithm.ED25519
+          && ed25519_verify(leaf.ecPublicKeyBytes, content, sig);
+      case TLS_SIG_RSA_PSS_SHA256:
+        return leaf.keyAlgorithm == X509KeyAlgorithm.RSA && leaf.rsaPublicKey != null
+          && rsa_pss_verify(leaf.rsaPublicKey, HashAlgorithm.SHA256, content, sig);
+      case TLS_SIG_RSA_PSS_SHA384:
+        return leaf.keyAlgorithm == X509KeyAlgorithm.RSA && leaf.rsaPublicKey != null
+          && rsa_pss_verify(leaf.rsaPublicKey, HashAlgorithm.SHA384, content, sig);
+      case TLS_SIG_RSA_PSS_SHA512:
+        return leaf.keyAlgorithm == X509KeyAlgorithm.RSA && leaf.rsaPublicKey != null
+          && rsa_pss_verify(leaf.rsaPublicKey, HashAlgorithm.SHA512, content, sig);
+      default:
+        return false;
+    }
+  }
+
+  /** Step 2 of client handshake: processes server flight, verifies chain/signatures, and sends client `Finished`. */
+  public void readServerFlightAndSendFinished() {
+    if (!isClientMode) throw new TlsException("readServerFlightAndSendFinished() is only valid on TLS clients");
+
+    ubyte[] serverKeyShare = new ubyte[0];
+    boolean sawHrr = false;
+
+    while (true) {
+      TlsHsMessage sh = readHandshakeMessage(false);
+      if (sh.msgType != TLS_HS_SERVER_HELLO) {
+        throw new TlsException("Expected ServerHello (2), got handshake type \{sh.msgType}", 10);
+      }
+      const ubyte* p = sh.body.buffer;
+      ulong n = sh.body.length;
+      if (n < 38) {
+        throw new TlsException("Truncated ServerHello", 50);
+      }
+      boolean isHrr = constant_time_equal(sh.body[2..34], TLS_HRR_RANDOM);
+      ulong pos = 34;
+      ulong sidLen = (ulong) p[pos]; pos++;
+      if (pos + sidLen + 5 > n) {
+        throw new TlsException("Malformed ServerHello session_id", 50);
+      }
+      pos += sidLen;
+      ushort suiteCode = bytes.read_u16_be(p + pos); pos += 2;
+      Maybe<TlsCipherSuite> suiteOpt = tls_suite_from_u16(suiteCode);
+      if (!suiteOpt.isPresent) {
+        throw new TlsException("Server selected unsupported TLS 1.3 cipher suite 0x\{bytes.hex_encode(sh.body[(pos - 2)..pos])}", 40);
+      }
+      activeSuite = suiteOpt.unwrap();
+      if (p[pos] != 0) {
+        throw new TlsException("Non-zero compression method in ServerHello", 47);
+      }
+      pos++;
+      ulong extsLen = (ulong) bytes.read_u16_be(p + pos); pos += 2;
+      if (pos + extsLen != n) {
+        throw new TlsException("Malformed ServerHello extensions length", 50);
+      }
+
+      boolean negotiatedTls13 = false;
+      boolean hasKeyShare = false;
+      ushort selectedGroupCode = 0;
+      ubyte[] hrrCookie = new ubyte[0];
+
+      ulong eEnd = pos + extsLen;
+      while (pos < eEnd) {
+        if (pos + 4 > eEnd) throw new TlsException("Truncated ServerHello extension", 50);
+        ushort extType = bytes.read_u16_be(p + pos); pos += 2;
+        ulong extLen = (ulong) bytes.read_u16_be(p + pos); pos += 2;
+        if (pos + extLen > eEnd) throw new TlsException("ServerHello extension overflow", 50);
+
+        if (extType == TLS_EXT_SUPPORTED_VERSIONS) {
+          if (extLen == 2 && bytes.read_u16_be(p + pos) == 0x0304) {
+            negotiatedTls13 = true;
+          }
+        } else if (extType == TLS_EXT_KEY_SHARE) {
+          if (isHrr) {
+            if (extLen != 2) throw new TlsException("Malformed HRR key_share extension", 50);
+            selectedGroupCode = bytes.read_u16_be(p + pos);
+            hasKeyShare = true;
+          } else {
+            if (extLen < 4) throw new TlsException("Malformed ServerHello key_share extension", 50);
+            selectedGroupCode = bytes.read_u16_be(p + pos);
+            ulong ksLen = (ulong) bytes.read_u16_be(p + pos + 2);
+            if (4 + ksLen != extLen) throw new TlsException("Malformed ServerHello key_share payload", 50);
+            serverKeyShare = new ubyte[ksLen];
+            mem.copy((void*) serverKeyShare.buffer, (const void*) (p + pos + 4), ksLen);
+            hasKeyShare = true;
+          }
+        } else if (extType == TLS_EXT_COOKIE && isHrr) {
+          if (extLen < 2) throw new TlsException("Malformed HRR cookie", 50);
+          ulong cLen = (ulong) bytes.read_u16_be(p + pos);
+          if (2 + cLen != extLen) throw new TlsException("Malformed HRR cookie length", 50);
+          hrrCookie = new ubyte[cLen];
+          mem.copy((void*) hrrCookie.buffer, (const void*) (p + pos + 2), cLen);
+        }
+        pos += extLen;
+      }
+
+      if (!negotiatedTls13) {
+        throw new TlsException("Server did not negotiate TLS 1.3 (0x0304)", 70);
+      }
+      if (!hasKeyShare) {
+        throw new TlsException("ServerHello missing key_share extension", 109);
+      }
+      Maybe<TlsNamedGroup> grpOpt = tls_group_from_u16(selectedGroupCode);
+      if (!grpOpt.isPresent) {
+        throw new TlsException("Server selected unsupported key_share group", 40);
+      }
+      activeGroup = grpOpt.unwrap();
+
+      if (isHrr) {
+        if (sawHrr) {
+          throw new TlsException("Received second HelloRetryRequest", 10);
+        }
+        sawHrr = true;
+        // RFC 8446 §4.4.1: replace transcript CH1 with synthetic message_hash(CH1)
+        HashAlgorithm algHrr = tls_suite_hash(activeSuite);
+        ubyte[] ch1Hash = currentTranscriptHash(algHrr);
+        transcript = new ArrayList<ubyte>(1024);
+        appendTranscript(tls_wrap_handshake(TLS_HS_MESSAGE_HASH, ch1Hash));
+        appendTranscript(sh.raw);
+
+        // Ensure we have a keypair for the requested group
+        if (activeGroup == TlsNamedGroup.X25519 && x25519Priv.length == 0) {
+          X25519KeyPair kp = x25519_generate_keypair();
+          x25519Priv = kp.privateKey;
+          x25519Pub = kp.publicKey;
+        } else if (activeGroup == TlsNamedGroup.SECP256R1 && p256Priv.length == 0) {
+          P256KeyPair kp = p256_generate_keypair();
+          p256Priv = kp.privateKey;
+          p256Pub = kp.publicKey;
+        }
+
+        ubyte[] ch2 = buildClientHelloBytes((TlsNamedGroup[]) { activeGroup }, hrrCookie);
+        appendTranscript(ch2);
+        tls_send_plaintext_record(sock, TLS_RECORD_HANDSHAKE, 0x0303, ch2);
+        continue;
+      }
+
+      appendTranscript(sh.raw);
+      break;
+    }
+
+    // Compute ECDHE shared secret
+    ubyte[] sharedSecret = activeGroup == TlsNamedGroup.X25519
+      ? x25519_shared_secret(x25519Priv, serverKeyShare)
+      : p256_shared_secret(p256Priv, serverKeyShare);
+
+    // Wipe ephemeral private scalars immediately
+    secure_zero(x25519Priv);
+    secure_zero(p256Priv);
+
+    // Derive TLS 1.3 handshake secrets (RFC 8446 §7.1)
+    HashAlgorithm alg = tls_suite_hash(activeSuite);
+    ulong hLen = tls_suite_hash_len(activeSuite);
+    ubyte[] zeros = new ubyte[hLen];
+    for (ulong i = 0; i < hLen; i++) zeros[i] = 0;
+    ubyte[] emptyHash = hash_bytes(alg, new ubyte[0]);
+
+    ubyte[] earlySecret = hkdf_extract(alg, zeros, zeros);
+    ubyte[] derivedEarly = tls13_derive_secret(alg, earlySecret, "derived", emptyHash);
+    ubyte[] hsSecret = hkdf_extract(alg, derivedEarly, sharedSecret);
+    secure_zero(sharedSecret);
+    secure_zero(earlySecret);
+    secure_zero(derivedEarly);
+
+    ubyte[] chShHash = currentTranscriptHash(alg);
+    ubyte[] cHsTraffic = tls13_derive_secret(alg, hsSecret, "c hs traffic", chShHash);
+    ubyte[] sHsTraffic = tls13_derive_secret(alg, hsSecret, "s hs traffic", chShHash);
+
+    readCipher = new TlsTrafficState(activeSuite, sHsTraffic);
+    writeCipher = new TlsTrafficState(activeSuite, cHsTraffic);
+
+    // 1. EncryptedExtensions
+    TlsHsMessage ee = readHandshakeMessage(true);
+    if (ee.msgType != TLS_HS_ENCRYPTED_EXTS) {
+      throw new TlsException("Expected EncryptedExtensions (8), got \{ee.msgType}", 10);
+    }
+    appendTranscript(ee.raw);
+    parseEncryptedExtensions(ee.body);
+
+    // 2. Optional CertificateRequest (if present, we send empty Certificate later) -> Certificate
+    boolean serverRequestedClientCert = false;
+    TlsHsMessage nextMsg = readHandshakeMessage(true);
+    if (nextMsg.msgType == TLS_HS_CERT_REQUEST) {
+      serverRequestedClientCert = true;
+      appendTranscript(nextMsg.raw);
+      nextMsg = readHandshakeMessage(true);
+    }
+    if (nextMsg.msgType != TLS_HS_CERTIFICATE) {
+      throw new TlsException("Expected Certificate (11), got \{nextMsg.msgType}", 10);
+    }
+    peerCertsVal = parseCertificateMessage(nextMsg.body);
+    if (peerCertsVal.length == 0) {
+      throw new TlsException("Server sent empty certificate chain", 42);
+    }
+    appendTranscript(nextMsg.raw);
+    ubyte[] hashBeforeCv = currentTranscriptHash(alg);
+
+    // Verify X.509 certificate chain & hostname
+    if (clientCfg.verifyCertVal) {
+      TrustStore store = clientCfg.trustStoreVal != null ? clientCfg.trustStoreVal : TrustStore.system();
+      string? expectedHost = null;
+      if (clientCfg.verifyHostVal && serverNameVal.length > 0) {
+        expectedHost = serverNameVal;
+      }
+      long checkEpoch = clientCfg.verifyEpochVal != null ? clientCfg.verifyEpochVal! : current_utc_epoch_seconds();
+      try {
+        store.verifyChain(peerCertsVal, expectedHost, checkEpoch);
+      } catch (SecurityException ex) {
+        sendAlert(2, 42); // bad_certificate
+        throw new TlsException("TLS certificate verification failed: \{ex.message}", ex);
+      }
+    }
+
+    // 3. CertificateVerify
+    TlsHsMessage cv = readHandshakeMessage(true);
+    if (cv.msgType != TLS_HS_CERT_VERIFY) {
+      throw new TlsException("Expected CertificateVerify (15), got \{cv.msgType}", 10);
+    }
+    if (cv.body.length < 4) {
+      throw new TlsException("Truncated CertificateVerify", 50);
+    }
+    ushort cvScheme = bytes.read_u16_be(cv.body.buffer);
+    ulong cvSigLen = (ulong) bytes.read_u16_be(cv.body.buffer + 2);
+    if (4 + cvSigLen != cv.body.length) {
+      throw new TlsException("Malformed CertificateVerify signature length", 50);
+    }
+    if (!verifyServerCertVerify(peerCertsVal[0], cvScheme, cv.body[4..(4 + cvSigLen)], hashBeforeCv)) {
+      sendAlert(2, 51); // decrypt_error
+      throw new TlsException("TLS 1.3 CertificateVerify signature verification failed", 51);
+    }
+    appendTranscript(cv.raw);
+    ubyte[] hashBeforeSf = currentTranscriptHash(alg);
+
+    // 4. Server Finished
+    TlsHsMessage sf = readHandshakeMessage(true);
+    if (sf.msgType != TLS_HS_FINISHED) {
+      throw new TlsException("Expected server Finished (20), got \{sf.msgType}", 10);
+    }
+    ubyte[] expectedSf = tls13_compute_finished(alg, sHsTraffic, hashBeforeSf);
+    boolean sfOk = constant_time_equal(sf.body, expectedSf);
+    secure_zero(expectedSf);
+    if (!sfOk) {
+      sendAlert(2, 51);
+      throw new TlsException("TLS 1.3 server Finished verify_data mismatch", 51);
+    }
+    appendTranscript(sf.raw);
+    ubyte[] chSfHash = currentTranscriptHash(alg);
+
+    // Derive application traffic secrets
+    ubyte[] derivedHs = tls13_derive_secret(alg, hsSecret, "derived", emptyHash);
+    ubyte[] masterSecret = hkdf_extract(alg, derivedHs, zeros);
+    ubyte[] cAppTraffic = tls13_derive_secret(alg, masterSecret, "c ap traffic", chSfHash);
+    ubyte[] sAppTraffic = tls13_derive_secret(alg, masterSecret, "s ap traffic", chSfHash);
+    secure_zero(hsSecret);
+    secure_zero(derivedHs);
+    secure_zero(masterSecret);
+    secure_zero(sHsTraffic);
+
+    // Compatibility ChangeCipherSpec before client Finished
+    tls_send_plaintext_record(sock, TLS_RECORD_CCS, 0x0303, (ubyte[]) { 1 });
+
+    // If server sent CertificateRequest, send empty Certificate message before Finished
+    if (serverRequestedClientCert) {
+      ubyte[] emptyCert = tls_wrap_handshake(TLS_HS_CERTIFICATE, (ubyte[]) { 0, 0, 0, 0 });
+      appendTranscript(emptyCert);
+      sendEncryptedRecord(TLS_RECORD_HANDSHAKE, emptyCert);
+    }
+
+    // Send client Finished
+    ubyte[] clientFinBody = tls13_compute_finished(alg, cHsTraffic, currentTranscriptHash(alg));
+    ubyte[] clientFinMsg = tls_wrap_handshake(TLS_HS_FINISHED, clientFinBody);
+    sendEncryptedRecord(TLS_RECORD_HANDSHAKE, clientFinMsg);
+    secure_zero(cHsTraffic);
+
+    // Switch to application traffic keys
+    readCipher.wipe();
+    writeCipher.wipe();
+    readCipher = new TlsTrafficState(activeSuite, sAppTraffic);
+    writeCipher = new TlsTrafficState(activeSuite, cAppTraffic);
+    secure_zero(sAppTraffic);
+    secure_zero(cAppTraffic);
+    transcript.clear();
+    handshakeDone = true;
+  }
+
+  private void parseEncryptedExtensions(Slice<const ubyte> body) {
+    if (body.length < 2) return;
+    ulong extsLen = (ulong) bytes.read_u16_be(body.buffer);
+    ulong pos = 2;
+    ulong end = pos + extsLen;
+    if (end > body.length) {
+      throw new TlsException("Malformed EncryptedExtensions length", 50);
+    }
+    while (pos + 4 <= end) {
+      ushort extType = bytes.read_u16_be(body.buffer + pos); pos += 2;
+      ulong extLen = (ulong) bytes.read_u16_be(body.buffer + pos); pos += 2;
+      if (pos + extLen > end) throw new TlsException("EncryptedExtensions overflow", 50);
+      if (extType == TLS_EXT_ALPN && extLen >= 3) {
+        ulong protoLen = (ulong) body.buffer[pos + 2];
+        if (3 + protoLen <= extLen) {
+          ubyte[] pb = new ubyte[protoLen];
+          mem.copy((void*) pb.buffer, (const void*) (body.buffer + pos + 3), protoLen);
+          negotiatedAlpnVal = string.fromBytes(pb);
+        }
+      }
+      pos += extLen;
+    }
+  }
+
+  private X509Certificate[] parseCertificateMessage(Slice<const ubyte> body) {
+    if (body.length < 4) {
+      throw new TlsException("Truncated Certificate message", 50);
+    }
+    const ubyte* p = body.buffer;
+    ulong n = body.length;
+    ulong ctxLen = (ulong) p[0];
+    ulong pos = 1 + ctxLen;
+    if (pos + 3 > n) throw new TlsException("Malformed Certificate header", 50);
+    ulong listLen = (((ulong) p[pos]) << 16) | (((ulong) p[pos + 1]) << 8) | (ulong) p[pos + 2];
+    pos += 3;
+    if (pos + listLen != n) throw new TlsException("Malformed Certificate list length", 50);
+
+    ArrayList<X509Certificate> certs = new ArrayList<X509Certificate>(4);
+    ulong end = pos + listLen;
+    while (pos < end) {
+      if (pos + 3 > end) throw new TlsException("Truncated Certificate entry", 50);
+      ulong cLen = (((ulong) p[pos]) << 16) | (((ulong) p[pos + 1]) << 8) | (ulong) p[pos + 2];
+      pos += 3;
+      if (pos + cLen + 2 > end) throw new TlsException("Certificate entry overflow", 50);
+      certs.add(X509Certificate.fromDer(body[pos..(pos + cLen)]));
+      pos += cLen;
+      ulong extLen = (ulong) bytes.read_u16_be(p + pos);
+      pos += 2 + extLen;
+      if (pos > end) throw new TlsException("Certificate entry extensions overflow", 50);
+    }
+    return certs.toArray();
+  }
+
+  // ==================== Server Handshake ====================
+
+  /** Step 1 of server handshake: reads `ClientHello`, negotiates suite/group/ALPN, and sends full server flight. */
+  public void acceptClientHelloAndSendServerFlight() {
+    if (isClientMode) throw new TlsException("acceptClientHelloAndSendServerFlight() is only valid on TLS servers");
+
+    TlsHsMessage ch = readHandshakeMessage(false);
+    if (ch.msgType != TLS_HS_CLIENT_HELLO) {
+      throw new TlsException("Expected ClientHello (1), got \{ch.msgType}", 10);
+    }
+    appendTranscript(ch.raw);
+
+    const ubyte* p = ch.body.buffer;
+    ulong n = ch.body.length;
+    if (n < 39) throw new TlsException("Truncated ClientHello", 50);
+
+    ulong pos = 34; // skip legacy_version (2) + random (32)
+    ulong sidLen = (ulong) p[pos]; pos++;
+    if (pos + sidLen + 2 > n) throw new TlsException("Malformed ClientHello session_id", 50);
+    ubyte[] echoSid = new ubyte[sidLen];
+    if (sidLen > 0) mem.copy((void*) echoSid.buffer, (const void*) (p + pos), sidLen);
+    pos += sidLen;
+
+    ulong csLen = (ulong) bytes.read_u16_be(p + pos); pos += 2;
+    if (pos + csLen + 1 > n) throw new TlsException("Malformed ClientHello cipher_suites", 50);
+    ArrayList<ushort> clientSuites = new ArrayList<ushort>(csLen / 2);
+    for (ulong i = 0; i + 1 < csLen; i += 2) {
+      clientSuites.add(bytes.read_u16_be(p + pos + i));
+    }
+    pos += csLen;
+
+    ulong compLen = (ulong) p[pos]; pos += 1 + compLen;
+    if (pos + 2 > n) throw new TlsException("ClientHello missing extensions", 50);
+    ulong extsLen = (ulong) bytes.read_u16_be(p + pos); pos += 2;
+    if (pos + extsLen != n) throw new TlsException("Malformed ClientHello extensions length", 50);
+
+    // Select mutually supported cipher suite (server preference order)
+    boolean foundSuite = false;
+    for (ulong i = 0; i < serverCfg.suitesList.length && !foundSuite; i++) {
+      ushort wanted = serverCfg.suitesList[i].value();
+      for (ulong j = 0; j < clientSuites.size(); j++) {
+        if (clientSuites[j] == wanted) {
+          activeSuite = serverCfg.suitesList[i];
+          foundSuite = true;
+          break;
+        }
+      }
+    }
+    if (!foundSuite) {
+      sendAlert(2, 40);
+      throw new TlsException("No common TLS 1.3 cipher suite", 40);
+    }
+
+    // Parse ClientHello extensions (supported_versions, key_share, ALPN, SNI)
+    boolean clientSupportsTls13 = false;
+    ubyte[] clientX25519 = new ubyte[0];
+    ubyte[] clientP256 = new ubyte[0];
+    ArrayList<string> clientAlpn = new ArrayList<string>(4);
+
+    ulong end = pos + extsLen;
+    while (pos + 4 <= end) {
+      ushort extType = bytes.read_u16_be(p + pos); pos += 2;
+      ulong extLen = (ulong) bytes.read_u16_be(p + pos); pos += 2;
+      if (pos + extLen > end) throw new TlsException("ClientHello extension overflow", 50);
+
+      if (extType == TLS_EXT_SUPPORTED_VERSIONS && extLen >= 3) {
+        ulong vLen = (ulong) p[pos];
+        for (ulong i = 1; i + 1 < 1 + vLen && i + 1 < extLen; i += 2) {
+          if (bytes.read_u16_be(p + pos + i) == 0x0304) {
+            clientSupportsTls13 = true;
+          }
+        }
+      } else if (extType == TLS_EXT_KEY_SHARE && extLen >= 2) {
+        ulong ksListLen = (ulong) bytes.read_u16_be(p + pos);
+        ulong kPos = pos + 2;
+        ulong kEnd = kPos + ksListLen;
+        while (kPos + 4 <= kEnd && kPos + 4 <= pos + extLen) {
+          ushort grp = bytes.read_u16_be(p + kPos); kPos += 2;
+          ulong kLen = (ulong) bytes.read_u16_be(p + kPos); kPos += 2;
+          if (kPos + kLen > kEnd) break;
+          if (grp == TlsNamedGroup.X25519.value() && kLen == 32) {
+            clientX25519 = new ubyte[32];
+            mem.copy((void*) clientX25519.buffer, (const void*) (p + kPos), 32);
+          } else if (grp == TlsNamedGroup.SECP256R1.value() && kLen == 65) {
+            clientP256 = new ubyte[65];
+            mem.copy((void*) clientP256.buffer, (const void*) (p + kPos), 65);
+          }
+          kPos += kLen;
+        }
+      } else if (extType == TLS_EXT_ALPN && extLen >= 3) {
+        ulong listLen = (ulong) bytes.read_u16_be(p + pos);
+        ulong aPos = pos + 2;
+        ulong aEnd = aPos + listLen;
+        while (aPos < aEnd && aPos < pos + extLen) {
+          ulong plen = (ulong) p[aPos]; aPos++;
+          if (aPos + plen > aEnd) break;
+          ubyte[] pb = new ubyte[plen];
+          mem.copy((void*) pb.buffer, (const void*) (p + aPos), plen);
+          clientAlpn.add(string.fromBytes(pb));
+          aPos += plen;
+        }
+      }
+      pos += extLen;
+    }
+
+    if (!clientSupportsTls13) {
+      sendAlert(2, 70);
+      throw new TlsException("Client does not support TLS 1.3", 70);
+    }
+
+    // Negotiate ALPN
+    for (ulong i = 0; i < serverCfg.alpnList.length && negotiatedAlpnVal.length == 0; i++) {
+      for (ulong j = 0; j < clientAlpn.size(); j++) {
+        if (serverCfg.alpnList[i] == clientAlpn[j]) {
+          negotiatedAlpnVal = serverCfg.alpnList[i];
+          break;
+        }
+      }
+    }
+
+    // Key exchange (prefer X25519, fall back to P-256)
+    ubyte[] serverKeyShare = new ubyte[0];
+    ubyte[] sharedSecret = new ubyte[0];
+    if (clientX25519.length == 32) {
+      activeGroup = TlsNamedGroup.X25519;
+      X25519KeyPair kp = x25519_generate_keypair();
+      serverKeyShare = kp.publicKey;
+      sharedSecret = x25519_shared_secret(kp.privateKey, clientX25519);
+      secure_zero(kp.privateKey);
+    } else if (clientP256.length == 65) {
+      activeGroup = TlsNamedGroup.SECP256R1;
+      P256KeyPair kp = p256_generate_keypair();
+      serverKeyShare = kp.publicKey;
+      sharedSecret = p256_shared_secret(kp.privateKey, clientP256);
+      secure_zero(kp.privateKey);
+    } else {
+      sendAlert(2, 40);
+      throw new TlsException("Client offered no supported key_share (X25519 or P-256)", 40);
+    }
+
+    // Build & send ServerHello
+    ArrayList<ubyte> shBody = new ArrayList<ubyte>(160);
+    tls_buf_push_u16(shBody, 0x0303);
+    tls_buf_push_bytes(shBody, secure_random_bytes(32));
+    tls_buf_push_u8(shBody, (ubyte) echoSid.length);
+    tls_buf_push_bytes(shBody, echoSid);
+    tls_buf_push_u16(shBody, activeSuite.value());
+    tls_buf_push_u8(shBody, 0); // compression
+
+    ArrayList<ubyte> shExts = new ArrayList<ubyte>(96);
+    tls_buf_push_u16(shExts, TLS_EXT_SUPPORTED_VERSIONS);
+    tls_buf_push_u16(shExts, 2);
+    tls_buf_push_u16(shExts, 0x0304);
+
+    tls_buf_push_u16(shExts, TLS_EXT_KEY_SHARE);
+    tls_buf_push_u16(shExts, (ushort) (4 + serverKeyShare.length));
+    tls_buf_push_u16(shExts, activeGroup.value());
+    tls_buf_push_u16(shExts, (ushort) serverKeyShare.length);
+    tls_buf_push_bytes(shExts, serverKeyShare);
+
+    tls_buf_push_u16(shBody, (ushort) shExts.size());
+    tls_buf_push_bytes(shBody, shExts.toArray());
+
+    ubyte[] shMsg = tls_wrap_handshake(TLS_HS_SERVER_HELLO, shBody.toArray());
+    appendTranscript(shMsg);
+    tls_send_plaintext_record(sock, TLS_RECORD_HANDSHAKE, 0x0303, shMsg);
+    tls_send_plaintext_record(sock, TLS_RECORD_CCS, 0x0303, (ubyte[]) { 1 });
+
+    // Key schedule
+    HashAlgorithm alg = tls_suite_hash(activeSuite);
+    ulong hLen = tls_suite_hash_len(activeSuite);
+    ubyte[] zeros = new ubyte[hLen];
+    for (ulong i = 0; i < hLen; i++) zeros[i] = 0;
+    ubyte[] emptyHash = hash_bytes(alg, new ubyte[0]);
+
+    ubyte[] earlySecret = hkdf_extract(alg, zeros, zeros);
+    ubyte[] derivedEarly = tls13_derive_secret(alg, earlySecret, "derived", emptyHash);
+    ubyte[] hsSecret = hkdf_extract(alg, derivedEarly, sharedSecret);
+    secure_zero(sharedSecret);
+    secure_zero(earlySecret);
+    secure_zero(derivedEarly);
+
+    ubyte[] chShHash = currentTranscriptHash(alg);
+    ubyte[] cHsTraffic = tls13_derive_secret(alg, hsSecret, "c hs traffic", chShHash);
+    ubyte[] sHsTraffic = tls13_derive_secret(alg, hsSecret, "s hs traffic", chShHash);
+
+    readCipher = new TlsTrafficState(activeSuite, cHsTraffic);
+    writeCipher = new TlsTrafficState(activeSuite, sHsTraffic);
+
+    // 1. EncryptedExtensions
+    ArrayList<ubyte> eeExts = new ArrayList<ubyte>(32);
+    if (negotiatedAlpnVal.length > 0) {
+      tls_buf_push_u16(eeExts, TLS_EXT_ALPN);
+      tls_buf_push_u16(eeExts, (ushort) (3 + negotiatedAlpnVal.length));
+      tls_buf_push_u16(eeExts, (ushort) (1 + negotiatedAlpnVal.length));
+      tls_buf_push_u8(eeExts, (ubyte) negotiatedAlpnVal.length);
+      tls_buf_push_bytes(eeExts, negotiatedAlpnVal.toBytes());
+    }
+    ArrayList<ubyte> eeBody = new ArrayList<ubyte>(2 + eeExts.size());
+    tls_buf_push_u16(eeBody, (ushort) eeExts.size());
+    tls_buf_push_bytes(eeBody, eeExts.toArray());
+    ubyte[] eeMsg = tls_wrap_handshake(TLS_HS_ENCRYPTED_EXTS, eeBody.toArray());
+    appendTranscript(eeMsg);
+    sendEncryptedRecord(TLS_RECORD_HANDSHAKE, eeMsg);
+
+    // 2. Certificate
+    ArrayList<ubyte> certEntries = new ArrayList<ubyte>(1024);
+    for (ulong i = 0; i < serverCfg.identityVal.certChain.length; i++) {
+      ubyte[] cDer = serverCfg.identityVal.certChain[i].rawDer;
+      tls_buf_push_u24(certEntries, cDer.length);
+      tls_buf_push_bytes(certEntries, cDer);
+      tls_buf_push_u16(certEntries, 0); // empty extensions
+    }
+    ArrayList<ubyte> certBody = new ArrayList<ubyte>(4 + certEntries.size());
+    tls_buf_push_u8(certBody, 0); // empty request_context
+    tls_buf_push_u24(certBody, certEntries.size());
+    tls_buf_push_bytes(certBody, certEntries.toArray());
+    ubyte[] certMsg = tls_wrap_handshake(TLS_HS_CERTIFICATE, certBody.toArray());
+    appendTranscript(certMsg);
+    sendEncryptedRecord(TLS_RECORD_HANDSHAKE, certMsg);
+
+    // 3. CertificateVerify
+    ubyte[] cvInput = tls13_cert_verify_input("TLS 1.3, server CertificateVerify", currentTranscriptHash(alg));
+    ushort sigScheme = 0;
+    ubyte[] sigBytes = new ubyte[0];
+    if (serverCfg.identityVal.keyAlg == X509KeyAlgorithm.ED25519) {
+      sigScheme = TLS_SIG_ED25519;
+      sigBytes = ed25519_sign(serverCfg.identityVal.ecPrivBytes, cvInput);
+    } else if (serverCfg.identityVal.keyAlg == X509KeyAlgorithm.EC_P256) {
+      sigScheme = TLS_SIG_ECDSA_P256_SHA256;
+      sigBytes = p256_ecdsa_sign(serverCfg.identityVal.ecPrivBytes, cvInput).toDer();
+    } else if (serverCfg.identityVal.keyAlg == X509KeyAlgorithm.RSA) {
+      if (alg == HashAlgorithm.SHA384) {
+        sigScheme = TLS_SIG_RSA_PSS_SHA384;
+        sigBytes = rsa_pss_sign(serverCfg.identityVal.rsaPriv, HashAlgorithm.SHA384, cvInput);
+      } else {
+        sigScheme = TLS_SIG_RSA_PSS_SHA256;
+        sigBytes = rsa_pss_sign(serverCfg.identityVal.rsaPriv, HashAlgorithm.SHA256, cvInput);
+      }
+    } else {
+      throw new TlsException("Unsupported server identity key algorithm");
+    }
+
+    ArrayList<ubyte> cvBody = new ArrayList<ubyte>(4 + sigBytes.length);
+    tls_buf_push_u16(cvBody, sigScheme);
+    tls_buf_push_u16(cvBody, (ushort) sigBytes.length);
+    tls_buf_push_bytes(cvBody, sigBytes);
+    ubyte[] cvMsg = tls_wrap_handshake(TLS_HS_CERT_VERIFY, cvBody.toArray());
+    appendTranscript(cvMsg);
+    sendEncryptedRecord(TLS_RECORD_HANDSHAKE, cvMsg);
+
+    // 4. Server Finished
+    ubyte[] sfBody = tls13_compute_finished(alg, sHsTraffic, currentTranscriptHash(alg));
+    ubyte[] sfMsg = tls_wrap_handshake(TLS_HS_FINISHED, sfBody);
+    appendTranscript(sfMsg);
+    sendEncryptedRecord(TLS_RECORD_HANDSHAKE, sfMsg);
+
+    // Precompute expected client Finished and application traffic secrets
+    ubyte[] chSfHash = currentTranscriptHash(alg);
+    serverExpectedClientFin = tls13_compute_finished(alg, cHsTraffic, chSfHash);
+
+    ubyte[] derivedHs = tls13_derive_secret(alg, hsSecret, "derived", emptyHash);
+    ubyte[] masterSecret = hkdf_extract(alg, derivedHs, zeros);
+    serverAppReadSecret = tls13_derive_secret(alg, masterSecret, "c ap traffic", chSfHash);
+    serverAppWriteSecret = tls13_derive_secret(alg, masterSecret, "s ap traffic", chSfHash);
+    secure_zero(hsSecret);
+    secure_zero(derivedHs);
+    secure_zero(masterSecret);
+    secure_zero(cHsTraffic);
+    secure_zero(sHsTraffic);
+  }
+
+  /** Step 2 of server handshake: verifies client `Finished` and switches to application traffic keys. */
+  public void readClientFinished() {
+    if (isClientMode) throw new TlsException("readClientFinished() is only valid on TLS servers");
+
+    TlsHsMessage cf = readHandshakeMessage(true);
+    if (cf.msgType != TLS_HS_FINISHED) {
+      throw new TlsException("Expected client Finished (20), got \{cf.msgType}", 10);
+    }
+    boolean ok = constant_time_equal(cf.body, serverExpectedClientFin);
+    secure_zero(serverExpectedClientFin);
+    if (!ok) {
+      sendAlert(2, 51);
+      throw new TlsException("TLS 1.3 client Finished verify_data mismatch", 51);
+    }
+
+    readCipher.wipe();
+    writeCipher.wipe();
+    readCipher = new TlsTrafficState(activeSuite, serverAppReadSecret);
+    writeCipher = new TlsTrafficState(activeSuite, serverAppWriteSecret);
+    secure_zero(serverAppReadSecret);
+    secure_zero(serverAppWriteSecret);
+    transcript.clear();
+    handshakeDone = true;
+  }
+
+  /** Performs the full synchronous TLS 1.3 handshake (client or server). */
+  public void handshake() {
+    if (handshakeDone) return;
+    if (isClientMode) {
+      writeClientHello();
+      readServerFlightAndSendFinished();
+    } else {
+      acceptClientHelloAndSendServerFlight();
+      readClientFinished();
+    }
+  }
+
+  // ==================== Application Data I/O ====================
+
+  private void handlePostHandshakeBytes(Slice<const ubyte> data) {
+    for (ulong i = 0; i < data.length; i++) {
+      hsInBuf.add(data.buffer[i]);
+    }
+    while (hsInBuf.size() >= 4) {
+      ulong bodyLen = (((ulong) hsInBuf[1]) << 16) | (((ulong) hsInBuf[2]) << 8) | (ulong) hsInBuf[3];
+      ulong total = 4 + bodyLen;
+      if (hsInBuf.size() < total) {
+        break;
+      }
+      ubyte msgType = hsInBuf[0];
+      ubyte updateReq = (msgType == TLS_HS_KEY_UPDATE && bodyLen == 1) ? hsInBuf[4] : 0u8;
+
+      ulong rem = hsInBuf.size() - total;
+      ArrayList<ubyte> nextBuf = new ArrayList<ubyte>(rem > 16 ? rem : 16ul);
+      for (ulong i = 0; i < rem; i++) nextBuf.add(hsInBuf[total + i]);
+      hsInBuf = nextBuf;
+
+      if (msgType == TLS_HS_KEY_UPDATE) {
+        readCipher.updateTrafficSecret();
+        if (updateReq == 1) {
+          ubyte[] reply = tls_wrap_handshake(TLS_HS_KEY_UPDATE, (ubyte[]) { 0 });
+          sendEncryptedRecord(TLS_RECORD_HANDSHAKE, reply);
+          writeCipher.updateTrafficSecret();
+        }
+      }
+      // NewSessionTicket (4) is safely ignored for stateless connections
+    }
+  }
+
+  internal ulong readRaw(ubyte* dst, ulong len) {
+    if (closed) throw new TlsException("TlsStream is closed");
+    if (!handshakeDone) handshake();
+    if (len == 0) return 0;
+
+    while (appInPos >= appInBuf.length) {
+      if (peerClosed) {
+        return 0;
+      }
+      TlsPlainRecord rec = readNextRecord(true);
+      if (peerClosed && rec.payload.length == 0) {
+        return 0;
+      }
+      if (rec.contentType == TLS_RECORD_APPDATA) {
+        if (rec.payload.length > 0) {
+          appInBuf = rec.payload;
+          appInPos = 0;
+          break;
+        }
+      } else if (rec.contentType == TLS_RECORD_HANDSHAKE) {
+        handlePostHandshakeBytes(rec.payload);
+      } else {
+        throw new TlsException("Unexpected TLS record type \{rec.contentType} during application data", 10);
+      }
+    }
+
+    ulong avail = appInBuf.length - appInPos;
+    ulong take = len < avail ? len : avail;
+    mem.copy((void*) dst, (const void*) (appInBuf.buffer + appInPos), take);
+    appInPos += take;
+    if (appInPos >= appInBuf.length) {
+      appInBuf = new ubyte[0];
+      appInPos = 0;
+    }
+    return take;
+  }
+
+  internal ulong writeRaw(const ubyte* src, ulong len) {
+    if (closed) throw new TlsException("TlsStream is closed");
+    if (!handshakeDone) handshake();
+    ulong off = 0;
+    while (off < len) {
+      ulong chunk = (len - off) < TLS_MAX_PLAINTEXT_LEN ? (len - off) : TLS_MAX_PLAINTEXT_LEN;
+      ubyte[] sliceBuf = new ubyte[chunk];
+      mem.copy((void*) sliceBuf.buffer, (const void*) (src + off), chunk);
+      sendEncryptedRecord(TLS_RECORD_APPDATA, sliceBuf);
+      off += chunk;
+    }
+    return len;
+  }
+
+  /** Reads up to `buffer.length` decrypted application bytes (`0` on `close_notify` EOF). */
+  public ulong read(Slice<ubyte> buffer) {
+    if (buffer.length == 0) return 0;
+    return readRaw(buffer.buffer, buffer.length);
+  }
+
+  /** Reads all decrypted application bytes until the peer closes the TLS session (`close_notify`). */
+  public ubyte[] readAllBytes() {
+    ArrayList<ubyte> out = new ArrayList<ubyte>(1024);
+    ubyte[] chunk = new ubyte[4096];
+    while (true) {
+      ulong n = readRaw(chunk.buffer, chunk.length);
+      if (n == 0) break;
+      for (ulong i = 0; i < n; i++) out.add(chunk[i]);
+    }
+    return out.toArray();
+  }
+
+  /** Encrypts and writes all bytes of `data`, automatically fragmenting into TLS 1.3 records. */
+  public ulong write(Slice<const ubyte> data) {
+    if (data.length == 0) return 0;
+    return writeRaw(data.buffer, data.length);
+  }
+
+  /** Encrypts and writes UTF-8 `text`. */
+  public ulong write(string text) {
+    return write(text.toBytes());
+  }
+
+  /** Sends TLS `close_notify`, wipes traffic keys, and closes the underlying `TcpStream`. */
+  @Override
+  public synchronized void close() {
+    if (closed) return;
+    closed = true;
+    if (handshakeDone && !sock.isClosed) {
+      sendAlert(1, 0); // close_notify
+    }
+    if (readCipher != null) { readCipher.wipe(); readCipher = null; }
+    if (writeCipher != null) { writeCipher.wipe(); writeCipher = null; }
+    sock.close();
+  }
+}

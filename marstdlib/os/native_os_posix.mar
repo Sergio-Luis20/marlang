@@ -32,10 +32,15 @@ private extern int _NSGetExecutablePath(byte* buf, uint* bufsize);
 @Platform(arch = "aarch64")
 @Actual const string ARCH_NAME = "aarch64";
 
+@Expect
+private const int POSIX_SC_NPROCESSORS_ONLN;
+
 @Platform(os = "linux")
+@Actual
 private const int POSIX_SC_NPROCESSORS_ONLN = 84;
 
 @Platform(os = "macos")
+@Actual
 private const int POSIX_SC_NPROCESSORS_ONLN = 58;
 
 @Actual internal uint native_os_pid() {

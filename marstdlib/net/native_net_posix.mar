@@ -1,0 +1,660 @@
+@file:Platform(osFamily = "unix")
+import parent net;
+
+// ==================== POSIX / BSD Socket Bindings (Linux & macOS) ====================
+
+@Platform(os = "linux")
+private extern int* __errno_location();
+
+@Platform(os = "macos")
+private extern int* __error();
+
+@Expect
+private int net_posix_errno();
+
+@Platform(os = "linux")
+@Actual
+private int net_posix_errno() { return *__errno_location(); }
+
+@Platform(os = "macos")
+@Actual
+private int net_posix_errno() { return *__error(); }
+
+private const int POSIX_AF_INET     = 2;
+private const int POSIX_SOCK_STREAM = 1;
+private const int POSIX_SOCK_DGRAM  = 2;
+private const int POSIX_IPPROTO_TCP = 6;
+private const int POSIX_IPPROTO_UDP = 17;
+private const int POSIX_IPPROTO_IPV6 = 41;
+private const int POSIX_TCP_NODELAY = 1;
+private const int POSIX_F_GETFL     = 3;
+private const int POSIX_F_SETFL     = 4;
+private const int POSIX_EINTR       = 4;
+private const short POSIX_POLLIN    = 1;
+private const short POSIX_POLLOUT   = 4;
+
+@Expect private const int POSIX_AF_INET6;
+@Expect private const int POSIX_SOL_SOCKET;
+@Expect private const int POSIX_SO_REUSEADDR;
+@Expect private const int POSIX_SO_ERROR;
+@Expect private const int POSIX_SO_BROADCAST;
+@Expect private const int POSIX_SO_KEEPALIVE;
+@Expect private const int POSIX_SO_RCVTIMEO;
+@Expect private const int POSIX_SO_SNDTIMEO;
+@Expect private const int POSIX_IPV6_V6ONLY;
+@Expect private const int POSIX_O_NONBLOCK;
+@Expect private const int POSIX_MSG_NOSIGNAL;
+@Expect private const int POSIX_EAGAIN;
+@Expect private const int POSIX_EADDRINUSE;
+@Expect private const int POSIX_ECONNRESET;
+@Expect private const int POSIX_ETIMEDOUT;
+@Expect private const int POSIX_ECONNREFUSED;
+@Expect private const int POSIX_EINPROGRESS;
+
+@Platform(os = "linux")
+@Actual private const int POSIX_AF_INET6     = 10;
+@Platform(os = "linux")
+@Actual private const int POSIX_SOL_SOCKET   = 1;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_REUSEADDR = 2;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_ERROR     = 4;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_BROADCAST = 6;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_KEEPALIVE = 9;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_RCVTIMEO  = 20;
+@Platform(os = "linux")
+@Actual private const int POSIX_SO_SNDTIMEO  = 21;
+@Platform(os = "linux")
+@Actual private const int POSIX_IPV6_V6ONLY  = 26;
+@Platform(os = "linux")
+@Actual private const int POSIX_O_NONBLOCK   = 0x0800;
+@Platform(os = "linux")
+@Actual private const int POSIX_MSG_NOSIGNAL = 0x4000;
+@Platform(os = "linux")
+@Actual private const int POSIX_EAGAIN       = 11;
+@Platform(os = "linux")
+@Actual private const int POSIX_EADDRINUSE   = 98;
+@Platform(os = "linux")
+@Actual private const int POSIX_ECONNRESET   = 104;
+@Platform(os = "linux")
+@Actual private const int POSIX_ETIMEDOUT    = 110;
+@Platform(os = "linux")
+@Actual private const int POSIX_ECONNREFUSED = 111;
+@Platform(os = "linux")
+@Actual private const int POSIX_EINPROGRESS  = 115;
+
+@Platform(os = "macos")
+@Actual private const int POSIX_AF_INET6     = 30;
+@Platform(os = "macos")
+@Actual private const int POSIX_SOL_SOCKET   = 0xFFFF;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_REUSEADDR = 0x0004;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_KEEPALIVE = 0x0008;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_BROADCAST = 0x0020;
+@Platform(os = "macos")
+private const int POSIX_SO_NOSIGPIPE         = 0x1022;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_SNDTIMEO  = 0x1005;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_RCVTIMEO  = 0x1006;
+@Platform(os = "macos")
+@Actual private const int POSIX_SO_ERROR     = 0x1007;
+@Platform(os = "macos")
+@Actual private const int POSIX_IPV6_V6ONLY  = 27;
+@Platform(os = "macos")
+@Actual private const int POSIX_O_NONBLOCK   = 0x0004;
+@Platform(os = "macos")
+@Actual private const int POSIX_MSG_NOSIGNAL = 0;
+@Platform(os = "macos")
+@Actual private const int POSIX_EAGAIN       = 35;
+@Platform(os = "macos")
+@Actual private const int POSIX_EINPROGRESS  = 36;
+@Platform(os = "macos")
+@Actual private const int POSIX_EADDRINUSE   = 48;
+@Platform(os = "macos")
+@Actual private const int POSIX_ECONNRESET   = 54;
+@Platform(os = "macos")
+@Actual private const int POSIX_ETIMEDOUT    = 60;
+@Platform(os = "macos")
+@Actual private const int POSIX_ECONNREFUSED = 61;
+
+@Platform(os = "linux")
+private struct PosixAddrInfo {
+  public int ai_flags;
+  public int ai_family;
+  public int ai_socktype;
+  public int ai_protocol;
+  public uint ai_addrlen;
+  public ubyte* ai_addr;
+  public byte* ai_canonname;
+  public PosixAddrInfo* ai_next;
+}
+
+@Platform(os = "macos")
+private struct PosixAddrInfo {
+  public int ai_flags;
+  public int ai_family;
+  public int ai_socktype;
+  public int ai_protocol;
+  public uint ai_addrlen;
+  public byte* ai_canonname;
+  public ubyte* ai_addr;
+  public PosixAddrInfo* ai_next;
+}
+
+private struct PosixPollFd {
+  public int fd;
+  public short events;
+  public short revents;
+}
+
+@Platform(os = "linux")
+private struct PosixTimeval {
+  public long tv_sec;
+  public long tv_usec;
+}
+
+@Platform(os = "macos")
+private struct PosixTimeval {
+  public long tv_sec;
+  public int tv_usec;
+}
+
+private extern int socket(int domain, int stype, int protocol);
+private extern int close(int fd);
+private extern int bind(int fd, const void* addr, uint addrlen);
+private extern int listen(int fd, int backlog);
+private extern int accept(int fd, void* addr, uint* addrlen);
+private extern int connect(int fd, const void* addr, uint addrlen);
+private extern long send(int fd, const void* buf, ulong len, int flags);
+private extern long recv(int fd, void* buf, ulong len, int flags);
+private extern long sendto(int fd, const void* buf, ulong len, int flags, const void* dest, uint addrlen);
+private extern long recvfrom(int fd, void* buf, ulong len, int flags, void* src, uint* addrlen);
+private extern int shutdown(int fd, int how);
+private extern int setsockopt(int fd, int level, int optname, const void* optval, uint optlen);
+private extern int getsockopt(int fd, int level, int optname, void* optval, uint* optlen);
+private extern int getsockname(int fd, void* addr, uint* addrlen);
+private extern int getpeername(int fd, void* addr, uint* addrlen);
+private extern int fcntl(int fd, int cmd, int arg);
+private extern int poll(PosixPollFd* fds, ulong nfds, int timeout);
+private extern int getaddrinfo(const byte* node, const byte* service, const PosixAddrInfo* hints, PosixAddrInfo** res);
+private extern void freeaddrinfo(PosixAddrInfo* res);
+
+private void posix_throw_net_error(string op, int err) {
+  if (err == POSIX_ETIMEDOUT || err == POSIX_EAGAIN) {
+    throw new SocketTimeoutException("\{op} timed out (errno \{err})", err);
+  }
+  if (err == POSIX_ECONNREFUSED) {
+    throw new ConnectException("\{op} failed: connection refused (errno \{err})", err);
+  }
+  if (err == POSIX_EADDRINUSE) {
+    throw new BindException("\{op} failed: address already in use (errno \{err})", err);
+  }
+  throw new NetException("\{op} failed (errno \{err})", err);
+}
+
+@Expect
+private uint posix_encode_sockaddr(SocketAddr addr, ubyte* outBuf);
+
+@Platform(os = "linux")
+@Actual
+private uint posix_encode_sockaddr(SocketAddr addr, ubyte* outBuf) {
+  mem.fill((void*) outBuf, 0, 128);
+  if (addr.ip.isV4) {
+    Ipv4Addr v4 = addr.ip.asV4();
+    bytes.write_u16_le(outBuf, (ushort) POSIX_AF_INET);
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    outBuf[4] = v4.a;
+    outBuf[5] = v4.b;
+    outBuf[6] = v4.c;
+    outBuf[7] = v4.d;
+    return 16u32;
+  } else {
+    Ipv6Addr v6 = addr.ip.asV6();
+    ubyte[] raw = v6.toBytes();
+    bytes.write_u16_le(outBuf, (ushort) POSIX_AF_INET6);
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    mem.copy((void*) (outBuf + 8), (const void*) raw.buffer, 16);
+    return 28u32;
+  }
+}
+
+@Platform(os = "macos")
+@Actual
+private uint posix_encode_sockaddr(SocketAddr addr, ubyte* outBuf) {
+  mem.fill((void*) outBuf, 0, 128);
+  if (addr.ip.isV4) {
+    Ipv4Addr v4 = addr.ip.asV4();
+    outBuf[0] = 16;
+    outBuf[1] = (ubyte) POSIX_AF_INET;
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    outBuf[4] = v4.a;
+    outBuf[5] = v4.b;
+    outBuf[6] = v4.c;
+    outBuf[7] = v4.d;
+    return 16u32;
+  } else {
+    Ipv6Addr v6 = addr.ip.asV6();
+    ubyte[] raw = v6.toBytes();
+    outBuf[0] = 28;
+    outBuf[1] = (ubyte) POSIX_AF_INET6;
+    bytes.write_u16_be(outBuf + 2, addr.port);
+    mem.copy((void*) (outBuf + 8), (const void*) raw.buffer, 16);
+    return 28u32;
+  }
+}
+
+@Expect
+private int posix_sockaddr_af(const ubyte* buf);
+
+@Platform(os = "linux")
+@Actual
+private int posix_sockaddr_af(const ubyte* buf) {
+  return (int) bytes.read_u16_le(buf);
+}
+
+@Platform(os = "macos")
+@Actual
+private int posix_sockaddr_af(const ubyte* buf) {
+  return (int) buf[1];
+}
+
+private SocketAddr posix_decode_sockaddr(const ubyte* buf) {
+  int af = posix_sockaddr_af(buf);
+  ushort port = bytes.read_u16_be(buf + 2);
+  if (af == POSIX_AF_INET) {
+    return SocketAddr.v4(buf[4], buf[5], buf[6], buf[7], port);
+  }
+  if (af == POSIX_AF_INET6) {
+    ubyte[] raw = new ubyte[16];
+    mem.copy((void*) raw.buffer, (const void*) (buf + 8), 16);
+    return SocketAddr.of(Ipv6Addr.fromBytes(raw), port);
+  }
+  throw new NetException("Unsupported socket address family: \{af}");
+}
+
+@Expect
+private void posix_disable_sigpipe(int fd);
+
+@Platform(os = "linux")
+@Actual
+private void posix_disable_sigpipe(int fd) {
+  // Linux suppresses SIGPIPE per call via MSG_NOSIGNAL
+}
+
+@Platform(os = "macos")
+@Actual
+private void posix_disable_sigpipe(int fd) {
+  int one = 1;
+  setsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_NOSIGPIPE, (const void*) &one, 4u32);
+}
+
+private void posix_set_nb(int fd, boolean enabled) {
+  int flags = fcntl(fd, POSIX_F_GETFL, 0);
+  if (flags < 0) {
+    posix_throw_net_error("fcntl(F_GETFL)", net_posix_errno());
+  }
+  int next = enabled ? (flags | POSIX_O_NONBLOCK) : (flags & (~POSIX_O_NONBLOCK));
+  if (fcntl(fd, POSIX_F_SETFL, next) < 0) {
+    posix_throw_net_error("fcntl(F_SETFL)", net_posix_errno());
+  }
+}
+
+@Actual internal IpAddr[] native_dns_resolve(string host) {
+  PosixAddrInfo hints;
+  mem.fill((void*) &hints, 0, sizeof(PosixAddrInfo));
+  hints.ai_family = 0; // AF_UNSPEC
+  hints.ai_socktype = POSIX_SOCK_STREAM;
+
+  PosixAddrInfo* res = null;
+  int rc = getaddrinfo(host.cString(), null, &hints, &res);
+  if (rc != 0 || res == null) {
+    throw new UnknownHostException("Failed to resolve host '\{host}' (gai \{rc})", rc);
+  }
+
+  ArrayList<IpAddr> out = new ArrayList<IpAddr>();
+  try {
+    PosixAddrInfo* cur = res;
+    while (cur != null) {
+      if (cur.ai_addr != null) {
+        if (cur.ai_family == POSIX_AF_INET) {
+          const ubyte* p = cur.ai_addr;
+          IpAddr ip = IpAddr.v4(p[4], p[5], p[6], p[7]);
+          if (!out.contains(ip)) {
+            out.add(ip);
+          }
+        } else if (cur.ai_family == POSIX_AF_INET6) {
+          ubyte[] raw = new ubyte[16];
+          mem.copy((void*) raw.buffer, (const void*) (cur.ai_addr + 8), 16);
+          IpAddr ip = IpAddr.of(Ipv6Addr.fromBytes(raw));
+          if (!out.contains(ip)) {
+            out.add(ip);
+          }
+        }
+      }
+      cur = cur.ai_next;
+    }
+  } finally {
+    freeaddrinfo(res);
+  }
+
+  if (out.isEmpty()) {
+    throw new UnknownHostException("No IPv4/IPv6 addresses found for host '\{host}'");
+  }
+  return out.toArray();
+}
+
+@Actual internal long native_socket_open(boolean isV6, boolean isUdp) {
+  int af = isV6 ? POSIX_AF_INET6 : POSIX_AF_INET;
+  int stype = isUdp ? POSIX_SOCK_DGRAM : POSIX_SOCK_STREAM;
+  int proto = isUdp ? POSIX_IPPROTO_UDP : POSIX_IPPROTO_TCP;
+  int fd = socket(af, stype, proto);
+  if (fd < 0) {
+    posix_throw_net_error("socket", net_posix_errno());
+  }
+  posix_disable_sigpipe(fd);
+  return (long) fd;
+}
+
+@Actual internal void native_socket_close(long handle) {
+  if (handle < 0) {
+    return;
+  }
+  close((int) handle);
+}
+
+@Actual internal void native_socket_bind(long handle, SocketAddr addr, boolean reuseAddr) {
+  int fd = (int) handle;
+  if (reuseAddr) {
+    int one = 1;
+    setsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_REUSEADDR, (const void*) &one, 4u32);
+  }
+  if (addr.ip.isV6) {
+    int v6only = 1;
+    setsockopt(fd, POSIX_IPPROTO_IPV6, POSIX_IPV6_V6ONLY, (const void*) &v6only, 4u32);
+  }
+  ubyte[128] sa;
+  uint saLen = posix_encode_sockaddr(addr, &sa[0]);
+  if (bind(fd, (const void*) &sa[0], saLen) != 0) {
+    int err = net_posix_errno();
+    if (err == POSIX_EADDRINUSE) {
+      throw new BindException("Cannot bind to \{addr}: address already in use (errno \{err})", err);
+    }
+    throw new BindException("Cannot bind to \{addr} (errno \{err})", err);
+  }
+}
+
+@Actual internal void native_socket_listen(long handle, int backlog) {
+  if (listen((int) handle, backlog) != 0) {
+    posix_throw_net_error("listen", net_posix_errno());
+  }
+}
+
+@Actual internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis) {
+  int fd = (int) handle;
+  ubyte[128] sa;
+  uint saLen = posix_encode_sockaddr(addr, &sa[0]);
+
+  if (timeoutMillis <= 0) {
+    while (true) {
+      if (connect(fd, (const void*) &sa[0], saLen) == 0) {
+        return;
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) {
+        continue;
+      }
+      throw new ConnectException("Failed to connect to \{addr} (errno \{err})", err);
+    }
+  }
+
+  posix_set_nb(fd, true);
+  try {
+    int rc = connect(fd, (const void*) &sa[0], saLen);
+    if (rc == 0) {
+      return;
+    }
+    int err = net_posix_errno();
+    if (err != POSIX_EINPROGRESS && err != POSIX_EAGAIN) {
+      throw new ConnectException("Failed to connect to \{addr} (errno \{err})", err);
+    }
+
+    PosixPollFd pfd;
+    pfd.fd = fd;
+    pfd.events = POSIX_POLLOUT;
+    pfd.revents = 0;
+    int tms = timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis;
+    int prc = poll(&pfd, 1, tms);
+    if (prc == 0) {
+      throw new SocketTimeoutException("Connect to \{addr} timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+    }
+    if (prc < 0) {
+      posix_throw_net_error("poll(connect)", net_posix_errno());
+    }
+
+    int soErr = 0;
+    uint optLen = 4u32;
+    if (getsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_ERROR, (void*) &soErr, &optLen) != 0) {
+      posix_throw_net_error("getsockopt(SO_ERROR)", net_posix_errno());
+    }
+    if (soErr != 0) {
+      throw new ConnectException("Failed to connect to \{addr} (errno \{soErr})", soErr);
+    }
+  } finally {
+    posix_set_nb(fd, false);
+  }
+}
+
+@Actual internal NativeAcceptResult native_socket_accept(long handle, long timeoutMillis, boolean nonBlockingTry) {
+  int fd = (int) handle;
+  if (nonBlockingTry || timeoutMillis > 0) {
+    PosixPollFd pfd;
+    pfd.fd = fd;
+    pfd.events = POSIX_POLLIN;
+    pfd.revents = 0;
+    int tms = nonBlockingTry ? 0 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
+    int prc = poll(&pfd, 1, tms);
+    if (prc == 0) {
+      if (nonBlockingTry) {
+        return NativeAcceptResult(-1, SocketAddr(), false);
+      }
+      throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+    }
+    if (prc < 0) {
+      posix_throw_net_error("poll(accept)", net_posix_errno());
+    }
+  }
+
+  ubyte[128] sa;
+  uint saLen = 128u32;
+  while (true) {
+    int cfd = accept(fd, (void*) &sa[0], &saLen);
+    if (cfd >= 0) {
+      posix_disable_sigpipe(cfd);
+      return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
+    }
+    int err = net_posix_errno();
+    if (err == POSIX_EINTR) {
+      continue;
+    }
+    if (nonBlockingTry && err == POSIX_EAGAIN) {
+      return NativeAcceptResult(-1, SocketAddr(), false);
+    }
+    posix_throw_net_error("accept", err);
+  }
+}
+
+@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len) {
+  if (len == 0) {
+    return 0;
+  }
+  int fd = (int) handle;
+  while (true) {
+    long n = recv(fd, (void*) buf, len, 0);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = net_posix_errno();
+    if (err == POSIX_EINTR) {
+      continue;
+    }
+    if (err == POSIX_ECONNRESET) {
+      throw new NetException("Connection reset by peer (errno \{err})", err);
+    }
+    posix_throw_net_error("recv", err);
+  }
+}
+
+@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len) {
+  if (len == 0) {
+    return 0;
+  }
+  int fd = (int) handle;
+  while (true) {
+    long n = send(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = net_posix_errno();
+    if (err == POSIX_EINTR) {
+      continue;
+    }
+    posix_throw_net_error("send", err);
+  }
+}
+
+@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len) {
+  int fd = (int) handle;
+  ubyte[128] sa;
+  uint saLen = 128u32;
+  while (true) {
+    long n = recvfrom(fd, (void*) buf, len, 0, (void*) &sa[0], &saLen);
+    if (n >= 0) {
+      return NativeUdpRecv((ulong) n, posix_decode_sockaddr(&sa[0]));
+    }
+    int err = net_posix_errno();
+    if (err == POSIX_EINTR) {
+      continue;
+    }
+    posix_throw_net_error("recvfrom", err);
+  }
+}
+
+@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
+  int fd = (int) handle;
+  ubyte[128] sa;
+  uint saLen = posix_encode_sockaddr(target, &sa[0]);
+  while (true) {
+    long n = sendto(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL, (const void*) &sa[0], saLen);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = net_posix_errno();
+    if (err == POSIX_EINTR) {
+      continue;
+    }
+    posix_throw_net_error("sendto", err);
+  }
+}
+
+@Actual internal void native_socket_shutdown(long handle, int mode) {
+  if (shutdown((int) handle, mode) != 0) {
+    posix_throw_net_error("shutdown", net_posix_errno());
+  }
+}
+
+@Actual internal SocketAddr native_socket_local_addr(long handle) {
+  ubyte[128] sa;
+  uint saLen = 128u32;
+  if (getsockname((int) handle, (void*) &sa[0], &saLen) != 0) {
+    posix_throw_net_error("getsockname", net_posix_errno());
+  }
+  return posix_decode_sockaddr(&sa[0]);
+}
+
+@Actual internal SocketAddr native_socket_peer_addr(long handle) {
+  ubyte[128] sa;
+  uint saLen = 128u32;
+  if (getpeername((int) handle, (void*) &sa[0], &saLen) != 0) {
+    posix_throw_net_error("getpeername", net_posix_errno());
+  }
+  return posix_decode_sockaddr(&sa[0]);
+}
+
+@Expect
+private PosixTimeval make_timeval(long timeoutMillis);
+
+@Platform(os = "linux")
+@Actual
+private PosixTimeval make_timeval(long timeoutMillis) {
+  PosixTimeval tv;
+  if (timeoutMillis <= 0) {
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+  } else {
+    tv.tv_sec = timeoutMillis / 1000;
+    tv.tv_usec = (timeoutMillis % 1000) * 1000;
+  }
+  return tv;
+}
+
+@Platform(os = "macos")
+@Actual
+private PosixTimeval make_timeval(long timeoutMillis) {
+  PosixTimeval tv;
+  if (timeoutMillis <= 0) {
+    tv.tv_sec = 0;
+    tv.tv_usec = 0;
+  } else {
+    tv.tv_sec = timeoutMillis / 1000;
+    tv.tv_usec = (int) ((timeoutMillis % 1000) * 1000);
+  }
+  return tv;
+}
+
+@Actual internal void native_socket_set_timeout(long handle, boolean isRead, long timeoutMillis) {
+  PosixTimeval tv = make_timeval(timeoutMillis);
+  int opt = isRead ? POSIX_SO_RCVTIMEO : POSIX_SO_SNDTIMEO;
+  if (setsockopt((int) handle, POSIX_SOL_SOCKET, opt, (const void*) &tv, (uint) sizeof(PosixTimeval)) != 0) {
+    posix_throw_net_error("setsockopt(timeout)", net_posix_errno());
+  }
+}
+
+@Actual internal void native_socket_set_nodelay(long handle, boolean enabled) {
+  int v = enabled ? 1 : 0;
+  if (setsockopt((int) handle, POSIX_IPPROTO_TCP, POSIX_TCP_NODELAY, (const void*) &v, 4u32) != 0) {
+    posix_throw_net_error("setsockopt(TCP_NODELAY)", net_posix_errno());
+  }
+}
+
+@Actual internal boolean native_socket_get_nodelay(long handle) {
+  int v = 0;
+  uint len = 4u32;
+  if (getsockopt((int) handle, POSIX_IPPROTO_TCP, POSIX_TCP_NODELAY, (void*) &v, &len) != 0) {
+    posix_throw_net_error("getsockopt(TCP_NODELAY)", net_posix_errno());
+  }
+  return v != 0;
+}
+
+@Actual internal void native_socket_set_keepalive(long handle, boolean enabled) {
+  int v = enabled ? 1 : 0;
+  if (setsockopt((int) handle, POSIX_SOL_SOCKET, POSIX_SO_KEEPALIVE, (const void*) &v, 4u32) != 0) {
+    posix_throw_net_error("setsockopt(SO_KEEPALIVE)", net_posix_errno());
+  }
+}
+
+@Actual internal void native_socket_set_broadcast(long handle, boolean enabled) {
+  int v = enabled ? 1 : 0;
+  if (setsockopt((int) handle, POSIX_SOL_SOCKET, POSIX_SO_BROADCAST, (const void*) &v, 4u32) != 0) {
+    posix_throw_net_error("setsockopt(SO_BROADCAST)", net_posix_errno());
+  }
+}
+
+@Actual internal void native_socket_set_nonblocking(long handle, boolean enabled) {
+  posix_set_nb((int) handle, enabled);
+}
