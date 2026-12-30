@@ -1136,8 +1136,45 @@ final class LlvmArcCodegen {
         registerSlotCleanup(slotPtr, type, false, fn);
     }
 
+    void pushTempContext(CodegenContext ctx) {
+        activeTempCtxs.push(ctx);
+    }
+
+    void popTempContext() {
+        activeTempCtxs.pop();
+    }
+
+    private void emitAsyncTempUnwind(String markSlot, CodegenContext ctx) {
+        FunctionBuilder fn = ctx.fn();
+        String saved = fn.nextTemp("async.tm");
+        String bodyMark = fn.nextTemp("async.bm");
+        String isNull = fn.nextTemp("async.tmn");
+        String effMark = fn.nextTemp("async.tmeff");
+        fn.emit(saved + " = load ptr, ptr " + markSlot);
+        fn.emit(bodyMark + " = load ptr, ptr " + ctx.asyncState.bodyArcMarkSlot());
+        fn.emit(isNull + " = icmp eq ptr " + saved + ", null");
+        fn.emit(effMark + " = select i1 " + isNull + ", ptr " + bodyMark + ", ptr " + saved);
+        emitArcUnwindTo(effMark, fn);
+    }
+
     void runInTempScope(CodegenContext ctx, Runnable body) {
         FunctionBuilder fn = ctx.fn();
+        if (ctx.isAsyncPoll()) {
+            String markSlot = fn.emitEntryAlloca("ptr", "async.tmark");
+            fn.emitEntryArcInit("store ptr null, ptr " + markSlot);
+            String mark = emitArcMark(fn);
+            fn.emit("store ptr " + mark + ", ptr " + markSlot);
+            activeTempCtxs.push(ctx);
+            try {
+                body.run();
+            } finally {
+                activeTempCtxs.pop();
+            }
+            if (!fn.isTerminated()) {
+                emitAsyncTempUnwind(markSlot, ctx);
+            }
+            return;
+        }
         String mark = emitArcMark(fn);
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(mark));
         activeTempCtxs.push(ctx);
@@ -1154,6 +1191,23 @@ final class LlvmArcCodegen {
 
     LlvmValue evalInTempScope(CodegenContext ctx, Supplier<LlvmValue> body) {
         FunctionBuilder fn = ctx.fn();
+        if (ctx.isAsyncPoll()) {
+            String markSlot = fn.emitEntryAlloca("ptr", "async.tmark");
+            fn.emitEntryArcInit("store ptr null, ptr " + markSlot);
+            String mark = emitArcMark(fn);
+            fn.emit("store ptr " + mark + ", ptr " + markSlot);
+            activeTempCtxs.push(ctx);
+            LlvmValue val;
+            try {
+                val = body.get();
+            } finally {
+                activeTempCtxs.pop();
+            }
+            if (!fn.isTerminated()) {
+                emitAsyncTempUnwind(markSlot, ctx);
+            }
+            return val;
+        }
         String mark = emitArcMark(fn);
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(mark));
         activeTempCtxs.push(ctx);
@@ -1181,6 +1235,26 @@ final class LlvmArcCodegen {
             Supplier<LlvmValue> body
     ) {
         FunctionBuilder fn = ctx.fn();
+        if (ctx.isAsyncPoll()) {
+            String markSlot = fn.emitEntryAlloca("ptr", "async.tmark");
+            fn.emitEntryArcInit("store ptr null, ptr " + markSlot);
+            String mark = emitArcMark(fn);
+            fn.emit("store ptr " + mark + ", ptr " + markSlot);
+            activeTempCtxs.push(ctx);
+            LlvmValue val;
+            try {
+                val = body.get();
+            } finally {
+                activeTempCtxs.pop();
+            }
+            if (!fn.isTerminated()) {
+                if (needsArc(targetType)) {
+                    emitRetainValue(val.operand(), targetType, isWeak, fn);
+                }
+                emitAsyncTempUnwind(markSlot, ctx);
+            }
+            return val;
+        }
         String mark = emitArcMark(fn);
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(mark));
         activeTempCtxs.push(ctx);
@@ -1201,6 +1275,10 @@ final class LlvmArcCodegen {
     }
 
     void runInBlockScope(CodegenContext ctx, Runnable body) {
+        if (ctx.isAsyncPoll()) {
+            body.run();
+            return;
+        }
         FunctionBuilder fn = ctx.fn();
         String mark = emitArcMark(fn);
         ctx.pushCleanup(new CodegenContext.ArcScopeCleanup(mark));

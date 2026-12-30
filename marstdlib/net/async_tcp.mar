@@ -2,15 +2,15 @@ import parent net;
 
 // ==================== Stackless Async TCP Futures ====================
 
-internal class AsyncTcpConnectFuture implements Future<AsyncTcpStream> {
+internal class AsyncTcpConnectPromise implements Promise<AsyncTcpStream> {
   private SocketAddr addr;
   private TcpStream raw;
-  private Future<IOEvent> waitFut;
+  private Promise<IOEvent> waitProm;
 
-  internal AsyncTcpConnectFuture(SocketAddr addr) {
+  internal AsyncTcpConnectPromise(SocketAddr addr) {
     this.addr = addr;
     this.raw = null;
-    this.waitFut = null;
+    this.waitProm = null;
   }
 
   @Override
@@ -22,31 +22,31 @@ internal class AsyncTcpConnectFuture implements Future<AsyncTcpStream> {
         raw = null;
         return Poll<AsyncTcpStream>.ready(new AsyncTcpStream(done));
       }
-      waitFut = async_wait_io(raw, IOInterest.WRITABLE, null);
+      waitProm = async_wait_io(raw, IOInterest.WRITABLE, null);
     }
     while (true) {
-      Poll<IOEvent> ev = waitFut.poll(cx);
+      Poll<IOEvent> ev = waitProm.poll(cx);
       if (ev.isPending) {
         return Poll<AsyncTcpStream>.pending();
       }
       if (raw.finishConnect()) {
         TcpStream done = raw;
         raw = null;
-        waitFut = null;
+        waitProm = null;
         return Poll<AsyncTcpStream>.ready(new AsyncTcpStream(done));
       }
-      waitFut = async_wait_io(raw, IOInterest.WRITABLE, null);
+      waitProm = async_wait_io(raw, IOInterest.WRITABLE, null);
     }
   }
 }
 
-internal class AsyncTcpAcceptFuture implements Future<AsyncTcpStream> {
+internal class AsyncTcpAcceptPromise implements Promise<AsyncTcpStream> {
   private TcpListener listener;
-  private Future<IOEvent> waitFut;
+  private Promise<IOEvent> waitProm;
 
-  internal AsyncTcpAcceptFuture(TcpListener listener) {
+  internal AsyncTcpAcceptPromise(TcpListener listener) {
     this.listener = listener;
-    this.waitFut = null;
+    this.waitProm = null;
   }
 
   @Override
@@ -56,30 +56,30 @@ internal class AsyncTcpAcceptFuture implements Future<AsyncTcpStream> {
       if (acc.isPresent) {
         TcpStream s = acc.unwrap();
         s.setNonBlocking(true);
-        waitFut = null;
+        waitProm = null;
         return Poll<AsyncTcpStream>.ready(new AsyncTcpStream(s));
       }
-      if (waitFut == null) {
-        waitFut = async_wait_io(listener, IOInterest.READABLE, null);
+      if (waitProm == null) {
+        waitProm = async_wait_io(listener, IOInterest.READABLE, null);
       }
-      Poll<IOEvent> ev = waitFut.poll(cx);
+      Poll<IOEvent> ev = waitProm.poll(cx);
       if (ev.isPending) {
         return Poll<AsyncTcpStream>.pending();
       }
-      waitFut = null;
+      waitProm = null;
     }
   }
 }
 
-internal class AsyncTcpReadFuture implements Future<ulong> {
+internal class AsyncTcpReadPromise implements Promise<ulong> {
   private TcpStream raw;
   private Slice<ubyte> buf;
-  private Future<IOEvent> waitFut;
+  private Promise<IOEvent> waitProm;
 
-  internal AsyncTcpReadFuture(TcpStream raw, Slice<ubyte> buf) {
+  internal AsyncTcpReadPromise(TcpStream raw, Slice<ubyte> buf) {
     this.raw = raw;
     this.buf = buf;
-    this.waitFut = null;
+    this.waitProm = null;
   }
 
   @Override
@@ -87,30 +87,30 @@ internal class AsyncTcpReadFuture implements Future<ulong> {
     while (true) {
       Maybe<ulong> n = raw.tryRead(buf);
       if (n.isPresent) {
-        waitFut = null;
+        waitProm = null;
         return Poll<ulong>.ready(n.unwrap());
       }
-      if (waitFut == null) {
-        waitFut = async_wait_io(raw, IOInterest.READABLE, null);
+      if (waitProm == null) {
+        waitProm = async_wait_io(raw, IOInterest.READABLE, null);
       }
-      Poll<IOEvent> ev = waitFut.poll(cx);
+      Poll<IOEvent> ev = waitProm.poll(cx);
       if (ev.isPending) {
         return Poll<ulong>.pending();
       }
-      waitFut = null;
+      waitProm = null;
     }
   }
 }
 
-internal class AsyncTcpWriteFuture implements Future<ulong> {
+internal class AsyncTcpWritePromise implements Promise<ulong> {
   private TcpStream raw;
   private Slice<const ubyte> data;
-  private Future<IOEvent> waitFut;
+  private Promise<IOEvent> waitProm;
 
-  internal AsyncTcpWriteFuture(TcpStream raw, Slice<const ubyte> data) {
+  internal AsyncTcpWritePromise(TcpStream raw, Slice<const ubyte> data) {
     this.raw = raw;
     this.data = data;
-    this.waitFut = null;
+    this.waitProm = null;
   }
 
   @Override
@@ -118,32 +118,32 @@ internal class AsyncTcpWriteFuture implements Future<ulong> {
     while (true) {
       Maybe<ulong> n = raw.tryWrite(data);
       if (n.isPresent) {
-        waitFut = null;
+        waitProm = null;
         return Poll<ulong>.ready(n.unwrap());
       }
-      if (waitFut == null) {
-        waitFut = async_wait_io(raw, IOInterest.WRITABLE, null);
+      if (waitProm == null) {
+        waitProm = async_wait_io(raw, IOInterest.WRITABLE, null);
       }
-      Poll<IOEvent> ev = waitFut.poll(cx);
+      Poll<IOEvent> ev = waitProm.poll(cx);
       if (ev.isPending) {
         return Poll<ulong>.pending();
       }
-      waitFut = null;
+      waitProm = null;
     }
   }
 }
 
-internal class AsyncTcpWriteAllFuture implements Future<ulong> {
+internal class AsyncTcpWriteAllPromise implements Promise<ulong> {
   private TcpStream raw;
   private Slice<const ubyte> data;
   private ulong offset;
-  private Future<IOEvent> waitFut;
+  private Promise<IOEvent> waitProm;
 
-  internal AsyncTcpWriteAllFuture(TcpStream raw, Slice<const ubyte> data) {
+  internal AsyncTcpWriteAllPromise(TcpStream raw, Slice<const ubyte> data) {
     this.raw = raw;
     this.data = data;
     this.offset = 0ul;
-    this.waitFut = null;
+    this.waitProm = null;
   }
 
   @Override
@@ -156,17 +156,17 @@ internal class AsyncTcpWriteAllFuture implements Future<ulong> {
           throw new NetException("AsyncTcpStream writeAll returned 0 bytes before completion");
         }
         offset += wrote;
-        waitFut = null;
+        waitProm = null;
         continue;
       }
-      if (waitFut == null) {
-        waitFut = async_wait_io(raw, IOInterest.WRITABLE, null);
+      if (waitProm == null) {
+        waitProm = async_wait_io(raw, IOInterest.WRITABLE, null);
       }
-      Poll<IOEvent> ev = waitFut.poll(cx);
+      Poll<IOEvent> ev = waitProm.poll(cx);
       if (ev.isPending) {
         return Poll<ulong>.pending();
       }
-      waitFut = null;
+      waitProm = null;
     }
     return Poll<ulong>.ready(offset);
   }
@@ -177,7 +177,7 @@ internal class AsyncTcpWriteAllFuture implements Future<ulong> {
 /**
  * Stackless non-blocking TCP connection driven by `AsyncRuntime` and `IOPoller`.
  *
- * All operations return `Future<T>` values that never block the underlying
+ * All operations return `Promise<T>` values that never block the underlying
  * worker OS thread.
  *
  * @see AsyncTcpListener
@@ -192,27 +192,27 @@ public class AsyncTcpStream implements Closeable {
   }
 
   /** Asynchronously connects to `addr` without blocking the worker thread. */
-  public static Future<AsyncTcpStream> connectFuture(SocketAddr addr) {
-    return new AsyncTcpConnectFuture(addr);
+  public static Promise<AsyncTcpStream> connect(SocketAddr addr) {
+    return new AsyncTcpConnectPromise(addr);
   }
 
   public SocketAddr localAddr => raw.localAddr;
   public SocketAddr peerAddr => raw.peerAddr;
   public boolean isClosed => raw.isClosed;
 
-  /** Returns a stackless `Future<ulong>` reading up to `buffer.length` bytes (`0` on EOF). */
-  public Future<ulong> readFuture(Slice<ubyte> buffer) {
-    return new AsyncTcpReadFuture(raw, buffer);
+  /** Returns a stackless `Promise<ulong>` reading up to `buffer.length` bytes (`0` on EOF). */
+  public Promise<ulong> read(Slice<ubyte> buffer) {
+    return new AsyncTcpReadPromise(raw, buffer);
   }
 
-  /** Returns a stackless `Future<ulong>` writing at least one chunk of `data`. */
-  public Future<ulong> writeFuture(Slice<const ubyte> data) {
-    return new AsyncTcpWriteFuture(raw, data);
+  /** Returns a stackless `Promise<ulong>` writing at least one chunk of `data`. */
+  public Promise<ulong> write(Slice<const ubyte> data) {
+    return new AsyncTcpWritePromise(raw, data);
   }
 
-  /** Returns a stackless `Future<ulong>` writing all bytes of `data`. */
-  public Future<ulong> writeAllFuture(Slice<const ubyte> data) {
-    return new AsyncTcpWriteAllFuture(raw, data);
+  /** Returns a stackless `Promise<ulong>` writing all bytes of `data`. */
+  public Promise<ulong> writeAll(Slice<const ubyte> data) {
+    return new AsyncTcpWriteAllPromise(raw, data);
   }
 
   @Override
@@ -259,9 +259,9 @@ public class AsyncTcpListener implements Closeable {
   public SocketAddr localAddr => raw.localAddr;
   public boolean isClosed => raw.isClosed;
 
-  /** Returns a stackless `Future<AsyncTcpStream>` accepting the next incoming connection. */
-  public Future<AsyncTcpStream> acceptFuture() {
-    return new AsyncTcpAcceptFuture(raw);
+  /** Returns a stackless `Promise<AsyncTcpStream>` accepting the next incoming connection. */
+  public Promise<AsyncTcpStream> accept() {
+    return new AsyncTcpAcceptPromise(raw);
   }
 
   @Override

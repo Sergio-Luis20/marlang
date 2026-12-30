@@ -44,9 +44,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         boolean hasFunctionArcMark = false;
         boolean inUnsafe = false;
         String traceLinePtr = null;
+        LlvmAsyncCodegen.AsyncStateContext asyncState = null;
         private String pendingLabel;
 
-        sealed interface CleanupScope permits ExFramePop, FinallyCleanup, ResourceCleanup, ArcScopeCleanup {
+        boolean isAsyncPoll() {
+            return asyncState != null;
+        }
+
+        sealed interface CleanupScope permits ExFramePop, FinallyCleanup, ResourceCleanup, ArcScopeCleanup, AsyncHandlerRestore {
         }
 
         record ExFramePop(String framePtr) implements CleanupScope {
@@ -59,6 +64,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         record ArcScopeCleanup(String savedArcTop) implements CleanupScope {
+        }
+
+        record AsyncHandlerRestore(int prevHandlerId) implements CleanupScope {
         }
 
         public record JumpTarget(String label, int cleanupDepth) {
@@ -146,6 +154,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmExceptionCodegen excGen;
     final LlvmArcCodegen arcGen;
     final LlvmAsmCodegen asmGen;
+    final LlvmAsyncCodegen asyncGen;
 
     TargetPlatform targetPlatform() {
         return targetPlatform;
@@ -159,7 +168,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private final Set<String> emittedComdats;
 
-    private boolean currentlyUnsafe = false;
+    boolean currentlyUnsafe = false;
 
     boolean isCurrentlyUnsafe() {
         return currentlyUnsafe;
@@ -325,6 +334,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.excGen = new LlvmExceptionCodegen(this);
         this.arcGen = new LlvmArcCodegen(this);
         this.asmGen = new LlvmAsmCodegen(this);
+        this.asyncGen = new LlvmAsyncCodegen(this);
     }
 
     private LlvmCodeGenerator(SemanticModel coreModel, LlvmCodeGenerator parent) {
@@ -347,6 +357,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.opGen = new LlvmOperatorCodegen(this);
         this.excGen = new LlvmExceptionCodegen(this);
         this.asmGen = new LlvmAsmCodegen(this);
+        this.asyncGen = new LlvmAsyncCodegen(this);
     }
 
     private LlvmCodeGenerator getOrCreateCoreCodeGenerator() {
@@ -624,6 +635,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             ConstructorDeclarationStatement classCtorNode,
             boolean isEnumStorageThis
     ) {
+        Optional<SemanticModel.AsyncCallableInfo> asyncInfoOpt = model.getAsyncCallable(sym);
+        if (asyncInfoOpt.isPresent()) {
+            asyncGen.emitAsyncCallableDefinition(
+                    owner, sym, mangled, rawParams, body, hasThis, internalLinkage, linkonceOdr, isEnumStorageThis, asyncInfoOpt.get()
+            );
+            return;
+        }
         FunctionSemanticType sig = sym.signature();
         String retType = LlvmTypeMapper.map(sig.returnType());
 
@@ -1121,6 +1139,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     @Override
     public LlvmValue visitVariableDeclarationStatement(VariableDeclarationStatement stmt, CodegenContext ctx) {
+        if (ctx.isAsyncPoll()) {
+            return asyncGen.emitAsyncLocalVarDecl(stmt, ctx);
+        }
         ctx.consumePendingLabel();
         FunctionBuilder fn = ctx.fn();
 
@@ -1478,6 +1499,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     @Override
     public LlvmValue visitReturnStatement(ReturnStatement stmt, CodegenContext ctx) {
+        if (ctx.isAsyncPoll()) {
+            return asyncGen.emitAsyncReturn(stmt, ctx);
+        }
         if (stmt.value() == null) {
             excGen.unwindCleanupsTo(0, ctx);
             if (!ctx.fn().isTerminated()) {
@@ -1556,7 +1580,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         for (int i = 0; i < exprs.size(); i++) {
+            LlvmAsyncCodegen.SpillSlot accSpill = (ctx.isAsyncPoll() && acc != null && LlvmAsyncCodegen.containsAwait(exprs.get(i)))
+                    ? asyncGen.spillValue(acc, ctx) : null;
             LlvmValue val = eval(exprs.get(i), ctx);
+            if (accSpill != null) {
+                acc = asyncGen.reloadSpilled(accSpill, ctx);
+            }
             LlvmValue valStr = val.semanticType() == StringSemanticType.INSTANCE ? val : builtInGen.emitToString(val, fn);
             if (isRuntimeToStringType(val.semanticType())) {
                 arcGen.trackOwnedTemp(valStr, fn);
@@ -1802,7 +1831,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
 
         LlvmValue left = eval(expr.left(), ctx);
+        LlvmAsyncCodegen.SpillSlot leftSpill = (ctx.isAsyncPoll() && LlvmAsyncCodegen.containsAwait(expr.right()))
+                ? asyncGen.spillValue(left, ctx) : null;
         LlvmValue right = eval(expr.right(), ctx);
+        if (leftSpill != null) {
+            left = asyncGen.reloadSpilled(leftSpill, ctx);
+        }
         return opGen.emitBinaryOp(op, left, right, exprType(expr), fn);
     }
 
@@ -1865,7 +1899,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 }
                 return new LlvmValue(targetLlvm, zero, targetType);
             }
+            int addrSpill = (ctx.isAsyncPoll() && LlvmAsyncCodegen.containsAwait(expr.value()))
+                    ? asyncGen.spillRawPtr(addr, ctx) : -1;
             LlvmValue val = evalConverted(expr.value(), targetType, ctx);
+            if (addrSpill >= 0) {
+                addr = asyncGen.reloadRawPtr(addrSpill, ctx);
+            }
             if (isVolTarget) {
                 emitVolatileStoreSlot(addr, targetType, val, isWeakTarget, true, fn);
             } else {
@@ -2200,9 +2239,15 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             });
                         }
                         LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
+                        LlvmAsyncCodegen.SpillSlot ifaceSpill = (ctx.isAsyncPoll() && call.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait))
+                                ? asyncGen.spillValue(ifaceVal, ctx) : null;
                         List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-                        return emitNullableRefMethodCall(ifaceVal, target, fn,
-                                () -> emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, ifaceVal, args, call, fn));
+                        if (ifaceSpill != null) {
+                            ifaceVal = asyncGen.reloadSpilled(ifaceSpill, ctx);
+                        }
+                        final LlvmValue finalIfaceVal = ifaceVal;
+                        return emitNullableRefMethodCall(finalIfaceVal, target, fn,
+                                () -> emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, finalIfaceVal, args, call, fn));
                     }
 
                     // 2c. Class receiver -> despacho virtual via vtable (ou direto se private / desvirtualizado)
@@ -2216,9 +2261,15 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             });
                         }
                         String clsPtr = emitClassReceiverPtr(mem.object(), member.autoDereferenced(), ctx);
+                        LlvmAsyncCodegen.SpillSlot clsSpill = (ctx.isAsyncPoll() && call.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait))
+                                ? asyncGen.spillValue(new LlvmValue("ptr", clsPtr, recvOwner), ctx) : null;
                         List<LlvmValue> args = evalArgsForSignature(call.arguments(), target.signature(), ctx);
-                        return emitNullableRefMethodCall(new LlvmValue("ptr", clsPtr, recvOwner), target, fn,
-                                () -> emitClassOrDevirtualizedCall(recvOwner, exactClass, target, clsPtr, args, call, fn));
+                        if (clsSpill != null) {
+                            clsPtr = asyncGen.reloadSpilled(clsSpill, ctx).operand();
+                        }
+                        final String finalClsPtr = clsPtr;
+                        return emitNullableRefMethodCall(new LlvmValue("ptr", finalClsPtr, recvOwner), target, fn,
+                                () -> emitClassOrDevirtualizedCall(recvOwner, exactClass, target, finalClsPtr, args, call, fn));
                     }
 
                     // 2d. Struct / Union / Enum receiver
@@ -2234,7 +2285,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     String recvPtr = (recvOwner != null && recvOwner.isEnum() && mem.object() instanceof ThisExpression)
                             ? ctx.thisPtr
                             : emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
-                    return emitValueMethodCall(recvOwner, target, recvPtr, evalArgs(call.arguments(), ctx), call, fn);
+                    int recvSpill = (ctx.isAsyncPoll() && call.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait))
+                            ? asyncGen.spillRawPtr(recvPtr, ctx) : -1;
+                    List<LlvmValue> valArgs = evalArgs(call.arguments(), ctx);
+                    if (recvSpill >= 0) {
+                        recvPtr = asyncGen.reloadRawPtr(recvSpill, ctx);
+                    }
+                    return emitValueMethodCall(recvOwner, target, recvPtr, valArgs, call, fn);
                 }
                 LlvmValue biRes = builtInGen.emitBuiltInMethodCall(call, mem, member, call.arguments(), ctx);
                 if (member.kind() == MemberKind.STRING_TO_C_READY
@@ -2896,6 +2953,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         SemanticModel.LambdaPlan plan = model.getLambdaPlan(expr).orElseThrow(
                 () -> new IllegalStateException("Missing LambdaPlan at " + expr.pos())
         );
+        if (plan.isAsync()) {
+            return asyncGen.emitAsyncLambdaExpression(expr, plan, ctx);
+        }
         String id = plan.uniqueId();
         String modPrefix = model.moduleId().manglePrefix();
         String lambdaFnName = "__mar_lambda_" + modPrefix + id;
@@ -3157,6 +3217,16 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 delType
         );
         return arcGen.trackOwnedTemp(packedDel, fn);
+    }
+
+    @Override
+    public LlvmValue visitAwaitExpression(AwaitExpression expr, CodegenContext ctx) {
+        return asyncGen.emitAwaitExpression(expr, ctx);
+    }
+
+    @Override
+    public LlvmValue visitAsyncBlockExpression(AsyncBlockExpression expr, CodegenContext ctx) {
+        return asyncGen.emitAsyncBlockExpression(expr, ctx);
     }
 
     @Override
@@ -5405,7 +5475,17 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     basePtr = target.operand();
                     elemType = ((PointerSemanticType) target.semanticType()).pointee();
                 }
+                int baseSpill = (ctx.isAsyncPoll() && LlvmAsyncCodegen.containsAwait(idx.index()))
+                        ? asyncGen.spillRawPtr(basePtr, ctx) : -1;
+                LlvmAsyncCodegen.SpillSlot lenSpill = (baseSpill >= 0 && lenOperand != null && lenOperand.startsWith("%"))
+                        ? asyncGen.spillValue(new LlvmValue("i64", lenOperand, PrimitiveType.ULONG), ctx) : null;
                 LlvmValue index = opGen.convertValue(eval(idx.index(), ctx), PrimitiveType.LONG, fn);
+                if (baseSpill >= 0) {
+                    basePtr = asyncGen.reloadRawPtr(baseSpill, ctx);
+                }
+                if (lenSpill != null) {
+                    lenOperand = asyncGen.reloadSpilled(lenSpill, ctx).operand();
+                }
                 if (lenOperand != null && !ctx.inUnsafe && !model.isUnchecked(idx)) {
                     String oob = fn.nextTemp("idx.is_oob");
                     String oobLbl = fn.nextLabel("idx.oob");
@@ -5609,7 +5689,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return new LlvmValue(resLlvm, phi, resultType);
     }
 
-    private static boolean isPackedValueType(SemanticType type) {
+    static boolean isPackedValueType(SemanticType type) {
         return type instanceof CompositeSemanticType c && c.isValueType() && c.isPacked();
     }
 
@@ -5983,6 +6063,31 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     List<LlvmValue> evalArgs(List<Expression> exprs, CodegenContext ctx) {
+        if (ctx.isAsyncPoll() && exprs.size() > 1) {
+            int lastAwaitIdx = -1;
+            for (int i = 1; i < exprs.size(); i++) {
+                if (LlvmAsyncCodegen.containsAwait(exprs.get(i))) {
+                    lastAwaitIdx = i;
+                }
+            }
+            if (lastAwaitIdx >= 1) {
+                LlvmAsyncCodegen.SpillSlot[] spills = new LlvmAsyncCodegen.SpillSlot[exprs.size()];
+                List<LlvmValue> args = new ArrayList<>(exprs.size());
+                for (int i = 0; i < exprs.size(); i++) {
+                    LlvmValue v = eval(exprs.get(i), ctx);
+                    if (i < lastAwaitIdx) {
+                        spills[i] = asyncGen.spillValue(v, ctx);
+                        args.add(null);
+                    } else {
+                        args.add(v);
+                    }
+                }
+                for (int i = 0; i < lastAwaitIdx; i++) {
+                    args.set(i, asyncGen.reloadSpilled(spills[i], ctx));
+                }
+                return args;
+            }
+        }
         List<LlvmValue> args = new ArrayList<>(exprs.size());
         for (Expression arg : exprs) {
             args.add(eval(arg, ctx));
@@ -5993,6 +6098,36 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     List<LlvmValue> evalArgsForSignature(List<Expression> exprs, FunctionSemanticType sig, CodegenContext ctx) {
         List<SemanticType> params = sig.parameterTypes();
         int fixedCount = sig.variadic() ? params.size() - 1 : params.size();
+        if (ctx.isAsyncPoll() && exprs.size() > 1) {
+            int lastAwaitIdx = -1;
+            for (int i = 1; i < exprs.size(); i++) {
+                if (LlvmAsyncCodegen.containsAwait(exprs.get(i))) {
+                    lastAwaitIdx = i;
+                }
+            }
+            if (lastAwaitIdx >= 1) {
+                LlvmAsyncCodegen.SpillSlot[] spills = new LlvmAsyncCodegen.SpillSlot[exprs.size()];
+                List<LlvmValue> args = new ArrayList<>(exprs.size());
+                for (int i = 0; i < exprs.size(); i++) {
+                    Expression arg = exprs.get(i);
+                    SemanticType expected = (i < fixedCount) ? params.get(i) : null;
+                    LlvmValue v = (expected != null && exprType(arg) instanceof FixedArraySemanticType
+                            && (expected instanceof SliceSemanticType || expected instanceof SliceViewSemanticType))
+                            ? evalConverted(arg, expected, ctx)
+                            : eval(arg, ctx);
+                    if (i < lastAwaitIdx) {
+                        spills[i] = asyncGen.spillValue(v, ctx);
+                        args.add(null);
+                    } else {
+                        args.add(v);
+                    }
+                }
+                for (int i = 0; i < lastAwaitIdx; i++) {
+                    args.set(i, asyncGen.reloadSpilled(spills[i], ctx));
+                }
+                return args;
+            }
+        }
         List<LlvmValue> args = new ArrayList<>(exprs.size());
         for (int i = 0; i < exprs.size(); i++) {
             Expression arg = exprs.get(i);
@@ -6063,7 +6198,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return slot;
     }
 
-    private String resolveVariableAddress(VariableSymbol varSym, CodegenContext ctx) {
+    String resolveVariableAddress(VariableSymbol varSym, CodegenContext ctx) {
         String cellPtrSlot = ctx.boxedLocalPtrSlots.get(varSym);
         if (cellPtrSlot != null) {
             String cell = ctx.fn().nextTemp(sanitizeHint(varSym.name()) + ".cellp");

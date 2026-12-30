@@ -360,7 +360,7 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED) || modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -447,7 +447,7 @@ public final class DeclarationCollector {
         } else {
             validateTopLevelModifiers(modifiers, nameToken.pos(), false);
         }
-        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+        if (modifiers.contains(TokenType.KW_EXTERN) || modifiers.contains(TokenType.KW_SYNCHRONIZED) || modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2030", nameToken.pos(), "Modifier not allowed on type declaration '" + nameToken.lexeme() + "'.");
         }
         if (modifiers.contains(TokenType.KW_PACK)
@@ -2085,6 +2085,8 @@ public final class DeclarationCollector {
             case LambdaExpression le -> le.isBlockBody()
                     ? stmtUsesContextualField(le.blockBody(), false)
                     : exprUsesContextualField(le.expressionBody());
+            case AwaitExpression aw -> exprUsesContextualField(aw.operand());
+            case AsyncBlockExpression ab -> stmtUsesContextualField(ab.body(), false);
             case SwapExpression sw -> exprUsesContextualField(sw.executor())
                     || (sw.isArrowExpression()
                     ? exprUsesContextualField(sw.arrowExpression())
@@ -2262,7 +2264,7 @@ public final class DeclarationCollector {
         validateMemberAccessModifiers(modifiers, ctor.pos());
 
         if (modifiers.contains(TokenType.KW_STATIC) || modifiers.contains(TokenType.KW_EXTERN)
-                || modifiers.contains(TokenType.KW_ABSTRACT) || modifiers.contains(TokenType.KW_SYNCHRONIZED)) {
+                || modifiers.contains(TokenType.KW_ABSTRACT) || modifiers.contains(TokenType.KW_SYNCHRONIZED) || modifiers.contains(TokenType.KW_ASYNC)) {
             model.diagnostics().error("E2032", ctor.pos(), "Constructors cannot be 'static', 'extern', 'abstract', or 'synchronized'.");
         }
         if (modifiers.contains(TokenType.KW_DEFAULT)) {
@@ -2429,7 +2431,29 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2005", namePos, "Method '" + name + "' in '" + owner.name() + "' must have a body.");
         }
 
-        SemanticType returnType = typeResolver.resolve(method.returnType());
+        boolean isAsync = effectiveMods.contains(TokenType.KW_ASYNC);
+        if (isAsync) {
+            if (isAbstract || !hasBody) {
+                model.diagnostics().error("E2032", namePos, "Abstract or bodyless method '" + name + "' cannot be 'async'.");
+            }
+            if (effectiveMods.contains(TokenType.KW_SYNCHRONIZED)) {
+                model.diagnostics().error("E2032", namePos, "Method '" + name + "' cannot be both 'async' and 'synchronized'.");
+            }
+        }
+        SemanticType logicalReturnType = typeResolver.resolve(method.returnType());
+        SemanticType returnType = logicalReturnType;
+        SemanticModel.AsyncCallableInfo asyncMethodInfo = null;
+        if (isAsync && !logicalReturnType.isError()) {
+            SemanticType elemType = logicalReturnType.isVoid() ? BuiltinTypes.UNIT : logicalReturnType;
+            SemanticType prom = model.genericInstantiator().instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), method.returnType().pos());
+            SemanticType poll = model.genericInstantiator().instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), method.returnType().pos());
+            if (prom instanceof CompositeSemanticType promComp && poll instanceof CompositeSemanticType pollComp) {
+                returnType = promComp;
+                asyncMethodInfo = new SemanticModel.AsyncCallableInfo(logicalReturnType, elemType, promComp, pollComp);
+            } else {
+                returnType = ErrorType.INSTANCE;
+            }
+        }
         if (isBodylessDefault && !isAllowedBodylessDefaultReturnType(returnType)) {
             model.diagnostics().error(
                     "E2069",
@@ -2540,6 +2564,9 @@ public final class DeclarationCollector {
             }
         }
         model.recordSymbol(method, symbol);
+        if (asyncMethodInfo != null) {
+            model.recordAsyncCallable(symbol, asyncMethodInfo);
+        }
         model.bindDocFromAst(method, symbol);
         model.recordMethodOwner(symbol, owner, isStatic);
         recordDeprecatedIfPresent(symbol, method.annotations());
@@ -3088,7 +3115,31 @@ public final class DeclarationCollector {
             model.diagnostics().error("E2005", namePos, (isActual ? "'@Actual' function '" : "Non-extern function '") + name + "' must have a body.");
         }
 
-        SemanticType returnType = typeResolver.resolve(fn.returnType());
+        boolean isAsync = modifiers.contains(TokenType.KW_ASYNC);
+        if (isAsync) {
+            if (isExtern) {
+                model.diagnostics().error("E2002", namePos, "Extern function '" + name + "' cannot be 'async'.");
+            } else if (isExpect || fn.body() == null) {
+                model.diagnostics().error("E2005", namePos, "Async function '" + name + "' must have a body.");
+            }
+            if ("main".equals(name)) {
+                model.diagnostics().error("E2012", namePos, "Entry-point function 'main' cannot be 'async'; call 'block_on(...)' inside 'main'.");
+            }
+        }
+        SemanticType logicalReturnType = typeResolver.resolve(fn.returnType());
+        SemanticType returnType = logicalReturnType;
+        SemanticModel.AsyncCallableInfo asyncFnInfo = null;
+        if (isAsync && !logicalReturnType.isError() && !isExtern) {
+            SemanticType elemType = logicalReturnType.isVoid() ? BuiltinTypes.UNIT : logicalReturnType;
+            SemanticType prom = model.genericInstantiator().instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), fn.returnType().pos());
+            SemanticType poll = model.genericInstantiator().instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), fn.returnType().pos());
+            if (prom instanceof CompositeSemanticType promComp && poll instanceof CompositeSemanticType pollComp) {
+                returnType = promComp;
+                asyncFnInfo = new SemanticModel.AsyncCallableInfo(logicalReturnType, elemType, promComp, pollComp);
+            } else {
+                returnType = ErrorType.INSTANCE;
+            }
+        }
         if (isExtern && !TypeCompatibility.isCApiCompatible(returnType, true, false)) {
             model.diagnostics().error(
                     "E2006",
@@ -3238,6 +3289,9 @@ public final class DeclarationCollector {
         }
 
         model.recordSymbol(fn, symbol);
+        if (asyncFnInfo != null) {
+            model.recordAsyncCallable(symbol, asyncFnInfo);
+        }
         model.bindDocFromAst(fn, symbol);
         recordDeprecatedIfPresent(symbol, fn.annotations());
         model.recordSymbolPlatformMask(symbol, PlatformFilter.getEffectivePlatformMask(fn));
@@ -3318,6 +3372,9 @@ public final class DeclarationCollector {
         validateTopLevelModifiers(modifiers, decl.pos(), isExtern);
         if (modifiers.contains(TokenType.KW_RECORD)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'record' is only allowed on 'struct' or 'class' declarations.");
+        }
+        if (modifiers.contains(TokenType.KW_ASYNC)) {
+            model.diagnostics().error("E2030", decl.pos(), "Modifier 'async' is only allowed on functions, methods, blocks, and lambdas.");
         }
         if (modifiers.contains(TokenType.KW_PACK)) {
             model.diagnostics().error("E2030", decl.pos(), "Modifier 'pack' is only allowed on 'struct', 'union', or 'class' declarations.");

@@ -206,6 +206,10 @@ public final class AnalysisContext {
     private final LambdaTargetHint lambdaTargetHint;
     private final SwapFrame swapFrame;
     private final DeferFrame deferFrame;
+    private final boolean inAsyncContext;
+    private final int synchronizedDepth;
+    private final SemanticType asyncLogicalReturnType;
+    private final LambdaFrame asyncBlockFrame;
 
     private AnalysisContext(
             Scope scope, FunctionSymbol currentFunction, CompositeSemanticType currentType,
@@ -215,7 +219,8 @@ public final class AnalysisContext {
             Map<HasSetKey, HasSetBinding> activeHasSetBindings, YieldCollector yieldCollector,
             Map<String, SemanticType> typeBindings, boolean unsafeContext,
             Map<VariableSymbol, VariableSymbol> boundedLoopArrays, Map<VariableSymbol, Long> boundedLoopLimits,
-            LambdaFrame lambdaFrame, LambdaTargetHint lambdaTargetHint, SwapFrame swapFrame, DeferFrame deferFrame
+            LambdaFrame lambdaFrame, LambdaTargetHint lambdaTargetHint, SwapFrame swapFrame, DeferFrame deferFrame,
+            boolean inAsyncContext, int synchronizedDepth, SemanticType asyncLogicalReturnType, LambdaFrame asyncBlockFrame
     ) {
         this.scope = scope;
         this.currentFunction = currentFunction;
@@ -239,6 +244,27 @@ public final class AnalysisContext {
         this.lambdaTargetHint = lambdaTargetHint;
         this.swapFrame = swapFrame;
         this.deferFrame = deferFrame;
+        this.inAsyncContext = inAsyncContext;
+        this.synchronizedDepth = synchronizedDepth;
+        this.asyncLogicalReturnType = asyncLogicalReturnType;
+        this.asyncBlockFrame = asyncBlockFrame;
+    }
+
+    private AnalysisContext(
+            Scope scope, FunctionSymbol currentFunction, CompositeSemanticType currentType,
+            CompositeSemanticType.EnumVariantInfo currentEnumVariant, CompositeSemanticType.PropertyInfo currentProperty,
+            boolean allowThis, SemanticType expectedType, boolean expectingCallee, boolean writeOnlyTarget,
+            int loopDepth, int switchDepth, Map<String, Boolean> activeLabels,
+            Map<HasSetKey, HasSetBinding> activeHasSetBindings, YieldCollector yieldCollector,
+            Map<String, SemanticType> typeBindings, boolean unsafeContext,
+            Map<VariableSymbol, VariableSymbol> boundedLoopArrays, Map<VariableSymbol, Long> boundedLoopLimits,
+            LambdaFrame lambdaFrame, LambdaTargetHint lambdaTargetHint, SwapFrame swapFrame, DeferFrame deferFrame
+    ) {
+        this(scope, currentFunction, currentType, currentEnumVariant, currentProperty, allowThis,
+                expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth, activeLabels,
+                activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays,
+                boundedLoopLimits, lambdaFrame, lambdaTargetHint, swapFrame, deferFrame,
+                false, 0, null, null);
     }
 
     private AnalysisContext(
@@ -380,7 +406,7 @@ public final class AnalysisContext {
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, null, false, false, loopDepth, switchDepth, activeLabels,
                 activeHasSetBindings, yieldCollector, typeBindings, unsafeContext,
-                boundedLoopArrays, boundedLoopLimits, lambdaFrame, hint, swapFrame, deferFrame
+                boundedLoopArrays, boundedLoopLimits, lambdaFrame, hint, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -406,7 +432,7 @@ public final class AnalysisContext {
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth,
                 activeLabels, activeHasSetBindings, yieldCollector, typeBindings,
-                newUnsafe, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                newUnsafe, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -417,7 +443,7 @@ public final class AnalysisContext {
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth,
                 activeLabels, activeHasSetBindings, yieldCollector, typeBindings,
-                unsafeContext, Collections.unmodifiableMap(copy), boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                unsafeContext, Collections.unmodifiableMap(copy), boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -428,7 +454,7 @@ public final class AnalysisContext {
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth,
                 activeLabels, activeHasSetBindings, yieldCollector, typeBindings,
-                unsafeContext, boundedLoopArrays, Collections.unmodifiableMap(copy), lambdaFrame, null, swapFrame, deferFrame
+                unsafeContext, boundedLoopArrays, Collections.unmodifiableMap(copy), lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -443,14 +469,14 @@ public final class AnalysisContext {
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth,
-                activeLabels, activeHasSetBindings, yieldCollector, copy, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                activeLabels, activeHasSetBindings, yieldCollector, copy, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withScope(Scope newScope) {
         return new AnalysisContext(
                 newScope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -463,7 +489,7 @@ public final class AnalysisContext {
         return new AnalysisContext(
                 newScope, currentFunction, currentType, currentEnumVariant, currentProperty,
                 allowThis, null, false, false, loopDepth, switchDepth, activeLabels,
-                Collections.unmodifiableMap(merged), yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                Collections.unmodifiableMap(merged), yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -494,42 +520,42 @@ public final class AnalysisContext {
     public AnalysisContext enterLoop(Scope loopScope) {
         return new AnalysisContext(
                 loopScope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth + 1, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth + 1, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext enterSwitch(Scope switchScope) {
         return new AnalysisContext(
                 switchScope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth, switchDepth + 1, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth, switchDepth + 1, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext enterBlockExpression(Scope blockScope, YieldCollector newCollector) {
         return new AnalysisContext(
                 blockScope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, newCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, newCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withExpectedType(SemanticType newExpectedType) {
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, newExpectedType, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, newExpectedType, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withExpectingCallee(boolean newExpectingCallee) {
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, expectedType, newExpectingCallee, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, expectedType, newExpectingCallee, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withWriteOnlyTarget(boolean newWriteOnlyTarget) {
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, newWriteOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, newWriteOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -539,7 +565,7 @@ public final class AnalysisContext {
         }
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
@@ -548,21 +574,64 @@ public final class AnalysisContext {
         updated.put(labelName, isLoop);
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, currentProperty,
-                allowThis, null, false, false, loopDepth, switchDepth, Collections.unmodifiableMap(updated), activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, null, false, false, loopDepth, switchDepth, Collections.unmodifiableMap(updated), activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withEnumVariant(CompositeSemanticType.EnumVariantInfo variant) {
         return new AnalysisContext(
                 scope, currentFunction, currentType, variant, currentProperty,
-                allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 
     public AnalysisContext withProperty(CompositeSemanticType.PropertyInfo property) {
         return new AnalysisContext(
                 scope, currentFunction, currentType, currentEnumVariant, property,
-                allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame
+                allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth, activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext, boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame, inAsyncContext, synchronizedDepth, asyncLogicalReturnType, asyncBlockFrame
+        );
+    }
+
+    public boolean isInAsyncContext() { return inAsyncContext; }
+    public int synchronizedDepth() { return synchronizedDepth; }
+    public SemanticType asyncLogicalReturnType() { return asyncLogicalReturnType; }
+    public LambdaFrame asyncBlockFrame() { return asyncBlockFrame; }
+
+    public AnalysisContext withAsyncFunction(SemanticType logicalReturnType) {
+        return new AnalysisContext(
+                scope, currentFunction, currentType, currentEnumVariant, currentProperty,
+                allowThis, expectedType, expectingCallee, writeOnlyTarget, loopDepth, switchDepth,
+                activeLabels, activeHasSetBindings, yieldCollector, typeBindings, unsafeContext,
+                boundedLoopArrays, boundedLoopLimits, lambdaFrame, lambdaTargetHint, swapFrame, deferFrame,
+                true, 0, logicalReturnType, null
+        );
+    }
+
+    public AnalysisContext enterAsyncBlock(Scope blockScope, LambdaFrame frame) {
+        return new AnalysisContext(
+                blockScope, null, currentType, currentEnumVariant, currentProperty,
+                allowThis, null, false, false, 0, 0, Map.of(), activeHasSetBindings,
+                null, typeBindings, false, Map.of(), Map.of(), lambdaFrame, null, swapFrame, deferFrame,
+                true, 0, frame.expectedReturnType(), frame
+        );
+    }
+
+    public AnalysisContext enterAsyncLambda(Scope lambdaScope, FunctionSymbol synthFn, LambdaFrame frame, SemanticType logicalReturnType) {
+        return new AnalysisContext(
+                lambdaScope, synthFn, currentType, currentEnumVariant, currentProperty,
+                allowThis, null, false, false, 0, 0, Map.of(), activeHasSetBindings,
+                null, typeBindings, false, Map.of(), Map.of(), frame, null, swapFrame, deferFrame,
+                true, 0, logicalReturnType, null
+        );
+    }
+
+    public AnalysisContext enterSynchronized(Scope syncScope) {
+        return new AnalysisContext(
+                syncScope, currentFunction, currentType, currentEnumVariant, currentProperty,
+                allowThis, null, false, false, loopDepth, switchDepth, activeLabels,
+                activeHasSetBindings, yieldCollector, typeBindings, unsafeContext,
+                boundedLoopArrays, boundedLoopLimits, lambdaFrame, null, swapFrame, deferFrame,
+                inAsyncContext, synchronizedDepth + 1, asyncLogicalReturnType, asyncBlockFrame
         );
     }
 }

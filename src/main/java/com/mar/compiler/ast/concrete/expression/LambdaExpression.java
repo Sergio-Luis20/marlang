@@ -10,15 +10,16 @@ import com.mar.compiler.ast.concrete.statement.BlockStatement;
 import java.util.List;
 
 /**
- * Java-style lambda expression:
- * {@code x -> expr}, {@code () -> expr}, {@code (a, b) -> expr}, {@code (int a, int b) -> { ... }}.
+ * Java-style lambda expression (sync or async):
+ * {@code x -> expr}, {@code () -> expr}, {@code async (int a) -> { ... }}.
  */
 public record LambdaExpression(
         Position pos,
         List<LambdaParameter> parameters,
         Token arrow,
         Expression expressionBody,
-        BlockStatement blockBody
+        BlockStatement blockBody,
+        boolean isAsync
 ) implements Expression {
 
     public record LambdaParameter(MarType explicitType, Token name) {
@@ -29,6 +30,16 @@ public record LambdaExpression(
 
     public LambdaExpression {
         parameters = List.copyOf(parameters);
+    }
+
+    public LambdaExpression(
+            Position pos,
+            List<LambdaParameter> parameters,
+            Token arrow,
+            Expression expressionBody,
+            BlockStatement blockBody
+    ) {
+        this(pos, parameters, arrow, expressionBody, blockBody, false);
     }
 
     public boolean isBlockBody() {

@@ -48,17 +48,24 @@ public class ExpressionParser {
 
     private boolean isLambdaStart() {
         TokenStream tokens = parser.getTokens();
-        Token first = tokens.peek(0);
-        if (first.type() == TokenType.IDENTIFIER && tokens.peek(1).type() == TokenType.ARROW) {
+        int base = 0;
+        if (tokens.peek(0).type() == TokenType.KW_ASYNC) {
+            if (tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+                return false;
+            }
+            base = 1;
+        }
+        Token first = tokens.peek(base);
+        if (first.type() == TokenType.IDENTIFIER && tokens.peek(base + 1).type() == TokenType.ARROW) {
             return true;
         }
         if (first.type() != TokenType.OPEN_PAREN) {
             return false;
         }
-        if (tokens.peek(1).type() == TokenType.CLOSE_PAREN) {
-            return tokens.peek(2).type() == TokenType.ARROW;
+        if (tokens.peek(base + 1).type() == TokenType.CLOSE_PAREN) {
+            return tokens.peek(base + 2).type() == TokenType.ARROW;
         }
-        int offset = 1;
+        int offset = base + 1;
         while (true) {
             int typeLen = parser.getTypeParser().skipType(offset);
             if (typeLen > 0
@@ -86,6 +93,7 @@ public class ExpressionParser {
     private LambdaExpression parseLambdaExpression() throws SyntaxException {
         TokenStream tokens = parser.getTokens();
         Position startPos = tokens.peek().pos();
+        boolean isAsync = tokens.match(TokenType.KW_ASYNC);
         List<LambdaExpression.LambdaParameter> params = new ArrayList<>();
 
         if (tokens.check(TokenType.IDENTIFIER)) {
@@ -126,10 +134,10 @@ public class ExpressionParser {
             if (!(bodyStmt instanceof BlockStatement blockBody)) {
                 throw new SyntaxException(bodyStmt.pos(), "Expected block statement for lambda body.");
             }
-            return new LambdaExpression(startPos.to(blockBody.pos()), params, arrow, null, blockBody);
+            return new LambdaExpression(startPos.to(blockBody.pos()), params, arrow, null, blockBody, isAsync);
         }
         Expression exprBody = parseExpression();
-        return new LambdaExpression(startPos.to(exprBody.pos()), params, arrow, exprBody, null);
+        return new LambdaExpression(startPos.to(exprBody.pos()), params, arrow, exprBody, null, isAsync);
     }
 
     private SwapExpression parseSwapExpression() throws SyntaxException {
@@ -405,6 +413,11 @@ public class ExpressionParser {
             Expression operand = parseUnary();
             return new CastExpression(openParen, targetType, operand);
         }
+        if (tokens.check(TokenType.KW_AWAIT)) {
+            Token awaitKw = tokens.advance();
+            Expression operand = parseUnary();
+            return new AwaitExpression(awaitKw, operand);
+        }
         if (tokens.peek().type().isUnaryOperator()) {
             Token operator = tokens.advance();
             Expression operand = parseUnary();
@@ -504,6 +517,12 @@ public class ExpressionParser {
             Expression expr = parseExpression();
             tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after expression.");
             return expr;
+        } else if (token.type() == TokenType.KW_ASYNC && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+            Token asyncKw = tokens.advance();
+            Token openBrace = tokens.consume(TokenType.OPEN_BRACE, "Expected '{' after 'async'.");
+            List<Statement> stmts = parser.parseStatements(t -> !t.check(TokenType.CLOSE_BRACE));
+            Token closeBrace = tokens.consume(TokenType.CLOSE_BRACE, "Expected '}' after 'async' block.");
+            return new AsyncBlockExpression(asyncKw, new BlockStatement(openBrace.pos().to(closeBrace.pos()), stmts));
         } else if ((token.type() == TokenType.KW_UNSAFE || token.type() == TokenType.KW_SAFE)
                 && tokens.peek(1).type() == TokenType.OPEN_BRACE) {
             Token kw = tokens.advance();

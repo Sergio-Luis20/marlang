@@ -1081,6 +1081,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 ? context.forMemberFunction(functionScope, fnSym, ownerOpt.get(), !model.isStaticMethod(fnSym))
                 : context.forFunction(functionScope, fnSym))
                 .withUnsafeContext(fnSym.isUnsafeCall());
+        Optional<SemanticModel.AsyncCallableInfo> asyncInfoOpt = model.getAsyncCallable(fnSym);
+        if (asyncInfoOpt.isPresent()) {
+            fnContext = fnContext.withAsyncFunction(asyncInfoOpt.get().logicalReturnType());
+        }
 
         excPass.pushSuppressed(stmt.annotations());
         pushLocalSuppressed(stmt.annotations());
@@ -1336,7 +1340,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             );
         }
         Scope syncScope = new Scope(ScopeKind.BLOCK, context.scope());
-        AnalysisContext innerCtx = context.withScope(syncScope);
+        AnalysisContext innerCtx = context.enterSynchronized(syncScope);
         for (Statement inner : stmt.body().statements()) {
             visitStatement(inner, innerCtx);
         }
@@ -1705,6 +1709,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case LambdaExpression le -> le.isBlockBody()
                     ? isVarMutatedOrAddressTaken(le.blockBody(), varName)
                     : isVarMutatedInExpr(le.expressionBody(), varName);
+            case AwaitExpression aw -> isVarMutatedInExpr(aw.operand(), varName);
+            case AsyncBlockExpression ab -> isVarMutatedOrAddressTaken(ab.body(), varName);
             case SwapExpression sw -> isVarMutatedInExpr(sw.executor(), varName)
                     || (sw.isArrowExpression()
                     ? isVarMutatedInExpr(sw.arrowExpression(), varName)
@@ -1850,6 +1856,44 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             model.diagnostics().error("E3093", returnStatement.pos(), "'return' cannot cross a 'swap' boundary; use 'yield' to produce a value from 'swap'.");
             return PrimitiveType.VOID;
         }
+        if (context.asyncBlockFrame() != null && context.currentFunction() == null) {
+            AnalysisContext.LambdaFrame abf = context.asyncBlockFrame();
+            Expression value = returnStatement.value();
+            if (abf.expectedReturnType() == null) {
+                if (value == null) {
+                    abf.recordReturn(PrimitiveType.VOID, null, returnStatement.pos());
+                } else {
+                    SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType());
+                    abf.recordReturn(actual, extractIntLiteralValue(value), value.pos());
+                }
+                return PrimitiveType.VOID;
+            }
+            SemanticType expectedAsyncRet = abf.expectedReturnType();
+            if (value == null) {
+                if (!expectedAsyncRet.isVoid() && !expectedAsyncRet.isError()) {
+                    model.diagnostics().error("E3094", returnStatement.pos(),
+                            "'async' block must return a value of type '" + expectedAsyncRet.displayName() + "'.");
+                }
+                return PrimitiveType.VOID;
+            }
+            if (expectedAsyncRet.isVoid()) {
+                model.diagnostics().error("E3094", returnStatement.pos(), "'async' block of type 'Promise<Unit>' cannot return a value.");
+                visitExpression(value, context.withoutCalleeAndExpectedType());
+                return PrimitiveType.VOID;
+            }
+            SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType().withExpectedType(expectedAsyncRet));
+            if (!actual.isError() && !expectedAsyncRet.isError()) {
+                BigInteger lit = extractIntLiteralValue(value);
+                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(value);
+                if (!TypeCompatibility.isAssignable(expectedAsyncRet, actual, lit, flit, false)) {
+                    model.diagnostics().error("E3094", value.pos(),
+                            "Return value of type '" + actual.displayName() + "' is not assignable to '" + expectedAsyncRet.displayName() + "'.");
+                } else {
+                    adaptFloatLiteralIfUntyped(value, expectedAsyncRet);
+                }
+            }
+            return PrimitiveType.VOID;
+        }
         if (context.lambdaFrame() != null && context.lambdaFrame().expectedReturnType() == null) {
             Expression value = returnStatement.value();
             if (value == null) {
@@ -1874,7 +1918,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
 
-        SemanticType expectedReturn = fn.signature().returnType();
+        SemanticType expectedReturn = (context.isInAsyncContext() && context.asyncLogicalReturnType() != null)
+                ? context.asyncLogicalReturnType()
+                : fn.signature().returnType();
         Expression value = returnStatement.value();
 
         if (value == null) {
@@ -1944,6 +1990,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         if (context.lambdaFrame() != null) {
             context.lambdaFrame().markCapturesThis();
+        }
+        if (context.asyncBlockFrame() != null) {
+            context.asyncBlockFrame().markCapturesThis();
         }
         if (context.swapFrame() != null) {
             context.swapFrame().markCapturesThis();
@@ -2041,6 +2090,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             if (context.deferFrame() != null) {
                 context.deferFrame().recordCaptureIfExternal(sym, context.scope());
             }
+            if (context.asyncBlockFrame() != null) {
+                context.asyncBlockFrame().recordCaptureIfExternal(sym, context.scope());
+            }
             if (!context.isWriteOnlyTarget()
                     && context.deferFrame() == null
                     && uninitializedLocals.contains(sym)
@@ -2115,6 +2167,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (!field.isStatic() && context.deferFrame() != null) {
                     context.deferFrame().markCapturesThis();
                 }
+                if (!field.isStatic() && context.asyncBlockFrame() != null) {
+                    context.asyncBlockFrame().markCapturesThis();
+                }
                 checkDeprecated(field, "Field", field.owner().name() + "." + name, token.pos());
                 model.recordSymbol(identifierExpression, field);
                 return field.type();
@@ -2150,6 +2205,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 if (!prop.isStatic() && context.deferFrame() != null) {
                     context.deferFrame().markCapturesThis();
+                }
+                if (!prop.isStatic() && context.asyncBlockFrame() != null) {
+                    context.asyncBlockFrame().markCapturesThis();
                 }
                 checkDeprecated(prop, "Property", prop.owner().name() + "." + name, token.pos());
                 model.recordResolvedProperty(identifierExpression, prop);
@@ -2530,7 +2588,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 || context.currentType() == null
                 || context.lambdaFrame() != null
                 || context.swapFrame() != null
-                || context.deferFrame() != null) {
+                || context.deferFrame() != null
+                || context.asyncBlockFrame() != null) {
             return null;
         }
         CompositeSemanticType owner = context.currentType();
@@ -3808,17 +3867,31 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             paramSymbols.add(pSym);
         }
 
-        AnalysisContext.LambdaFrame frame = new AnalysisContext.LambdaFrame(lambdaScope, context.lambdaFrame(), expectedRetType);
-        SemanticType placeholderRet = expectedRetType != null ? expectedRetType : PrimitiveType.VOID;
+        boolean isAsyncLambda = expr.isAsync();
+        SemanticType logicalExpectedRet = expectedRetType;
+        if (isAsyncLambda && expectedRetType != null && !expectedRetType.isError()) {
+            Optional<SemanticType> promElem = BuiltinTypes.extractPromiseElementType(expectedRetType);
+            if (promElem.isPresent()) {
+                SemanticType el = promElem.get();
+                logicalExpectedRet = el.equals(BuiltinTypes.UNIT) ? PrimitiveType.VOID : el;
+            } else {
+                logicalExpectedRet = null;
+            }
+        }
+        AnalysisContext.LambdaFrame frame = new AnalysisContext.LambdaFrame(lambdaScope, context.lambdaFrame(), logicalExpectedRet);
+        SemanticType placeholderRet = logicalExpectedRet != null ? logicalExpectedRet : PrimitiveType.VOID;
         FunctionSymbol synthFn = new FunctionSymbol(
                 "<lambda>",
                 new FunctionSemanticType(placeholderRet, resolvedParamTypes),
                 paramNames,
-                Set.of(),
+                isAsyncLambda ? Set.of(TokenType.KW_ASYNC) : Set.of(),
                 expr.pos(),
                 true
         );
-        AnalysisContext lambdaCtx = context.enterLambda(lambdaScope, synthFn, frame);
+        AnalysisContext lambdaCtx = isAsyncLambda
+                ? context.enterAsyncLambda(lambdaScope, synthFn, frame, logicalExpectedRet)
+                : context.enterLambda(lambdaScope, synthFn, frame);
+        expectedRetType = logicalExpectedRet;
 
         SemanticType finalReturnType;
         if (!expr.isBlockBody()) {
@@ -3909,16 +3982,158 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         boolean capturesThis = frame.capturesThis();
         boolean isDelegate = !captured.isEmpty() || capturesThis;
-        FunctionSemanticType fnSig = new FunctionSemanticType(finalReturnType, resolvedParamTypes);
+        SemanticModel.AsyncCallableInfo lambdaAsyncInfo = null;
+        SemanticType externalReturnType = finalReturnType;
+        if (isAsyncLambda) {
+            SemanticType elemType = finalReturnType.isVoid() ? BuiltinTypes.UNIT : finalReturnType;
+            SemanticType prom = model.genericInstantiator().instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), expr.pos());
+            SemanticType poll = model.genericInstantiator().instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), expr.pos());
+            if (prom instanceof CompositeSemanticType promComp && poll instanceof CompositeSemanticType pollComp) {
+                externalReturnType = promComp;
+                lambdaAsyncInfo = new SemanticModel.AsyncCallableInfo(finalReturnType, elemType, promComp, pollComp);
+            } else {
+                return ErrorType.INSTANCE;
+            }
+        }
+        FunctionSemanticType fnSig = new FunctionSemanticType(externalReturnType, resolvedParamTypes);
         CompositeSemanticType thisOwner = capturesThis ? context.currentType() : null;
         boolean thisIsEnumStorage = capturesThis && thisOwner != null && thisOwner.isEnum();
 
         SemanticModel.LambdaPlan plan = new SemanticModel.LambdaPlan(
                 expr, fnSig, paramSymbols, captured, capturesThis, thisOwner, thisIsEnumStorage,
-                isDelegate, model.allocateLambdaId()
+                isDelegate, model.allocateLambdaId(), lambdaAsyncInfo
         );
         model.recordLambdaPlan(expr, plan);
         return isDelegate ? new ManagedRefSemanticType(fnSig) : fnSig;
+    }
+
+    @Override
+    public SemanticType visitAwaitExpression(AwaitExpression expr, AnalysisContext context) {
+        if (!context.isInAsyncContext()) {
+            model.diagnostics().error(
+                    "E3090",
+                    expr.keyword().pos(),
+                    "'await' can only be used inside an 'async' function, method, block, or lambda."
+            );
+        } else if (context.synchronizedDepth() > 0) {
+            model.diagnostics().error(
+                    "E3091",
+                    expr.keyword().pos(),
+                    "'await' cannot be used inside a 'synchronized' block; release the monitor before suspending."
+            );
+        }
+
+        SemanticType opType = visitExpression(expr.operand(), context.withoutCalleeAndExpectedType());
+        if (opType.isError()) {
+            return ErrorType.INSTANCE;
+        }
+        Optional<SemanticType> elemOpt = BuiltinTypes.extractPromiseElementType(opType);
+        if (elemOpt.isEmpty()) {
+            model.diagnostics().error(
+                    "E3092",
+                    expr.operand().pos(),
+                    "'await' operand must implement 'Promise<T>' (got '" + opType.displayName() + "')."
+            );
+            return ErrorType.INSTANCE;
+        }
+        SemanticType elemType = elemOpt.get();
+        SemanticType prom = model.genericInstantiator().instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), expr.pos());
+        SemanticType poll = model.genericInstantiator().instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), expr.pos());
+        if (!(prom instanceof CompositeSemanticType promComp) || !(poll instanceof CompositeSemanticType pollComp)) {
+            return ErrorType.INSTANCE;
+        }
+        SemanticType resultType = elemType.equals(BuiltinTypes.UNIT) ? PrimitiveType.VOID : elemType;
+        model.recordAwaitInfo(expr, new SemanticModel.AwaitInfo(promComp, elemType, pollComp, resultType));
+        return resultType;
+    }
+
+    @Override
+    public SemanticType visitAsyncBlockExpression(AsyncBlockExpression expr, AnalysisContext context) {
+        SemanticType expectedLogicalRet = null;
+        if (context.expectedType() != null && !context.expectedType().isError()) {
+            Optional<SemanticType> promElem = BuiltinTypes.extractPromiseElementType(context.expectedType());
+            if (promElem.isPresent()) {
+                SemanticType el = promElem.get();
+                expectedLogicalRet = el.equals(BuiltinTypes.UNIT) ? PrimitiveType.VOID : el;
+            }
+        }
+
+        Scope blockScope = new Scope(ScopeKind.FUNCTION, context.scope());
+        AnalysisContext.LambdaFrame frame = new AnalysisContext.LambdaFrame(blockScope, context.asyncBlockFrame(), expectedLogicalRet);
+        AnalysisContext asyncCtx = context.enterAsyncBlock(blockScope, frame);
+
+        for (Statement s : expr.body().statements()) {
+            visitStatement(s, asyncCtx);
+        }
+
+        SemanticType finalLogicalRet;
+        if (expectedLogicalRet != null) {
+            if (!expectedLogicalRet.isVoid() && !expectedLogicalRet.isError()
+                    && !FlowValidator.definitelyReturns(expr.body().statements())) {
+                model.diagnostics().error(
+                        "E4001",
+                        expr.pos(),
+                        "'async' block may exit without returning a value of type '" + expectedLogicalRet.displayName() + "'."
+                );
+            }
+            finalLogicalRet = expectedLogicalRet;
+        } else {
+            List<AnalysisContext.LambdaFrame.ReturnEntry> rets = frame.returnEntries();
+            if (rets.isEmpty()) {
+                finalLogicalRet = PrimitiveType.VOID;
+            } else {
+                boolean allVoid = rets.stream().allMatch(r -> r.type().isVoid());
+                boolean anyVoid = rets.stream().anyMatch(r -> r.type().isVoid());
+                if (allVoid) {
+                    finalLogicalRet = PrimitiveType.VOID;
+                } else if (anyVoid) {
+                    model.diagnostics().error("E3094", expr.pos(), "Inconsistent return statements in 'async' block: mixing 'void' and value returns.");
+                    finalLogicalRet = ErrorType.INSTANCE;
+                } else {
+                    SemanticType cur = rets.getFirst().type();
+                    BigInteger curLit = rets.getFirst().intLiteralValue();
+                    for (int i = 1; i < rets.size(); i++) {
+                        var nxt = rets.get(i);
+                        cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
+                        curLit = null;
+                    }
+                    if (!cur.isError() && !FlowValidator.definitelyReturns(expr.body().statements())) {
+                        model.diagnostics().error(
+                                "E4001",
+                                expr.pos(),
+                                "'async' block may exit without returning a value of type '" + cur.displayName() + "'."
+                        );
+                    }
+                    finalLogicalRet = cur;
+                }
+            }
+        }
+
+        if (finalLogicalRet.isError()) {
+            return ErrorType.INSTANCE;
+        }
+
+        List<VariableSymbol> captured = frame.capturedVariables();
+        for (VariableSymbol cap : captured) {
+            model.markVariableCaptured(cap);
+        }
+        boolean capturesThis = frame.capturesThis();
+        CompositeSemanticType thisOwner = capturesThis ? context.currentType() : null;
+        boolean thisIsEnumStorage = capturesThis && thisOwner != null && thisOwner.isEnum();
+
+        SemanticType elemType = finalLogicalRet.isVoid() ? BuiltinTypes.UNIT : finalLogicalRet;
+        SemanticType prom = model.genericInstantiator().instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), expr.pos());
+        SemanticType poll = model.genericInstantiator().instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), expr.pos());
+        if (!(prom instanceof CompositeSemanticType promComp) || !(poll instanceof CompositeSemanticType pollComp)) {
+            return ErrorType.INSTANCE;
+        }
+
+        SemanticModel.AsyncBlockPlan plan = new SemanticModel.AsyncBlockPlan(
+                expr, finalLogicalRet, elemType, promComp, pollComp,
+                captured, capturesThis, thisOwner, thisIsEnumStorage, model.allocateAsyncId()
+        );
+        model.recordAsyncBlockPlan(expr, plan);
+        return promComp;
     }
 
     @Override

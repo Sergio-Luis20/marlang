@@ -1775,18 +1775,27 @@ final class SemanticMemberResolver {
                 return nested;
             }
         }
-        Optional<TypeSymbol> local = context.scope().resolveType(name);
-        if (local.isPresent()) {
-            return local;
+        // 1. Check current module / enclosing local scopes first (before implicit `core` prelude)
+        for (Scope s = context.scope(); s != null; s = s.parent()) {
+            Optional<TypeSymbol> local = s.resolveLocalType(name);
+            if (local.isPresent()) {
+                return local;
+            }
+            if (s == model.moduleScope()) {
+                break;
+            }
         }
+        // 2. Explicitly imported types take precedence over implicit `core` prelude builtins (matching TypeResolver)
         List<TypeSymbol> imported = model.resolveImportedTypes(name);
         if (imported.size() == 1) {
             return Optional.of(imported.getFirst());
         }
         if (imported.size() > 1) {
             reportAmbiguousImport(pos, name, imported);
+            return Optional.empty();
         }
-        return Optional.empty();
+        // 3. Fallback to implicit `core` prelude scope (parent of moduleScope)
+        return context.scope().resolveType(name);
     }
 
     boolean spansMultipleModules(List<? extends Symbol> symbols) {

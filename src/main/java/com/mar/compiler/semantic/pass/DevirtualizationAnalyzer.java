@@ -393,6 +393,8 @@ public final class DevirtualizationAnalyzer {
                 if (le.isBlockBody()) collectFieldWritesInStmt(le.blockBody(), field, rhsOut, unsafeOut);
                 else collectFieldWritesInExpr(le.expressionBody(), field, rhsOut, unsafeOut);
             }
+            case AwaitExpression aw -> collectFieldWritesInExpr(aw.operand(), field, rhsOut, unsafeOut);
+            case AsyncBlockExpression ab -> collectFieldWritesInStmt(ab.body(), field, rhsOut, unsafeOut);
             case SwapExpression sw -> {
                 collectFieldWritesInExpr(sw.executor(), field, rhsOut, unsafeOut);
                 if (sw.isArrowExpression()) collectFieldWritesInExpr(sw.arrowExpression(), field, rhsOut, unsafeOut);
@@ -681,6 +683,8 @@ public final class DevirtualizationAnalyzer {
                 if (le.isBlockBody()) collectLocalsAndMutationsInStmt(le.blockBody(), localInits, mutated);
                 else collectLocalsAndMutationsInExpr(le.expressionBody(), localInits, mutated);
             }
+            case AwaitExpression aw -> collectLocalsAndMutationsInExpr(aw.operand(), localInits, mutated);
+            case AsyncBlockExpression ab -> collectLocalsAndMutationsInStmt(ab.body(), localInits, mutated);
             case SwapExpression sw -> {
                 collectLocalsAndMutationsInExpr(sw.executor(), localInits, mutated);
                 if (sw.isArrowExpression()) collectLocalsAndMutationsInExpr(sw.arrowExpression(), localInits, mutated);

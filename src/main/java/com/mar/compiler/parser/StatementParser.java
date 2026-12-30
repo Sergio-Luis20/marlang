@@ -94,6 +94,18 @@ public class StatementParser {
             case KW_THROW -> parseThrow();
             case KW_TRY -> parseTry();
             case KW_DEFER -> parseDefer();
+            case KW_ASYNC -> {
+                if (tokens.peek(1).type() == TokenType.OPEN_BRACE) {
+                    yield parseExpressionStatement();
+                }
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(List.of());
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(List.of());
+                }
+                yield parseExpressionStatement();
+            }
             case KW_SYNCHRONIZED -> {
                 if (tokens.peek(1).type() == TokenType.OPEN_PAREN) {
                     yield parseSynchronized();

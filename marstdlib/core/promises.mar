@@ -1,13 +1,30 @@
 import parent core;
 
 /**
- * Result of polling a stackless `Future<T>`: either pending (`isPending`) or
+ * Unit value type used as the resolved payload of `async void` functions and
+ * `Promise<Unit>` computations.
+ *
+ * Calling `await` on a `Promise<Unit>` evaluates to `void` transparently.
+ *
+ * @see Promise
+ * @see Poll
+ * @since 0.1.7
+ */
+struct Unit {
+  @Override
+  string toString() {
+    return "Unit";
+  }
+}
+
+/**
+ * Result of polling a stackless `Promise<T>`: either pending (`isPending`) or
  * completed with a value of type `T` (`isReady`).
  *
  * Zero-allocation value type mirroring `Maybe<T>`, serving as the foundation
  * for Mar's Tokio-style `AsyncRuntime` and native `async`/`await` state machines.
  *
- * @see Future
+ * @see Promise
  * @see TaskContext
  * @since 0.1.7
  */
@@ -18,7 +35,7 @@ struct Poll<T> {
   /** Whether this poll result contains a completed value. */
   boolean isReady => readyFlag;
 
-  /** Whether the future is not yet complete and has registered a `Waker`. */
+  /** Whether the promise is not yet complete and has registered a `Waker`. */
   boolean isPending => !readyFlag;
 
   /** Creates a pending `Poll<T>`. */
@@ -86,10 +103,10 @@ struct Poll<T> {
 
 /**
  * Thread-safe handle used by I/O reactors, timers, and channels to notify an
- * executor that a pending `Future<T>` can make progress and should be polled again.
+ * executor that a pending `Promise<T>` can make progress and should be polled again.
  *
  * @see TaskContext
- * @see Future
+ * @see Promise
  * @since 0.1.7
  */
 interface Waker {
@@ -98,11 +115,11 @@ interface Waker {
 }
 
 /**
- * Polling context passed to `Future<T>.poll(TaskContext)` carrying the active
+ * Polling context passed to `Promise<T>.poll(TaskContext)` carrying the active
  * task's `Waker`.
  *
  * @see Waker
- * @see Future
+ * @see Promise
  * @since 0.1.7
  */
 class TaskContext {
@@ -126,19 +143,21 @@ class TaskContext {
 }
 
 /**
- * Core stackless asynchronous computation protocol (Tokio / Rust `Future` model).
+ * Core stackless **lazy** asynchronous computation protocol (Tokio-style poll model).
  *
- * A `Future<T>` is driven to completion by repeatedly calling `poll(TaskContext)`:
+ * Unlike eager JS promises, a `Promise<T>` does not execute until driven via
+ * `await`, `AsyncRuntime.blockOn(...)`, or `AsyncRuntime.spawn(...)`:
  * - Return `Poll<T>.ready(value)` when the computation finishes;
  * - Return `Poll<T>.pending()` after arranging for `cx.waker.wake()` to be called
- *   when readiness (timer, I/O event, channel, or child future) arrives.
+ *   when readiness (timer, I/O event, channel, or child promise) arrives.
  *
+ * @see Unit
  * @see Poll
  * @see Waker
  * @see TaskContext
  * @since 0.1.7
  */
-interface Future<T> {
-  /** Attempts to resolve this future to a final value without blocking the OS thread. */
+interface Promise<T> {
+  /** Attempts to resolve this promise to a final value without blocking the OS thread. */
   Poll<T> poll(TaskContext cx);
 }

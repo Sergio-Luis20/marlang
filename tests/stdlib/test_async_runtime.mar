@@ -34,26 +34,24 @@ class FlushCountingWriter extends StringWriter {
 }
 
 void test_generic_println_override_and_single_autoflush() {
-  // 1. Generic override resolution on OutputStream (no E3071 on int / boolean / etc.)
   FlushCountingOutputStream raw = new FlushCountingOutputStream();
   raw.write("buf");
-  assert_equals(0, raw.flushCount); // write() stays buffered / does NOT auto-flush
+  assert_equals(0, raw.flushCount);
 
   raw.print(1);
   assert_equals(1, raw.flushCount);
 
   raw.println(42);
-  assert_equals(2, raw.flushCount); // single flush (NOT 2 flushes!)
+  assert_equals(2, raw.flushCount);
 
   raw.println("hello");
-  assert_equals(3, raw.flushCount); // single flush (NOT 2 flushes!)
+  assert_equals(3, raw.flushCount);
 
   raw.println();
   assert_equals(4, raw.flushCount);
 
   assert_equals("buf142\nhello\n\n", raw.toString());
 
-  // 2. BufferedOutputStream: write() accumulates in buffer, println() flushes everything in 1 flush
   FlushCountingOutputStream underlying = new FlushCountingOutputStream();
   BufferedOutputStream bos = new BufferedOutputStream(underlying, 64ul);
   bos.write("AB");
@@ -65,7 +63,6 @@ void test_generic_println_override_and_single_autoflush() {
   assert_equals(1, underlying.flushCount);
   assert_equals("AB99\n", underlying.toString());
 
-  // 3. Writer / BufferedWriter: write() buffered, print/println flush once
   FlushCountingWriter w = new FlushCountingWriter();
   BufferedWriter bw = new BufferedWriter(w, 64ul);
   bw.write("XY");
@@ -76,123 +73,124 @@ void test_generic_println_override_and_single_autoflush() {
   assert_equals(0ul, bw.bufferedBytes);
   assert_equals(1, w.flushCount);
   assert_equals("XY7\n", w.toString());
-
-  // Direct stdout generic println smoke test (verifies E3071 fix on real stdout!)
-  stdout.print("async-check:");
-  stdout.println(1);
 }
 
-void test_async_combinators_timers_oneshot_and_cancel() {
-  try (AsyncRuntime rt = new AsyncRuntime(2ul)) {
-    // 1. blockOn + async_ready + async_map + async_then + async_yield
-    Future<int> pipeline = async_then<int, int>(
-      async_map<int, int>(async_ready<int>(10), (int x) -> x * 2),
-      (int doubled) -> async_map<boolean, int>(async_yield(), (boolean _) -> doubled + 22)
-    );
-    assert_equals(42, rt.blockOn<int>(pipeline));
+async int sleepAndReturn(int value, long millis) {
+  await async_sleep(Duration.ofMillis(millis));
+  return value;
+}
 
-    // 2. Spawn 30 concurrent stackless sleeping tasks on 2 workers + join_all (0 extra OS threads!)
-    Future<int>[] tasks = new Future<int>[30];
+async string sleepAndTag(string tag, long millis) {
+  await async_sleep(Duration.ofMillis(millis));
+  return tag;
+}
+
+async void echoServerOneShot(AsyncTcpListener listener) {
+  try (AsyncTcpStream conn = await listener.accept()) {
+    ubyte[] buf = new ubyte[64];
+    ulong n = await conn.read(buf);
+    assert_true(n > 0ul);
+    ulong wrote = await conn.writeAll(buf[0..n]);
+    assert_equals(n, wrote);
+  }
+}
+
+async string echoClientPing(SocketAddr addr, string msg) {
+  try (AsyncTcpStream client = await AsyncTcpStream.connect(addr)) {
+    await client.writeAll(msg.toBytes());
+    ubyte[] rx = new ubyte[64];
+    ulong n = await client.read(rx);
+    return string.fromBytes(rx[0..n]);
+  }
+}
+
+void test_native_async_await_combinators_timers_oneshot_and_cancel() {
+  try (AsyncRuntime rt = new AsyncRuntime(2ul)) {
+    // 1. Native async/await block + combinators + compound awaits
+    int pipelineRes = rt.blockOn<int>(async {
+      int a = await async_ready<int>(10);
+      await async_yield();
+      int b = await sleepAndReturn(a * 2, 5l);
+      return b + 22;
+    });
+    assert_equals(42, pipelineRes);
+
+    // 2. Spawn 30 concurrent stackless sleeping async tasks on 2 workers + join_all
+    Promise<int>[] tasks = new Promise<int>[30];
     for (ulong i = 0ul; i < 30ul; i++) {
       int val = (int) (i + 1ul);
-      tasks[i] = rt.spawn<int>(
-        async_map<boolean, int>(async_sleep(Duration.ofMillis(15)), (boolean _) -> val)
-      );
+      tasks[i] = rt.spawn<int>(sleepAndReturn(val, 15l));
     }
     int[] results = rt.blockOn<int[]>(async_join_all<int>(tasks));
     int sum = 0;
     for (ulong i = 0ul; i < results.length; i++) {
       sum += results[i];
     }
-    // Sum of 1..30 = 465
     assert_equals(465, sum);
 
-    // 3. async_select racing a fast future vs a slow sleep
-    Future<string>[] race = new Future<string>[2];
-    race[0] = async_map<boolean, string>(async_sleep(Duration.ofSeconds(5)), (boolean _) -> "slow");
-    race[1] = async_map<boolean, string>(async_sleep(Duration.ofMillis(15)), (boolean _) -> "fast");
+    // 3. async_select racing two native async functions
+    Promise<string>[] race = new Promise<string>[2];
+    race[0] = sleepAndTag("slow", 5000l);
+    race[1] = sleepAndTag("fast", 15l);
     SelectResult<string> winner = rt.blockOn<SelectResult<string>>(async_select<string>(race));
     assert_equals(1ul, winner.index);
     assert_equals("fast", winner.value);
 
     // 4. async_timeout (success & expiry)
     Maybe<int> hit = rt.blockOn<Maybe<int>>(
-      async_timeout<int>(async_map<boolean, int>(async_sleep(Duration.ofMillis(10)), (boolean _) -> 77), Duration.ofSeconds(2))
+      async_timeout<int>(sleepAndReturn(77, 10l), Duration.ofSeconds(2))
     );
     assert_true(hit.isPresent);
     assert_equals(77, hit.unwrap());
 
     Maybe<int> miss = rt.blockOn<Maybe<int>>(
-      async_timeout<int>(async_map<boolean, int>(async_sleep(Duration.ofSeconds(5)), (boolean _) -> 88), Duration.ofMillis(15))
+      async_timeout<int>(sleepAndReturn(88, 5000l), Duration.ofMillis(15))
     );
     assert_true(miss.isEmpty);
 
-    // 5. async_oneshot communication between spawned stackless tasks
+    // 5. async_oneshot with native async/await
     OneshotChannel<string> ch = async_oneshot<string>();
-    TaskHandle<string> receiverTask = rt.spawn<string>(ch.receiver);
-    rt.spawn<boolean>(async_map<boolean, boolean>(async_sleep(Duration.ofMillis(15)), (boolean _) -> {
-      return ch.sender.send("oneshot-payload");
-    }));
+    TaskHandle<string> receiverTask = rt.spawn<string>(async {
+      return await ch.receiver;
+    });
+    rt.spawn<Unit>(async {
+      await async_sleep(Duration.ofMillis(15));
+      ch.sender.send("oneshot-payload");
+    });
     assert_equals("oneshot-payload", receiverTask.blockGet());
 
     // 6. Exception propagation & cancellation through TaskHandle<T>
-    TaskHandle<int> failing = rt.spawn<int>(async_lazy<int>(() -> {
+    TaskHandle<int> failing = rt.spawn<int>(async {
+      await async_yield();
       throw new IllegalStateException("async-boom");
-    }));
+      return 0;
+    });
     assert_throws<IllegalStateException>(() -> { failing.blockGet(); });
 
-    TaskHandle<boolean> slowTask = rt.spawn<boolean>(async_sleep(Duration.ofSeconds(10)));
+    TaskHandle<Unit> slowTask = rt.spawn<Unit>(async_sleep(Duration.ofSeconds(10)));
     slowTask.cancel();
     assert_true(slowTask.isCancelled);
     assert_throws<CancellationException>(() -> { slowTask.blockGet(); });
   }
 }
 
-void test_stackless_async_tcp_echo_on_single_worker() {
-  // Full stackless TCP echo server + client running concurrently on a SINGLE worker thread!
+void test_stackless_async_tcp_echo_with_native_await_on_single_worker() {
+  // Full stackless TCP echo server + client using native async/await & try-with-resources on 1 worker!
   try (AsyncRuntime rt = new AsyncRuntime(1ul)) {
     try (AsyncTcpListener listener = AsyncTcpListener.bind("127.0.0.1", 0)) {
       SocketAddr addr = listener.localAddr;
-
-      TaskHandle<boolean> serverTask = rt.spawn<boolean>(
-        async_then<AsyncTcpStream, boolean>(listener.acceptFuture(), (AsyncTcpStream conn) -> {
-          ubyte[] buf = new ubyte[64];
-          return async_then<ulong, boolean>(conn.readFuture(buf), (ulong n) -> {
-            assert_true(n > 0ul);
-            return async_map<ulong, boolean>(conn.writeAllFuture(buf[0..n]), (ulong wrote) -> {
-              assert_equals(n, wrote);
-              conn.close();
-              return true;
-            });
-          });
-        })
-      );
-
-      Future<string> clientFlow = async_then<AsyncTcpStream, string>(
-        AsyncTcpStream.connectFuture(addr),
-        (AsyncTcpStream client) -> {
-          ubyte[] payload = "tokio-stackless-ping".toBytes();
-          return async_then<ulong, string>(client.writeAllFuture(payload), (ulong _) -> {
-            ubyte[] rx = new ubyte[64];
-            return async_map<ulong, string>(client.readFuture(rx), (ulong n) -> {
-              string echoed = string.fromBytes(rx[0..n]);
-              client.close();
-              return echoed;
-            });
-          });
-        }
-      );
-
-      assert_equals("tokio-stackless-ping", rt.blockOn<string>(clientFlow));
-      assert_true(serverTask.blockGet());
+      TaskHandle<Unit> serverTask = rt.spawn<Unit>(echoServerOneShot(listener));
+      string echoed = rt.blockOn<string>(echoClientPing(addr, "tokio-async-await-ping"));
+      assert_equals("tokio-async-await-ping", echoed);
+      serverTask.blockGet();
     }
   }
 }
 
 int main() {
   test_generic_println_override_and_single_autoflush();
-  test_async_combinators_timers_oneshot_and_cancel();
-  test_stackless_async_tcp_echo_on_single_worker();
-  stdout.println("ALL AsyncRuntime (Phase 3A Tokio-style Stackless Futures + Async TCP) tests passed!");
+  test_native_async_await_combinators_timers_oneshot_and_cancel();
+  test_stackless_async_tcp_echo_with_native_await_on_single_worker();
+  stdout.println("ALL Async/Await (Phase 3 Tokio-style Stackless Promises + Async TCP) tests passed!");
   return 0;
 }

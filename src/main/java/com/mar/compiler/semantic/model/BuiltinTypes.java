@@ -36,7 +36,7 @@ public final class BuiltinTypes {
             "/marstdlib/core/throwable.mar",
             "/marstdlib/core/exceptions.mar",
             "/marstdlib/core/maybe.mar",
-            "/marstdlib/core/futures.mar"
+            "/marstdlib/core/promises.mar"
     );
 
     public static final Position SYNTHETIC_POS = createSyntheticPosition();
@@ -54,6 +54,7 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType EXECUTOR;
     public static final FunctionSymbol EXECUTOR_EXECUTE;
 
+    public static final CompositeSemanticType UNIT;
     public static final CompositeSemanticType WAKER;
     public static final FunctionSymbol WAKER_WAKE;
     public static final CompositeSemanticType TASK_CONTEXT;
@@ -106,7 +107,7 @@ public final class BuiltinTypes {
     public static final GenericTypeTemplate SUPPLIER_TEMPLATE;
     public static final GenericTypeTemplate MAYBE_TEMPLATE;
     public static final GenericTypeTemplate POLL_TEMPLATE;
-    public static final GenericTypeTemplate FUTURE_TEMPLATE;
+    public static final GenericTypeTemplate PROMISE_TEMPLATE;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
@@ -166,6 +167,7 @@ public final class BuiltinTypes {
         EXECUTOR = requireType(coreModel, "Executor", CompositeSemanticType.Kind.INTERFACE);
         EXECUTOR_EXECUTE = requireMethod(EXECUTOR, "execute", List.of(RUNNABLE));
 
+        UNIT = requireType(coreModel, "Unit", CompositeSemanticType.Kind.STRUCT);
         WAKER = requireType(coreModel, "Waker", CompositeSemanticType.Kind.INTERFACE);
         WAKER_WAKE = requireMethod(WAKER, "wake", List.of());
         TASK_CONTEXT = requireType(coreModel, "TaskContext", CompositeSemanticType.Kind.CLASS);
@@ -226,7 +228,7 @@ public final class BuiltinTypes {
         SUPPLIER_TEMPLATE = requireGenericType(builtinGenMap, "Supplier", 1);
         MAYBE_TEMPLATE = requireGenericType(builtinGenMap, "Maybe", 1);
         POLL_TEMPLATE = requireGenericType(builtinGenMap, "Poll", 1);
-        FUTURE_TEMPLATE = requireGenericType(builtinGenMap, "Future", 1);
+        PROMISE_TEMPLATE = requireGenericType(builtinGenMap, "Promise", 1);
 
         new SemanticAnalyzer(coreModel).analyze(mergedStatements);
         new FlowValidator(coreModel).validate(mergedStatements);
@@ -673,5 +675,21 @@ public final class BuiltinTypes {
 
     public static Optional<String> resolveSourceFileName(Position pos) {
         return CORE_MODEL.resolveSourceFileName(pos);
+    }
+
+    /**
+     * If {@code type} is {@code core.Promise<T>} or implements {@code core.Promise<T>},
+     * returns the resolved element type {@code T}.
+     */
+    public static Optional<SemanticType> extractPromiseElementType(SemanticType type) {
+        SemanticType unwrapped = QualifiedSemanticType.unwrap(type);
+        if (!(unwrapped instanceof CompositeSemanticType comp)) {
+            return Optional.empty();
+        }
+        List<CompositeSemanticType> matches = findProtocolSpecializations(comp, PROMISE_TEMPLATE);
+        if (matches.size() == 1 && matches.getFirst().genericTypeArguments().size() == 1) {
+            return Optional.of(matches.getFirst().genericTypeArguments().getFirst());
+        }
+        return Optional.empty();
     }
 }

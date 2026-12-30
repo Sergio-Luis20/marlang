@@ -543,7 +543,20 @@ public final class GenericInstantiator {
             FunctionDeclarationStatement clonedAst = AstCloner.cloneAsConcreteFunction(template.declarationAst());
             TypeResolver resolver = new TypeResolver(model, bindings);
 
-            SemanticType retType = resolver.resolve(clonedAst.returnType());
+            SemanticType logicalRetType = resolver.resolve(clonedAst.returnType());
+            SemanticType retType = logicalRetType;
+            SemanticModel.AsyncCallableInfo asyncSpecInfo = null;
+            if (template.modifiers().contains(TokenType.KW_ASYNC) && !logicalRetType.isError()) {
+                SemanticType elemType = logicalRetType.isVoid() ? BuiltinTypes.UNIT : logicalRetType;
+                SemanticType prom = instantiateType(BuiltinTypes.PROMISE_TEMPLATE, List.of(elemType), usePos);
+                SemanticType poll = instantiateType(BuiltinTypes.POLL_TEMPLATE, List.of(elemType), usePos);
+                if (prom instanceof CompositeSemanticType promComp && poll instanceof CompositeSemanticType pollComp) {
+                    retType = promComp;
+                    asyncSpecInfo = new SemanticModel.AsyncCallableInfo(logicalRetType, elemType, promComp, pollComp);
+                } else {
+                    retType = ErrorType.INSTANCE;
+                }
+            }
             List<SemanticType> paramTypes = new ArrayList<>(clonedAst.parameters().size());
             List<String> paramNames = new ArrayList<>(clonedAst.parameters().size());
             boolean variadic = false;
@@ -621,6 +634,9 @@ public final class GenericInstantiator {
 
             fnCache.put(key, concreteSym);
             model.recordSymbol(clonedAst, concreteSym);
+            if (asyncSpecInfo != null) {
+                model.recordAsyncCallable(concreteSym, asyncSpecInfo);
+            }
             if (template.isMemberMethod()) {
                 model.recordMethodOwner(concreteSym, template.ownerType(), template.isStatic());
             }

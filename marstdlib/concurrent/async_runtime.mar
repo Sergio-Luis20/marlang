@@ -14,14 +14,22 @@ internal abstract class AsyncTask implements Waker {
   internal AsyncRuntime runtime;
   internal AtomicInt schedState;
   internal AtomicBool cancelledFlag;
+  internal AtomicBool completedNotified;
 
   internal AsyncTask(AsyncRuntime runtime) {
     this.runtime = runtime;
     this.schedState = new AtomicInt(ASYNC_TASK_SCHEDULED);
     this.cancelledFlag = new AtomicBool(false);
+    this.completedNotified = new AtomicBool(false);
   }
 
-  /** Polls the underlying future once; returns `true` iff the task reached completion. */
+  internal void notifyRuntimeDoneOnce() {
+    if (!completedNotified.exchange(true)) {
+      runtime.onTaskCompleted();
+    }
+  }
+
+  /** Polls the underlying promise once; returns `true` iff the task reached completion. */
   internal abstract boolean pollOnce();
 
   @Override
@@ -55,7 +63,7 @@ internal abstract class AsyncTask implements Waker {
       synchronized (this) {
         schedState.store(ASYNC_TASK_COMPLETED);
       }
-      runtime.onTaskCompleted();
+      notifyRuntimeDoneOnce();
       return;
     }
 
@@ -77,7 +85,7 @@ internal abstract class AsyncTask implements Waker {
 // ==================== Typed Spawned Task Slot & TaskHandle<T> ====================
 
 internal class AsyncTaskSlot<T> extends AsyncTask {
-  private Future<T> innerFuture;
+  private Promise<T> innerPromise;
   internal T resultVal;
   internal Throwable errorVal;
   internal boolean completedFlag;
@@ -85,9 +93,9 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
   private ArrayList<Waker> awaiters;
   private TaskContext cachedCx;
 
-  internal AsyncTaskSlot(AsyncRuntime runtime, Future<T> future) {
+  internal AsyncTaskSlot(AsyncRuntime runtime, Promise<T> promise) {
     super(runtime);
-    this.innerFuture = future;
+    this.innerPromise = promise;
     this.errorVal = null;
     this.completedFlag = false;
     this.doneEvent = new WaitEvent();
@@ -118,24 +126,24 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
       cancelledFlag.store(true);
       completedFlag = true;
       errorVal = new CancellationException("Async task was cancelled");
-      innerFuture = null;
+      innerPromise = null;
       schedState.store(ASYNC_TASK_COMPLETED);
       transitioned = true;
     }
     if (transitioned) {
       notifyCompletion();
-      runtime.onTaskCompleted();
+      notifyRuntimeDoneOnce();
     }
   }
 
   @Override
   internal boolean pollOnce() {
-    Future<T> fut = null;
+    Promise<T> fut = null;
     synchronized (this) {
       if (completedFlag || cancelledFlag.load()) {
         return true;
       }
-      fut = innerFuture;
+      fut = innerPromise;
     }
     if (fut == null) {
       return true;
@@ -152,7 +160,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
         if (!completedFlag) {
           resultVal = val;
           completedFlag = true;
-          innerFuture = null;
+          innerPromise = null;
           shouldNotify = true;
         }
       }
@@ -166,7 +174,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
         if (!completedFlag) {
           errorVal = ex;
           completedFlag = true;
-          innerFuture = null;
+          innerPromise = null;
           shouldNotify = true;
         }
       }
@@ -216,16 +224,16 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
 /**
  * Handle to a stackless asynchronous task spawned onto an `AsyncRuntime`.
  *
- * Implements `Future<T>` so tasks can be awaited or composed (`async_join_all`,
+ * Implements `Promise<T>` so tasks can be awaited or composed (`async_join_all`,
  * `async_select`, `async_map`, `async_then`) without blocking any worker thread,
  * and also provides `blockGet()` / `blockGetTimeout(Duration)` for bridging back
  * to synchronous code.
  *
  * @see AsyncRuntime
- * @see Future
+ * @see Promise
  * @since 0.1.7
  */
-public class TaskHandle<T> implements Future<T> {
+public class TaskHandle<T> implements Promise<T> {
   private AsyncTaskSlot<T> slot;
 
   internal TaskHandle(AsyncTaskSlot<T> slot) {
@@ -403,13 +411,13 @@ private class BlockOnWaker implements Waker {
 
 /**
  * Tokio-style multi-worker stackless asynchronous runtime driven by
- * `core.Future<T>`, `core.Poll<T>`, and `core.Waker`, integrated with
+ * `core.Promise<T>`, `core.Poll<T>`, and `core.Waker`, integrated with
  * `IOPoller` and a nanosecond timer min-heap.
  *
  * Unlike OS threads or Fibers, tasks running on `AsyncRuntime` allocate **zero
  * dedicated call stacks** and **zero extra OS threads per task or timer**.
  *
- * @see Future
+ * @see Promise
  * @see Poll
  * @see TaskHandle
  * @since 0.1.7
@@ -652,27 +660,27 @@ public class AsyncRuntime implements Closeable {
     reactorWaker.wake();
   }
 
-  /** Spawns a stackless `Future<T>` onto this runtime, returning its `TaskHandle<T>`. */
-  public <T> TaskHandle<T> spawn(Future<T> future) {
-    if (future == null) {
-      throw new NullPointerException("future must not be null.");
+  /** Spawns a stackless `Promise<T>` onto this runtime, returning its `TaskHandle<T>`. */
+  public <T> TaskHandle<T> spawn(Promise<T> promise) {
+    if (promise == null) {
+      throw new NullPointerException("promise must not be null.");
     }
     if (shuttingDownFlag.load()) {
       throw new IllegalStateException("AsyncRuntime is shutting down");
     }
-    AsyncTaskSlot<T> slot = new AsyncTaskSlot<T>(this, future);
+    AsyncTaskSlot<T> slot = new AsyncTaskSlot<T>(this, promise);
     liveTasks.incrementAndGet();
     enqueueTask(slot);
     return new TaskHandle<T>(slot);
   }
 
   /**
-   * Drives `future` to completion on the calling thread while routing all timers,
+   * Drives `promise` to completion on the calling thread while routing all timers,
    * I/O registrations, and nested `spawn` calls to this `AsyncRuntime`.
    */
-  public <T> T blockOn(Future<T> future) {
-    if (future == null) {
-      throw new NullPointerException("future must not be null.");
+  public <T> T blockOn(Promise<T> promise) {
+    if (promise == null) {
+      throw new NullPointerException("promise must not be null.");
     }
     check_interrupted();
     BlockOnWaker waker = new BlockOnWaker();
@@ -685,7 +693,7 @@ public class AsyncRuntime implements Closeable {
         check_interrupted();
         waker.notified.store(false);
         waker.ev.reset();
-        Poll<T> res = future.poll(cx);
+        Poll<T> res = promise.poll(cx);
         if (res.isReady) {
           return res.unwrap();
         }
@@ -763,23 +771,23 @@ public AsyncRuntime current_async_runtime() {
   return default_async_runtime();
 }
 
-/** Runs `future` to completion on `default_async_runtime()`. */
-public <T> T block_on(Future<T> future) {
-  return default_async_runtime().blockOn<T>(future);
+/** Runs `promise` to completion on `default_async_runtime()`. */
+public <T> T block_on(Promise<T> promise) {
+  return default_async_runtime().blockOn<T>(promise);
 }
 
-/** Spawns `future` onto the currently active (or default) `AsyncRuntime`. */
-public <T> TaskHandle<T> spawn_async(Future<T> future) {
-  return current_async_runtime().spawn<T>(future);
+/** Spawns `promise` onto the currently active (or default) `AsyncRuntime`. */
+public <T> TaskHandle<T> spawn_async(Promise<T> promise) {
+  return current_async_runtime().spawn<T>(promise);
 }
 
 // ==================== Stackless Leaf & Combinator Futures ====================
 
-internal class ReadyFuture<T> implements Future<T> {
+internal class ReadyPromise<T> implements Promise<T> {
   private T val;
   private boolean consumed;
 
-  internal ReadyFuture(T val) {
+  internal ReadyPromise(T val) {
     this.val = val;
     this.consumed = false;
   }
@@ -787,18 +795,18 @@ internal class ReadyFuture<T> implements Future<T> {
   @Override
   public Poll<T> poll(TaskContext cx) {
     if (consumed) {
-      throw new IllegalStateException("ReadyFuture polled after completion");
+      throw new IllegalStateException("ReadyPromise polled after completion");
     }
     consumed = true;
     return Poll<T>.ready(val);
   }
 }
 
-internal class LazyFuture<T> implements Future<T> {
+internal class LazyPromise<T> implements Promise<T> {
   private Supplier<T> supplier;
   private boolean done;
 
-  internal LazyFuture(Supplier<T> supplier) {
+  internal LazyPromise(Supplier<T> supplier) {
     this.supplier = supplier;
     this.done = false;
   }
@@ -806,7 +814,7 @@ internal class LazyFuture<T> implements Future<T> {
   @Override
   public Poll<T> poll(TaskContext cx) {
     if (done) {
-      throw new IllegalStateException("LazyFuture polled after completion");
+      throw new IllegalStateException("LazyPromise polled after completion");
     }
     done = true;
     Supplier<T> s = supplier;
@@ -815,31 +823,31 @@ internal class LazyFuture<T> implements Future<T> {
   }
 }
 
-internal class YieldOnceFuture implements Future<boolean> {
+internal class YieldOncePromise implements Promise<Unit> {
   private boolean yielded;
 
-  internal YieldOnceFuture() {
+  internal YieldOncePromise() {
     this.yielded = false;
   }
 
   @Override
-  public Poll<boolean> poll(TaskContext cx) {
+  public Poll<Unit> poll(TaskContext cx) {
     if (!yielded) {
       yielded = true;
       cx.wake();
-      return Poll<boolean>.pending();
+      return Poll<Unit>.pending();
     }
-    return Poll<boolean>.ready(true);
+    return Poll<Unit>.ready(Unit());
   }
 }
 
-internal class SleepFuture implements Future<boolean> {
+internal class SleepPromise implements Promise<Unit> {
   private Duration duration;
   private boolean started;
   private Instant deadline;
   private AsyncTimerEntry timerEntry;
 
-  internal SleepFuture(Duration duration) {
+  internal SleepPromise(Duration duration) {
     this.duration = duration;
     this.started = false;
     this.deadline = Instant();
@@ -847,11 +855,11 @@ internal class SleepFuture implements Future<boolean> {
   }
 
   @Override
-  public Poll<boolean> poll(TaskContext cx) {
+  public Poll<Unit> poll(TaskContext cx) {
     if (!started) {
       started = true;
       if (duration.toMillis() <= 0l && duration.subsecNanos <= 0) {
-        return Poll<boolean>.ready(true);
+        return Poll<Unit>.ready(Unit());
       }
       deadline = Instant.now().plus(duration);
     }
@@ -860,17 +868,17 @@ internal class SleepFuture implements Future<boolean> {
         timerEntry.cancelled.store(true);
         timerEntry = null;
       }
-      return Poll<boolean>.ready(true);
+      return Poll<Unit>.ready(Unit());
     }
     if (timerEntry != null) {
       timerEntry.cancelled.store(true);
     }
     timerEntry = current_async_runtime().registerTimer(deadline, cx.waker);
-    return Poll<boolean>.pending();
+    return Poll<Unit>.pending();
   }
 }
 
-internal class WaitIOFuture implements Future<IOEvent> {
+internal class WaitIOPromise implements Promise<IOEvent> {
   private IOSource source;
   private IOInterest interest;
   private Duration? timeout;
@@ -881,7 +889,7 @@ internal class WaitIOFuture implements Future<IOEvent> {
   private AsyncTimerEntry timerEntry;
   private AsyncRuntime boundRt;
 
-  internal WaitIOFuture(IOSource source, IOInterest interest, Duration? timeout) {
+  internal WaitIOPromise(IOSource source, IOInterest interest, Duration? timeout) {
     this.source = source;
     this.interest = interest;
     this.timeout = timeout;
@@ -942,11 +950,11 @@ internal class WaitIOFuture implements Future<IOEvent> {
   }
 }
 
-internal class MapFuture<T, R> implements Future<R> {
-  private Future<T> inner;
+internal class MapPromise<T, R> implements Promise<R> {
+  private Promise<T> inner;
   private Function<T, R> mapper;
 
-  internal MapFuture(Future<T> inner, Function<T, R> mapper) {
+  internal MapPromise(Promise<T> inner, Function<T, R> mapper) {
     this.inner = inner;
     this.mapper = mapper;
   }
@@ -964,12 +972,12 @@ internal class MapFuture<T, R> implements Future<R> {
   }
 }
 
-internal class ThenFuture<T, R> implements Future<R> {
-  private Future<T> first;
-  private Function<T, Future<R>> nextFactory;
-  private Future<R> second;
+internal class ThenPromise<T, R> implements Promise<R> {
+  private Promise<T> first;
+  private Function<T, Promise<R>> nextFactory;
+  private Promise<R> second;
 
-  internal ThenFuture(Future<T> first, Function<T, Future<R>> nextFactory) {
+  internal ThenPromise(Promise<T> first, Function<T, Promise<R>> nextFactory) {
     this.first = first;
     this.nextFactory = nextFactory;
     this.second = null;
@@ -982,12 +990,12 @@ internal class ThenFuture<T, R> implements Future<R> {
       if (p.isPending) {
         return Poll<R>.pending();
       }
-      Function<T, Future<R>> fac = nextFactory;
+      Function<T, Promise<R>> fac = nextFactory;
       first = null;
       nextFactory = null;
       second = fac.apply(p.unwrap());
       if (second == null) {
-        throw new NullPointerException("async_then factory returned null Future.");
+        throw new NullPointerException("async_then factory returned null Promise.");
       }
     }
     Poll<R> p2 = second.poll(cx);
@@ -998,15 +1006,15 @@ internal class ThenFuture<T, R> implements Future<R> {
   }
 }
 
-internal class JoinAllFuture<T> implements Future<T[]> {
-  private Future<T>[] futures;
+internal class JoinAllPromise<T> implements Promise<T[]> {
+  private Promise<T>[] promises;
   private boolean[] doneFlags;
   private T[] results;
   private ulong remaining;
 
-  internal JoinAllFuture(Future<T>[] futures) {
-    ulong n = futures.length;
-    this.futures = futures;
+  internal JoinAllPromise(Promise<T>[] promises) {
+    ulong n = promises.length;
+    this.promises = promises;
     this.doneFlags = new boolean[n];
     this.results = new T[n];
     this.remaining = n;
@@ -1014,9 +1022,9 @@ internal class JoinAllFuture<T> implements Future<T[]> {
 
   @Override
   public Poll<T[]> poll(TaskContext cx) {
-    for (ulong i = 0ul; i < futures.length; i++) {
+    for (ulong i = 0ul; i < promises.length; i++) {
       if (!doneFlags[i]) {
-        Poll<T> p = futures[i].poll(cx);
+        Poll<T> p = promises[i].poll(cx);
         if (p.isReady) {
           results[i] = p.unwrap();
           doneFlags[i] = true;
@@ -1032,8 +1040,8 @@ internal class JoinAllFuture<T> implements Future<T[]> {
 }
 
 /**
- * Result of racing multiple futures with `async_select`, carrying the winning
- * future's zero-based `index` and `value`.
+ * Result of racing multiple promises with `async_select`, carrying the winning
+ * promise's zero-based `index` and `value`.
  *
  * @since 0.1.7
  */
@@ -1051,22 +1059,22 @@ public struct SelectResult<T> {
   }
 }
 
-internal class SelectFuture<T> implements Future<SelectResult<T>> {
-  private Future<T>[] futures;
+internal class SelectPromise<T> implements Promise<SelectResult<T>> {
+  private Promise<T>[] promises;
   private boolean finished;
 
-  internal SelectFuture(Future<T>[] futures) {
-    this.futures = futures;
+  internal SelectPromise(Promise<T>[] promises) {
+    this.promises = promises;
     this.finished = false;
   }
 
   @Override
   public Poll<SelectResult<T>> poll(TaskContext cx) {
     if (finished) {
-      throw new IllegalStateException("SelectFuture polled after completion");
+      throw new IllegalStateException("SelectPromise polled after completion");
     }
-    for (ulong i = 0ul; i < futures.length; i++) {
-      Poll<T> p = futures[i].poll(cx);
+    for (ulong i = 0ul; i < promises.length; i++) {
+      Poll<T> p = promises[i].poll(cx);
       if (p.isReady) {
         finished = true;
         return Poll<SelectResult<T>>.ready(SelectResult<T>(i, p.unwrap()));
@@ -1076,13 +1084,13 @@ internal class SelectFuture<T> implements Future<SelectResult<T>> {
   }
 }
 
-internal class TimeoutFuture<T> implements Future<Maybe<T>> {
-  private Future<T> inner;
-  private Future<boolean> sleepFut;
+internal class TimeoutPromise<T> implements Promise<Maybe<T>> {
+  private Promise<T> inner;
+  private Promise<Unit> sleepProm;
 
-  internal TimeoutFuture(Future<T> inner, Duration timeout) {
+  internal TimeoutPromise(Promise<T> inner, Duration timeout) {
     this.inner = inner;
-    this.sleepFut = async_sleep(timeout);
+    this.sleepProm = async_sleep(timeout);
   }
 
   @Override
@@ -1091,7 +1099,7 @@ internal class TimeoutFuture<T> implements Future<Maybe<T>> {
     if (p.isReady) {
       return Poll<Maybe<T>>.ready(some(p.unwrap()));
     }
-    Poll<boolean> t = sleepFut.poll(cx);
+    Poll<Unit> t = sleepProm.poll(cx);
     if (t.isReady) {
       return Poll<Maybe<T>>.ready(Maybe<T>.none());
     }
@@ -1181,8 +1189,8 @@ public class OneshotSender<T> {
   }
 }
 
-/** Receiving half of a single-use stackless async channel implementing `Future<T>`. */
-public class OneshotReceiver<T> implements Future<T> {
+/** Receiving half of a single-use stackless async channel implementing `Promise<T>`. */
+public class OneshotReceiver<T> implements Promise<T> {
   private OneshotState<T> state;
 
   internal OneshotReceiver(OneshotState<T> state) {
@@ -1220,64 +1228,64 @@ public class OneshotChannel<T> {
 
 // ==================== Public Async Combinator Factories ====================
 
-/** Creates a `Future<T>` that resolves immediately to `value` on first poll. */
-public <T> Future<T> async_ready(T value) {
-  return new ReadyFuture<T>(value);
+/** Creates a `Promise<T>` that resolves immediately to `value` on first poll. */
+public <T> Promise<T> async_ready(T value) {
+  return new ReadyPromise<T>(value);
 }
 
-/** Creates a `Future<T>` that lazily evaluates `supplier` when polled. */
-public <T> Future<T> async_lazy(Supplier<T> supplier) {
+/** Creates a `Promise<T>` that lazily evaluates `supplier` when polled. */
+public <T> Promise<T> async_lazy(Supplier<T> supplier) {
   if (supplier == null) throw new NullPointerException("supplier must not be null.");
-  return new LazyFuture<T>(supplier);
+  return new LazyPromise<T>(supplier);
 }
 
-/** Creates a `Future<boolean>` that yields once back to the `AsyncRuntime` scheduler. */
-public Future<boolean> async_yield() {
-  return new YieldOnceFuture();
+/** Creates a `Promise<Unit>` that yields once back to the `AsyncRuntime` scheduler. */
+public Promise<Unit> async_yield() {
+  return new YieldOncePromise();
 }
 
-/** Creates a stackless timer `Future<boolean>` driven by the active `AsyncRuntime`'s reactor. */
-public Future<boolean> async_sleep(Duration duration) {
-  return new SleepFuture(duration);
+/** Creates a stackless timer `Promise<Unit>` driven by the active `AsyncRuntime`'s reactor. */
+public Promise<Unit> async_sleep(Duration duration) {
+  return new SleepPromise(duration);
 }
 
-/** Creates a stackless I/O readiness `Future<IOEvent>` backed by the active `AsyncRuntime`'s `IOPoller`. */
-public Future<IOEvent> async_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
+/** Creates a stackless I/O readiness `Promise<IOEvent>` backed by the active `AsyncRuntime`'s `IOPoller`. */
+public Promise<IOEvent> async_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
   if (source == null) throw new NullPointerException("IOSource must not be null.");
-  return new WaitIOFuture(source, interest, timeout);
+  return new WaitIOPromise(source, interest, timeout);
 }
 
 /** Maps the output of `inner` via `mapper` once ready. */
-public <T, R> Future<R> async_map(Future<T> inner, Function<T, R> mapper) {
-  if (inner == null) throw new NullPointerException("inner Future must not be null.");
+public <T, R> Promise<R> async_map(Promise<T> inner, Function<T, R> mapper) {
+  if (inner == null) throw new NullPointerException("inner Promise must not be null.");
   if (mapper == null) throw new NullPointerException("mapper must not be null.");
-  return new MapFuture<T, R>(inner, mapper);
+  return new MapPromise<T, R>(inner, mapper);
 }
 
-/** Sequentially chains `first` into the `Future<R>` produced by `nextFactory`. */
-public <T, R> Future<R> async_then(Future<T> first, Function<T, Future<R>> nextFactory) {
-  if (first == null) throw new NullPointerException("first Future must not be null.");
+/** Sequentially chains `first` into the `Promise<R>` produced by `nextFactory`. */
+public <T, R> Promise<R> async_then(Promise<T> first, Function<T, Promise<R>> nextFactory) {
+  if (first == null) throw new NullPointerException("first Promise must not be null.");
   if (nextFactory == null) throw new NullPointerException("nextFactory must not be null.");
-  return new ThenFuture<T, R>(first, nextFactory);
+  return new ThenPromise<T, R>(first, nextFactory);
 }
 
-/** Concurrently drives all `futures` to completion, returning their results in input order. */
-public <T> Future<T[]> async_join_all(Future<T>[] futures) {
-  return new JoinAllFuture<T>(futures);
+/** Concurrently drives all `promises` to completion, returning their results in input order. */
+public <T> Promise<T[]> async_join_all(Promise<T>[] promises) {
+  return new JoinAllPromise<T>(promises);
 }
 
-/** Concurrently races `futures`, completing with the first `SelectResult<T>` to become ready. */
-public <T> Future<SelectResult<T>> async_select(Future<T>[] futures) {
-  if (futures.length == 0ul) {
-    throw new IllegalArgumentException("async_select requires at least one Future.");
+/** Concurrently races `promises`, completing with the first `SelectResult<T>` to become ready. */
+public <T> Promise<SelectResult<T>> async_select(Promise<T>[] promises) {
+  if (promises.length == 0ul) {
+    throw new IllegalArgumentException("async_select requires at least one Promise.");
   }
-  return new SelectFuture<T>(futures);
+  return new SelectPromise<T>(promises);
 }
 
 /** Races `inner` against `timeout`, returning `some(value)` or `Maybe.none()` on timeout. */
-public <T> Future<Maybe<T>> async_timeout(Future<T> inner, Duration timeout) {
-  if (inner == null) throw new NullPointerException("inner Future must not be null.");
-  return new TimeoutFuture<T>(inner, timeout);
+public <T> Promise<Maybe<T>> async_timeout(Promise<T> inner, Duration timeout) {
+  if (inner == null) throw new NullPointerException("inner Promise must not be null.");
+  return new TimeoutPromise<T>(inner, timeout);
 }
 
 /** Creates a single-use stackless async oneshot channel (`sender` + `receiver`). */

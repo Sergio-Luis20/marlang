@@ -55,6 +55,10 @@ public final class SemanticModel {
     private final Map<FunctionSymbol, FunctionSymbol> unsafeFunctionVariants = new IdentityHashMap<>();
     private final Map<LambdaExpression, LambdaPlan> lambdaPlans = new IdentityHashMap<>();
     private final Map<SwapExpression, SwapPlan> swapPlans = new IdentityHashMap<>();
+    private final Map<FunctionSymbol, AsyncCallableInfo> asyncCallables = new IdentityHashMap<>();
+    private final Map<AsyncBlockExpression, AsyncBlockPlan> asyncBlockPlans = new IdentityHashMap<>();
+    private final Map<AwaitExpression, AwaitInfo> awaitInfos = new IdentityHashMap<>();
+    private int nextAsyncId = 0;
     private final Map<DeferStatement, DeferPlan> deferPlans = new IdentityHashMap<>();
     private final Map<AsmExpression, AsmPlan> asmPlans = new IdentityHashMap<>();
     private final Map<TypeOfExpression, TypeOfPlan> typeOfPlans = new IdentityHashMap<>();
@@ -228,6 +232,43 @@ public final class SemanticModel {
         }
     }
 
+    public record AsyncCallableInfo(
+            SemanticType logicalReturnType,
+            SemanticType promiseElemType,
+            CompositeSemanticType promiseType,
+            CompositeSemanticType pollType
+    ) {
+    }
+
+    public record AwaitInfo(
+            CompositeSemanticType promiseType,
+            SemanticType promiseElemType,
+            CompositeSemanticType pollType,
+            SemanticType resultType
+    ) {
+    }
+
+    public record AsyncBlockPlan(
+            AsyncBlockExpression ast,
+            SemanticType logicalReturnType,
+            SemanticType promiseElemType,
+            CompositeSemanticType promiseType,
+            CompositeSemanticType pollType,
+            List<VariableSymbol> capturedVariables,
+            boolean capturesThis,
+            CompositeSemanticType capturedThisOwner,
+            boolean capturedThisIsEnumStorage,
+            String uniqueId
+    ) {
+        public AsyncBlockPlan {
+            capturedVariables = List.copyOf(capturedVariables);
+        }
+
+        public boolean hasCaptures() {
+            return !capturedVariables.isEmpty() || capturesThis;
+        }
+    }
+
     public record LambdaPlan(
             LambdaExpression ast,
             FunctionSemanticType signature,
@@ -237,11 +278,31 @@ public final class SemanticModel {
             CompositeSemanticType capturedThisOwner,
             boolean capturedThisIsEnumStorage,
             boolean isDelegate,
-            String uniqueId
+            String uniqueId,
+            AsyncCallableInfo asyncInfo
     ) {
         public LambdaPlan {
             parameterSymbols = List.copyOf(parameterSymbols);
             capturedVariables = List.copyOf(capturedVariables);
+        }
+
+        public LambdaPlan(
+                LambdaExpression ast,
+                FunctionSemanticType signature,
+                List<VariableSymbol> parameterSymbols,
+                List<VariableSymbol> capturedVariables,
+                boolean capturesThis,
+                CompositeSemanticType capturedThisOwner,
+                boolean capturedThisIsEnumStorage,
+                boolean isDelegate,
+                String uniqueId
+        ) {
+            this(ast, signature, parameterSymbols, capturedVariables, capturesThis,
+                    capturedThisOwner, capturedThisIsEnumStorage, isDelegate, uniqueId, null);
+        }
+
+        public boolean isAsync() {
+            return asyncInfo != null;
         }
 
         public boolean hasCaptures() {
@@ -728,6 +789,34 @@ public final class SemanticModel {
 
     public Optional<LambdaPlan> getLambdaPlan(LambdaExpression expr) {
         return Optional.ofNullable(lambdaPlans.get(expr));
+    }
+
+    public String allocateAsyncId() {
+        return Integer.toString(nextAsyncId++);
+    }
+
+    public void recordAsyncCallable(FunctionSymbol fn, AsyncCallableInfo info) {
+        asyncCallables.put(fn, info);
+    }
+
+    public Optional<AsyncCallableInfo> getAsyncCallable(FunctionSymbol fn) {
+        return Optional.ofNullable(asyncCallables.get(fn));
+    }
+
+    public void recordAsyncBlockPlan(AsyncBlockExpression expr, AsyncBlockPlan plan) {
+        asyncBlockPlans.put(expr, plan);
+    }
+
+    public Optional<AsyncBlockPlan> getAsyncBlockPlan(AsyncBlockExpression expr) {
+        return Optional.ofNullable(asyncBlockPlans.get(expr));
+    }
+
+    public void recordAwaitInfo(AwaitExpression expr, AwaitInfo info) {
+        awaitInfos.put(expr, info);
+    }
+
+    public Optional<AwaitInfo> getAwaitInfo(AwaitExpression expr) {
+        return Optional.ofNullable(awaitInfos.get(expr));
     }
 
     public void markVariableCaptured(VariableSymbol var) {

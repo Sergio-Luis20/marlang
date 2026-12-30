@@ -118,6 +118,9 @@ final class LlvmExceptionCodegen {
     }
 
     LlvmValue emitTryStatement(TryStatement stmt, CodegenContext ctx) {
+        if (ctx.isAsyncPoll()) {
+            return cg.asyncGen.emitAsyncTryStatement(stmt, ctx);
+        }
         boolean hasOuterHandlers = !stmt.catchClauses().isEmpty() || stmt.hasFinally();
         if (!hasOuterHandlers && stmt.hasResources()) {
             emitTryWithResourcesBody(stmt.resources(), stmt.tryBlock(), ctx);
@@ -500,7 +503,7 @@ final class LlvmExceptionCodegen {
         }
     }
 
-    private void emitInvokeCloseOnResource(ResourceSlot slot, FunctionBuilder fn) {
+    void emitInvokeCloseOnResource(ResourceSlot slot, FunctionBuilder fn) {
         SemanticType resType = slot.symbol().type();
 
         if (resType instanceof CompositeSemanticType comp) {
@@ -599,6 +602,8 @@ final class LlvmExceptionCodegen {
                             cg.arcGen.runInBlockScope(ctx, () -> cg.emitStatementList(finallyBlock.statements(), ctx));
                     case CodegenContext.ArcScopeCleanup(String savedArcTop) ->
                             cg.arcGen.emitArcUnwindTo(savedArcTop, fn);
+                    case CodegenContext.AsyncHandlerRestore(int prevHandlerId) ->
+                            cg.asyncGen.emitStoreHandlerState(prevHandlerId, ctx);
                 }
             }
         } finally {
@@ -654,6 +659,8 @@ final class LlvmExceptionCodegen {
         return switch (expr) {
             case BlockExpression b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
             case SafetyBlockExpression sb -> sb.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
+            case AwaitExpression aw -> containsTryExpression(aw.operand());
+            case AsyncBlockExpression _ -> false;
             case SwapExpression sw -> containsTryExpression(sw.executor());
             case AsmExpression asm -> asm.bindings().stream().anyMatch(b -> containsTryExpression(b.expression()));
             case TypeOfExpression to -> containsTryExpression(to.targetExpression());

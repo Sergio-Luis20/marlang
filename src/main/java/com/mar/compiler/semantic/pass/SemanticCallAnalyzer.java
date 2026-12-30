@@ -74,6 +74,9 @@ final class SemanticCallAnalyzer {
                 if (context.deferFrame() != null) {
                     context.deferFrame().recordCaptureIfExternal(sym, context.scope());
                 }
+                if (context.asyncBlockFrame() != null) {
+                    context.asyncBlockFrame().recordCaptureIfExternal(sym, context.scope());
+                }
                 model.recordSymbol(idExpr, sym);
                 model.recordExpressionType(idExpr, sym.type());
                 return checkCallableValueCall(sym.type(), rawArgs, callee.pos(), context);
@@ -111,6 +114,9 @@ final class SemanticCallAnalyzer {
                     if (!field.isStatic() && context.deferFrame() != null) {
                         context.deferFrame().markCapturesThis();
                     }
+                    if (!field.isStatic() && context.asyncBlockFrame() != null) {
+                        context.asyncBlockFrame().markCapturesThis();
+                    }
                     model.recordSymbol(idExpr, field);
                     model.recordExpressionType(idExpr, field.type());
                     return checkCallableValueCall(field.type(), rawArgs, callee.pos(), context);
@@ -137,6 +143,9 @@ final class SemanticCallAnalyzer {
                     }
                     if (!prop.isStatic() && context.deferFrame() != null) {
                         context.deferFrame().markCapturesThis();
+                    }
+                    if (!prop.isStatic() && context.asyncBlockFrame() != null) {
+                        context.asyncBlockFrame().markCapturesThis();
                     }
                     model.recordResolvedProperty(idExpr, prop);
                     model.recordExpressionType(idExpr, prop.type());
@@ -170,6 +179,9 @@ final class SemanticCallAnalyzer {
                                 if (isInst && context.deferFrame() != null) {
                                     context.deferFrame().markCapturesThis();
                                 }
+                                if (isInst && context.asyncBlockFrame() != null) {
+                                    context.asyncBlockFrame().markCapturesThis();
+                                }
                                 if (!sa.isMemberAccessible(resolvedFn.modifiers(), declOwner, owner, isInst, context)) {
                                     sa.reportInaccessibleMember(idExpr.pos(), "Method", resolvedFn.name(), declOwner);
                                     return ErrorType.INSTANCE;
@@ -189,6 +201,9 @@ final class SemanticCallAnalyzer {
                         }
                         if (context.deferFrame() != null) {
                             context.deferFrame().markCapturesThis();
+                        }
+                        if (context.asyncBlockFrame() != null) {
+                            context.asyncBlockFrame().markCapturesThis();
                         }
                     }
                     return ret;
@@ -1084,7 +1099,7 @@ final class SemanticCallAnalyzer {
             for (int i = 0; i < rawArgs.size(); i++) {
                 Expression arg = rawArgs.get(i);
                 SemanticType pType = fnSig.parameterTypes().get(i);
-                AnalysisContext argCtx = (arg instanceof LambdaExpression || arg instanceof InitializerExpression
+                AnalysisContext argCtx = (arg instanceof LambdaExpression || arg instanceof AsyncBlockExpression || arg instanceof InitializerExpression
                         || arg instanceof DummyLiteralExpression || (arg instanceof BlockExpression b && b.statements().isEmpty()))
                         ? context.withoutCalleeAndExpectedType().withExpectedType(pType)
                         : context.withoutCalleeAndExpectedType();
@@ -1257,7 +1272,7 @@ final class SemanticCallAnalyzer {
             Expression arg = rawArgs.get(i);
             AnalysisContext argCtx = context.withoutCalleeAndExpectedType();
             if (paramHints != null && (arg instanceof InitializerExpression || arg instanceof DummyLiteralExpression
-                    || arg instanceof LambdaExpression
+                    || arg instanceof LambdaExpression || arg instanceof AsyncBlockExpression
                     || (arg instanceof BlockExpression b && b.statements().isEmpty())
                     || (arg instanceof IdentifierExpression && i < paramHints.size() && isFunctionOrSamType(paramHints.get(i))))) {
                 SemanticType hint = i < paramHints.size()

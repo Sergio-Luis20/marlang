@@ -143,14 +143,17 @@ public final class FlowValidator {
         FunctionSymbol fnSym = fnSymOpt.get();
         FlowOutcome outcome = analyzeStatement(fn.body(), true);
 
-        if (!fnSym.signature().returnType().isVoid()
-                && !fnSym.signature().returnType().isError()
+        SemanticType effectiveRet = model.getAsyncCallable(fnSym)
+                .map(SemanticModel.AsyncCallableInfo::logicalReturnType)
+                .orElse(fnSym.signature().returnType());
+        if (!effectiveRet.isVoid()
+                && !effectiveRet.isError()
                 && outcome != FlowOutcome.RETURNS) {
             model.diagnostics().error(
                     "E4001",
                     fn.name().pos(),
                     "Function '" + fnSym.name() + "' may exit without returning a value of type '"
-                            + fnSym.signature().returnType().displayName() + "'."
+                            + effectiveRet.displayName() + "'."
             );
         }
     }

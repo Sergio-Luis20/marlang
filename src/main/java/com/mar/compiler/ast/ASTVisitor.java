@@ -40,6 +40,12 @@ public interface ASTVisitor<R, C> {
     R visitPipelineExpression(PipelineExpression pipelineExpression, C context);
     R visitAsmExpression(AsmExpression asmExpression, C context);
     R visitSwapExpression(SwapExpression swapExpression, C context);
+    default R visitAwaitExpression(AwaitExpression awaitExpression, C context) {
+        throw new UnsupportedOperationException("visitAwaitExpression is not implemented in " + getClass().getSimpleName());
+    }
+    default R visitAsyncBlockExpression(AsyncBlockExpression asyncBlockExpression, C context) {
+        throw new UnsupportedOperationException("visitAsyncBlockExpression is not implemented in " + getClass().getSimpleName());
+    }
     default R visitLambdaExpression(LambdaExpression lambdaExpression, C context) {
         throw new UnsupportedOperationException("visitLambdaExpression is not implemented in " + getClass().getSimpleName());
     }
