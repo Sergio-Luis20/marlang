@@ -3,6 +3,8 @@ package com.mar.compiler.codegen.llvm;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import com.mar.compiler.semantic.model.BuiltinTypes;
+import com.mar.compiler.semantic.symbol.FunctionSymbol;
+import com.mar.compiler.semantic.type.TargetPlatform;
 
 /**
  * Emits on-demand LLVM IR runtime helpers for Stage 14d-2:
@@ -712,6 +714,206 @@ final class LlvmSyncRuntimeEmitter {
             rmwFn.emit("%old = atomicrmw " + op + " ptr %p, " + llvmTy + " %v seq_cst, align " + align);
             rmwFn.emitTerminator("ret " + llvmTy + " %old");
             module.addFunction(rmwFn);
+        }
+    }
+
+    void emitFiberHelpers() {
+        // 1. Cross-platform TLS swap helper saving/restoring the 4 thread_local runtime pointers:
+        //    buf[0] = @__mar_ex_top, buf[1] = @__mar_current_ex,
+        //    buf[2] = @__mar_trace_top, buf[3] = @__mar_arc_top.
+        //    Marked noinline so LLVM never caches TLS addresses across a fiber context switch.
+        FunctionBuilder swapTls = new FunctionBuilder(
+                cg.buildFunctionHeader(
+                        "void",
+                        "__mar_fiber_swap_tls",
+                        "ptr %saveBuf, ptr %loadBuf",
+                        false,
+                        true,
+                        FunctionSymbol.InlineMode.NEVER,
+                        false
+                )
+        );
+        String hasSave = swapTls.nextTemp("hs");
+        String doSaveLbl = swapTls.nextLabel("fst.save");
+        String chkLoadLbl = swapTls.nextLabel("fst.chkload");
+        String doLoadLbl = swapTls.nextLabel("fst.load");
+        String doneLbl = swapTls.nextLabel("fst.done");
+
+        swapTls.emit(hasSave + " = icmp ne ptr %saveBuf, null");
+        swapTls.emitTerminator("br i1 " + hasSave + ", label %" + doSaveLbl + ", label %" + chkLoadLbl);
+
+        swapTls.startBlock(doSaveLbl);
+        String s0 = swapTls.nextTemp("s0"), p0 = swapTls.nextTemp("p0");
+        swapTls.emit(s0 + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_TOP_GLOBAL);
+        swapTls.emit(p0 + " = getelementptr ptr, ptr %saveBuf, i64 0");
+        swapTls.emit("store ptr " + s0 + ", ptr " + p0);
+
+        String s1 = swapTls.nextTemp("s1"), p1 = swapTls.nextTemp("p1");
+        swapTls.emit(s1 + " = load ptr, ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+        swapTls.emit(p1 + " = getelementptr ptr, ptr %saveBuf, i64 1");
+        swapTls.emit("store ptr " + s1 + ", ptr " + p1);
+
+        String s2 = swapTls.nextTemp("s2"), p2 = swapTls.nextTemp("p2");
+        swapTls.emit(s2 + " = load ptr, ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
+        swapTls.emit(p2 + " = getelementptr ptr, ptr %saveBuf, i64 2");
+        swapTls.emit("store ptr " + s2 + ", ptr " + p2);
+
+        String s3 = swapTls.nextTemp("s3"), p3 = swapTls.nextTemp("p3");
+        swapTls.emit(s3 + " = load ptr, ptr @" + LlvmRuntimeEmitter.ARC_TOP_GLOBAL);
+        swapTls.emit(p3 + " = getelementptr ptr, ptr %saveBuf, i64 3");
+        swapTls.emit("store ptr " + s3 + ", ptr " + p3);
+        swapTls.emitTerminator("br label %" + chkLoadLbl);
+
+        swapTls.startBlock(chkLoadLbl);
+        String hasLoad = swapTls.nextTemp("hl");
+        swapTls.emit(hasLoad + " = icmp ne ptr %loadBuf, null");
+        swapTls.emitTerminator("br i1 " + hasLoad + ", label %" + doLoadLbl + ", label %" + doneLbl);
+
+        swapTls.startBlock(doLoadLbl);
+        String q0 = swapTls.nextTemp("q0"), l0 = swapTls.nextTemp("l0");
+        swapTls.emit(q0 + " = getelementptr ptr, ptr %loadBuf, i64 0");
+        swapTls.emit(l0 + " = load ptr, ptr " + q0);
+        swapTls.emit("store ptr " + l0 + ", ptr @" + LlvmRuntimeEmitter.EX_TOP_GLOBAL);
+
+        String q1 = swapTls.nextTemp("q1"), l1 = swapTls.nextTemp("l1");
+        swapTls.emit(q1 + " = getelementptr ptr, ptr %loadBuf, i64 1");
+        swapTls.emit(l1 + " = load ptr, ptr " + q1);
+        swapTls.emit("store ptr " + l1 + ", ptr @" + LlvmRuntimeEmitter.EX_CURRENT_GLOBAL);
+
+        String q2 = swapTls.nextTemp("q2"), l2 = swapTls.nextTemp("l2");
+        swapTls.emit(q2 + " = getelementptr ptr, ptr %loadBuf, i64 2");
+        swapTls.emit(l2 + " = load ptr, ptr " + q2);
+        swapTls.emit("store ptr " + l2 + ", ptr @" + LlvmRuntimeEmitter.TRACE_TOP_GLOBAL);
+
+        String q3 = swapTls.nextTemp("q3"), l3 = swapTls.nextTemp("l3");
+        swapTls.emit(q3 + " = getelementptr ptr, ptr %loadBuf, i64 3");
+        swapTls.emit(l3 + " = load ptr, ptr " + q3);
+        swapTls.emit("store ptr " + l3 + ", ptr @" + LlvmRuntimeEmitter.ARC_TOP_GLOBAL);
+        swapTls.emitTerminator("br label %" + doneLbl);
+
+        swapTls.startBlock(doneLbl);
+        swapTls.emitTerminator("ret void");
+        module.addFunction(swapTls);
+
+        // 2. Atomic TLS-swap + context-switch helpers (no ARC temp-scope unwind between swap and switch!)
+        if (cg.targetPlatform().isWindows()) {
+            module.declareExtern("SwitchToFiber", "declare void @SwitchToFiber(ptr)");
+            FunctionBuilder winSw = new FunctionBuilder(
+                    cg.buildFunctionHeader(
+                            "void",
+                            "__mar_fiber_switch_win",
+                            "ptr %saveBuf, ptr %loadBuf, ptr %toCtx",
+                            false,
+                            true,
+                            FunctionSymbol.InlineMode.NEVER,
+                            false
+                    )
+            );
+            winSw.emit("call void @__mar_fiber_swap_tls(ptr %saveBuf, ptr %loadBuf)");
+            winSw.emit("call void @SwitchToFiber(ptr %toCtx)");
+            winSw.emitTerminator("ret void");
+            module.addFunction(winSw);
+        }
+
+        // 3. POSIX cooperative stack-switching helpers (x86_64 SysV & aarch64)
+        if (cg.targetPlatform().isPosix()) {
+            TargetPlatform.Arch arch = cg.targetPlatform().arch();
+            String swHeader = cg.buildFunctionHeader(
+                    "void", "__mar_fiber_switch_posix", "ptr %fromSp, ptr %toSp",
+                    false, true, FunctionSymbol.InlineMode.NEVER, false
+            ) + " naked";
+            String trHeader = cg.buildFunctionHeader(
+                    "void", "__mar_fiber_trampoline_posix", "",
+                    false, true, FunctionSymbol.InlineMode.NEVER, false
+            ) + " naked";
+
+            FunctionBuilder swFn = new FunctionBuilder(swHeader);
+            FunctionBuilder trFn = new FunctionBuilder(trHeader);
+            if (arch == TargetPlatform.Arch.AARCH64) {
+                swFn.emit(
+                        "call void asm sideeffect \""
+                                + "sub sp, sp, #160\\0A"
+                                + "stp x19, x20, [sp, #0]\\0A"
+                                + "stp x21, x22, [sp, #16]\\0A"
+                                + "stp x23, x24, [sp, #32]\\0A"
+                                + "stp x25, x26, [sp, #48]\\0A"
+                                + "stp x27, x28, [sp, #64]\\0A"
+                                + "stp x29, x30, [sp, #80]\\0A"
+                                + "stp d8,  d9,  [sp, #96]\\0A"
+                                + "stp d10, d11, [sp, #112]\\0A"
+                                + "stp d12, d13, [sp, #128]\\0A"
+                                + "stp d14, d15, [sp, #144]\\0A"
+                                + "mov x2, sp\\0A"
+                                + "str x2, [x0]\\0A"
+                                + "ldr x2, [x1]\\0A"
+                                + "mov sp, x2\\0A"
+                                + "ldp d14, d15, [sp, #144]\\0A"
+                                + "ldp d12, d13, [sp, #128]\\0A"
+                                + "ldp d10, d11, [sp, #112]\\0A"
+                                + "ldp d8,  d9,  [sp, #96]\\0A"
+                                + "ldp x29, x30, [sp, #80]\\0A"
+                                + "ldp x27, x28, [sp, #64]\\0A"
+                                + "ldp x25, x26, [sp, #48]\\0A"
+                                + "ldp x23, x24, [sp, #32]\\0A"
+                                + "ldp x21, x22, [sp, #16]\\0A"
+                                + "ldp x19, x20, [sp, #0]\\0A"
+                                + "add sp, sp, #160\\0A"
+                                + "ret"
+                                + "\", \"~{memory}\"()"
+                );
+                swFn.emitTerminator("unreachable");
+
+                trFn.emit("call void asm sideeffect \"mov x0, x19\\0Abr x20\", \"~{memory}\"()");
+                trFn.emitTerminator("unreachable");
+            } else {
+                swFn.emit(
+                        "call void asm sideeffect \""
+                                + "pushq %rbp\\0A"
+                                + "pushq %rbx\\0A"
+                                + "pushq %r12\\0A"
+                                + "pushq %r13\\0A"
+                                + "pushq %r14\\0A"
+                                + "pushq %r15\\0A"
+                                + "movq %rsp, (%rdi)\\0A"
+                                + "movq (%rsi), %rsp\\0A"
+                                + "popq %r15\\0A"
+                                + "popq %r14\\0A"
+                                + "popq %r13\\0A"
+                                + "popq %r12\\0A"
+                                + "popq %rbx\\0A"
+                                + "popq %rbp\\0A"
+                                + "retq"
+                                + "\", \"~{memory}\"()"
+                );
+                swFn.emitTerminator("unreachable");
+
+                trFn.emit("call void asm sideeffect \"movq %rbx, %rdi\\0Acallq *%r12\\0Aud2\", \"~{memory}\"()");
+                trFn.emitTerminator("unreachable");
+            }
+            module.addFunction(swFn);
+            module.addFunction(trFn);
+
+            FunctionBuilder trAddr = new FunctionBuilder(
+                    cg.buildFunctionHeader("ptr", "__mar_fiber_trampoline_addr_posix", "", false, true, false)
+            );
+            trAddr.emitTerminator("ret ptr @__mar_fiber_trampoline_posix");
+            module.addFunction(trAddr);
+
+            FunctionBuilder posixSwTls = new FunctionBuilder(
+                    cg.buildFunctionHeader(
+                            "void",
+                            "__mar_fiber_switch_posix_tls",
+                            "ptr %saveBuf, ptr %loadBuf, ptr %fromSp, ptr %toSp",
+                            false,
+                            true,
+                            FunctionSymbol.InlineMode.NEVER,
+                            false
+                    )
+            );
+            posixSwTls.emit("call void @__mar_fiber_swap_tls(ptr %saveBuf, ptr %loadBuf)");
+            posixSwTls.emit("call void @__mar_fiber_switch_posix(ptr %fromSp, ptr %toSp)");
+            posixSwTls.emitTerminator("ret void");
+            module.addFunction(posixSwTls);
         }
     }
 }

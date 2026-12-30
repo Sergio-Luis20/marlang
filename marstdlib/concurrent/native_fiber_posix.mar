@@ -1,0 +1,109 @@
+@file:Platform(osFamily = "unix")
+import parent concurrent;
+
+private extern void __mar_fiber_switch_posix_tls(long* saveTls, long* loadTls, long* fromSp, long* toSp);
+private extern void* __mar_fiber_trampoline_addr_posix();
+
+private struct PosixFiberCtx {
+  public long savedSp;
+  public void* stackBase;
+  public ulong stackSize;
+}
+
+private void posix_fiber_entry_adapter(ulong slotId) {
+  mar_fiber_entry(slotId);
+}
+
+@Actual internal long native_fiber_thread_enter() {
+  PosixFiberCtx* ctx = (PosixFiberCtx*) mem.malloc(sizeof(PosixFiberCtx));
+  ctx.savedSp = 0l;
+  ctx.stackBase = null;
+  ctx.stackSize = 0ul;
+  return (long) ctx;
+}
+
+@Actual internal void native_fiber_thread_exit(long carrierCtx) {
+  if (carrierCtx != 0l) {
+    mem.free((void*) carrierCtx);
+  }
+}
+
+@Platform(arch = "x86_64")
+@Actual internal long native_fiber_create(ulong slotId, ulong stackSize) {
+  ulong sz = stackSize < 131072ul ? 131072ul : stackSize;
+  void* base = mem.malloc(sz);
+  ulong top = (((ulong) base) + sz) & (~15ul);
+
+  // Stack layout expected by __mar_fiber_switch_posix (x86_64 SysV):
+  //   [top -  8] = 0 (dummy align slot so %rsp % 16 == 8 on trampoline entry)
+  //   [top - 16] = &__mar_fiber_trampoline_posix (popped by retq)
+  //   [top - 24] = rbp (0)
+  //   [top - 32] = rbx (slotId)
+  //   [top - 40] = r12 (&posix_fiber_entry_adapter)
+  //   [top - 48] = r13 (0)
+  //   [top - 56] = r14 (0)
+  //   [top - 64] = r15 (0)
+  ulong* sp = (ulong*) (top - 64ul);
+  sp[7] = 0ul;
+  sp[6] = (ulong) __mar_fiber_trampoline_addr_posix();
+  sp[5] = 0ul;
+  sp[4] = slotId;
+  void(ulong) entryFn = posix_fiber_entry_adapter;
+  sp[3] = (ulong) entryFn;
+  sp[2] = 0ul;
+  sp[1] = 0ul;
+  sp[0] = 0ul;
+
+  PosixFiberCtx* ctx = (PosixFiberCtx*) mem.malloc(sizeof(PosixFiberCtx));
+  ctx.savedSp = (long) sp;
+  ctx.stackBase = base;
+  ctx.stackSize = sz;
+  return (long) ctx;
+}
+
+@Platform(arch = "aarch64")
+@Actual internal long native_fiber_create(ulong slotId, ulong stackSize) {
+  ulong sz = stackSize < 131072ul ? 131072ul : stackSize;
+  void* base = mem.malloc(sz);
+  ulong top = (((ulong) base) + sz) & (~15ul);
+
+  // Stack layout expected by __mar_fiber_switch_posix (aarch64): 160 bytes = 20 x u64
+  //   sp[0] = x19 (slotId), sp[1] = x20 (&posix_fiber_entry_adapter), sp[11] = x30 (trampoline)
+  ulong* sp = (ulong*) (top - 160ul);
+  for (ulong i = 0ul; i < 20ul; i++) {
+    sp[i] = 0ul;
+  }
+  sp[0] = slotId;
+  void(ulong) entryFn = posix_fiber_entry_adapter;
+  sp[1] = (ulong) entryFn;
+  sp[11] = (ulong) __mar_fiber_trampoline_addr_posix();
+
+  PosixFiberCtx* ctx = (PosixFiberCtx*) mem.malloc(sizeof(PosixFiberCtx));
+  ctx.savedSp = (long) sp;
+  ctx.stackBase = base;
+  ctx.stackSize = sz;
+  return (long) ctx;
+}
+
+@Inline(InlineMode.NEVER)
+@Actual internal void native_fiber_switch(long* saveTls, long* loadTls, long fromCtx, long toCtx) {
+  PosixFiberCtx* f = (PosixFiberCtx*) fromCtx;
+  PosixFiberCtx* t = (PosixFiberCtx*) toCtx;
+  __mar_fiber_switch_posix_tls(saveTls, loadTls, &f.savedSp, &t.savedSp);
+}
+
+@Inline(InlineMode.NEVER)
+@Actual internal void native_fiber_finish_to(long* carrierTls, long carrierCtx) {
+  PosixFiberCtx* c = (PosixFiberCtx*) carrierCtx;
+  long dummySp = 0l;
+  __mar_fiber_switch_posix_tls(null, carrierTls, &dummySp, &c.savedSp);
+}
+
+@Actual internal void native_fiber_destroy(long fiberCtx) {
+  if (fiberCtx == 0l) return;
+  PosixFiberCtx* ctx = (PosixFiberCtx*) fiberCtx;
+  if (ctx.stackBase != null) {
+    mem.free(ctx.stackBase);
+  }
+  mem.free((void*) ctx);
+}

@@ -1,0 +1,343 @@
+import collections;
+import collections.concurrent.BlockingQueue;
+import concurrent;
+import mario;
+import net;
+import testing;
+import time;
+
+const Ambient<string> FIBER_TRACE_ID = new Ambient<string>();
+
+void test_many_fibers_on_few_carriers_and_exceptions() {
+  stdout.println("  [1a] creating FiberScheduler(2)"); stdout.flush();
+  try (FiberScheduler sched = new FiberScheduler(2ul)) {
+    stdout.println("  [1b] single plain fiber"); stdout.flush();
+    FiberHandle<int> simple = sched.spawn<int>(() -> {
+      assert_true(is_in_fiber());
+      return 7;
+    });
+    assert_equals(7, simple.join());
+
+    stdout.println("  [1c] single fiber with fiber_yield()"); stdout.flush();
+    FiberHandle<int> yielding = sched.spawn<int>(() -> {
+      fiber_yield();
+      fiber_yield();
+      return 11;
+    });
+    assert_equals(11, yielding.join());
+
+    stdout.println("  [1d] single fiber with sleep(15ms)"); stdout.flush();
+    FiberHandle<int> sleeping = sched.spawn<int>(() -> {
+      sleep(Duration.ofMillis(15));
+      return 13;
+    });
+    assert_equals(13, sleeping.join());
+
+    stdout.println("  [1e] single fiber with try/catch throw"); stdout.flush();
+    FiberHandle<int> throwing = sched.spawn<int>(() -> {
+      try {
+        fiber_yield();
+        throw new IllegalStateException("single-boom");
+      } catch (IllegalStateException ex) {
+        return 19;
+      }
+    });
+    assert_equals(19, throwing.join());
+
+    stdout.println("  [1f-1] 40 fibers on 1 carrier (yield+sleep+throw)"); stdout.flush();
+    try (FiberScheduler sched1 = new FiberScheduler(1ul)) {
+      AtomicLong sum1 = new AtomicLong(0l);
+      AtomicInt caught1 = new AtomicInt(0);
+      try (FiberScope scope1 = new FiberScope(sched1)) {
+        for (int i = 1; i <= 40; i++) {
+          int val = i;
+          scope1.spawn(() -> {
+            assert_true(is_in_fiber());
+            try {
+              fiber_yield();
+              sleep(Duration.ofMillis(15));
+              fiber_yield();
+              if ((val % 10) == 0) {
+                throw new IllegalStateException("fiber-boom-1c-\{val}");
+              }
+            } catch (IllegalStateException ex) {
+              caught1.incrementAndGet();
+            }
+            sum1.fetchAdd((long) val);
+          });
+        }
+      }
+      assert_equals(820l, sum1.load());
+      assert_equals(4, caught1.load());
+    }
+
+    stdout.println("  [1f-2] 40 fibers on 2 carriers (yield only, no sleep/throw)"); stdout.flush();
+    {
+      AtomicLong sum2 = new AtomicLong(0l);
+      try (FiberScope scope2 = new FiberScope(sched)) {
+        for (int i = 1; i <= 40; i++) {
+          int val = i;
+          scope2.spawn(() -> {
+            assert_true(is_in_fiber());
+            fiber_yield();
+            fiber_yield();
+            fiber_yield();
+            sum2.fetchAdd((long) val);
+          });
+        }
+      }
+      assert_equals(820l, sum2.load());
+    }
+
+    stdout.println("  [1f-3] 40 fibers on 2 carriers (yield+sleep, no throw)"); stdout.flush();
+    {
+      AtomicLong sum3 = new AtomicLong(0l);
+      try (FiberScope scope3 = new FiberScope(sched)) {
+        for (int i = 1; i <= 40; i++) {
+          int val = i;
+          scope3.spawn(() -> {
+            assert_true(is_in_fiber());
+            fiber_yield();
+            sleep(Duration.ofMillis(15));
+            fiber_yield();
+            sum3.fetchAdd((long) val);
+          });
+        }
+      }
+      assert_equals(820l, sum3.load());
+    }
+
+    stdout.println("  [1f-4] 40 fibers on 2 carriers (yield+sleep+throw)"); stdout.flush();
+    AtomicLong sum = new AtomicLong(0l);
+    AtomicInt caughtCount = new AtomicInt(0);
+
+    try (FiberScope scope = new FiberScope(sched)) {
+      for (int i = 1; i <= 40; i++) {
+        int val = i;
+        scope.spawn(() -> {
+          assert_true(is_in_fiber());
+          try {
+            fiber_yield();
+            sleep(Duration.ofMillis(15));
+            fiber_yield();
+            if ((val % 10) == 0) {
+              throw new IllegalStateException("fiber-boom-\{val}");
+            }
+          } catch (IllegalStateException ex) {
+            caughtCount.incrementAndGet();
+          }
+          sum.fetchAdd((long) val);
+        });
+      }
+    }
+
+    assert_equals(820l, sum.load());
+    assert_equals(4, caughtCount.load());
+
+    stdout.println("  [1g] exception propagation via join()"); stdout.flush();
+    FiberHandle<int> failing = sched.spawn<int>(() -> {
+      fiber_yield();
+      throw new IllegalArgumentException("propagated-from-fiber");
+    });
+    assert_throws<IllegalArgumentException>(() -> { failing.join(); });
+
+    stdout.println("  [1h] swap (sched) { ... }"); stdout.flush();
+    int swapped = swap (sched) {
+      assert_true(is_in_fiber());
+      fiber_yield();
+      yield 21 * 2;
+    };
+    assert_equals(42, swapped);
+    stdout.println("  [1i] closing FiberScheduler"); stdout.flush();
+  }
+}
+
+void test_fiber_interruption_sync_channels_and_blocking_queue() {
+  try (FiberScheduler sched = new FiberScheduler(2ul)) {
+    // 1. Interrupting a fiber inside sleep(10s) wakes it immediately with InterruptedException
+    AtomicBool sleepInterrupted = new AtomicBool(false);
+    CountDownLatch started = new CountDownLatch(1ul);
+    FiberHandle<boolean> sleeper = sched.spawnRun("fiber-sleeper", () -> {
+      started.countDown();
+      try {
+        sleep(Duration.ofSeconds(10));
+      } catch (InterruptedException ie) {
+        sleepInterrupted.store(true);
+      }
+    });
+    started.wait();
+    sleep_millis(25l);
+    sleeper.interrupt();
+    sleeper.join();
+    assert_true(sleepInterrupted.load());
+
+    // 2. Cooperative Channel<int> + Mutex<long> + ReentrantLock + BlockingQueue<int> between Fibers
+    Channel<int> ch = Channel<int>.bounded(2ul);
+    Mutex<long> mu = new Mutex<long>(0l);
+    ReentrantLock rlock = new ReentrantLock();
+    BlockingQueue<int> bq = BlockingQueue<int>.bounded(2ul);
+
+    FiberHandle<int> consumer = sched.spawn<int>(() -> {
+      int total = 0;
+      while (true) {
+        Maybe<int> item = ch.recv();
+        if (!item.isPresent) break;
+        total += item.unwrap();
+        try (MutexGuard<long> g = mu.lock()) {
+          g.set(g.get() + 1l);
+        }
+        try (ReentrantLockGuard lg1 = rlock.lock()) {
+          fiber_yield(); // Fiber retains ReentrantLock ownership across yield/migration!
+          try (ReentrantLockGuard lg2 = rlock.lock()) {
+            assert_equals(2ul, rlock.holdCount);
+          }
+        }
+        bq.put(item.unwrap());
+      }
+      return total;
+    });
+
+    FiberHandle<int> bqDrain = sched.spawn<int>(() -> {
+      int s = 0;
+      for (int i = 0; i < 10; i++) {
+        s += bq.take();
+      }
+      return s;
+    });
+
+    for (int i = 1; i <= 10; i++) {
+      ch.send(i);
+    }
+    ch.close();
+
+    assert_equals(55, consumer.join());
+    assert_equals(55, bqDrain.join());
+    assert_equals(10l, mu.withLock<long>((long v) -> v));
+  }
+}
+
+void test_fiber_task_local_and_ambient_inheritance() {
+  TaskLocal<int> tl = TaskLocal<int>.withInitial(() -> 100);
+  tl.set(777);
+
+  try (FiberScheduler sched = new FiberScheduler(2ul)) {
+    try (AmbientBinding<string> bind = FIBER_TRACE_ID.bind("trace-root")) {
+      FiberHandle<string> f = sched.spawn<string>(() -> {
+        // TaskLocal is isolated per fiber (not inherited from parent OS thread)
+        assert_equals(100, tl.get());
+        tl.set(202);
+        fiber_yield();
+        assert_equals(202, tl.get());
+
+        // Ambient IS inherited from OS thread -> Fiber -> Child Fiber!
+        assert_equals("trace-root", FIBER_TRACE_ID.get());
+        return FIBER_TRACE_ID.callWith<string>("trace-child", () -> {
+          FiberHandle<string> grand = sched.spawn<string>(() -> {
+            fiber_yield();
+            return FIBER_TRACE_ID.get();
+          });
+          return FIBER_TRACE_ID.get() + "->" + grand.join();
+        });
+      });
+
+      assert_equals("trace-child->trace-child", f.join());
+      assert_equals("trace-root", FIBER_TRACE_ID.get());
+      assert_equals(777, tl.get());
+    }
+  }
+}
+
+void test_fiber_native_timer_scheduling() {
+  // ScheduledExecutorService-style scheduling directly on Fibers (0 extra OS threads!)
+  try (FiberScheduler sched = new FiberScheduler(2ul)) {
+    // 1. One-shot delayed ScheduledFuture<int>
+    ScheduledFuture<int> fut = sched.schedule<int>(Duration.ofMillis(25), () -> {
+      assert_true(is_in_fiber());
+      return 1234;
+    });
+    assert_equals(1234, fut.get());
+
+    // 2. Cancelled ScheduledFuture<int> throws CancellationException
+    ScheduledFuture<int> cancelled = sched.schedule<int>(Duration.ofSeconds(10), () -> 999);
+    cancelled.cancel();
+    assert_true(cancelled.isCancelled);
+    assert_throws<CancellationException>(() -> { cancelled.get(); });
+
+    // 3. Periodic scheduleAtFixedRate firing 3 times then cancelled
+    CountDownLatch threeTicks = new CountDownLatch(3ul);
+    ScheduledTask periodic = sched.scheduleAtFixedRate(Duration.ofMillis(10), Duration.ofMillis(15), () -> {
+      assert_true(is_in_fiber());
+      threeTicks.countDown();
+    });
+    assert_true(threeTicks.waitTimeout(Duration.ofSeconds(3)));
+    periodic.cancel();
+    assert_true(periodic.runCount >= 3ul);
+
+    // 4. Periodic scheduleWithFixedDelay firing 2 times then cancelled
+    CountDownLatch twoDelays = new CountDownLatch(2ul);
+    ScheduledTask delayed = sched.scheduleWithFixedDelay(Duration.ofMillis(10), Duration.ofMillis(15), () -> {
+      assert_true(is_in_fiber());
+      twoDelays.countDown();
+    });
+    assert_true(twoDelays.waitTimeout(Duration.ofSeconds(3)));
+    delayed.cancel();
+    assert_true(delayed.runCount >= 2ul);
+  }
+}
+
+void test_fiber_cooperative_nonblocking_tcp_io() {
+  // Echo server + client running as Fibers on a SINGLE carrier OS thread using fiber_wait_io!
+  try (FiberScheduler sched = new FiberScheduler(1ul)) {
+    try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+      listener.setNonBlocking(true);
+
+      FiberHandle<boolean> serverFiber = sched.spawnRun("tcp-fiber-server", () -> {
+        IOEvent accEv = fiber_wait_io(listener, IOInterest.READABLE, Duration.ofSeconds(3));
+        assert_true(accEv.readable);
+        Maybe<TcpStream> acc = listener.tryAccept();
+        assert_true(acc.isPresent);
+        try (TcpStream conn = acc.unwrap()) {
+          conn.setNonBlocking(true);
+          IOEvent rdEv = fiber_wait_io(conn, IOInterest.READABLE, Duration.ofSeconds(3));
+          assert_true(rdEv.readable);
+          ubyte[] buf = new ubyte[64];
+          Maybe<ulong> n = conn.tryRead(buf);
+          assert_true(n.isPresent && n.unwrap() > 0ul);
+          conn.tryWrite(buf[0..n.unwrap()]);
+        }
+      });
+
+      FiberHandle<string> clientFiber = sched.spawn<string>(() -> {
+        try (TcpStream client = TcpStream.connectNonBlocking(listener.localAddr)) {
+          fiber_wait_io(client, IOInterest.WRITABLE, Duration.ofSeconds(3));
+          assert_true(client.finishConnect());
+          client.tryWrite("fiber-io-ping".toBytes());
+          IOEvent rdEv = fiber_wait_io(client, IOInterest.READABLE, Duration.ofSeconds(3));
+          assert_true(rdEv.readable);
+          ubyte[] buf = new ubyte[64];
+          Maybe<ulong> n = client.tryRead(buf);
+          assert_true(n.isPresent);
+          return string.fromBytes(buf[0..n.unwrap()]);
+        }
+      });
+
+      assert_equals("fiber-io-ping", clientFiber.join());
+      serverFiber.join();
+    }
+  }
+}
+
+int main() {
+  stdout.println("[1/5] many_fibers + exceptions + swap"); stdout.flush();
+  test_many_fibers_on_few_carriers_and_exceptions();
+  stdout.println("[2/5] interrupt + sync + channel + blocking_queue"); stdout.flush();
+  test_fiber_interruption_sync_channels_and_blocking_queue();
+  stdout.println("[3/5] task_local + ambient"); stdout.flush();
+  test_fiber_task_local_and_ambient_inheritance();
+  stdout.println("[4/5] native timer scheduling"); stdout.flush();
+  test_fiber_native_timer_scheduling();
+  stdout.println("[5/5] cooperative nonblocking tcp io"); stdout.flush();
+  test_fiber_cooperative_nonblocking_tcp_io();
+  stdout.println("ALL Fiber (Green Threads + Native Scheduling + Cooperative I/O) tests passed!");
+  return 0;
+}

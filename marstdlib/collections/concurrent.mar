@@ -1,0 +1,29 @@
+/**module
+ * Thread-safe concurrent data structures for Mar (`collections.concurrent`).
+ *
+ * Separate from `collections` to keep the module dependency graph strictly
+ * acyclic (`collections.concurrent -> collections, concurrent`).
+ *
+ * Provides:
+ * - `ConcurrentHashMap<K, V>`: lock-striped sharded `Map<K, V>` with atomic
+ *   `putIfAbsent`, `computeIfAbsent`, `replace`, `replaceIfEquals`,
+ *   `removeIfEquals`, `merge`, and weakly-consistent snapshot iteration;
+ * - `ConcurrentHashSet<T>`: thread-safe `Set<T>` backed by `ConcurrentHashMap`;
+ * - `ConcurrentQueue<T>` and `ConcurrentDeque<T>`: thread-safe MPMC FIFO and
+ *   double-ended queues (ready for work-stealing schedulers);
+ * - `BlockingQueue<T>`: bounded or unbounded interruptible blocking queue
+ *   (`put`, `take`, `offerTimeout`, `pollTimeout` throw `InterruptedException`
+ *   immediately on thread interruption);
+ * - `CopyOnWriteArrayList<T>`: lock-free read/snapshot-iteration `List<T>`
+ *   optimized for read-heavy observer and callback registries.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import concurrent;
+import mem;
+import strings;
+import time;
+
+import child collections.concurrent.*;

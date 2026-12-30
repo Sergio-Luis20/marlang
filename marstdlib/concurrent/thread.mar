@@ -2,7 +2,14 @@ import parent concurrent;
 
 // ==================== Per-Thread Interruption & Parking State ====================
 
-internal class ThreadState {
+private AtomicULong NEXT_TASK_ID = new AtomicULong(1ul);
+
+internal ulong allocate_task_id() {
+  return NEXT_TASK_ID.fetchAdd(1ul);
+}
+
+internal class ThreadState implements ExecutionContext {
+  internal ulong taskId;
   internal ulong osThreadId;
   internal string nameVal;
   internal AtomicBool interruptedFlag;
@@ -10,8 +17,14 @@ internal class ThreadState {
   internal long wakeEvent;
   internal long doneEvent;
   internal Throwable uncaughtError;
+  internal ArrayList<Runnable> exitHooks;
+  internal ArrayList<AmbientCarrier> activeAmbients;
+  internal AmbientSnapshot[] inheritedAmbients;
+  internal FiberState activeFiber;
+  internal ArrayList<FiberState> doneFiberWaiters;
 
   internal ThreadState(string nameVal) {
+    this.taskId = allocate_task_id();
     this.osThreadId = 0ul;
     this.nameVal = nameVal;
     this.interruptedFlag = new AtomicBool(false);
@@ -19,6 +32,74 @@ internal class ThreadState {
     this.wakeEvent = native_event_create();
     this.doneEvent = native_event_create();
     this.uncaughtError = null;
+    this.exitHooks = new ArrayList<Runnable>(4);
+    this.activeAmbients = new ArrayList<AmbientCarrier>(4);
+    this.inheritedAmbients = new AmbientSnapshot[0];
+    this.activeFiber = null;
+    this.doneFiberWaiters = new ArrayList<FiberState>(2);
+  }
+
+  @Override
+  public ulong executionTaskId() {
+    return taskId;
+  }
+
+  @Override
+  public string executionName() {
+    return nameVal;
+  }
+
+  @Override
+  public synchronized void addExitHook(Runnable hook) {
+    exitHooks.add(hook);
+  }
+
+  internal void runExitHooks() {
+    Runnable[] hooks;
+    synchronized (this) {
+      hooks = exitHooks.toArray();
+      exitHooks.clear();
+    }
+    for (ulong i = 0ul; i < hooks.length; i++) {
+      try {
+        hooks[i].run();
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+
+  @Override
+  public synchronized void registerAmbient(AmbientCarrier carrier) {
+    activeAmbients.add(carrier);
+  }
+
+  @Override
+  public synchronized void unregisterAmbient(AmbientCarrier carrier) {
+    for (ulong i = 0ul; i < activeAmbients.size(); i++) {
+      if (activeAmbients[i] === carrier) {
+        activeAmbients.removeAt(i);
+        return;
+      }
+    }
+  }
+
+  @Override
+  public AmbientSnapshot[] captureAmbientsForChild(ulong parentTid) {
+    AmbientCarrier[] carriers;
+    synchronized (this) {
+      if (activeAmbients.isEmpty()) {
+        return new AmbientSnapshot[0];
+      }
+      carriers = activeAmbients.toArray();
+    }
+    ArrayList<AmbientSnapshot> snaps = new ArrayList<AmbientSnapshot>(carriers.length);
+    for (ulong i = 0ul; i < carriers.length; i++) {
+      AmbientSnapshot snap = carriers[i].capture(parentTid);
+      if (snap != null) {
+        snaps.add(snap);
+      }
+    }
+    return snaps.toArray();
   }
 
   internal void interrupt() {
@@ -29,6 +110,14 @@ internal class ThreadState {
   internal void markFinished() {
     finishedFlag.store(true);
     native_event_signal(doneEvent);
+    FiberState[] fw;
+    synchronized (this) {
+      fw = doneFiberWaiters.toArray();
+      doneFiberWaiters.clear();
+    }
+    for (ulong i = 0ul; i < fw.length; i++) {
+      fw[i].unpark();
+    }
   }
 
   internal void checkAndClearInterrupt() {
@@ -81,31 +170,75 @@ private void unregister_thread_state(ulong tid) {
 
 // ==================== Public Thread Status & Sleep Functions ====================
 
-/** Returns the OS-assigned numeric identifier of the calling thread. */
+internal FiberState current_fiber_state() {
+  return current_thread_state().activeFiber;
+}
+
+internal ExecutionContext current_execution_ctx() {
+  ThreadState ts = current_thread_state();
+  if (ts.activeFiber != null) {
+    return ts.activeFiber;
+  }
+  return ts;
+}
+
+/** Returns `true` if the calling code is currently executing inside a Green Thread (Fiber). */
+public boolean is_in_fiber() {
+  return current_fiber_state() != null;
+}
+
+/** Returns the OS-assigned numeric identifier of the underlying OS thread. */
 public ulong current_thread_id() {
   return native_thread_current_id();
 }
 
-/** Returns the name of the calling thread (`"main"` for the initial thread). */
-public string current_thread_name() {
-  return current_thread_state().nameVal;
+/**
+ * Returns the unique logical task identifier of the calling execution unit
+ * (distinct across both OS threads and Fibers, used by `TaskLocal`, `Ambient`,
+ * and `ReentrantLock`).
+ */
+public ulong current_task_id() {
+  ThreadState ts = current_thread_state();
+  if (ts.activeFiber != null) {
+    return ts.activeFiber.taskId;
+  }
+  return ts.taskId;
 }
 
-/** Returns `true` if the calling thread has a pending interrupt (without clearing it). */
+/** Returns the name of the calling fiber (if inside a fiber) or OS thread (`"main"` for the initial thread). */
+public string current_thread_name() {
+  return current_execution_ctx().executionName();
+}
+
+/** Returns `true` if the calling fiber or OS thread has a pending interrupt (without clearing it). */
 public boolean is_interrupted() {
+  FiberState f = current_fiber_state();
+  if (f != null) {
+    return f.interruptedFlag.load();
+  }
   return current_thread_state().interruptedFlag.load();
 }
 
 /**
- * Checks whether the calling thread has been interrupted; if so, clears the
- * interrupt status and **immediately throws `InterruptedException`**.
+ * Checks whether the calling fiber or OS thread has been interrupted; if so,
+ * clears the interrupt status and **immediately throws `InterruptedException`**.
  */
 public void check_interrupted() {
+  FiberState f = current_fiber_state();
+  if (f != null) {
+    f.checkAndClearInterrupt();
+    return;
+  }
   current_thread_state().checkAndClearInterrupt();
 }
 
-/** Hints to the OS scheduler to yield the current thread's time slice. */
+/** Cooperatively yields the current fiber (if inside a fiber) or yields the OS thread time slice. */
 public void yield_now() {
+  FiberState f = current_fiber_state();
+  if (f != null) {
+    f.yieldCooperative();
+    return;
+  }
   native_thread_yield();
 }
 
@@ -119,6 +252,11 @@ public void yield_now() {
  * @throws InterruptedException If the thread is interrupted before or during sleep.
  */
 public void sleep(Duration duration) {
+  FiberState activeF = current_fiber_state();
+  if (activeF != null) {
+    activeF.sleepDuration(duration);
+    return;
+  }
   ThreadState st = current_thread_state();
   st.checkAndClearInterrupt();
   long totalMs = duration.toMillis();
@@ -214,11 +352,20 @@ internal void mar_thread_entry(ulong slotId) {
 
   ulong tid = native_thread_current_id();
   register_thread_state(tid, slot.state);
+  AmbientSnapshot[] inherited = slot.state.inheritedAmbients;
+  ulong myTaskId = slot.state.taskId;
+  for (ulong i = 0ul; i < inherited.length; i++) {
+    inherited[i].installOn(myTaskId, slot.state);
+  }
   try {
     slot.runner.run();
   } catch (Throwable ex) {
     slot.state.uncaughtError = ex;
   } finally {
+    for (ulong i = inherited.length; i > 0ul; i--) {
+      inherited[i - 1ul].uninstallFrom(myTaskId, slot.state);
+    }
+    slot.state.runExitHooks();
     slot.state.markFinished();
     unregister_thread_state(tid);
   }
@@ -277,12 +424,30 @@ public class JoinHandle<T> {
    * @throws Throwable Re-throws any uncaught exception thrown by the child thread.
    */
   public T join() {
-    ThreadState caller = current_thread_state();
-    while (!state.finishedFlag.load()) {
-      caller.checkAndClearInterrupt();
-      int which = native_event_wait2(state.doneEvent, caller.wakeEvent, -1l);
-      if (which == 2 || caller.interruptedFlag.load()) {
+    FiberState callerFiber = current_fiber_state();
+    if (callerFiber != null) {
+      while (!state.finishedFlag.load()) {
+        callerFiber.checkAndClearInterrupt();
+        synchronized (state) {
+          if (state.finishedFlag.load()) break;
+          state.doneFiberWaiters.add(callerFiber);
+        }
+        try {
+          callerFiber.parkCurrent();
+        } finally {
+          synchronized (state) {
+            state.doneFiberWaiters.remove(callerFiber);
+          }
+        }
+      }
+    } else {
+      ThreadState caller = current_thread_state();
+      while (!state.finishedFlag.load()) {
         caller.checkAndClearInterrupt();
+        int which = native_event_wait2(state.doneEvent, caller.wakeEvent, -1l);
+        if (which == 2 || caller.interruptedFlag.load()) {
+          caller.checkAndClearInterrupt();
+        }
       }
     }
     synchronized (this) {
@@ -303,18 +468,40 @@ public class JoinHandle<T> {
    * `some(result)` if completed or `Maybe.none()` on timeout.
    */
   public Maybe<T> joinTimeout(Duration timeout) {
-    ThreadState caller = current_thread_state();
-    caller.checkAndClearInterrupt();
+    check_interrupted();
     Instant deadline = Instant.now().plus(timeout);
-    while (!state.finishedFlag.load()) {
-      caller.checkAndClearInterrupt();
-      long remMs = deadline.remaining().toMillis();
-      if (remMs <= 0l) {
-        return Maybe<T>.none();
+    FiberState callerFiber = current_fiber_state();
+    if (callerFiber != null) {
+      while (!state.finishedFlag.load()) {
+        callerFiber.checkAndClearInterrupt();
+        long remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          return Maybe<T>.none();
+        }
+        synchronized (state) {
+          if (state.finishedFlag.load()) break;
+          state.doneFiberWaiters.add(callerFiber);
+        }
+        try {
+          callerFiber.parkWithTimeoutMillis(remMs);
+        } finally {
+          synchronized (state) {
+            state.doneFiberWaiters.remove(callerFiber);
+          }
+        }
       }
-      int which = native_event_wait2(state.doneEvent, caller.wakeEvent, remMs);
-      if (which == 2 || caller.interruptedFlag.load()) {
+    } else {
+      ThreadState caller = current_thread_state();
+      while (!state.finishedFlag.load()) {
         caller.checkAndClearInterrupt();
+        long remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          return Maybe<T>.none();
+        }
+        int which = native_event_wait2(state.doneEvent, caller.wakeEvent, remMs);
+        if (which == 2 || caller.interruptedFlag.load()) {
+          caller.checkAndClearInterrupt();
+        }
       }
     }
     return some(join());
@@ -333,7 +520,9 @@ public class JoinHandle<T> {
 /** Spawns a named OS thread executing `task` and returning a typed `JoinHandle<T>`. */
 public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
   if (task == null) throw new NullPointerException("task must not be null.");
+  ExecutionContext parentCtx = current_execution_ctx();
   ThreadState st = new ThreadState(name);
+  st.inheritedAmbients = parentCtx.captureAmbientsForChild(parentCtx.executionTaskId());
   JoinHandle<T> handle = new JoinHandle<T>(0l, st);
   ulong slotId = NEXT_LAUNCH_ID.fetchAdd(1ul);
 

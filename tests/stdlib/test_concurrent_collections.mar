@@ -1,0 +1,258 @@
+import collections;
+import collections.concurrent.BlockingQueue;
+import collections.concurrent.ConcurrentDeque;
+import collections.concurrent.ConcurrentHashMap;
+import collections.concurrent.ConcurrentHashSet;
+import collections.concurrent.ConcurrentQueue;
+import collections.concurrent.CopyOnWriteArrayList;
+import concurrent;
+import mario;
+import testing;
+import time;
+
+const Ambient<string> REQ_ID = new Ambient<string>();
+const Ambient<int> TRACE_DEPTH = new Ambient<int>();
+
+void test_reentrant_lock() {
+  ReentrantLock lock = new ReentrantLock();
+  assert_false(lock.isLocked);
+  assert_false(lock.isHeldByCurrentThread);
+  assert_equals(0ul, lock.holdCount);
+
+  // Reentrancy: same thread acquires 3 levels deep without deadlocking
+  try (ReentrantLockGuard g1 = lock.lock()) {
+    assert_true(lock.isLocked);
+    assert_true(lock.isHeldByCurrentThread);
+    assert_equals(1ul, lock.holdCount);
+    try (ReentrantLockGuard g2 = lock.lock()) {
+      assert_equals(2ul, lock.holdCount);
+      int val = lock.withLock<int>(() -> {
+        assert_equals(3ul, lock.holdCount);
+        return 77;
+      });
+      assert_equals(77, val);
+      assert_equals(2ul, lock.holdCount);
+    }
+    assert_equals(1ul, lock.holdCount);
+  }
+  assert_false(lock.isLocked);
+  assert_equals(0ul, lock.holdCount);
+
+  // Interruptible contention: child thread blocked on lock.lock() wakes immediately with InterruptedException
+  AtomicBool interruptedOnLock = new AtomicBool(false);
+  CountDownLatch ready = new CountDownLatch(1ul);
+  try (ReentrantLockGuard hold = lock.lock()) {
+    JoinHandle<boolean> contender = spawn_run("lock-contender", () -> {
+      assert_false(lock.isHeldByCurrentThread);
+      assert_false(lock.tryLock().isPresent);
+      ready.countDown();
+      try {
+        try (ReentrantLockGuard g = lock.lock()) {
+          fail("Should not acquire lock while parent holds it");
+        }
+      } catch (InterruptedException ie) {
+        interruptedOnLock.store(true);
+      }
+    });
+    ready.wait();
+    sleep_millis(25l);
+    contender.interrupt();
+    contender.join();
+  }
+  assert_true(interruptedOnLock.load());
+}
+
+void test_task_local_and_ambient() {
+  // 1. TaskLocal<int> isolation across threads + lazy initializer
+  TaskLocal<int> counter = TaskLocal<int>.withInitial(() -> 10);
+  assert_equals(10, counter.get());
+  counter.set(42);
+  assert_equals(42, counter.get());
+
+  JoinHandle<int> child = spawn<int>(() -> {
+    assert_equals(10, counter.get()); // independent slot initialized to 10
+    counter.set(99);
+    return counter.get();
+  });
+  assert_equals(99, child.join());
+  assert_equals(42, counter.get()); // parent slot untouched
+  assert_true(counter.remove());
+  assert_false(counter.isPresent);
+
+  // 2. Ambient<T>: lexical binding, nested shadowing, restoration, AND multi-level inheritance across spawn!
+  assert_false(REQ_ID.isBound);
+  assert_equals("none", REQ_ID.orElse("none"));
+  assert_throws<NoSuchElementException>(() -> { REQ_ID.get(); });
+
+  try (AmbientBinding<string> outer = REQ_ID.bind("req-100")) {
+    assert_true(REQ_ID.isBound);
+    assert_equals("req-100", REQ_ID.get());
+
+    // Nested shadowing via runWith / callWith
+    string innerVal = REQ_ID.callWith<string>("req-200", () -> {
+      assert_equals("req-200", REQ_ID.get());
+      // Child thread spawned inside nested scope inherits "req-200" AND grandchild inherits too!
+      JoinHandle<string> h1 = spawn<string>(() -> {
+        string seenInChild = REQ_ID.get();
+        JoinHandle<string> h2 = spawn<string>(() -> REQ_ID.get());
+        return seenInChild + "->" + h2.join();
+      });
+      return h1.join();
+    });
+    assert_equals("req-200->req-200", innerVal);
+    // Outer binding automatically restored!
+    assert_equals("req-100", REQ_ID.get());
+
+    // Multiple Ambient<T> values inherited together, child shadowing does not leak to parent
+    try (AmbientBinding<int> depth = TRACE_DEPTH.bind(3)) {
+      JoinHandle<string> worker = spawn<string>(() -> {
+        assert_equals("req-100", REQ_ID.get());
+        assert_equals(3, TRACE_DEPTH.get());
+        try (AmbientBinding<int> deeper = TRACE_DEPTH.bind(4)) {
+          assert_equals(4, TRACE_DEPTH.get());
+        }
+        assert_equals(3, TRACE_DEPTH.get());
+        return "\{REQ_ID.get()}:\{TRACE_DEPTH.get()}";
+      });
+      assert_equals("req-100:3", worker.join());
+      assert_equals(3, TRACE_DEPTH.get());
+    }
+    assert_false(TRACE_DEPTH.isBound);
+  }
+  assert_false(REQ_ID.isBound);
+}
+
+void test_concurrent_hash_map_and_set() {
+  ConcurrentHashMap<int, int> map = new ConcurrentHashMap<int, int>();
+
+  // 4 threads concurrently inserting 250 distinct keys each (1000 total)
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int t = 0; t < 4; t++) {
+      int base = t * 250;
+      scope.spawn(() -> {
+        for (int i = 0; i < 250; i++) {
+          int k = base + i;
+          map.put(k, k * 2);
+        }
+      });
+    }
+  }
+  assert_equals(1000ul, map.size());
+  assert_equals(500, map[250]);
+  assert_equals(1998, map[999]);
+
+  // Atomic computeIfAbsent, replaceIfEquals, removeIfEquals, merge
+  AtomicInt computeCalls = new AtomicInt(0);
+  int v1 = map.computeIfAbsent(5000, (int k) -> {
+    computeCalls.incrementAndGet();
+    return k + 1;
+  });
+  int v2 = map.computeIfAbsent(5000, (int k) -> {
+    computeCalls.incrementAndGet();
+    return 9999;
+  });
+  assert_equals(5001, v1);
+  assert_equals(5001, v2);
+  assert_equals(1, computeCalls.load());
+
+  assert_false(map.replaceIfEquals(5000, 123, 777));
+  assert_true(map.replaceIfEquals(5000, 5001, 5002));
+  assert_equals(5002, map[5000]);
+
+  int merged = map.merge(5000, 8, (int oldVal, int delta) -> oldVal + delta);
+  assert_equals(5010, merged);
+  assert_true(map.removeIfEquals(5000, 5010));
+  assert_false(map.containsKey(5000));
+
+  // ConcurrentHashSet<int>
+  ConcurrentHashSet<int> set = new ConcurrentHashSet<int>();
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int t = 0; t < 4; t++) {
+      scope.spawn(() -> {
+        for (int i = 0; i < 100; i++) {
+          set.add(i);
+        }
+      });
+    }
+  }
+  assert_equals(100ul, set.size());
+  assert_true(set.contains(42));
+  assert_true(set.remove(42));
+  assert_false(set.contains(42));
+}
+
+void test_concurrent_queues_blocking_queue_and_cow_list() {
+  // 1. ConcurrentQueue & ConcurrentDeque
+  ConcurrentQueue<int> q = new ConcurrentQueue<int>();
+  q.enqueue(10);
+  q.enqueue(20);
+  assert_equals(10, q.dequeue());
+  assert_equals(20, q.poll().unwrap());
+  assert_true(q.isEmpty());
+
+  ConcurrentDeque<string> dq = new ConcurrentDeque<string>();
+  dq.addFirst("b");
+  dq.addFirst("a");
+  dq.addLast("c");
+  assert_equals("a", dq.removeFirst());
+  assert_equals("c", dq.removeLast());
+  assert_equals("b", dq.pollFirst().unwrap());
+
+  // 2. Bounded BlockingQueue<int>: backpressure + interruptible take()
+  BlockingQueue<int> bq = BlockingQueue<int>.bounded(3ul);
+  JoinHandle<int> consumer = spawn<int>(() -> {
+    int sum = 0;
+    for (int i = 0; i < 15; i++) {
+      sum += bq.take();
+    }
+    return sum;
+  });
+  for (int i = 1; i <= 15; i++) {
+    bq.put(i);
+  }
+  assert_equals(120, consumer.join());
+  assert_false(bq.pollTimeout(Duration.ofMillis(15)).isPresent);
+
+  // Interrupting a thread blocked in bq.take() throws InterruptedException immediately!
+  AtomicBool takeInterrupted = new AtomicBool(false);
+  CountDownLatch takerReady = new CountDownLatch(1ul);
+  JoinHandle<boolean> taker = spawn_run("bq-taker", () -> {
+    takerReady.countDown();
+    try {
+      bq.take();
+    } catch (InterruptedException ie) {
+      takeInterrupted.store(true);
+    }
+  });
+  takerReady.wait();
+  sleep_millis(25l);
+  taker.interrupt();
+  taker.join();
+  assert_true(takeInterrupted.load());
+
+  // 3. CopyOnWriteArrayList<string>: mutation during iteration NEVER throws ConcurrentModificationException
+  CopyOnWriteArrayList<string> listeners = new CopyOnWriteArrayList<string>();
+  listeners.add("alpha");
+  listeners.add("beta");
+  assert_false(listeners.addIfAbsent("alpha"));
+  assert_true(listeners.addIfAbsent("gamma"));
+
+  Iterator<string> it = listeners.iterator();
+  listeners.add("delta"); // mutates list while snapshot iterator is active
+  ArrayList<string> seen = new ArrayList<string>();
+  while (it.hasNext()) {
+    seen.add(it.next());
+  }
+  assert_equals(3ul, seen.size()); // snapshot had alpha, beta, gamma
+  assert_equals(4ul, listeners.size()); // list now has delta too
+  assert_equals("delta", listeners[3]);
+}
+
+int main() {
+  test_reentrant_lock();
+  test_task_local_and_ambient();
+  test_concurrent_hash_map_and_set();
+  test_concurrent_queues_blocking_queue_and_cow_list();
+  stdout.println("ALL concurrent collections, ReentrantLock, TaskLocal & Ambient tests passed!");
+  return 0;
+}

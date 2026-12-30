@@ -4046,7 +4046,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (memberModifiers.contains(TokenType.KW_PRIVATE)) {
             return false;
         }
-        boolean sameOrChildDir = declaringOwner.ownerModule().isInternalVisibleTo(model.moduleId());
+        var activeTpl = model.activeTemplateContext();
+        var callerModule = activeTpl != null ? activeTpl.moduleId() : model.moduleId();
+        boolean sameOrChildDir = declaringOwner.ownerModule().isInternalVisibleTo(callerModule);
         if (memberModifiers.contains(TokenType.KW_INTERNAL)) {
             return sameOrChildDir;
         }

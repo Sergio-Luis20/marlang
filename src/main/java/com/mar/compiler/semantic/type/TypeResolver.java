@@ -507,7 +507,9 @@ public final class TypeResolver {
     private boolean isNestedTypeAccessible(java.util.Set<TokenType> mods, CompositeSemanticType declaringOwner) {
         if (enclosingType != null && (enclosingType == declaringOwner || model.areNestmates(enclosingType, declaringOwner))) return true;
         if (mods.contains(TokenType.KW_PRIVATE)) return false;
-        boolean sameOrChildDir = declaringOwner.ownerModule().isInternalVisibleTo(model.moduleId());
+        var activeTpl = model.activeTemplateContext();
+        var callerModule = activeTpl != null ? activeTpl.moduleId() : model.moduleId();
+        boolean sameOrChildDir = declaringOwner.ownerModule().isInternalVisibleTo(callerModule);
         if (mods.contains(TokenType.KW_INTERNAL)) return sameOrChildDir;
         boolean isSubclass = enclosingType != null && enclosingType.isSubtypeOf(declaringOwner);
         if (mods.contains(TokenType.KW_PROTECTED)) return isSubclass;

@@ -1,0 +1,378 @@
+import parent concurrent;
+
+// ==================== Internal Ambient Inheritance Protocols ====================
+
+internal interface ExecutionContext {
+  ulong executionTaskId();
+  string executionName();
+  void addExitHook(Runnable hook);
+  void registerAmbient(AmbientCarrier carrier);
+  void unregisterAmbient(AmbientCarrier carrier);
+  AmbientSnapshot[] captureAmbientsForChild(ulong parentTaskId);
+}
+
+internal interface AmbientSnapshot {
+  void installOn(ulong childTaskId, ExecutionContext childCtx);
+  void uninstallFrom(ulong childTaskId, ExecutionContext childCtx);
+}
+
+internal interface AmbientCarrier {
+  AmbientSnapshot capture(ulong parentTid);
+}
+
+private class AmbientSnapshotImpl<T> implements AmbientSnapshot {
+  private Ambient<T> target;
+  private T captured;
+
+  internal AmbientSnapshotImpl(Ambient<T> target, T captured) {
+    this.target = target;
+    this.captured = captured;
+  }
+
+  @Override
+  public void installOn(ulong childTaskId, ExecutionContext childCtx) {
+    target.pushInherited(childTaskId, childCtx, captured);
+  }
+
+  @Override
+  public void uninstallFrom(ulong childTaskId, ExecutionContext childCtx) {
+    target.popInherited(childTaskId, childCtx);
+  }
+}
+
+// ==================== TaskLocal<T> (Per-Task Mutable Storage) ====================
+
+/**
+ * Mutable per-task / per-thread local storage container (Mar's equivalent of
+ * `ThreadLocal<T>`, designed to work seamlessly across OS threads and Fibers).
+ *
+ * Each thread observes its own independent slot of type `T` with zero boxing.
+ * When a spawned thread exits, all values it stored in `TaskLocal<T>` instances
+ * are automatically cleaned up to prevent memory leaks.
+ *
+ * @see Ambient
+ * @since 0.1.7
+ */
+public class TaskLocal<T> {
+  private HashMap<ulong, T> slots;
+  private Supplier<T> initialSupplier;
+
+  /** Creates a `TaskLocal<T>` with no initial value (`tryGet()` returns `Maybe.none()`). */
+  public TaskLocal() {
+    this.slots = new HashMap<ulong, T>();
+    this.initialSupplier = null;
+  }
+
+  /** Creates a `TaskLocal<T>` lazily initialized per thread via `initializer`. */
+  public TaskLocal(Supplier<T> initializer) {
+    this.slots = new HashMap<ulong, T>();
+    this.initialSupplier = initializer;
+  }
+
+  /** Convenience factory creating a `TaskLocal<T>` with an initial-value supplier. */
+  public static TaskLocal<T> withInitial(Supplier<T> initializer) {
+    if (initializer == null) {
+      throw new NullPointerException("initializer must not be null.");
+    }
+    return new TaskLocal<T>(initializer);
+  }
+
+  private void removeForTid(ulong tid) {
+    synchronized (this) {
+      slots.remove(tid);
+    }
+  }
+
+  /**
+   * Returns the calling task's current value wrapped in `Maybe<T>`, without
+   * invoking any initial-value supplier if absent.
+   */
+  public Maybe<T> tryGet() {
+    ulong tid = current_task_id();
+    synchronized (this) {
+      return slots.tryGet(tid);
+    }
+  }
+
+  /**
+   * Returns the calling task's current value. If not yet set and an initializer
+   * was supplied, computes, stores, and returns the initial value; otherwise
+   * throws `NoSuchElementException`.
+   */
+  public T get() {
+    ulong tid = current_task_id();
+    synchronized (this) {
+      Maybe<T> found = slots.tryGet(tid);
+      if (found.isPresent) {
+        return found.unwrap();
+      }
+    }
+    if (initialSupplier == null) {
+      throw new NoSuchElementException("TaskLocal has no value bound on the current thread");
+    }
+    T computed = initialSupplier.get();
+    set(computed);
+    return computed;
+  }
+
+  /** Returns the calling task's current value, or `fallback` if unset. */
+  public T getOrElse(T fallback) {
+    Maybe<T> found = tryGet();
+    return found.isPresent ? found.unwrap() : fallback;
+  }
+
+  /** Sets the calling task's local value to `value`. */
+  public void set(T value) {
+    ulong tid = current_task_id();
+    boolean firstBind = false;
+    synchronized (this) {
+      firstBind = !slots.containsKey(tid);
+      slots.put(tid, value);
+    }
+    if (firstBind) {
+      TaskLocal<T> selfRef = this;
+      current_execution_ctx().addExitHook(() -> {
+        selfRef.removeForTid(tid);
+      });
+    }
+  }
+
+  /** Removes the calling task's local value if present, returning `true` if removed. */
+  public boolean remove() {
+    ulong tid = current_task_id();
+    synchronized (this) {
+      return slots.remove(tid).isPresent;
+    }
+  }
+
+  /** Returns `true` if the calling task currently has a value stored. */
+  public boolean isPresent {
+    get {
+      ulong tid = current_task_id();
+      synchronized (this) {
+        return slots.containsKey(tid);
+      }
+    }
+  }
+}
+
+// ==================== Ambient<T> & AmbientBinding<T> (Lexically-Scoped Values) ====================
+
+/**
+ * RAII lexical scope guard returned by `Ambient<T>.bind(value)`.
+ *
+ * Automatically restores the previous ambient value (or unbinds it) when closed
+ * at the end of a `try (AmbientBinding<T> b = VAR.bind(v)) { ... }` block.
+ *
+ * @see Ambient
+ * @since 0.1.7
+ */
+public class AmbientBinding<T> implements Closeable {
+  private Ambient<T> target;
+  private ulong ownerTid;
+  private boolean closed;
+
+  internal AmbientBinding(Ambient<T> target, ulong ownerTid) {
+    this.target = target;
+    this.ownerTid = ownerTid;
+    this.closed = false;
+  }
+
+  @Override
+  public void close() {
+    if (!closed) {
+      closed = true;
+      target.unbindForCurrentThread(ownerTid);
+    }
+  }
+}
+
+/**
+ * Immutable, lexically-scoped execution context variable (Mar's equivalent of
+ * Java's `ScopedValue<T>`).
+ *
+ * Bindings are strictly scoped via `try (AmbientBinding<T> b = VAR.bind(val)) { ... }`,
+ * `runWith(val, action)`, or `callWith(val, supplier)`, support nested shadowing,
+ * cannot be mutated from nested callees, and are **automatically inherited** as
+ * an immutable snapshot by child threads created via `spawn`, `spawn_named`,
+ * `spawn_run`, or `ThreadScope.spawn`.
+ *
+ * @see AmbientBinding
+ * @see TaskLocal
+ * @since 0.1.7
+ */
+public class Ambient<T> implements AmbientCarrier {
+  private HashMap<ulong, ArrayList<T>> stacks;
+
+  public Ambient() {
+    this.stacks = new HashMap<ulong, ArrayList<T>>();
+  }
+
+  /** Returns `true` if this `Ambient<T>` is currently bound on the calling thread. */
+  public boolean isBound {
+    get {
+      ulong tid = current_task_id();
+      synchronized (this) {
+        Maybe<ArrayList<T>> st = stacks.tryGet(tid);
+        return st.isPresent && !st.unwrap().isEmpty();
+      }
+    }
+  }
+
+  /** Returns the current bound value wrapped in `Maybe<T>`, or `Maybe.none()` if unbound. */
+  public Maybe<T> tryGet() {
+    ulong tid = current_task_id();
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(tid);
+      if (st.isPresent) {
+        ArrayList<T> list = st.unwrap();
+        if (!list.isEmpty()) {
+          return some(list[list.size() - 1ul]);
+        }
+      }
+      return Maybe<T>.none();
+    }
+  }
+
+  /**
+   * Returns the current bound value on the calling thread.
+   *
+   * @throws NoSuchElementException If this `Ambient<T>` is not bound in the current dynamic scope.
+   */
+  public T get() {
+    Maybe<T> found = tryGet();
+    if (!found.isPresent) {
+      throw new NoSuchElementException("Ambient value is not bound in the current scope");
+    }
+    return found.unwrap();
+  }
+
+  /** Returns the current bound value, or `fallback` if unbound. */
+  public T orElse(T fallback) {
+    Maybe<T> found = tryGet();
+    return found.isPresent ? found.unwrap() : fallback;
+  }
+
+  /**
+   * Binds `value` for the lexical scope of the returned `Closeable` `AmbientBinding<T>`,
+   * shadowing any outer binding until `close()` restores it.
+   */
+  public AmbientBinding<T> bind(T value) {
+    ulong tid = current_task_id();
+    ExecutionContext state = current_execution_ctx();
+    boolean firstOnThread = false;
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(tid);
+      ArrayList<T> list;
+      if (st.isPresent) {
+        list = st.unwrap();
+      } else {
+        list = new ArrayList<T>(4);
+        stacks.put(tid, list);
+      }
+      firstOnThread = list.isEmpty();
+      list.add(value);
+    }
+    if (firstOnThread) {
+      state.registerAmbient(this);
+    }
+    return new AmbientBinding<T>(this, tid);
+  }
+
+  /** Executes `action` with this `Ambient<T>` bound to `value`, automatically restoring on exit. */
+  public void runWith(T value, Runnable action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    try (AmbientBinding<T> binding = bind(value)) {
+      action.run();
+    }
+  }
+
+  /** Evaluates `supplier` with this `Ambient<T>` bound to `value`, automatically restoring on exit. */
+  public <R> R callWith(T value, Supplier<R> supplier) {
+    if (supplier == null) {
+      throw new NullPointerException("supplier must not be null.");
+    }
+    try (AmbientBinding<T> binding = bind(value)) {
+      return supplier.get();
+    }
+  }
+
+  internal void unbindForCurrentThread(ulong expectedTid) {
+    ulong tid = current_task_id();
+    if (tid != expectedTid) {
+      throw new IllegalStateException("AmbientBinding closed on a different thread than it was bound on");
+    }
+    boolean becameEmpty = false;
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(tid);
+      if (st.isPresent) {
+        ArrayList<T> list = st.unwrap();
+        if (!list.isEmpty()) {
+          list.removeLast();
+        }
+        if (list.isEmpty()) {
+          stacks.remove(tid);
+          becameEmpty = true;
+        }
+      }
+    }
+    if (becameEmpty) {
+      current_execution_ctx().unregisterAmbient(this);
+    }
+  }
+
+  internal void pushInherited(ulong childTaskId, ExecutionContext childCtx, T val) {
+    boolean firstOnThread = false;
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(childTaskId);
+      ArrayList<T> list;
+      if (st.isPresent) {
+        list = st.unwrap();
+      } else {
+        list = new ArrayList<T>(4);
+        stacks.put(childTaskId, list);
+      }
+      firstOnThread = list.isEmpty();
+      list.add(val);
+    }
+    if (firstOnThread) {
+      childCtx.registerAmbient(this);
+    }
+  }
+
+  internal void popInherited(ulong childTaskId, ExecutionContext childCtx) {
+    boolean becameEmpty = false;
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(childTaskId);
+      if (st.isPresent) {
+        ArrayList<T> list = st.unwrap();
+        if (!list.isEmpty()) {
+          list.removeLast();
+        }
+        if (list.isEmpty()) {
+          stacks.remove(childTaskId);
+          becameEmpty = true;
+        }
+      }
+    }
+    if (becameEmpty) {
+      childCtx.unregisterAmbient(this);
+    }
+  }
+
+  @Override
+  public AmbientSnapshot capture(ulong parentTid) {
+    synchronized (this) {
+      Maybe<ArrayList<T>> st = stacks.tryGet(parentTid);
+      if (st.isPresent) {
+        ArrayList<T> list = st.unwrap();
+        if (!list.isEmpty()) {
+          return new AmbientSnapshotImpl<T>(this, list[list.size() - 1ul]);
+        }
+      }
+    }
+    return null;
+  }
+}

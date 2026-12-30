@@ -1,0 +1,60 @@
+@file:Platform(os = "windows")
+import parent concurrent;
+
+private extern void* ConvertThreadToFiberEx(void* lpParameter, uint dwFlags);
+private extern int ConvertFiberToThread();
+private extern void* CreateFiberEx(
+  ulong dwStackCommitSize,
+  ulong dwStackReserveSize,
+  uint dwFlags,
+  void(void*) lpStartAddress,
+  void* lpParameter
+);
+private extern void DeleteFiber(void* lpFiber);
+private extern void __mar_fiber_switch_win(long* saveTls, long* loadTls, void* toCtx);
+
+private const uint WIN_FIBER_FLAG_FLOAT_SWITCH = 0x1u32;
+
+private void win_fiber_trampoline(void* rawArg) {
+  mar_fiber_entry((ulong) rawArg);
+}
+
+@Actual internal long native_fiber_thread_enter() {
+  void* ctx = ConvertThreadToFiberEx(null, WIN_FIBER_FLAG_FLOAT_SWITCH);
+  if (ctx == null) {
+    throw new AllocationException("Failed to convert carrier thread to Win32 fiber (ConvertThreadToFiberEx)");
+  }
+  return (long) ctx;
+}
+
+@Actual internal void native_fiber_thread_exit(long carrierCtx) {
+  if (carrierCtx != 0l) {
+    ConvertFiberToThread();
+  }
+}
+
+@Actual internal long native_fiber_create(ulong slotId, ulong stackSize) {
+  ulong commit = stackSize < 65536ul ? 65536ul : stackSize;
+  ulong reserve = commit < 524288ul ? 524288ul : commit;
+  void* f = CreateFiberEx(commit, reserve, WIN_FIBER_FLAG_FLOAT_SWITCH, win_fiber_trampoline, (void*) slotId);
+  if (f == null) {
+    throw new AllocationException("Failed to allocate Win32 fiber (CreateFiberEx)");
+  }
+  return (long) f;
+}
+
+@Inline(InlineMode.NEVER)
+@Actual internal void native_fiber_switch(long* saveTls, long* loadTls, long fromCtx, long toCtx) {
+  __mar_fiber_switch_win(saveTls, loadTls, (void*) toCtx);
+}
+
+@Inline(InlineMode.NEVER)
+@Actual internal void native_fiber_finish_to(long* carrierTls, long carrierCtx) {
+  __mar_fiber_switch_win(null, carrierTls, (void*) carrierCtx);
+}
+
+@Actual internal void native_fiber_destroy(long fiberCtx) {
+  if (fiberCtx != 0l) {
+    DeleteFiber((void*) fiberCtx);
+  }
+}

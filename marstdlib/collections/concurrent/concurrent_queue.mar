@@ -1,0 +1,342 @@
+import parent collections.concurrent;
+
+internal class SnapshotSliceIterator<T> implements Iterator<T> {
+  private T[] snapshot;
+  private ulong cursor;
+
+  internal SnapshotSliceIterator(T[] snapshot) {
+    this.snapshot = snapshot;
+    this.cursor = 0ul;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return cursor < snapshot.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < snapshot.length;
+  }
+
+  @Override
+  public T next() {
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("Iterator exhausted");
+    }
+    T item = snapshot[cursor];
+    cursor++;
+    return item;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("Iterator exhausted");
+    }
+    T item = snapshot[cursor];
+    cursor++;
+    return item;
+  }
+
+  @Override
+  public void remove() {
+    throw new UnsupportedOperationException("Snapshot iterator does not support remove()");
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    throw new UnsupportedOperationException("Snapshot iterator does not support remove()");
+  }
+}
+
+/**
+ * Thread-safe unbounded multi-producer multi-consumer (MPMC) FIFO `Queue<T>`.
+ *
+ * @see ConcurrentDeque
+ * @see BlockingQueue
+ * @since 0.1.7
+ */
+public class ConcurrentQueue<T> implements Queue<T> {
+  private ArrayDeque<T> inner;
+
+  public ulong length => size();
+
+  public ConcurrentQueue() {
+    this.inner = new ArrayDeque<T>();
+  }
+
+  public ConcurrentQueue(ulong initialCapacity) {
+    this.inner = new ArrayDeque<T>(initialCapacity);
+  }
+
+  @Override
+  public ulong size() {
+    synchronized (this) {
+      return inner.size();
+    }
+  }
+
+  @Override
+  public boolean isEmpty() {
+    synchronized (this) {
+      return inner.isEmpty();
+    }
+  }
+
+  @Override
+  public void enqueue(T value) {
+    synchronized (this) {
+      inner.addLast(value);
+    }
+  }
+
+  @Override
+  public T dequeue() {
+    synchronized (this) {
+      return inner.removeFirst();
+    }
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    synchronized (this) {
+      return inner.pollFirst();
+    }
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    synchronized (this) {
+      return inner.peekFirst();
+    }
+  }
+
+  @Override
+  public boolean add(T value) {
+    enqueue(value);
+    return true;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    synchronized (this) {
+      return inner.remove(value);
+    }
+  }
+
+  @Override
+  public boolean contains(T value) {
+    synchronized (this) {
+      return inner.contains(value);
+    }
+  }
+
+  @Override
+  public void clear() {
+    synchronized (this) {
+      inner.clear();
+    }
+  }
+
+  @Override
+  public T[] toArray() {
+    synchronized (this) {
+      return inner.toArray();
+    }
+  }
+
+  /** Atomically drains all queued elements into `dest` and returns the number drained. */
+  public ulong drainTo(ArrayList<T> dest) {
+    if (dest == null) throw new NullPointerException("dest must not be null.");
+    synchronized (this) {
+      ulong moved = 0ul;
+      while (!inner.isEmpty()) {
+        dest.add(inner.removeFirst());
+        moved++;
+      }
+      return moved;
+    }
+  }
+
+  /** Atomically drains up to `maxElements` into `dest` and returns the number drained. */
+  public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
+    if (dest == null) throw new NullPointerException("dest must not be null.");
+    synchronized (this) {
+      ulong moved = 0ul;
+      while (moved < maxElements && !inner.isEmpty()) {
+        dest.add(inner.removeFirst());
+        moved++;
+      }
+      return moved;
+    }
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new SnapshotSliceIterator<T>(toArray());
+  }
+}
+
+/**
+ * Thread-safe unbounded multi-producer multi-consumer (MPMC) double-ended
+ * `Deque<T>` (suitable for work-stealing schedulers and concurrent stacks/queues).
+ *
+ * @see ConcurrentQueue
+ * @since 0.1.7
+ */
+public class ConcurrentDeque<T> implements Deque<T> {
+  private ArrayDeque<T> inner;
+
+  public ulong length => size();
+
+  public ConcurrentDeque() {
+    this.inner = new ArrayDeque<T>();
+  }
+
+  public ConcurrentDeque(ulong initialCapacity) {
+    this.inner = new ArrayDeque<T>(initialCapacity);
+  }
+
+  @Override
+  public ulong size() {
+    synchronized (this) {
+      return inner.size();
+    }
+  }
+
+  @Override
+  public boolean isEmpty() {
+    synchronized (this) {
+      return inner.isEmpty();
+    }
+  }
+
+  @Override
+  public void addFirst(T value) {
+    synchronized (this) {
+      inner.addFirst(value);
+    }
+  }
+
+  @Override
+  public void addLast(T value) {
+    synchronized (this) {
+      inner.addLast(value);
+    }
+  }
+
+  @Override
+  public T removeFirst() {
+    synchronized (this) {
+      return inner.removeFirst();
+    }
+  }
+
+  @Override
+  public T removeLast() {
+    synchronized (this) {
+      return inner.removeLast();
+    }
+  }
+
+  @Override
+  public Maybe<T> pollFirst() {
+    synchronized (this) {
+      return inner.pollFirst();
+    }
+  }
+
+  @Override
+  public Maybe<T> pollLast() {
+    synchronized (this) {
+      return inner.pollLast();
+    }
+  }
+
+  @Override
+  public Maybe<T> peekFirst() {
+    synchronized (this) {
+      return inner.peekFirst();
+    }
+  }
+
+  @Override
+  public Maybe<T> peekLast() {
+    synchronized (this) {
+      return inner.peekLast();
+    }
+  }
+
+  @Override
+  public void push(T value) {
+    addFirst(value);
+  }
+
+  @Override
+  public T pop() {
+    return removeFirst();
+  }
+
+  @Override
+  public void enqueue(T value) {
+    addLast(value);
+  }
+
+  @Override
+  public T dequeue() {
+    return removeFirst();
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    return pollFirst();
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    return peekFirst();
+  }
+
+  @Override
+  public boolean add(T value) {
+    addLast(value);
+    return true;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    synchronized (this) {
+      return inner.remove(value);
+    }
+  }
+
+  @Override
+  public boolean contains(T value) {
+    synchronized (this) {
+      return inner.contains(value);
+    }
+  }
+
+  @Override
+  public void clear() {
+    synchronized (this) {
+      inner.clear();
+    }
+  }
+
+  @Override
+  public T[] toArray() {
+    synchronized (this) {
+      return inner.toArray();
+    }
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new SnapshotSliceIterator<T>(toArray());
+  }
+}

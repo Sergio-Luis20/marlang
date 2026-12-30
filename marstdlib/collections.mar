@@ -21,7 +21,26 @@
  *
  * @since 0.1.2
  */
-import child collections.*;
+import child collections.algorithms;
+import child collections.array_deque;
+import child collections.array_list;
+import child collections.exceptions;
+import child collections.hash_map;
+import child collections.hash_set;
+import child collections.interfaces;
+import child collections.linked_hash_map;
+import child collections.linked_hash_set;
+import child collections.linked_list;
+import child collections.priority_queue;
+import child collections.tree_map;
+import child collections.tree_set;
+import child collections.value_hash_map;
+import child collections.value_hash_set;
+import child collections.views;
+import child collections.weak_hash_map;
+import child collections.weak_hash_set;
+import child collections.weak_value_hash_map;
+import child collections.weak_value_hash_set;
 import strings;
 
 /**

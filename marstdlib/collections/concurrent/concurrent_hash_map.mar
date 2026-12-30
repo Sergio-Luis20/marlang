@@ -1,0 +1,393 @@
+import parent collections.concurrent;
+
+private class HashMapShard<K, V> {
+  internal HashMap<K, V> map;
+
+  internal HashMapShard(ulong expectedPerShard) {
+    this.map = new HashMap<K, V>(expectedPerShard);
+  }
+}
+
+private class ConcurrentHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
+  private ConcurrentHashMap<K, V> owner;
+  private MapEntry<K, V>[] snapshot;
+  private ulong cursor;
+  private boolean hasLast;
+  private K lastKey;
+
+  internal ConcurrentHashMapIterator(ConcurrentHashMap<K, V> owner, MapEntry<K, V>[] snapshot) {
+    this.owner = owner;
+    this.snapshot = snapshot;
+    this.cursor = 0ul;
+    this.hasLast = false;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return cursor < snapshot.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return cursor < snapshot.length;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("ConcurrentHashMap iterator exhausted");
+    }
+    MapEntry<K, V> e = snapshot[cursor];
+    cursor++;
+    lastKey = e.key;
+    hasLast = true;
+    return e;
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (cursor >= snapshot.length) {
+      throw new NoSuchElementException("ConcurrentHashMap iterator exhausted");
+    }
+    MapEntry<K, V> e = snapshot[cursor];
+    cursor++;
+    lastKey = e.key;
+    hasLast = true;
+    return e;
+  }
+
+  @Override
+  public void remove() {
+    if (!hasLast) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    hasLast = false;
+    owner.remove(lastKey);
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!hasLast) {
+      throw new IllegalStateException("Cannot call remove() before next() or twice for the same element");
+    }
+    hasLast = false;
+    owner.remove(lastKey);
+  }
+}
+
+/**
+ * High-concurrency lock-striped `Map<K, V>` partitioned across power-of-2
+ * independent shards, supporting parallel access to keys in different shards
+ * and atomic compound updates (`putIfAbsent`, `computeIfAbsent`, `replace`,
+ * `replaceIfEquals`, `removeIfEquals`, `merge`).
+ *
+ * Iteration is weakly-consistent over a point-in-time snapshot and never throws
+ * `ConcurrentModificationException`.
+ *
+ * @see ConcurrentHashSet
+ * @see Map
+ * @since 0.1.7
+ */
+public class ConcurrentHashMap<K, V> implements Map<K, V> {
+  /** Default number of independent lock shards (power of 2). */
+  public static const ulong DEFAULT_SHARD_COUNT = 16ul;
+
+  private HashMapShard<K, V>[] shards;
+  private ulong shardMask;
+  private AtomicULong totalCount;
+
+  /** Approximate live entry count across all shards. */
+  public ulong length => totalCount.load();
+
+  /** Number of independent lock shards. */
+  public ulong shardCount => shards.length;
+
+  private static ulong normalizeShards(ulong requested) {
+    if (requested <= 1ul) return 1ul;
+    if (requested >= 256ul) return 256ul;
+    ulong p = 1ul;
+    while (p < requested) {
+      p <<= 1ul;
+    }
+    return p;
+  }
+
+  private static ulong mixHash(ulong h) {
+    h ^= h >> 30;
+    h *= 0x2545_F491_4F6C_DD1Dul;
+    h ^= h >> 27;
+    h *= 0x4CF5_AD43_2745_937Ful;
+    h ^= h >> 31;
+    return h;
+  }
+
+  private HashMapShard<K, V> shardFor(K key) {
+    ulong h = mixHash((ulong) key.hashCode());
+    return shards[h & shardMask];
+  }
+
+  /** Creates an empty `ConcurrentHashMap<K, V>` with `DEFAULT_SHARD_COUNT` shards. */
+  public ConcurrentHashMap() {
+    this(DEFAULT_SHARD_COUNT, 0ul);
+  }
+
+  /** Creates an empty `ConcurrentHashMap<K, V>` pre-sized for `expectedEntries`. */
+  public ConcurrentHashMap(ulong expectedEntries) {
+    this(DEFAULT_SHARD_COUNT, expectedEntries);
+  }
+
+  /** Creates an empty `ConcurrentHashMap<K, V>` with `shardCount` shards (rounded to power of 2). */
+  public ConcurrentHashMap(ulong shardCount, ulong expectedEntries) {
+    ulong sc = normalizeShards(shardCount);
+    ulong perShard = expectedEntries / sc;
+    this.shards = new HashMapShard<K, V>[sc];
+    for (ulong i = 0ul; i < sc; i++) {
+      this.shards[i] = new HashMapShard<K, V>(perShard);
+    }
+    this.shardMask = sc - 1ul;
+    this.totalCount = new AtomicULong(0ul);
+  }
+
+  @Override
+  public ulong size() {
+    return totalCount.load();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return totalCount.load() == 0ul;
+  }
+
+  @Override
+  public V get(K key) {
+    Maybe<V> found = tryGet(key);
+    if (!found.isPresent) {
+      throw new NoSuchElementException("Key not found in ConcurrentHashMap");
+    }
+    return found.unwrap();
+  }
+
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      return shard.map.tryGet(key);
+    }
+  }
+
+  /** Returns the value mapped to `key`, or `defaultValue` if absent. */
+  public V getOrDefault(K key, V defaultValue) {
+    Maybe<V> found = tryGet(key);
+    return found.isPresent ? found.unwrap() : defaultValue;
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> old = shard.map.put(key, value);
+      if (!old.isPresent) {
+        totalCount.incrementAndGet();
+      }
+      return old;
+    }
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      boolean inserted = shard.map.putIfAbsent(key, value);
+      if (inserted) {
+        totalCount.incrementAndGet();
+      }
+      return inserted;
+    }
+  }
+
+  /**
+   * Atomically computes and inserts `mappingFn.apply(key)` if `key` is absent,
+   * returning either the existing or newly computed value.
+   */
+  public V computeIfAbsent(K key, Function<K, V> mappingFn) {
+    if (mappingFn == null) {
+      throw new NullPointerException("mappingFn must not be null.");
+    }
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> existing = shard.map.tryGet(key);
+      if (existing.isPresent) {
+        return existing.unwrap();
+      }
+      V computed = mappingFn.apply(key);
+      shard.map.put(key, computed);
+      totalCount.incrementAndGet();
+      return computed;
+    }
+  }
+
+  /** Atomically replaces the value for `key` only if `key` is currently present. */
+  public Maybe<V> replace(K key, V value) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      if (!shard.map.containsKey(key)) {
+        return Maybe<V>.none();
+      }
+      return shard.map.put(key, value);
+    }
+  }
+
+  /** Atomically replaces the entry for `key` only if currently mapped to `expected`. */
+  public boolean replaceIfEquals(K key, V expected, V newValue) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> cur = shard.map.tryGet(key);
+      if (cur.isPresent && cur.unwrap() == expected) {
+        shard.map.put(key, newValue);
+        return true;
+      }
+      return false;
+    }
+  }
+
+  /** Atomically removes `key` only if currently mapped to `expected`. */
+  public boolean removeIfEquals(K key, V expected) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> cur = shard.map.tryGet(key);
+      if (cur.isPresent && cur.unwrap() == expected) {
+        shard.map.remove(key);
+        totalCount.decrementAndGet();
+        return true;
+      }
+      return false;
+    }
+  }
+
+  /**
+   * Atomically associates `key` with `value` if absent, or replaces the existing
+   * value with `remappingFn.apply(oldValue, value)` if present.
+   */
+  public V merge(K key, V value, BiFunction<V, V, V> remappingFn) {
+    if (remappingFn == null) {
+      throw new NullPointerException("remappingFn must not be null.");
+    }
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> cur = shard.map.tryGet(key);
+      if (!cur.isPresent) {
+        shard.map.put(key, value);
+        totalCount.incrementAndGet();
+        return value;
+      }
+      V merged = remappingFn.apply(cur.unwrap(), value);
+      shard.map.put(key, merged);
+      return merged;
+    }
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      return shard.map.containsKey(key);
+    }
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    for (ulong i = 0ul; i < shards.length; i++) {
+      HashMapShard<K, V> shard = shards[i];
+      synchronized (shard) {
+        if (shard.map.containsValue(value)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    HashMapShard<K, V> shard = shardFor(key);
+    synchronized (shard) {
+      Maybe<V> old = shard.map.remove(key);
+      if (old.isPresent) {
+        totalCount.decrementAndGet();
+      }
+      return old;
+    }
+  }
+
+  @Override
+  public void clear() {
+    for (ulong i = 0ul; i < shards.length; i++) {
+      HashMapShard<K, V> shard = shards[i];
+      synchronized (shard) {
+        ulong sz = shard.map.size();
+        if (sz > 0ul) {
+          shard.map.clear();
+          totalCount.fetchSub(sz);
+        }
+      }
+    }
+  }
+
+  @Override
+  public K[] keys() {
+    ArrayList<K> acc = new ArrayList<K>(totalCount.load());
+    for (ulong i = 0ul; i < shards.length; i++) {
+      HashMapShard<K, V> shard = shards[i];
+      synchronized (shard) {
+        K[] sk = shard.map.keys();
+        for (ulong j = 0ul; j < sk.length; j++) {
+          acc.add(sk[j]);
+        }
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public V[] values() {
+    ArrayList<V> acc = new ArrayList<V>(totalCount.load());
+    for (ulong i = 0ul; i < shards.length; i++) {
+      HashMapShard<K, V> shard = shards[i];
+      synchronized (shard) {
+        V[] sv = shard.map.values();
+        for (ulong j = 0ul; j < sv.length; j++) {
+          acc.add(sv[j]);
+        }
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    ArrayList<MapEntry<K, V>> acc = new ArrayList<MapEntry<K, V>>(totalCount.load());
+    for (ulong i = 0ul; i < shards.length; i++) {
+      HashMapShard<K, V> shard = shards[i];
+      synchronized (shard) {
+        MapEntry<K, V>[] se = shard.map.entries();
+        for (ulong j = 0ul; j < se.length; j++) {
+          acc.add(se[j]);
+        }
+      }
+    }
+    return acc.toArray();
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new ConcurrentHashMapIterator<K, V>(this, entries());
+  }
+}

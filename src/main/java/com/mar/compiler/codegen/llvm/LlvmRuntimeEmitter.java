@@ -294,6 +294,7 @@ final class LlvmRuntimeEmitter {
     private boolean needSafeFree = false;
     private boolean needAllocatorRuntime = false;
     private boolean needAtomicRuntime = false;
+    private boolean needFiberRuntime = false;
 
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
@@ -640,6 +641,12 @@ final class LlvmRuntimeEmitter {
 
     void requireAllocatorRuntime() { needAllocatorRuntime = true; }
     void requireAtomicRuntime() { needAtomicRuntime = true; }
+    void requireFiberRuntime() {
+        needFiberRuntime = true;
+        requireArcRuntime();
+        requireExceptionRuntime();
+        requireTraceRuntime();
+    }
 
     void requireTraceRuntime() {
         exceptionEmitter.declareTraceFrameType();
@@ -790,6 +797,10 @@ final class LlvmRuntimeEmitter {
         }
         if (needAtomicRuntime && markOnce("atomicRuntime")) {
             syncEmitter.emitAtomicHelpers();
+            any = true;
+        }
+        if (needFiberRuntime && markOnce("fiberRuntime")) {
+            syncEmitter.emitFiberHelpers();
             any = true;
         }
         return any;

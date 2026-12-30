@@ -1,0 +1,318 @@
+import parent collections.concurrent;
+
+/**
+ * Thread-safe, **100% interruptible** blocking FIFO `Queue<T>` supporting both
+ * bounded (backpressure) and unbounded modes.
+ *
+ * Every blocking method (`put`, `offerTimeout`, `take`, `pollTimeout`) wakes
+ * immediately and throws `InterruptedException` when the waiting thread is
+ * interrupted.
+ *
+ * @see ConcurrentQueue
+ * @since 0.1.7
+ */
+public class BlockingQueue<T> implements Queue<T> {
+  private ArrayDeque<T> inner;
+  private ulong capLimit; // 0 == unbounded
+  private ArrayList<WaitEvent> takeWaiters;
+  private ArrayList<WaitEvent> putWaiters;
+
+  private BlockingQueue(ulong capLimit) {
+    this.inner = new ArrayDeque<T>();
+    this.capLimit = capLimit;
+    this.takeWaiters = new ArrayList<WaitEvent>(8);
+    this.putWaiters = new ArrayList<WaitEvent>(8);
+  }
+
+  /** Creates an unbounded `BlockingQueue<T>`. */
+  public static BlockingQueue<T> unbounded() {
+    return new BlockingQueue<T>(0ul);
+  }
+
+  /** Creates a bounded `BlockingQueue<T>` with maximum capacity `capacity`. */
+  public static BlockingQueue<T> bounded(ulong capacity) {
+    if (capacity == 0ul) {
+      throw new IllegalArgumentException("BlockingQueue capacity must be > 0");
+    }
+    return new BlockingQueue<T>(capacity);
+  }
+
+  /** Maximum capacity (`0` for unbounded). */
+  public ulong capacityLimit => capLimit;
+
+  public ulong length => size();
+
+  private void wakeAll(ArrayList<WaitEvent> list) {
+    for (ulong i = 0ul; i < list.size(); i++) {
+      list[i].signal();
+    }
+    list.clear();
+  }
+
+  @Override
+  public ulong size() {
+    synchronized (this) {
+      return inner.size();
+    }
+  }
+
+  @Override
+  public boolean isEmpty() {
+    synchronized (this) {
+      return inner.isEmpty();
+    }
+  }
+
+  /** Non-blocking insert: returns `true` if inserted, `false` if bounded and full. */
+  public boolean offer(T value) {
+    synchronized (this) {
+      if (capLimit > 0ul && inner.size() >= capLimit) {
+        return false;
+      }
+      inner.addLast(value);
+      wakeAll(takeWaiters);
+      return true;
+    }
+  }
+
+  /**
+   * Inserts `value`, blocking if bounded and full until space becomes available.
+   * Throws `InterruptedException` immediately if interrupted while waiting.
+   */
+  public void put(T value) {
+    while (true) {
+      check_interrupted();
+      WaitEvent ev = null;
+      synchronized (this) {
+        if (capLimit == 0ul || inner.size() < capLimit) {
+          inner.addLast(value);
+          wakeAll(takeWaiters);
+          return;
+        }
+        ev = new WaitEvent();
+        putWaiters.add(ev);
+      }
+      try {
+        ev.wait();
+      } finally {
+        synchronized (this) {
+          putWaiters.remove(ev);
+        }
+        ev.close();
+      }
+    }
+  }
+
+  /**
+   * Inserts `value`, waiting up to `timeout` if bounded and full.
+   * Returns `true` if inserted, `false` on timeout; throws `InterruptedException` if interrupted.
+   */
+  public boolean offerTimeout(T value, Duration timeout) {
+    check_interrupted();
+    Instant deadline = Instant.now().plus(timeout);
+    while (true) {
+      check_interrupted();
+      WaitEvent ev = null;
+      synchronized (this) {
+        if (capLimit == 0ul || inner.size() < capLimit) {
+          inner.addLast(value);
+          wakeAll(takeWaiters);
+          return true;
+        }
+        if (deadline.hasElapsed()) {
+          return false;
+        }
+        ev = new WaitEvent();
+        putWaiters.add(ev);
+      }
+      try {
+        Duration rem = deadline.remaining();
+        if (rem.toMillis() > 0l) {
+          ev.waitTimeout(rem);
+        }
+      } finally {
+        synchronized (this) {
+          putWaiters.remove(ev);
+        }
+        ev.close();
+      }
+    }
+  }
+
+  /**
+   * Removes and returns the head element, blocking until an element arrives.
+   * Throws `InterruptedException` immediately if interrupted while waiting.
+   */
+  public T take() {
+    while (true) {
+      check_interrupted();
+      WaitEvent ev = null;
+      synchronized (this) {
+        if (!inner.isEmpty()) {
+          T val = inner.removeFirst();
+          wakeAll(putWaiters);
+          return val;
+        }
+        ev = new WaitEvent();
+        takeWaiters.add(ev);
+      }
+      try {
+        ev.wait();
+      } finally {
+        synchronized (this) {
+          takeWaiters.remove(ev);
+        }
+        ev.close();
+      }
+    }
+  }
+
+  /**
+   * Removes and returns the head element, waiting up to `timeout` if empty.
+   * Returns `Maybe.none()` on timeout; throws `InterruptedException` if interrupted.
+   */
+  public Maybe<T> pollTimeout(Duration timeout) {
+    check_interrupted();
+    Instant deadline = Instant.now().plus(timeout);
+    while (true) {
+      check_interrupted();
+      WaitEvent ev = null;
+      synchronized (this) {
+        if (!inner.isEmpty()) {
+          T val = inner.removeFirst();
+          wakeAll(putWaiters);
+          return some(val);
+        }
+        if (deadline.hasElapsed()) {
+          return Maybe<T>.none();
+        }
+        ev = new WaitEvent();
+        takeWaiters.add(ev);
+      }
+      try {
+        Duration rem = deadline.remaining();
+        if (rem.toMillis() > 0l) {
+          ev.waitTimeout(rem);
+        }
+      } finally {
+        synchronized (this) {
+          takeWaiters.remove(ev);
+        }
+        ev.close();
+      }
+    }
+  }
+
+  @Override
+  public Maybe<T> poll() {
+    synchronized (this) {
+      if (!inner.isEmpty()) {
+        T val = inner.removeFirst();
+        wakeAll(putWaiters);
+        return some(val);
+      }
+      return Maybe<T>.none();
+    }
+  }
+
+  @Override
+  public Maybe<T> peek() {
+    synchronized (this) {
+      return inner.peekFirst();
+    }
+  }
+
+  @Override
+  public void enqueue(T value) {
+    if (!offer(value)) {
+      throw new IllegalStateException("BlockingQueue is full");
+    }
+  }
+
+  @Override
+  public T dequeue() {
+    Maybe<T> item = poll();
+    if (!item.isPresent) {
+      throw new NoSuchElementException("BlockingQueue is empty");
+    }
+    return item.unwrap();
+  }
+
+  @Override
+  public boolean add(T value) {
+    enqueue(value);
+    return true;
+  }
+
+  @Override
+  public boolean remove(T value) {
+    synchronized (this) {
+      boolean removed = inner.remove(value);
+      if (removed) {
+        wakeAll(putWaiters);
+      }
+      return removed;
+    }
+  }
+
+  @Override
+  public boolean contains(T value) {
+    synchronized (this) {
+      return inner.contains(value);
+    }
+  }
+
+  @Override
+  public void clear() {
+    synchronized (this) {
+      if (!inner.isEmpty()) {
+        inner.clear();
+        wakeAll(putWaiters);
+      }
+    }
+  }
+
+  /** Atomically drains all elements into `dest` and wakes waiting producers. */
+  public ulong drainTo(ArrayList<T> dest) {
+    if (dest == null) throw new NullPointerException("dest must not be null.");
+    synchronized (this) {
+      ulong moved = 0ul;
+      while (!inner.isEmpty()) {
+        dest.add(inner.removeFirst());
+        moved++;
+      }
+      if (moved > 0ul) {
+        wakeAll(putWaiters);
+      }
+      return moved;
+    }
+  }
+
+  /** Atomically drains up to `maxElements` into `dest` and wakes waiting producers. */
+  public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
+    if (dest == null) throw new NullPointerException("dest must not be null.");
+    synchronized (this) {
+      ulong moved = 0ul;
+      while (moved < maxElements && !inner.isEmpty()) {
+        dest.add(inner.removeFirst());
+        moved++;
+      }
+      if (moved > 0ul) {
+        wakeAll(putWaiters);
+      }
+      return moved;
+    }
+  }
+
+  @Override
+  public T[] toArray() {
+    synchronized (this) {
+      return inner.toArray();
+    }
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new SnapshotSliceIterator<T>(toArray());
+  }
+}

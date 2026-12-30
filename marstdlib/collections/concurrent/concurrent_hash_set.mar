@@ -1,0 +1,108 @@
+import parent collections.concurrent;
+
+private class ConcurrentHashSetIterator<T> implements Iterator<T> {
+  private Iterator<MapEntry<T, boolean>> inner;
+
+  internal ConcurrentHashSetIterator(Iterator<MapEntry<T, boolean>> inner) {
+    this.inner = inner;
+  }
+
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return inner.hasNext();
+  }
+
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+
+  @UnsafeCall
+  @Override
+  public T next() {
+    return inner.next().key;
+  }
+
+  @Override
+  public void remove() {
+    inner.remove();
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    inner.remove();
+  }
+}
+
+/**
+ * Thread-safe sharded `Set<T>` backed by `ConcurrentHashMap<T, boolean>`.
+ *
+ * @see ConcurrentHashMap
+ * @see Set
+ * @since 0.1.7
+ */
+public class ConcurrentHashSet<T> implements Set<T> {
+  private ConcurrentHashMap<T, boolean> map;
+
+  /** Approximate live element count. */
+  public ulong length => map.size();
+
+  public ConcurrentHashSet() {
+    this.map = new ConcurrentHashMap<T, boolean>();
+  }
+
+  public ConcurrentHashSet(ulong expectedElements) {
+    this.map = new ConcurrentHashMap<T, boolean>(expectedElements);
+  }
+
+  public ConcurrentHashSet(ulong shardCount, ulong expectedElements) {
+    this.map = new ConcurrentHashMap<T, boolean>(shardCount, expectedElements);
+  }
+
+  @Override
+  public ulong size() {
+    return map.size();
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return map.isEmpty();
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return map.containsKey(value);
+  }
+
+  @Override
+  public boolean add(T value) {
+    return map.putIfAbsent(value, true);
+  }
+
+  @Override
+  public boolean remove(T value) {
+    return map.remove(value).isPresent;
+  }
+
+  @Override
+  public void clear() {
+    map.clear();
+  }
+
+  @Override
+  public T[] toArray() {
+    return map.keys();
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    return new ConcurrentHashSetIterator<T>(map.iterator());
+  }
+}

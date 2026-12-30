@@ -1,0 +1,222 @@
+import parent collections.concurrent;
+
+private class CowSnapshot<T> {
+  internal T[] data;
+
+  internal CowSnapshot(T[] data) {
+    this.data = data;
+  }
+}
+
+/**
+ * Thread-safe `List<T>` whose mutative operations (`add`, `set`, `insert`,
+ * `remove`, `clear`) produce a fresh copy of the underlying array under a write
+ * lock and publish it via an atomic `volatile` reference swap, while reads and
+ * snapshot iteration are lock-free and never throw `ConcurrentModificationException`.
+ *
+ * Ideal for read-heavy observer/listener registries where traversal vastly
+ * outnumbers mutation.
+ *
+ * @see List
+ * @since 0.1.7
+ */
+public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
+  private volatile CowSnapshot<T> holder;
+
+  public ulong length => holder.data.length;
+
+  public CopyOnWriteArrayList() {
+    this.holder = new CowSnapshot<T>(new T[0]);
+  }
+
+  public CopyOnWriteArrayList(T[] items) {
+    T[] copy = new T[items.length];
+    for (ulong i = 0ul; i < items.length; i++) {
+      copy[i] = items[i];
+    }
+    this.holder = new CowSnapshot<T>(copy);
+  }
+
+  private static void checkBounds(ulong index, ulong len) {
+    if (index >= len) {
+      throw new IndexOutOfBoundsException("Index \{index} out of bounds for CopyOnWriteArrayList of size \{len}");
+    }
+  }
+
+  @Override
+  public ulong size() {
+    return holder.data.length;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return holder.data.length == 0ul;
+  }
+
+  @Override
+  public T get(ulong index) {
+    T[] arr = holder.data;
+    checkBounds(index, arr.length);
+    return arr[index];
+  }
+
+  @UnsafeCall
+  @Override
+  public T get(ulong index) {
+    T[] arr = holder.data;
+    return arr[index];
+  }
+
+  @Override
+  public synchronized void set(ulong index, T value) {
+    T[] cur = holder.data;
+    checkBounds(index, cur.length);
+    T[] next = new T[cur.length];
+    for (ulong i = 0ul; i < cur.length; i++) {
+      next[i] = cur[i];
+    }
+    next[index] = value;
+    holder = new CowSnapshot<T>(next);
+  }
+
+  @Override
+  public synchronized boolean add(T value) {
+    T[] cur = holder.data;
+    T[] next = new T[cur.length + 1ul];
+    for (ulong i = 0ul; i < cur.length; i++) {
+      next[i] = cur[i];
+    }
+    next[cur.length] = value;
+    holder = new CowSnapshot<T>(next);
+    return true;
+  }
+
+  /** Atomically appends `value` only if it is not already present (`==`). */
+  public synchronized boolean addIfAbsent(T value) {
+    T[] cur = holder.data;
+    for (ulong i = 0ul; i < cur.length; i++) {
+      if (cur[i] == value) {
+        return false;
+      }
+    }
+    T[] next = new T[cur.length + 1ul];
+    for (ulong i = 0ul; i < cur.length; i++) {
+      next[i] = cur[i];
+    }
+    next[cur.length] = value;
+    holder = new CowSnapshot<T>(next);
+    return true;
+  }
+
+  @Override
+  public synchronized void insert(ulong index, T value) {
+    T[] cur = holder.data;
+    if (index > cur.length) {
+      throw new IndexOutOfBoundsException("Insert index \{index} out of bounds for size \{cur.length}");
+    }
+    T[] next = new T[cur.length + 1ul];
+    for (ulong i = 0ul; i < index; i++) {
+      next[i] = cur[i];
+    }
+    next[index] = value;
+    for (ulong i = index; i < cur.length; i++) {
+      next[i + 1ul] = cur[i];
+    }
+    holder = new CowSnapshot<T>(next);
+  }
+
+  @Override
+  public synchronized T removeAt(ulong index) {
+    T[] cur = holder.data;
+    checkBounds(index, cur.length);
+    T removed = cur[index];
+    T[] next = new T[cur.length - 1ul];
+    for (ulong i = 0ul; i < index; i++) {
+      next[i] = cur[i];
+    }
+    for (ulong i = index + 1ul; i < cur.length; i++) {
+      next[i - 1ul] = cur[i];
+    }
+    holder = new CowSnapshot<T>(next);
+    return removed;
+  }
+
+  @Override
+  public synchronized boolean remove(T value) {
+    T[] cur = holder.data;
+    for (ulong i = 0ul; i < cur.length; i++) {
+      if (cur[i] == value) {
+        removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public synchronized void clear() {
+    holder = new CowSnapshot<T>(new T[0]);
+  }
+
+  @Override
+  public ulong? indexOf(T value) {
+    T[] arr = holder.data;
+    for (ulong i = 0ul; i < arr.length; i++) {
+      if (arr[i] == value) {
+        return i;
+      }
+    }
+    return null;
+  }
+
+  @Override
+  public ulong? lastIndexOf(T value) {
+    T[] arr = holder.data;
+    for (ulong i = arr.length; i > 0ul; i--) {
+      if (arr[i - 1ul] == value) {
+        return i - 1ul;
+      }
+    }
+    return null;
+  }
+
+  @Override
+  public boolean contains(T value) {
+    return indexOf(value) != null;
+  }
+
+  @Override
+  public CopyOnWriteArrayList<T> slice(ulong start, ulong end) {
+    T[] arr = holder.data;
+    if (start > end || end > arr.length) {
+      throw new IndexOutOfBoundsException("Invalid slice range [\{start}..\{end}) for size \{arr.length}");
+    }
+    ulong len = end - start;
+    T[] sub = new T[len];
+    for (ulong i = 0ul; i < len; i++) {
+      sub[i] = arr[start + i];
+    }
+    return new CopyOnWriteArrayList<T>(sub);
+  }
+
+  @Override
+  public T[] toArray() {
+    T[] arr = holder.data;
+    T[] copy = new T[arr.length];
+    for (ulong i = 0ul; i < arr.length; i++) {
+      copy[i] = arr[i];
+    }
+    return copy;
+  }
+
+  @Override
+  public Iterator<T> iterator() {
+    // Immutable snapshot: safe to traverse concurrently while other threads mutate!
+    return new SnapshotSliceIterator<T>(holder.data);
+  }
+
+  @Override
+  public CopyOnWriteArrayList<T> clone() {
+    return new CopyOnWriteArrayList<T>(holder.data);
+  }
+}

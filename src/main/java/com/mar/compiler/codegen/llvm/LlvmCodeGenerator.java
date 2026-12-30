@@ -3692,6 +3692,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 runtime.requireSafeFree();
             } else if (extName.startsWith("__mar_atomic_")) {
                 runtime.requireAtomicRuntime();
+            } else if (extName.startsWith("__mar_fiber_")) {
+                runtime.requireFiberRuntime();
             }
         }
         if (!this.currentlyUnsafe

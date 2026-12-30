@@ -1,0 +1,8 @@
+import parent concurrent;
+
+@Expect internal long native_fiber_thread_enter();
+@Expect internal void native_fiber_thread_exit(long carrierCtx);
+@Expect internal long native_fiber_create(ulong slotId, ulong stackSize);
+@Expect internal void native_fiber_switch(long* saveTls, long* loadTls, long fromCtx, long toCtx);
+@Expect internal void native_fiber_finish_to(long* carrierTls, long carrierCtx);
+@Expect internal void native_fiber_destroy(long fiberCtx);
