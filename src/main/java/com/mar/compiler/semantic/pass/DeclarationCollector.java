@@ -16,13 +16,8 @@ import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
 import com.mar.compiler.ast.concrete.subnodes.TypeParameter;
 import com.mar.compiler.ast.concrete.type.SimpleType;
-import com.mar.compiler.semantic.model.GenericFunctionTemplate;
-import com.mar.compiler.semantic.model.GenericTypeTemplate;
+import com.mar.compiler.semantic.model.*;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
-import com.mar.compiler.semantic.model.BuiltinTypes;
-import com.mar.compiler.semantic.model.DecodedLiteral;
-import com.mar.compiler.semantic.model.PlatformFilter;
-import com.mar.compiler.semantic.model.SemanticModel;
 import com.mar.compiler.semantic.symbol.FieldSymbol;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.Symbol;
@@ -390,8 +385,10 @@ public final class DeclarationCollector {
         String fullTemplateName = enclosingOwner != null
                 ? enclosingOwner.name() + "$" + nameToken.lexeme()
                 : nameToken.lexeme();
+        SemanticModel tplDeclaringModel = model.activeTemplateContext() != null ? model.activeTemplateContext() : model;
+        ModuleId tplOwnerModule = enclosingOwner != null ? enclosingOwner.ownerModule() : model.moduleId();
         GenericTypeTemplate template = new GenericTypeTemplate(
-                fullTemplateName, kind, modifiers, nameToken.pos(), typeParameters, declNode, model.moduleId(), model
+                fullTemplateName, kind, modifiers, nameToken.pos(), typeParameters, declNode, tplOwnerModule, tplDeclaringModel
         );
         model.bindDocFromAst(declNode, template);
         if (enclosingOwner != null) {
@@ -2346,6 +2343,9 @@ public final class DeclarationCollector {
             if (owner.isInterface() && !hasAnyAccessModifier(effectiveMods)) {
                 effectiveMods.add(TokenType.KW_PUBLIC);
             }
+            SemanticModel methodDeclaringModel = model.activeTemplateContext() != null
+                    ? model.activeTemplateContext()
+                    : model;
             GenericFunctionTemplate tpl = new GenericFunctionTemplate(
                     name,
                     effectiveMods,
@@ -2356,7 +2356,7 @@ public final class DeclarationCollector {
                     owner,
                     isStatic,
                     owner.ownerModule(),
-                    model,
+                    methodDeclaringModel,
                     typeResolver.typeBindings()
             );
             model.bindDocFromAst(method, tpl);

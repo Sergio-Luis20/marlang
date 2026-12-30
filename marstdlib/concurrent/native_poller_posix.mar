@@ -64,6 +64,9 @@ private const short POSIX_POLLER_POLLNVAL = 32;
   if ((pfds[0].revents & POSIX_POLLER_POLLIN) != 0 || wakerPending.exchange(false)) {
     wakerPending.store(false);
     native_event_reset(wakerEvent);
+    if (wakerPending.load()) {
+      native_event_signal(wakerEvent);
+    }
     woke = true;
   }
 

@@ -360,8 +360,12 @@ internal class AsyncIOWaitState {
     this.readyEvent = IOEvent();
   }
 
-  internal synchronized void updateWaker(Waker w) {
+  internal synchronized boolean updateWakerOrCheckReady(Waker w) {
+    if (readyFlag.load()) {
+      return true;
+    }
     this.waker = w;
+    return false;
   }
 
   internal void completeWith(IOEvent ev) {
@@ -388,18 +392,27 @@ private class AsyncReactorIOOp {
 }
 
 private class BlockOnWaker implements Waker {
-  internal AtomicBool notified;
+  private boolean notified;
   internal WaitEvent ev;
 
   internal BlockOnWaker() {
-    this.notified = new AtomicBool(false);
+    this.notified = false;
     this.ev = new WaitEvent();
   }
 
+  internal synchronized void preparePoll() {
+    notified = false;
+    ev.reset();
+  }
+
   @Override
-  public void wake() {
-    notified.store(true);
+  public synchronized void wake() {
+    notified = true;
     ev.signal();
+  }
+
+  internal synchronized boolean isNotified() {
+    return notified;
   }
 
   internal void close() {
@@ -691,13 +704,12 @@ public class AsyncRuntime implements Closeable {
     try {
       while (true) {
         check_interrupted();
-        waker.notified.store(false);
-        waker.ev.reset();
+        waker.preparePoll();
         Poll<T> res = promise.poll(cx);
         if (res.isReady) {
           return res.unwrap();
         }
-        if (!waker.notified.load()) {
+        if (!waker.isNotified()) {
           waker.ev.wait();
         }
       }
@@ -944,7 +956,15 @@ internal class WaitIOPromise implements Promise<IOEvent> {
     }
 
     if (waitState != null) {
-      waitState.updateWaker(cx.waker);
+      if (waitState.updateWakerOrCheckReady(cx.waker)) {
+        if (timerEntry != null) {
+          timerEntry.cancelled.store(true);
+          timerEntry = null;
+        }
+        IOEvent ev = waitState.readyEvent;
+        waitState = null;
+        return Poll<IOEvent>.ready(ev);
+      }
     }
     return Poll<IOEvent>.pending();
   }

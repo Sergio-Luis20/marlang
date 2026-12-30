@@ -132,14 +132,19 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
   int(WinPollerFd*, uint, int) pollFn = (int(WinPollerFd*, uint, int)) WIN_POLLER_WS.fnWSAPoll;
   int(ulong, void*, void*) enumFn = (int(ulong, void*, void*)) WIN_POLLER_WS.fnWSAEnumNetworkEvents;
 
-  int ready = pollFn(pfds.buffer, (uint) n, 0);
-  ulong added = 0ul;
+  // CRITICAL: Drain edge-triggered WSAEVENTs BEFORE level-triggered WSAPoll!
+  // Any readiness already present before enumFn stays visible to WSAPoll; any readiness
+  // arriving after enumFn re-signals auxEvent so WaitForMultipleObjects never loses it.
   ubyte[64] netEvBuf;
   for (ulong i = 0ul; i < n; i++) {
-    // Drain edge-triggered WSAEVENT state so subsequent WaitForMultipleObjects does not busy-spin
     if (entries[i].auxEvent != 0l) {
       enumFn((ulong) entries[i].handle, (void*) entries[i].auxEvent, (void*) &netEvBuf[0]);
     }
+  }
+
+  int ready = pollFn(pfds.buffer, (uint) n, 0);
+  ulong added = 0ul;
+  for (ulong i = 0ul; i < n; i++) {
     if (ready > 0) {
       short rev = pfds[i].revents;
       if (rev != 0) {
@@ -178,6 +183,9 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
     boolean woke = false;
     if (wakerPending.exchange(false)) {
       native_event_reset(wakerEvent);
+      if (wakerPending.load()) {
+        native_event_signal(wakerEvent);
+      }
       woke = true;
     }
 

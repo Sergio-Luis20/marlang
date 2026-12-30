@@ -1,0 +1,134 @@
+import collections;
+import mario;
+import testing;
+
+void test_lazy_evaluation_and_pipe_operator() {
+  int visited = 0;
+  ArrayList<int> evens = iterate<int>(1, (int x) -> x + 1)
+    |> peek((int _) -> { visited++; })
+    |> filter((int x) -> (x % 2) == 0)
+    |> map((int x) -> x * 10)
+    |> take(4ul)
+    |> collect_list;
+
+  assert_equals(4ul, evens.size());
+  assert_equals(20, evens[0]);
+  assert_equals(40, evens[1]);
+  assert_equals(60, evens[2]);
+  assert_equals(80, evens[3]);
+  assert_equals(8, visited);
+
+  ArrayList<int> nums = new ArrayList<int>();
+  for (int i = 1; i <= 6; i++) {
+    nums.add(i);
+  }
+  int sumSquaresOfOdds = nums
+    |> filter((int x) -> (x % 2) != 0)
+    |> map((int x) -> x * x)
+    |> fold(0, (int acc, int v) -> acc + v);
+  assert_equals(35, sumSquaresOfOdds);
+
+  string csv = range(1l, 5l)
+    |> map((long n) -> "n\{n}")
+    |> join(", ");
+  assert_equals("n1, n2, n3, n4", csv);
+}
+
+void test_flatmap_distinct_skip_takewhile_zip_enumerate_chunked() {
+  ArrayList<int> seeds = new ArrayList<int>();
+  seeds.add(1);
+  seeds.add(2);
+  seeds.add(3);
+
+  ArrayList<int> expanded = pipeline<int>(seeds)
+    .flatMap<int>((int n) -> {
+      ArrayList<int> pair = new ArrayList<int>(2);
+      pair.add(n);
+      pair.add(n + 1);
+      return pair;
+    })
+    .distinct()
+    .collectList();
+  assert_equals(4ul, expanded.size());
+  assert_equals(1, expanded[0]);
+  assert_equals(4, expanded[3]);
+
+  ArrayList<long> mid = range(0l, 20l)
+    .skipWhile((long x) -> x < 5l)
+    .takeWhile((long x) -> x < 9l)
+    .collectList();
+  assert_equals(4ul, mid.size());
+  assert_equals(5l, mid[0]);
+  assert_equals(8l, mid[3]);
+
+  ArrayList<long> zipped = range(1l, 4l)
+    .zip<long, long>(range(10l, 40l, 10l), (long a, long b) -> a + b)
+    .collectList();
+  assert_equals(3ul, zipped.size());
+  assert_equals(11l, zipped[0]);
+  assert_equals(22l, zipped[1]);
+  assert_equals(33l, zipped[2]);
+
+  ArrayList<IndexedItem<string>> indexed = repeat_value<string>("ok", 3ul)
+    |> enumerate
+    |> collect_list;
+  assert_equals(3ul, indexed.size());
+  assert_equals(0ul, indexed[0].index);
+  assert_equals("ok", indexed[0].value);
+  assert_equals(2ul, indexed[2].index);
+
+  ArrayList<ArrayList<long>> chunks = range(1l, 8l) |> chunked(3ul) |> collect_list;
+  assert_equals(3ul, chunks.size());
+  assert_equals(3ul, chunks[0].size());
+  assert_equals(3ul, chunks[1].size());
+  assert_equals(1ul, chunks[2].size());
+  assert_equals(7l, chunks[2][0]);
+}
+
+void test_terminal_predicates_group_by_reduce_and_sorted() {
+  int checks = 0;
+  boolean foundTen = range(1l, 1000l)
+    |> peek((long _) -> { checks++; })
+    |> any((long x) -> x == 10l);
+  assert_true(foundTen);
+  assert_equals(10, checks);
+
+  assert_true(range(2l, 10l, 2l) |> all((long x) -> (x % 2l) == 0l));
+  assert_true(range(1l, 5l) |> none((long x) -> x > 10l));
+  assert_equals(6l, (range(1l, 10l) |> find((long x) -> x > 5l)).unwrap());
+  assert_equals(1l, (range(1l, 5l) |> first).unwrap());
+  assert_equals(4l, (range(1l, 5l) |> last).unwrap());
+  assert_equals(3l, range(1l, 5l).nth(2ul).unwrap());
+  assert_true(empty_pipeline<int>().first().isEmpty);
+
+  Maybe<long> prod = range(1l, 6l) |> reduce((long a, long b) -> a * b);
+  assert_equals(120l, prod.unwrap());
+  assert_true(empty_pipeline<long>().reduce((long a, long b) -> a + b).isEmpty);
+
+  HashMap<string, ArrayList<long>> parity = range(1l, 7l)
+    |> group_by((long n) -> (n % 2l) == 0l ? "even" : "odd");
+  assert_equals(3ul, parity["even"].size());
+  assert_equals(3ul, parity["odd"].size());
+
+  ArrayList<int> unsorted = new ArrayList<int>();
+  unsorted.add(30);
+  unsorted.add(10);
+  unsorted.add(20);
+  ArrayList<int> ordered = pipeline<int>(unsorted)
+    .sorted((int a, int b) -> a < b ? -1 : (a > b ? 1 : 0))
+    .collectList();
+  assert_equals(10, ordered[0]);
+  assert_equals(20, ordered[1]);
+  assert_equals(30, ordered[2]);
+
+  assert_equals(10, pipeline<int>(unsorted).min((int a, int b) -> a < b ? -1 : (a > b ? 1 : 0)).unwrap());
+  assert_equals(30, pipeline<int>(unsorted).max((int a, int b) -> a < b ? -1 : (a > b ? 1 : 0)).unwrap());
+}
+
+int main() {
+  test_lazy_evaluation_and_pipe_operator();
+  test_flatmap_distinct_skip_takewhile_zip_enumerate_chunked();
+  test_terminal_predicates_group_by_reduce_and_sorted();
+  stdout.println("ALL Lazy Functional Pipeline (`|>` + collections) tests passed!");
+  return 0;
+}

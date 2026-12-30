@@ -22,6 +22,7 @@ import java.util.*;
 public final class GenericInstantiator {
 
     private static final int MAX_INSTANTIATION_DEPTH = 64;
+    private static final int MAX_SAME_TEMPLATE_DEPTH = 8;
 
     private record TypeSpecKey(GenericTypeTemplate template, List<SemanticType> args) {
     }
@@ -46,6 +47,8 @@ public final class GenericInstantiator {
     private final Map<FnSpecKey, FunctionSymbol> fnCache = new HashMap<>();
     private final List<CompositeSemanticType> pendingLayoutTypes = new ArrayList<>();
     private int activeDepth = 0;
+    private final Map<GenericTypeTemplate, Integer> activeTemplateDepths = new IdentityHashMap<>();
+    private boolean recursionAbortedInRoot = false;
     private boolean deferLayoutToCollectionPass = false;
 
     public GenericInstantiator(SemanticModel model) {
@@ -136,7 +139,13 @@ public final class GenericInstantiator {
             }
         }
 
-        if (activeDepth >= MAX_INSTANTIATION_DEPTH) {
+        if (recursionAbortedInRoot) {
+            return ErrorType.INSTANCE;
+        }
+
+        int sameTemplateDepth = activeTemplateDepths.getOrDefault(template, 0);
+        if (activeDepth >= MAX_INSTANTIATION_DEPTH || sameTemplateDepth >= MAX_SAME_TEMPLATE_DEPTH) {
+            recursionAbortedInRoot = true;
             model.diagnostics().error(
                     "E1015",
                     usePos,
@@ -166,6 +175,7 @@ public final class GenericInstantiator {
         Map<String, SemanticType> bindings = buildBindings(template.typeParameters(), typeArgs, Map.of());
 
         activeDepth++;
+        activeTemplateDepths.put(template, sameTemplateDepth + 1);
         model.pushTemplateContext(template.declaringModel());
         try {
             // 1. Validate bounds and 'has'/'has set' constraints on each type parameter.
@@ -196,9 +206,17 @@ public final class GenericInstantiator {
             return concrete;
         } finally {
             model.popTemplateContext(template.declaringModel());
+            if (sameTemplateDepth == 0) {
+                activeTemplateDepths.remove(template);
+            } else {
+                activeTemplateDepths.put(template, sameTemplateDepth);
+            }
             activeDepth--;
-            if (activeDepth == 0 && !deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
-                flushPendingLayouts();
+            if (activeDepth == 0) {
+                recursionAbortedInRoot = false;
+                if (!deferLayoutToCollectionPass && !pendingLayoutTypes.isEmpty()) {
+                    flushPendingLayouts();
+                }
             }
         }
     }
