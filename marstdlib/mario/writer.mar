@@ -103,24 +103,28 @@ public abstract class Writer implements Closeable, TextSink {
   @Override
   public synchronized void print(string text) {
     write(text);
+    flush();
   }
 
   @Override
   public synchronized <T> void print(T value) {
     write("\{value}");
+    flush();
   }
 
   @Override
   public synchronized void println() {
     newLine();
+    flush();
   }
 
   @Override
   public synchronized void println(string text) {
     write(text);
     newLine();
+    flush();
   }
-  
+
   @Override
   public synchronized <T> void println(T value) {
     println("\{value}");

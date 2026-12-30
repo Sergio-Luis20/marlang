@@ -1,0 +1,1287 @@
+import parent concurrent;
+
+// ==================== Stackless Async Task Scheduling States ====================
+
+private const int ASYNC_TASK_IDLE          = 0;
+private const int ASYNC_TASK_SCHEDULED     = 1;
+private const int ASYNC_TASK_POLLING       = 2;
+private const int ASYNC_TASK_POLLING_WOKEN = 3;
+private const int ASYNC_TASK_COMPLETED     = 4;
+
+// ==================== Abstract Schedulable Task (Tokio async-task state machine) ====================
+
+internal abstract class AsyncTask implements Waker {
+  internal AsyncRuntime runtime;
+  internal AtomicInt schedState;
+  internal AtomicBool cancelledFlag;
+
+  internal AsyncTask(AsyncRuntime runtime) {
+    this.runtime = runtime;
+    this.schedState = new AtomicInt(ASYNC_TASK_SCHEDULED);
+    this.cancelledFlag = new AtomicBool(false);
+  }
+
+  /** Polls the underlying future once; returns `true` iff the task reached completion. */
+  internal abstract boolean pollOnce();
+
+  @Override
+  public void wake() {
+    boolean shouldEnqueue = false;
+    synchronized (this) {
+      int st = schedState.load();
+      if (st == ASYNC_TASK_IDLE) {
+        schedState.store(ASYNC_TASK_SCHEDULED);
+        shouldEnqueue = true;
+      } else if (st == ASYNC_TASK_POLLING) {
+        schedState.store(ASYNC_TASK_POLLING_WOKEN);
+      }
+    }
+    if (shouldEnqueue) {
+      runtime.enqueueTask(this);
+    }
+  }
+
+  internal void runStep() {
+    synchronized (this) {
+      int st = schedState.load();
+      if (st == ASYNC_TASK_COMPLETED) {
+        return;
+      }
+      schedState.store(ASYNC_TASK_POLLING);
+    }
+
+    boolean finished = pollOnce();
+    if (finished) {
+      synchronized (this) {
+        schedState.store(ASYNC_TASK_COMPLETED);
+      }
+      runtime.onTaskCompleted();
+      return;
+    }
+
+    boolean reenqueue = false;
+    synchronized (this) {
+      if (schedState.load() == ASYNC_TASK_POLLING_WOKEN) {
+        schedState.store(ASYNC_TASK_SCHEDULED);
+        reenqueue = true;
+      } else {
+        schedState.store(ASYNC_TASK_IDLE);
+      }
+    }
+    if (reenqueue) {
+      runtime.enqueueTask(this);
+    }
+  }
+}
+
+// ==================== Typed Spawned Task Slot & TaskHandle<T> ====================
+
+internal class AsyncTaskSlot<T> extends AsyncTask {
+  private Future<T> innerFuture;
+  internal T resultVal;
+  internal Throwable errorVal;
+  internal boolean completedFlag;
+  internal WaitEvent doneEvent;
+  private ArrayList<Waker> awaiters;
+  private TaskContext cachedCx;
+
+  internal AsyncTaskSlot(AsyncRuntime runtime, Future<T> future) {
+    super(runtime);
+    this.innerFuture = future;
+    this.errorVal = null;
+    this.completedFlag = false;
+    this.doneEvent = new WaitEvent();
+    this.awaiters = new ArrayList<Waker>(2);
+    this.cachedCx = new TaskContext(this);
+  }
+
+  private void notifyCompletion() {
+    doneEvent.signal();
+    Waker[] toWake = new Waker[0];
+    synchronized (this) {
+      if (!awaiters.isEmpty()) {
+        toWake = awaiters.toArray();
+        awaiters.clear();
+      }
+    }
+    for (ulong i = 0ul; i < toWake.length; i++) {
+      toWake[i].wake();
+    }
+  }
+
+  internal void cancelTask() {
+    boolean transitioned = false;
+    synchronized (this) {
+      if (completedFlag) {
+        return;
+      }
+      cancelledFlag.store(true);
+      completedFlag = true;
+      errorVal = new CancellationException("Async task was cancelled");
+      innerFuture = null;
+      schedState.store(ASYNC_TASK_COMPLETED);
+      transitioned = true;
+    }
+    if (transitioned) {
+      notifyCompletion();
+      runtime.onTaskCompleted();
+    }
+  }
+
+  @Override
+  internal boolean pollOnce() {
+    Future<T> fut = null;
+    synchronized (this) {
+      if (completedFlag || cancelledFlag.load()) {
+        return true;
+      }
+      fut = innerFuture;
+    }
+    if (fut == null) {
+      return true;
+    }
+
+    try {
+      Poll<T> res = fut.poll(cachedCx);
+      if (res.isPending) {
+        return false;
+      }
+      T val = res.unwrap();
+      boolean shouldNotify = false;
+      synchronized (this) {
+        if (!completedFlag) {
+          resultVal = val;
+          completedFlag = true;
+          innerFuture = null;
+          shouldNotify = true;
+        }
+      }
+      if (shouldNotify) {
+        notifyCompletion();
+      }
+      return true;
+    } catch (Throwable ex) {
+      boolean shouldNotify = false;
+      synchronized (this) {
+        if (!completedFlag) {
+          errorVal = ex;
+          completedFlag = true;
+          innerFuture = null;
+          shouldNotify = true;
+        }
+      }
+      if (shouldNotify) {
+        notifyCompletion();
+      }
+      return true;
+    }
+  }
+
+  internal Poll<T> pollHandle(TaskContext cx) {
+    synchronized (this) {
+      if (completedFlag) {
+        if (errorVal != null) {
+          throw errorVal;
+        }
+        return Poll<T>.ready(resultVal);
+      }
+      awaiters.add(cx.waker);
+      return Poll<T>.pending();
+    }
+  }
+
+  internal T blockGet() {
+    doneEvent.wait();
+    synchronized (this) {
+      if (errorVal != null) {
+        throw errorVal;
+      }
+      return resultVal;
+    }
+  }
+
+  internal Maybe<T> blockGetTimeout(Duration timeout) {
+    if (!doneEvent.waitTimeout(timeout)) {
+      return Maybe<T>.none();
+    }
+    synchronized (this) {
+      if (errorVal != null) {
+        throw errorVal;
+      }
+      return some(resultVal);
+    }
+  }
+}
+
+/**
+ * Handle to a stackless asynchronous task spawned onto an `AsyncRuntime`.
+ *
+ * Implements `Future<T>` so tasks can be awaited or composed (`async_join_all`,
+ * `async_select`, `async_map`, `async_then`) without blocking any worker thread,
+ * and also provides `blockGet()` / `blockGetTimeout(Duration)` for bridging back
+ * to synchronous code.
+ *
+ * @see AsyncRuntime
+ * @see Future
+ * @since 0.1.7
+ */
+public class TaskHandle<T> implements Future<T> {
+  private AsyncTaskSlot<T> slot;
+
+  internal TaskHandle(AsyncTaskSlot<T> slot) {
+    this.slot = slot;
+  }
+
+  /** Whether this task has finished (normally, with an exception, or via cancellation). */
+  public boolean isDone => slot.doneEvent.isSignaled;
+
+  /** Whether this task was cancelled. */
+  public boolean isCancelled => slot.cancelledFlag.load();
+
+  /** Cancels this task and wakes any waiters with `CancellationException`. */
+  public void cancel() {
+    slot.cancelTask();
+  }
+
+  @Override
+  public Poll<T> poll(TaskContext cx) {
+    return slot.pollHandle(cx);
+  }
+
+  /** Blocks the calling OS thread or Fiber (interruptibly) until this task completes. */
+  public T blockGet() {
+    return slot.blockGet();
+  }
+
+  /** Blocks up to `timeout` for this task to complete, returning `Maybe.none()` on timeout. */
+  public Maybe<T> blockGetTimeout(Duration timeout) {
+    return slot.blockGetTimeout(timeout);
+  }
+}
+
+// ==================== Async Reactor Timer Heap & IO Wait State ====================
+
+internal class AsyncTimerEntry {
+  internal Instant deadline;
+  internal AtomicBool cancelled;
+  internal Waker waker;
+
+  internal AsyncTimerEntry(Instant deadline, Waker waker) {
+    this.deadline = deadline;
+    this.cancelled = new AtomicBool(false);
+    this.waker = waker;
+  }
+}
+
+private class AsyncTimerMinHeap {
+  private ArrayList<AsyncTimerEntry> heap;
+
+  internal AsyncTimerMinHeap() {
+    this.heap = new ArrayList<AsyncTimerEntry>(32);
+  }
+
+  internal boolean isEmpty() {
+    return heap.isEmpty();
+  }
+
+  internal AsyncTimerEntry peek() {
+    return heap.isEmpty() ? null : heap[0];
+  }
+
+  internal void push(AsyncTimerEntry entry) {
+    heap.add(entry);
+    ulong i = heap.size() - 1ul;
+    while (i > 0ul) {
+      ulong parent = (i - 1ul) >> 1ul;
+      if (!heap[i].deadline.isBefore(heap[parent].deadline)) {
+        break;
+      }
+      AsyncTimerEntry tmp = heap[i];
+      heap[i] = heap[parent];
+      heap[parent] = tmp;
+      i = parent;
+    }
+  }
+
+  internal AsyncTimerEntry pop() {
+    if (heap.isEmpty()) return null;
+    AsyncTimerEntry top = heap[0];
+    AsyncTimerEntry last = heap.removeLast();
+    if (!heap.isEmpty()) {
+      heap[0] = last;
+      ulong n = heap.size();
+      ulong i = 0ul;
+      while (true) {
+        ulong l = (i << 1ul) + 1ul;
+        ulong r = l + 1ul;
+        ulong smallest = i;
+        if (l < n && heap[l].deadline.isBefore(heap[smallest].deadline)) smallest = l;
+        if (r < n && heap[r].deadline.isBefore(heap[smallest].deadline)) smallest = r;
+        if (smallest == i) break;
+        AsyncTimerEntry tmp = heap[i];
+        heap[i] = heap[smallest];
+        heap[smallest] = tmp;
+        i = smallest;
+      }
+    }
+    return top;
+  }
+
+  internal void cancelAll() {
+    for (ulong i = 0ul; i < heap.size(); i++) {
+      heap[i].cancelled.store(true);
+    }
+    heap.clear();
+  }
+}
+
+internal class AsyncIOWaitState {
+  internal IOSource source;
+  internal IOInterest interest;
+  internal Waker waker;
+  internal AtomicBool readyFlag;
+  internal AtomicBool cancelledFlag;
+  internal IOEvent readyEvent;
+
+  internal AsyncIOWaitState(IOSource source, IOInterest interest, Waker waker) {
+    this.source = source;
+    this.interest = interest;
+    this.waker = waker;
+    this.readyFlag = new AtomicBool(false);
+    this.cancelledFlag = new AtomicBool(false);
+    this.readyEvent = IOEvent();
+  }
+
+  internal synchronized void updateWaker(Waker w) {
+    this.waker = w;
+  }
+
+  internal void completeWith(IOEvent ev) {
+    Waker w = null;
+    synchronized (this) {
+      readyEvent = ev;
+      readyFlag.store(true);
+      w = waker;
+    }
+    if (w != null) {
+      w.wake();
+    }
+  }
+}
+
+private class AsyncReactorIOOp {
+  internal boolean isRegister;
+  internal AsyncIOWaitState state;
+
+  internal AsyncReactorIOOp(boolean isRegister, AsyncIOWaitState state) {
+    this.isRegister = isRegister;
+    this.state = state;
+  }
+}
+
+private class BlockOnWaker implements Waker {
+  internal AtomicBool notified;
+  internal WaitEvent ev;
+
+  internal BlockOnWaker() {
+    this.notified = new AtomicBool(false);
+    this.ev = new WaitEvent();
+  }
+
+  @Override
+  public void wake() {
+    notified.store(true);
+    ev.signal();
+  }
+
+  internal void close() {
+    ev.close();
+  }
+}
+
+// ==================== AsyncRuntime (Tokio-style Stackless Executor + Reactor) ====================
+
+/**
+ * Tokio-style multi-worker stackless asynchronous runtime driven by
+ * `core.Future<T>`, `core.Poll<T>`, and `core.Waker`, integrated with
+ * `IOPoller` and a nanosecond timer min-heap.
+ *
+ * Unlike OS threads or Fibers, tasks running on `AsyncRuntime` allocate **zero
+ * dedicated call stacks** and **zero extra OS threads per task or timer**.
+ *
+ * @see Future
+ * @see Poll
+ * @see TaskHandle
+ * @since 0.1.7
+ */
+public class AsyncRuntime implements Closeable {
+  private JoinHandle<boolean>[] workerThreads;
+  private JoinHandle<boolean> reactorThread;
+  private ArrayDeque<AsyncTask> readyQueue;
+  private long[] workerWakeEvents;
+  private AtomicULong rrWake;
+  private AtomicULong liveTasks;
+  private AtomicBool shuttingDownFlag;
+  private AtomicBool stopWorkersFlag;
+  private WaitEvent drainedEvent;
+
+  // Integrated IOPoller + timer reactor
+  private IOPoller poller;
+  private IOWaker reactorWaker;
+  private AsyncTimerMinHeap timerHeap;
+  private ArrayDeque<AsyncReactorIOOp> reactorOps;
+  private HashMap<ulong, AsyncIOWaitState> ioWaiters;
+  private AtomicULong nextIOToken;
+
+  /** Creates an `AsyncRuntime` with `workerCount` OS worker threads (minimum `1`). */
+  public AsyncRuntime(ulong workerCount) {
+    ulong n = workerCount == 0ul ? 1ul : workerCount;
+    this.workerThreads = new JoinHandle<boolean>[n];
+    this.workerWakeEvents = new long[n];
+    this.readyQueue = new ArrayDeque<AsyncTask>(64);
+    this.rrWake = new AtomicULong(0ul);
+    this.liveTasks = new AtomicULong(0ul);
+    this.shuttingDownFlag = new AtomicBool(false);
+    this.stopWorkersFlag = new AtomicBool(false);
+    this.drainedEvent = new WaitEvent();
+
+    this.poller = new IOPoller();
+    this.reactorWaker = this.poller.createWaker();
+    this.timerHeap = new AsyncTimerMinHeap();
+    this.reactorOps = new ArrayDeque<AsyncReactorIOOp>(16);
+    this.ioWaiters = new HashMap<ulong, AsyncIOWaitState>();
+    this.nextIOToken = new AtomicULong(1ul);
+
+    for (ulong i = 0ul; i < n; i++) {
+      this.workerWakeEvents[i] = native_event_create();
+    }
+
+    AsyncRuntime selfRef = this;
+    this.reactorThread = spawn_run("mar-async-reactor", () -> {
+      selfRef.reactorLoop();
+    });
+
+    for (ulong i = 0ul; i < n; i++) {
+      ulong idx = i;
+      this.workerThreads[i] = spawn_run("mar-async-worker-\{idx}", () -> {
+        selfRef.workerLoop(idx);
+      });
+    }
+  }
+
+  /** Number of OS worker threads polling tasks on this `AsyncRuntime`. */
+  public ulong workerCount => workerThreads.length;
+
+  /** Number of currently incomplete tasks spawned on this `AsyncRuntime`. */
+  public ulong liveTaskCount => liveTasks.load();
+
+  /** Whether shutdown has been requested on this `AsyncRuntime`. */
+  public boolean isShuttingDown => shuttingDownFlag.load();
+
+  private void wakeOneWorker() {
+    ulong idx = rrWake.fetchAdd(1ul) % workerWakeEvents.length;
+    native_event_signal(workerWakeEvents[idx]);
+  }
+
+  private void wakeAllWorkers() {
+    for (ulong i = 0ul; i < workerWakeEvents.length; i++) {
+      native_event_signal(workerWakeEvents[i]);
+    }
+  }
+
+  internal void enqueueTask(AsyncTask task) {
+    synchronized (readyQueue) {
+      readyQueue.addLast(task);
+    }
+    wakeOneWorker();
+  }
+
+  private AsyncTask popReadyTask() {
+    synchronized (readyQueue) {
+      if (readyQueue.isEmpty()) {
+        return null;
+      }
+      return readyQueue.removeFirst();
+    }
+  }
+
+  internal void onTaskCompleted() {
+    ulong rem = liveTasks.decrementAndGet();
+    if (rem == 0ul && shuttingDownFlag.load()) {
+      drainedEvent.signal();
+    }
+  }
+
+  private void workerLoop(ulong idx) {
+    ThreadState ts = current_thread_state();
+    AsyncRuntime prevRt = ts.activeAsyncRuntime;
+    ts.activeAsyncRuntime = this;
+    long myWake = workerWakeEvents[idx];
+    try {
+      while (true) {
+        AsyncTask task = popReadyTask();
+        if (task != null) {
+          task.runStep();
+          continue;
+        }
+        if (stopWorkersFlag.load()) {
+          break;
+        }
+        native_event_reset(myWake);
+        AsyncTask retry = popReadyTask();
+        if (retry != null) {
+          retry.runStep();
+          continue;
+        }
+        if (stopWorkersFlag.load()) {
+          break;
+        }
+        native_event_wait(myWake, 25l);
+      }
+    } finally {
+      ts.activeAsyncRuntime = prevRt;
+    }
+  }
+
+  private void reactorLoop() {
+    ArrayList<IOEvent> events = new ArrayList<IOEvent>(32);
+    while (!stopWorkersFlag.load()) {
+      // 1. Apply pending IO register / deregister operations
+      while (true) {
+        AsyncReactorIOOp op = null;
+        synchronized (reactorOps) {
+          if (!reactorOps.isEmpty()) {
+            op = reactorOps.removeFirst();
+          }
+        }
+        if (op == null) break;
+        if (op.isRegister) {
+          if (op.state.cancelledFlag.load()) {
+            continue;
+          }
+          ulong tok = nextIOToken.fetchAdd(1ul);
+          try {
+            poller.register(op.state.source, IOToken(tok), op.state.interest);
+            ioWaiters.put(tok, op.state);
+          } catch (Throwable ex) {
+            op.state.completeWith(IOEvent(IOToken(0ul), false, false, true, false));
+          }
+        } else {
+          poller.deregister(op.state.source);
+          long raw = op.state.source.ioRawHandle();
+          ulong[] allToks = ioWaiters.keys();
+          for (ulong k = 0ul; k < allToks.length; k++) {
+            Maybe<AsyncIOWaitState> found = ioWaiters.tryGet(allToks[k]);
+            if (found.isPresent && found.unwrap().source.ioRawHandle() == raw) {
+              ioWaiters.remove(allToks[k]);
+            }
+          }
+        }
+      }
+
+      // 2. Fire all expired timers
+      Duration? pollTimeout = null;
+      while (true) {
+        AsyncTimerEntry due = null;
+        synchronized (timerHeap) {
+          while (!timerHeap.isEmpty()) {
+            AsyncTimerEntry top = timerHeap.peek();
+            if (top.cancelled.load()) {
+              timerHeap.pop();
+              continue;
+            }
+            if (top.deadline.hasElapsed()) {
+              due = timerHeap.pop();
+            } else {
+              Duration rem = top.deadline.remaining();
+              long ms = rem.toMillis();
+              pollTimeout = Duration.ofMillis(ms < 1l ? 1l : ms);
+            }
+            break;
+          }
+        }
+        if (due == null) break;
+        due.waker.wake();
+      }
+
+      if (stopWorkersFlag.load()) {
+        break;
+      }
+
+      // 3. Poll IO sources until next timer deadline or reactorWaker.wake()
+      events.clear();
+      try {
+        poller.poll(events, pollTimeout);
+      } catch (InterruptedException ie) {
+        break;
+      }
+
+      for (ulong i = 0ul; i < events.size(); i++) {
+        IOEvent ev = events[i];
+        Maybe<AsyncIOWaitState> hit = ioWaiters.remove(ev.token.value);
+        if (hit.isPresent) {
+          AsyncIOWaitState st = hit.unwrap();
+          poller.deregister(st.source);
+          st.completeWith(ev);
+        }
+      }
+    }
+  }
+
+  internal AsyncTimerEntry registerTimer(Instant deadline, Waker waker) {
+    AsyncTimerEntry entry = new AsyncTimerEntry(deadline, waker);
+    synchronized (timerHeap) {
+      timerHeap.push(entry);
+    }
+    reactorWaker.wake();
+    return entry;
+  }
+
+  internal void registerIO(AsyncIOWaitState state) {
+    synchronized (reactorOps) {
+      reactorOps.addLast(new AsyncReactorIOOp(true, state));
+    }
+    reactorWaker.wake();
+  }
+
+  internal void deregisterIO(AsyncIOWaitState state) {
+    state.cancelledFlag.store(true);
+    synchronized (reactorOps) {
+      reactorOps.addLast(new AsyncReactorIOOp(false, state));
+    }
+    reactorWaker.wake();
+  }
+
+  /** Spawns a stackless `Future<T>` onto this runtime, returning its `TaskHandle<T>`. */
+  public <T> TaskHandle<T> spawn(Future<T> future) {
+    if (future == null) {
+      throw new NullPointerException("future must not be null.");
+    }
+    if (shuttingDownFlag.load()) {
+      throw new IllegalStateException("AsyncRuntime is shutting down");
+    }
+    AsyncTaskSlot<T> slot = new AsyncTaskSlot<T>(this, future);
+    liveTasks.incrementAndGet();
+    enqueueTask(slot);
+    return new TaskHandle<T>(slot);
+  }
+
+  /**
+   * Drives `future` to completion on the calling thread while routing all timers,
+   * I/O registrations, and nested `spawn` calls to this `AsyncRuntime`.
+   */
+  public <T> T blockOn(Future<T> future) {
+    if (future == null) {
+      throw new NullPointerException("future must not be null.");
+    }
+    check_interrupted();
+    BlockOnWaker waker = new BlockOnWaker();
+    TaskContext cx = new TaskContext(waker);
+    ThreadState ts = current_thread_state();
+    AsyncRuntime prevRt = ts.activeAsyncRuntime;
+    ts.activeAsyncRuntime = this;
+    try {
+      while (true) {
+        check_interrupted();
+        waker.notified.store(false);
+        waker.ev.reset();
+        Poll<T> res = future.poll(cx);
+        if (res.isReady) {
+          return res.unwrap();
+        }
+        if (!waker.notified.load()) {
+          waker.ev.wait();
+        }
+      }
+    } finally {
+      ts.activeAsyncRuntime = prevRt;
+      waker.close();
+    }
+  }
+
+  /** Waits for all live spawned tasks to complete and stops worker and reactor threads. */
+  public void shutdown() {
+    if (shuttingDownFlag.exchange(true)) {
+      return;
+    }
+    if (liveTasks.load() > 0ul) {
+      drainedEvent.wait();
+    }
+    synchronized (timerHeap) {
+      timerHeap.cancelAll();
+    }
+    stopWorkersFlag.store(true);
+    reactorWaker.wake();
+    wakeAllWorkers();
+
+    for (ulong i = 0ul; i < workerThreads.length; i++) {
+      workerThreads[i].join();
+    }
+    reactorThread.join();
+    poller.close();
+    for (ulong i = 0ul; i < workerWakeEvents.length; i++) {
+      if (workerWakeEvents[i] != 0l) {
+        native_event_destroy(workerWakeEvents[i]);
+        workerWakeEvents[i] = 0l;
+      }
+    }
+    drainedEvent.close();
+  }
+
+  @Override
+  public void close() {
+    shutdown();
+  }
+}
+
+// ==================== Active / Default AsyncRuntime Resolution ====================
+
+private class AsyncDefaultLock {}
+
+private const AsyncDefaultLock DEFAULT_ASYNC_LOCK = new AsyncDefaultLock();
+private AsyncRuntime DEFAULT_ASYNC_RT = null;
+
+/** Returns the lazily-initialized process-wide default `AsyncRuntime` (4 workers). */
+public AsyncRuntime default_async_runtime() {
+  synchronized (DEFAULT_ASYNC_LOCK) {
+    if (DEFAULT_ASYNC_RT == null) {
+      DEFAULT_ASYNC_RT = new AsyncRuntime(4ul);
+    }
+    return DEFAULT_ASYNC_RT;
+  }
+}
+
+/**
+ * Returns the `AsyncRuntime` bound to the calling thread (inside `workerLoop` or
+ * `blockOn`), falling back to `default_async_runtime()`.
+ */
+public AsyncRuntime current_async_runtime() {
+  ThreadState ts = current_thread_state();
+  if (ts.activeAsyncRuntime != null) {
+    return ts.activeAsyncRuntime;
+  }
+  return default_async_runtime();
+}
+
+/** Runs `future` to completion on `default_async_runtime()`. */
+public <T> T block_on(Future<T> future) {
+  return default_async_runtime().blockOn<T>(future);
+}
+
+/** Spawns `future` onto the currently active (or default) `AsyncRuntime`. */
+public <T> TaskHandle<T> spawn_async(Future<T> future) {
+  return current_async_runtime().spawn<T>(future);
+}
+
+// ==================== Stackless Leaf & Combinator Futures ====================
+
+internal class ReadyFuture<T> implements Future<T> {
+  private T val;
+  private boolean consumed;
+
+  internal ReadyFuture(T val) {
+    this.val = val;
+    this.consumed = false;
+  }
+
+  @Override
+  public Poll<T> poll(TaskContext cx) {
+    if (consumed) {
+      throw new IllegalStateException("ReadyFuture polled after completion");
+    }
+    consumed = true;
+    return Poll<T>.ready(val);
+  }
+}
+
+internal class LazyFuture<T> implements Future<T> {
+  private Supplier<T> supplier;
+  private boolean done;
+
+  internal LazyFuture(Supplier<T> supplier) {
+    this.supplier = supplier;
+    this.done = false;
+  }
+
+  @Override
+  public Poll<T> poll(TaskContext cx) {
+    if (done) {
+      throw new IllegalStateException("LazyFuture polled after completion");
+    }
+    done = true;
+    Supplier<T> s = supplier;
+    supplier = null;
+    return Poll<T>.ready(s.get());
+  }
+}
+
+internal class YieldOnceFuture implements Future<boolean> {
+  private boolean yielded;
+
+  internal YieldOnceFuture() {
+    this.yielded = false;
+  }
+
+  @Override
+  public Poll<boolean> poll(TaskContext cx) {
+    if (!yielded) {
+      yielded = true;
+      cx.wake();
+      return Poll<boolean>.pending();
+    }
+    return Poll<boolean>.ready(true);
+  }
+}
+
+internal class SleepFuture implements Future<boolean> {
+  private Duration duration;
+  private boolean started;
+  private Instant deadline;
+  private AsyncTimerEntry timerEntry;
+
+  internal SleepFuture(Duration duration) {
+    this.duration = duration;
+    this.started = false;
+    this.deadline = Instant();
+    this.timerEntry = null;
+  }
+
+  @Override
+  public Poll<boolean> poll(TaskContext cx) {
+    if (!started) {
+      started = true;
+      if (duration.toMillis() <= 0l && duration.subsecNanos <= 0) {
+        return Poll<boolean>.ready(true);
+      }
+      deadline = Instant.now().plus(duration);
+    }
+    if (deadline.hasElapsed()) {
+      if (timerEntry != null) {
+        timerEntry.cancelled.store(true);
+        timerEntry = null;
+      }
+      return Poll<boolean>.ready(true);
+    }
+    if (timerEntry != null) {
+      timerEntry.cancelled.store(true);
+    }
+    timerEntry = current_async_runtime().registerTimer(deadline, cx.waker);
+    return Poll<boolean>.pending();
+  }
+}
+
+internal class WaitIOFuture implements Future<IOEvent> {
+  private IOSource source;
+  private IOInterest interest;
+  private Duration? timeout;
+  private boolean started;
+  private boolean hasDeadline;
+  private Instant deadline;
+  private AsyncIOWaitState waitState;
+  private AsyncTimerEntry timerEntry;
+  private AsyncRuntime boundRt;
+
+  internal WaitIOFuture(IOSource source, IOInterest interest, Duration? timeout) {
+    this.source = source;
+    this.interest = interest;
+    this.timeout = timeout;
+    this.started = false;
+    this.hasDeadline = false;
+    this.deadline = Instant();
+    this.waitState = null;
+    this.timerEntry = null;
+    this.boundRt = null;
+  }
+
+  @Override
+  public Poll<IOEvent> poll(TaskContext cx) {
+    if (!started) {
+      started = true;
+      boundRt = current_async_runtime();
+      hasDeadline = timeout != null;
+      if (hasDeadline) {
+        deadline = Instant.now().plus(timeout!);
+        if (deadline.hasElapsed()) {
+          return Poll<IOEvent>.ready(IOEvent());
+        }
+      }
+      waitState = new AsyncIOWaitState(source, interest, cx.waker);
+      boundRt.registerIO(waitState);
+      if (hasDeadline) {
+        timerEntry = boundRt.registerTimer(deadline, cx.waker);
+      }
+      return Poll<IOEvent>.pending();
+    }
+
+    if (waitState != null && waitState.readyFlag.load()) {
+      if (timerEntry != null) {
+        timerEntry.cancelled.store(true);
+        timerEntry = null;
+      }
+      IOEvent ev = waitState.readyEvent;
+      waitState = null;
+      return Poll<IOEvent>.ready(ev);
+    }
+
+    if (hasDeadline && deadline.hasElapsed()) {
+      if (timerEntry != null) {
+        timerEntry.cancelled.store(true);
+        timerEntry = null;
+      }
+      if (waitState != null && boundRt != null) {
+        boundRt.deregisterIO(waitState);
+        waitState = null;
+      }
+      return Poll<IOEvent>.ready(IOEvent());
+    }
+
+    if (waitState != null) {
+      waitState.updateWaker(cx.waker);
+    }
+    return Poll<IOEvent>.pending();
+  }
+}
+
+internal class MapFuture<T, R> implements Future<R> {
+  private Future<T> inner;
+  private Function<T, R> mapper;
+
+  internal MapFuture(Future<T> inner, Function<T, R> mapper) {
+    this.inner = inner;
+    this.mapper = mapper;
+  }
+
+  @Override
+  public Poll<R> poll(TaskContext cx) {
+    Poll<T> p = inner.poll(cx);
+    if (p.isPending) {
+      return Poll<R>.pending();
+    }
+    Function<T, R> m = mapper;
+    inner = null;
+    mapper = null;
+    return Poll<R>.ready(m.apply(p.unwrap()));
+  }
+}
+
+internal class ThenFuture<T, R> implements Future<R> {
+  private Future<T> first;
+  private Function<T, Future<R>> nextFactory;
+  private Future<R> second;
+
+  internal ThenFuture(Future<T> first, Function<T, Future<R>> nextFactory) {
+    this.first = first;
+    this.nextFactory = nextFactory;
+    this.second = null;
+  }
+
+  @Override
+  public Poll<R> poll(TaskContext cx) {
+    if (second == null) {
+      Poll<T> p = first.poll(cx);
+      if (p.isPending) {
+        return Poll<R>.pending();
+      }
+      Function<T, Future<R>> fac = nextFactory;
+      first = null;
+      nextFactory = null;
+      second = fac.apply(p.unwrap());
+      if (second == null) {
+        throw new NullPointerException("async_then factory returned null Future.");
+      }
+    }
+    Poll<R> p2 = second.poll(cx);
+    if (p2.isReady) {
+      second = null;
+    }
+    return p2;
+  }
+}
+
+internal class JoinAllFuture<T> implements Future<T[]> {
+  private Future<T>[] futures;
+  private boolean[] doneFlags;
+  private T[] results;
+  private ulong remaining;
+
+  internal JoinAllFuture(Future<T>[] futures) {
+    ulong n = futures.length;
+    this.futures = futures;
+    this.doneFlags = new boolean[n];
+    this.results = new T[n];
+    this.remaining = n;
+  }
+
+  @Override
+  public Poll<T[]> poll(TaskContext cx) {
+    for (ulong i = 0ul; i < futures.length; i++) {
+      if (!doneFlags[i]) {
+        Poll<T> p = futures[i].poll(cx);
+        if (p.isReady) {
+          results[i] = p.unwrap();
+          doneFlags[i] = true;
+          remaining--;
+        }
+      }
+    }
+    if (remaining == 0ul) {
+      return Poll<T[]>.ready(results);
+    }
+    return Poll<T[]>.pending();
+  }
+}
+
+/**
+ * Result of racing multiple futures with `async_select`, carrying the winning
+ * future's zero-based `index` and `value`.
+ *
+ * @since 0.1.7
+ */
+public struct SelectResult<T> {
+  public ulong index;
+  public T value;
+
+  public SelectResult() {
+    this.index = 0ul;
+  }
+
+  public SelectResult(ulong index, T value) {
+    this.index = index;
+    this.value = value;
+  }
+}
+
+internal class SelectFuture<T> implements Future<SelectResult<T>> {
+  private Future<T>[] futures;
+  private boolean finished;
+
+  internal SelectFuture(Future<T>[] futures) {
+    this.futures = futures;
+    this.finished = false;
+  }
+
+  @Override
+  public Poll<SelectResult<T>> poll(TaskContext cx) {
+    if (finished) {
+      throw new IllegalStateException("SelectFuture polled after completion");
+    }
+    for (ulong i = 0ul; i < futures.length; i++) {
+      Poll<T> p = futures[i].poll(cx);
+      if (p.isReady) {
+        finished = true;
+        return Poll<SelectResult<T>>.ready(SelectResult<T>(i, p.unwrap()));
+      }
+    }
+    return Poll<SelectResult<T>>.pending();
+  }
+}
+
+internal class TimeoutFuture<T> implements Future<Maybe<T>> {
+  private Future<T> inner;
+  private Future<boolean> sleepFut;
+
+  internal TimeoutFuture(Future<T> inner, Duration timeout) {
+    this.inner = inner;
+    this.sleepFut = async_sleep(timeout);
+  }
+
+  @Override
+  public Poll<Maybe<T>> poll(TaskContext cx) {
+    Poll<T> p = inner.poll(cx);
+    if (p.isReady) {
+      return Poll<Maybe<T>>.ready(some(p.unwrap()));
+    }
+    Poll<boolean> t = sleepFut.poll(cx);
+    if (t.isReady) {
+      return Poll<Maybe<T>>.ready(Maybe<T>.none());
+    }
+    return Poll<Maybe<T>>.pending();
+  }
+}
+
+// ==================== Async Oneshot Channel ====================
+
+internal class OneshotState<T> {
+  internal boolean resolved;
+  internal boolean closedWithoutValue;
+  internal T val;
+  internal Throwable err;
+  internal Waker waiter;
+
+  internal OneshotState() {
+    this.resolved = false;
+    this.closedWithoutValue = false;
+    this.err = null;
+    this.waiter = null;
+  }
+}
+
+/** Sending half of a single-use stackless async channel created by `async_oneshot<T>()`. */
+public class OneshotSender<T> {
+  private OneshotState<T> state;
+
+  internal OneshotSender(OneshotState<T> state) {
+    this.state = state;
+  }
+
+  /** Completes the paired `OneshotReceiver<T>` with `value` and wakes its task. */
+  public boolean send(T value) {
+    Waker w = null;
+    synchronized (state) {
+      if (state.resolved) {
+        return false;
+      }
+      state.val = value;
+      state.resolved = true;
+      w = state.waiter;
+      state.waiter = null;
+    }
+    if (w != null) {
+      w.wake();
+    }
+    return true;
+  }
+
+  /** Fails the paired `OneshotReceiver<T>` with `error` and wakes its task. */
+  public boolean fail(Throwable error) {
+    if (error == null) {
+      throw new NullPointerException("error must not be null.");
+    }
+    Waker w = null;
+    synchronized (state) {
+      if (state.resolved) {
+        return false;
+      }
+      state.err = error;
+      state.resolved = true;
+      w = state.waiter;
+      state.waiter = null;
+    }
+    if (w != null) {
+      w.wake();
+    }
+    return true;
+  }
+
+  /** Closes the sender without producing a value, waking the receiver with `CancellationException`. */
+  public void close() {
+    Waker w = null;
+    synchronized (state) {
+      if (state.resolved) {
+        return;
+      }
+      state.closedWithoutValue = true;
+      state.resolved = true;
+      w = state.waiter;
+      state.waiter = null;
+    }
+    if (w != null) {
+      w.wake();
+    }
+  }
+}
+
+/** Receiving half of a single-use stackless async channel implementing `Future<T>`. */
+public class OneshotReceiver<T> implements Future<T> {
+  private OneshotState<T> state;
+
+  internal OneshotReceiver(OneshotState<T> state) {
+    this.state = state;
+  }
+
+  @Override
+  public Poll<T> poll(TaskContext cx) {
+    synchronized (state) {
+      if (state.resolved) {
+        if (state.err != null) {
+          throw state.err;
+        }
+        if (state.closedWithoutValue) {
+          throw new CancellationException("OneshotSender closed before sending a value");
+        }
+        return Poll<T>.ready(state.val);
+      }
+      state.waiter = cx.waker;
+      return Poll<T>.pending();
+    }
+  }
+}
+
+/** Paired sender and receiver returned by `async_oneshot<T>()`. */
+public class OneshotChannel<T> {
+  public OneshotSender<T> sender;
+  public OneshotReceiver<T> receiver;
+
+  internal OneshotChannel(OneshotSender<T> sender, OneshotReceiver<T> receiver) {
+    this.sender = sender;
+    this.receiver = receiver;
+  }
+}
+
+// ==================== Public Async Combinator Factories ====================
+
+/** Creates a `Future<T>` that resolves immediately to `value` on first poll. */
+public <T> Future<T> async_ready(T value) {
+  return new ReadyFuture<T>(value);
+}
+
+/** Creates a `Future<T>` that lazily evaluates `supplier` when polled. */
+public <T> Future<T> async_lazy(Supplier<T> supplier) {
+  if (supplier == null) throw new NullPointerException("supplier must not be null.");
+  return new LazyFuture<T>(supplier);
+}
+
+/** Creates a `Future<boolean>` that yields once back to the `AsyncRuntime` scheduler. */
+public Future<boolean> async_yield() {
+  return new YieldOnceFuture();
+}
+
+/** Creates a stackless timer `Future<boolean>` driven by the active `AsyncRuntime`'s reactor. */
+public Future<boolean> async_sleep(Duration duration) {
+  return new SleepFuture(duration);
+}
+
+/** Creates a stackless I/O readiness `Future<IOEvent>` backed by the active `AsyncRuntime`'s `IOPoller`. */
+public Future<IOEvent> async_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
+  if (source == null) throw new NullPointerException("IOSource must not be null.");
+  return new WaitIOFuture(source, interest, timeout);
+}
+
+/** Maps the output of `inner` via `mapper` once ready. */
+public <T, R> Future<R> async_map(Future<T> inner, Function<T, R> mapper) {
+  if (inner == null) throw new NullPointerException("inner Future must not be null.");
+  if (mapper == null) throw new NullPointerException("mapper must not be null.");
+  return new MapFuture<T, R>(inner, mapper);
+}
+
+/** Sequentially chains `first` into the `Future<R>` produced by `nextFactory`. */
+public <T, R> Future<R> async_then(Future<T> first, Function<T, Future<R>> nextFactory) {
+  if (first == null) throw new NullPointerException("first Future must not be null.");
+  if (nextFactory == null) throw new NullPointerException("nextFactory must not be null.");
+  return new ThenFuture<T, R>(first, nextFactory);
+}
+
+/** Concurrently drives all `futures` to completion, returning their results in input order. */
+public <T> Future<T[]> async_join_all(Future<T>[] futures) {
+  return new JoinAllFuture<T>(futures);
+}
+
+/** Concurrently races `futures`, completing with the first `SelectResult<T>` to become ready. */
+public <T> Future<SelectResult<T>> async_select(Future<T>[] futures) {
+  if (futures.length == 0ul) {
+    throw new IllegalArgumentException("async_select requires at least one Future.");
+  }
+  return new SelectFuture<T>(futures);
+}
+
+/** Races `inner` against `timeout`, returning `some(value)` or `Maybe.none()` on timeout. */
+public <T> Future<Maybe<T>> async_timeout(Future<T> inner, Duration timeout) {
+  if (inner == null) throw new NullPointerException("inner Future must not be null.");
+  return new TimeoutFuture<T>(inner, timeout);
+}
+
+/** Creates a single-use stackless async oneshot channel (`sender` + `receiver`). */
+public <T> OneshotChannel<T> async_oneshot() {
+  OneshotState<T> st = new OneshotState<T>();
+  return new OneshotChannel<T>(new OneshotSender<T>(st), new OneshotReceiver<T>(st));
+}

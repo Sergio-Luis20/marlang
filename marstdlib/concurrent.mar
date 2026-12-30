@@ -21,6 +21,11 @@
  *   automatic cleanup on OS thread or fiber exit) and `Ambient<T>` /
  *   `AmbientBinding<T>` (lexically-scoped immutable values inherited across
  *   OS thread and fiber spawns);
+ * - Tokio-style stackless `AsyncRuntime` over `core.Future<T>` / `Poll<T>` /
+ *   `Waker` (`TaskHandle<T>`, `SelectResult<T>`, `OneshotChannel<T>`,
+ *   `default_async_runtime`, `block_on`, `spawn_async`, `async_ready`,
+ *   `async_lazy`, `async_yield`, `async_sleep`, `async_wait_io`, `async_map`,
+ *   `async_then`, `async_join_all`, `async_select`, `async_timeout`, `async_oneshot`);
  * - Non-blocking I/O reactor primitives: `IOPoller`, `IOWaker`, `IOSource`,
  *   `IOInterest`, `IOToken`, and `IOEvent` (interruptible across Windows/POSIX);
  * - Interruptible, fiber-aware synchronization primitives: `Mutex<T>` /

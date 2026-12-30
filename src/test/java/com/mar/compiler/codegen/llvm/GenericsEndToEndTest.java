@@ -366,4 +366,62 @@ class GenericsEndToEndTest {
         assertEquals(0, run.exitCode());
         assertEquals("21|60|7|12\n", normalizeNewlines(run.output()));
     }
+
+    @Test
+    @DisplayName("E2E: Overridden generic method from interface resolves to concrete subclass without E3071")
+    void overriddenGenericInterfaceMethodResolvesToSubclass(@TempDir Path tempDir) throws Exception {
+        ClangDriver clang = new ClangDriver();
+        Assumptions.assumeTrue(clang.isClangAvailable(), "clang is not available on PATH");
+
+        Path mainFile = tempDir.resolve("main.mar");
+        Files.writeString(mainFile, """
+                extern int printf(byte* fmt, object... args);
+
+                interface Printer {
+                    void emit(string text);
+
+                    default <T> void emitAny(T value) {
+                        emit("iface:\\{value}");
+                    }
+                }
+
+                class CustomPrinter implements Printer {
+                    public int calls;
+
+                    public CustomPrinter() {
+                        this.calls = 0;
+                    }
+
+                    @Override
+                    public void emit(string text) {
+                        this.calls++;
+                        printf(c"%s|", text.cString());
+                    }
+
+                    @Override
+                    public <T> void emitAny(T value) {
+                        emit("cls:\\{value}");
+                    }
+                }
+
+                int main() {
+                    CustomPrinter p = new CustomPrinter();
+                    p.emitAny(1);
+                    p.emitAny(true);
+                    p.emitAny("ok");
+                    printf(c"%d\\n", p.calls);
+                    return 0;
+                }
+                """, StandardCharsets.UTF_8);
+
+        Path exe = tempDir.resolve("generic_override_iface");
+        MarProjectCompiler compiler = new MarProjectCompiler();
+        MarProjectCompiler.CompilationResult res =
+                compiler.buildExecutable(mainFile, tempDir, exe, LlvmNativeBackend.OptLevel.O0);
+        assertTrue(res.succeeded(), () -> "Build failed:\n" + String.join("\n", res.errors()));
+
+        ClangDriver.ProcessResult run = clang.runExecutable(res.outputExecutable());
+        assertEquals(0, run.exitCode());
+        assertEquals("cls:1|cls:true|cls:ok|3\n", normalizeNewlines(run.output()));
+    }
 }

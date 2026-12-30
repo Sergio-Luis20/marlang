@@ -35,7 +35,8 @@ public final class BuiltinTypes {
             "/marstdlib/core/functional.mar",
             "/marstdlib/core/throwable.mar",
             "/marstdlib/core/exceptions.mar",
-            "/marstdlib/core/maybe.mar"
+            "/marstdlib/core/maybe.mar",
+            "/marstdlib/core/futures.mar"
     );
 
     public static final Position SYNTHETIC_POS = createSyntheticPosition();
@@ -52,6 +53,10 @@ public final class BuiltinTypes {
 
     public static final CompositeSemanticType EXECUTOR;
     public static final FunctionSymbol EXECUTOR_EXECUTE;
+
+    public static final CompositeSemanticType WAKER;
+    public static final FunctionSymbol WAKER_WAKE;
+    public static final CompositeSemanticType TASK_CONTEXT;
 
     public static final CompositeSemanticType STACK_TRACE_ELEMENT;
 
@@ -100,6 +105,8 @@ public final class BuiltinTypes {
     public static final GenericTypeTemplate BI_FUNCTION_TEMPLATE;
     public static final GenericTypeTemplate SUPPLIER_TEMPLATE;
     public static final GenericTypeTemplate MAYBE_TEMPLATE;
+    public static final GenericTypeTemplate POLL_TEMPLATE;
+    public static final GenericTypeTemplate FUTURE_TEMPLATE;
 
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
@@ -159,6 +166,12 @@ public final class BuiltinTypes {
         EXECUTOR = requireType(coreModel, "Executor", CompositeSemanticType.Kind.INTERFACE);
         EXECUTOR_EXECUTE = requireMethod(EXECUTOR, "execute", List.of(RUNNABLE));
 
+        WAKER = requireType(coreModel, "Waker", CompositeSemanticType.Kind.INTERFACE);
+        WAKER_WAKE = requireMethod(WAKER, "wake", List.of());
+        TASK_CONTEXT = requireType(coreModel, "TaskContext", CompositeSemanticType.Kind.CLASS);
+        requireConstructor(TASK_CONTEXT, List.of(WAKER));
+        requireMethod(TASK_CONTEXT, "wake", List.of());
+
         STACK_TRACE_ELEMENT = requireType(coreModel, "StackTraceElement", CompositeSemanticType.Kind.CLASS);
 
         THROWABLE = requireType(coreModel, "Throwable", CompositeSemanticType.Kind.CLASS);
@@ -212,6 +225,8 @@ public final class BuiltinTypes {
         BI_FUNCTION_TEMPLATE = requireGenericType(builtinGenMap, "BiFunction", 3);
         SUPPLIER_TEMPLATE = requireGenericType(builtinGenMap, "Supplier", 1);
         MAYBE_TEMPLATE = requireGenericType(builtinGenMap, "Maybe", 1);
+        POLL_TEMPLATE = requireGenericType(builtinGenMap, "Poll", 1);
+        FUTURE_TEMPLATE = requireGenericType(builtinGenMap, "Future", 1);
 
         new SemanticAnalyzer(coreModel).analyze(mergedStatements);
         new FlowValidator(coreModel).validate(mergedStatements);

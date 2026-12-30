@@ -9,16 +9,13 @@ import time;
 const Ambient<string> FIBER_TRACE_ID = new Ambient<string>();
 
 void test_many_fibers_on_few_carriers_and_exceptions() {
-  stdout.println("  [1a] creating FiberScheduler(2)"); stdout.flush();
   try (FiberScheduler sched = new FiberScheduler(2ul)) {
-    stdout.println("  [1b] single plain fiber"); stdout.flush();
     FiberHandle<int> simple = sched.spawn<int>(() -> {
       assert_true(is_in_fiber());
       return 7;
     });
     assert_equals(7, simple.join());
 
-    stdout.println("  [1c] single fiber with fiber_yield()"); stdout.flush();
     FiberHandle<int> yielding = sched.spawn<int>(() -> {
       fiber_yield();
       fiber_yield();
@@ -26,14 +23,12 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
     });
     assert_equals(11, yielding.join());
 
-    stdout.println("  [1d] single fiber with sleep(15ms)"); stdout.flush();
     FiberHandle<int> sleeping = sched.spawn<int>(() -> {
       sleep(Duration.ofMillis(15));
       return 13;
     });
     assert_equals(13, sleeping.join());
 
-    stdout.println("  [1e] single fiber with try/catch throw"); stdout.flush();
     FiberHandle<int> throwing = sched.spawn<int>(() -> {
       try {
         fiber_yield();
@@ -44,7 +39,6 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
     });
     assert_equals(19, throwing.join());
 
-    stdout.println("  [1f-1] 40 fibers on 1 carrier (yield+sleep+throw)"); stdout.flush();
     try (FiberScheduler sched1 = new FiberScheduler(1ul)) {
       AtomicLong sum1 = new AtomicLong(0l);
       AtomicInt caught1 = new AtomicInt(0);
@@ -71,7 +65,6 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
       assert_equals(4, caught1.load());
     }
 
-    stdout.println("  [1f-2] 40 fibers on 2 carriers (yield only, no sleep/throw)"); stdout.flush();
     {
       AtomicLong sum2 = new AtomicLong(0l);
       try (FiberScope scope2 = new FiberScope(sched)) {
@@ -89,7 +82,6 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
       assert_equals(820l, sum2.load());
     }
 
-    stdout.println("  [1f-3] 40 fibers on 2 carriers (yield+sleep, no throw)"); stdout.flush();
     {
       AtomicLong sum3 = new AtomicLong(0l);
       try (FiberScope scope3 = new FiberScope(sched)) {
@@ -107,7 +99,6 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
       assert_equals(820l, sum3.load());
     }
 
-    stdout.println("  [1f-4] 40 fibers on 2 carriers (yield+sleep+throw)"); stdout.flush();
     AtomicLong sum = new AtomicLong(0l);
     AtomicInt caughtCount = new AtomicInt(0);
 
@@ -134,21 +125,18 @@ void test_many_fibers_on_few_carriers_and_exceptions() {
     assert_equals(820l, sum.load());
     assert_equals(4, caughtCount.load());
 
-    stdout.println("  [1g] exception propagation via join()"); stdout.flush();
     FiberHandle<int> failing = sched.spawn<int>(() -> {
       fiber_yield();
       throw new IllegalArgumentException("propagated-from-fiber");
     });
     assert_throws<IllegalArgumentException>(() -> { failing.join(); });
 
-    stdout.println("  [1h] swap (sched) { ... }"); stdout.flush();
     int swapped = swap (sched) {
       assert_true(is_in_fiber());
       fiber_yield();
       yield 21 * 2;
     };
     assert_equals(42, swapped);
-    stdout.println("  [1i] closing FiberScheduler"); stdout.flush();
   }
 }
 
@@ -328,15 +316,10 @@ void test_fiber_cooperative_nonblocking_tcp_io() {
 }
 
 int main() {
-  stdout.println("[1/5] many_fibers + exceptions + swap"); stdout.flush();
   test_many_fibers_on_few_carriers_and_exceptions();
-  stdout.println("[2/5] interrupt + sync + channel + blocking_queue"); stdout.flush();
   test_fiber_interruption_sync_channels_and_blocking_queue();
-  stdout.println("[3/5] task_local + ambient"); stdout.flush();
   test_fiber_task_local_and_ambient_inheritance();
-  stdout.println("[4/5] native timer scheduling"); stdout.flush();
   test_fiber_native_timer_scheduling();
-  stdout.println("[5/5] cooperative nonblocking tcp io"); stdout.flush();
   test_fiber_cooperative_nonblocking_tcp_io();
   stdout.println("ALL Fiber (Green Threads + Native Scheduling + Cooperative I/O) tests passed!");
   return 0;

@@ -147,54 +147,58 @@ public class OutputStream implements Closeable, TextSink {
   }
 
   /**
-   * Prints a string without a trailing newline.
+   * Prints a string without a trailing newline and flushes the stream.
    *
    * @param text Text to print.
-   * @throws IOException If writing fails.
+   * @throws IOException If writing or flushing fails.
    */
   @Override
   public synchronized void print(string text) {
     write(text);
+    flush();
   }
 
   /**
-   * Formats and prints any value without a trailing newline.
+   * Formats and prints any value without a trailing newline and flushes the stream.
    *
    * @param value Value to format and print.
-   * @throws IOException If writing fails.
+   * @throws IOException If writing or flushing fails.
    */
   @Override
   public synchronized <T> void print(T value) {
     write("\{value}");
+    flush();
   }
 
   /**
-   * Prints a newline character.
+   * Prints a newline character and flushes the stream.
    *
-   * @throws IOException If writing fails.
+   * @throws IOException If writing or flushing fails.
    */
   @Override
   public synchronized void println() {
     writeByte((ubyte) '\n');
+    flush();
   }
 
   /**
-   * Prints a string followed by a newline character.
+   * Prints a string followed by a newline character and performs a single flush.
    *
    * @param text Text to print.
-   * @throws IOException If writing fails.
+   * @throws IOException If writing or flushing fails.
    */
   @Override
   public synchronized void println(string text) {
-    print(text);
-    println();
+    write(text);
+    writeByte((ubyte) '\n');
+    flush();
   }
 
   /**
-   * Formats and prints any value followed by a newline character.
+   * Formats and prints any value followed by a newline character and performs a single flush.
    *
    * @param value Value to format and print.
-   * @throws IOException If writing fails.
+   * @throws IOException If writing or flushing fails.
    */
   @Override
   public synchronized <T> void println(T value) {

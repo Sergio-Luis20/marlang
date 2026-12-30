@@ -11,7 +11,8 @@
  * - DNS host resolution: `resolve_host`, `resolve_host_v4`, `resolve_host_v6`,
  *   `resolve_socket_addr`, and `resolve_first`;
  * - TCP client & server sockets: `TcpStream` (integrated with `mario.InputStream`
- *   and `mario.OutputStream`), `TcpListener`, and `ShutdownMode`;
+ *   and `mario.OutputStream`), `TcpListener`, `ShutdownMode`, and stackless
+ *   `AsyncTcpStream` / `AsyncTcpListener` over `AsyncRuntime` + `IOPoller`;
  * - UDP datagram sockets: `UdpSocket`, `UdpRecvResult`, and `UdpPacket`;
  * - Pure-Mar **TLS 1.3** (RFC 8446): `TlsStream`, `TlsConfig`, `TlsServerConfig`,
  *   `TlsServerIdentity`, `TlsCipherSuite`, `TlsNamedGroup`, ALPN, SNI, X25519 /

@@ -1,0 +1,144 @@
+import parent core;
+
+/**
+ * Result of polling a stackless `Future<T>`: either pending (`isPending`) or
+ * completed with a value of type `T` (`isReady`).
+ *
+ * Zero-allocation value type mirroring `Maybe<T>`, serving as the foundation
+ * for Mar's Tokio-style `AsyncRuntime` and native `async`/`await` state machines.
+ *
+ * @see Future
+ * @see TaskContext
+ * @since 0.1.7
+ */
+struct Poll<T> {
+  private boolean readyFlag;
+  private T val;
+
+  /** Whether this poll result contains a completed value. */
+  boolean isReady => readyFlag;
+
+  /** Whether the future is not yet complete and has registered a `Waker`. */
+  boolean isPending => !readyFlag;
+
+  /** Creates a pending `Poll<T>`. */
+  Poll() {
+    this.readyFlag = false;
+  }
+
+  /** Creates a ready `Poll<T>` holding `value`. */
+  Poll(T value) {
+    this.readyFlag = true;
+    this.val = value;
+  }
+
+  /** Returns a pending `Poll<T>`. */
+  static Poll<T> pending() {
+    return Poll<T>();
+  }
+
+  /** Returns a ready `Poll<T>` containing `value`. */
+  static Poll<T> ready(T value) {
+    return Poll<T>(value);
+  }
+
+  /**
+   * Extracts the ready value.
+   *
+   * @throws IllegalStateException If called on a pending `Poll<T>`.
+   */
+  T unwrap() {
+    if (!readyFlag) {
+      throw new IllegalStateException("Called unwrap() on Poll.pending");
+    }
+    return val;
+  }
+
+  /** Transforms a ready value via `mapper`, preserving pending state unchanged. */
+  <R> Poll<R> map(Function<T, R> mapper) {
+    if (!readyFlag) {
+      return Poll<R>();
+    }
+    if (mapper == null) {
+      throw new NullPointerException("mapper must not be null.");
+    }
+    return Poll<R>(mapper.apply(val));
+  }
+
+  @Override
+  string toString() {
+    if (!readyFlag) {
+      return "Poll.pending";
+    }
+    return "Poll.ready(\{val})";
+  }
+}
+
+/** Convenience factory returning a ready `Poll<T>` with inferred type argument. */
+<T> Poll<T> poll_ready(T value) {
+  return Poll<T>(value);
+}
+
+/** Convenience factory returning a pending `Poll<T>`. */
+<T> Poll<T> poll_pending() {
+  return Poll<T>();
+}
+
+/**
+ * Thread-safe handle used by I/O reactors, timers, and channels to notify an
+ * executor that a pending `Future<T>` can make progress and should be polled again.
+ *
+ * @see TaskContext
+ * @see Future
+ * @since 0.1.7
+ */
+interface Waker {
+  /** Signals the associated task scheduler to re-poll the task. */
+  void wake();
+}
+
+/**
+ * Polling context passed to `Future<T>.poll(TaskContext)` carrying the active
+ * task's `Waker`.
+ *
+ * @see Waker
+ * @see Future
+ * @since 0.1.7
+ */
+class TaskContext {
+  private Waker wakerRef;
+
+  /** Creates a `TaskContext` backed by `waker`. */
+  TaskContext(Waker waker) {
+    if (waker == null) {
+      throw new NullPointerException("waker must not be null.");
+    }
+    this.wakerRef = waker;
+  }
+
+  /** Returns the `Waker` associated with the currently polled task. */
+  Waker waker => wakerRef;
+
+  /** Convenience shortcut invoking `waker.wake()`. */
+  void wake() {
+    wakerRef.wake();
+  }
+}
+
+/**
+ * Core stackless asynchronous computation protocol (Tokio / Rust `Future` model).
+ *
+ * A `Future<T>` is driven to completion by repeatedly calling `poll(TaskContext)`:
+ * - Return `Poll<T>.ready(value)` when the computation finishes;
+ * - Return `Poll<T>.pending()` after arranging for `cx.waker.wake()` to be called
+ *   when readiness (timer, I/O event, channel, or child future) arrives.
+ *
+ * @see Poll
+ * @see Waker
+ * @see TaskContext
+ * @since 0.1.7
+ */
+interface Future<T> {
+  /** Attempts to resolve this future to a final value without blocking the OS thread. */
+  Poll<T> poll(TaskContext cx);
+}

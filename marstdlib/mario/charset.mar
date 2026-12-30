@@ -199,14 +199,14 @@ public class ByteReader {
   private ubyte[16] stack;
   private ulong pushCount;
 
+  /** Whether one or more pushed-back bytes are currently buffered. */
+  public boolean hasBuffered => pushCount > 0;
+
   /**
    * Creates a `ByteReader` wrapping `in`.
    *
    * @throws NullPointerException If `in` is `null`.
    */
-  /** Whether one or more pushed-back bytes are currently buffered. */
-  public boolean hasBuffered => pushCount > 0;
-
   public ByteReader(InputStream in) {
     this.in = not_null(in, "in");
     this.pushCount = 0;

@@ -21,6 +21,7 @@ internal class ThreadState implements ExecutionContext {
   internal ArrayList<AmbientCarrier> activeAmbients;
   internal AmbientSnapshot[] inheritedAmbients;
   internal FiberState activeFiber;
+  internal AsyncRuntime activeAsyncRuntime;
   internal ArrayList<FiberState> doneFiberWaiters;
 
   internal ThreadState(string nameVal) {
@@ -36,6 +37,7 @@ internal class ThreadState implements ExecutionContext {
     this.activeAmbients = new ArrayList<AmbientCarrier>(4);
     this.inheritedAmbients = new AmbientSnapshot[0];
     this.activeFiber = null;
+    this.activeAsyncRuntime = null;
     this.doneFiberWaiters = new ArrayList<FiberState>(2);
   }
 

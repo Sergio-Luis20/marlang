@@ -460,7 +460,34 @@ public final class GenericInstantiator {
         }
 
         if (best.size() > 1) {
-            return new AmbiguousGeneric(best.stream().map(ScoredCandidate::template).toList());
+            List<ScoredCandidate> mostSpecific = new ArrayList<>();
+            for (ScoredCandidate cand : best) {
+                CompositeSemanticType candOwner = cand.template().ownerType();
+                boolean shadowed = false;
+                if (candOwner != null) {
+                    for (ScoredCandidate other : best) {
+                        if (other == cand) {
+                            continue;
+                        }
+                        CompositeSemanticType otherOwner = other.template().ownerType();
+                        if (otherOwner != null
+                                && otherOwner != candOwner
+                                && other.template().isStatic() == cand.template().isStatic()
+                                && otherOwner.isSubtypeOf(candOwner)) {
+                            shadowed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!shadowed) {
+                    mostSpecific.add(cand);
+                }
+            }
+            if (mostSpecific.size() == 1) {
+                best = mostSpecific;
+            } else {
+                return new AmbiguousGeneric(mostSpecific.stream().map(ScoredCandidate::template).toList());
+            }
         }
 
         ScoredCandidate winner = best.getFirst();
