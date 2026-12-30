@@ -5,6 +5,7 @@ import parent net;
 
 private extern void* LoadLibraryA(const byte* lpLibFileName);
 private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
+private extern uint WaitForMultipleObjects(uint nCount, void** lpHandles, int bWaitAll, uint dwMilliseconds);
 
 private const ushort WIN_AF_INET     = 2;
 private const ushort WIN_AF_INET6    = 23;
@@ -38,6 +39,14 @@ private const int WSA_ECONNRESET     = 10054;
 private const int WSA_ETIMEDOUT      = 10060;
 private const int WSA_ECONNREFUSED   = 10061;
 private const ulong WIN_INVALID_SOCK = ~0ul;
+private const int WIN_FD_READ    = 0x01;
+private const int WIN_FD_WRITE   = 0x02;
+private const int WIN_FD_ACCEPT  = 0x08;
+private const int WIN_FD_CONNECT = 0x10;
+private const int WIN_FD_CLOSE   = 0x20;
+private const uint WIN_NET_INFINITE      = 0xFFFF_FFFFu32;
+private const uint WIN_NET_WAIT_OBJECT_0 = 0x0000_0000u32;
+private const uint WIN_NET_WAIT_TIMEOUT  = 0x0000_0102u32;
 
 private struct WinAddrInfo {
   public int ai_flags;
@@ -79,6 +88,9 @@ private class WinsockApi {
   public void* fnWSAPoll;
   public void* fnGetAddrInfo;
   public void* fnFreeAddrInfo;
+  public void* fnWSACreateEvent;
+  public void* fnWSACloseEvent;
+  public void* fnWSAEventSelect;
 
   public WinsockApi() {
     this.initialized = false;
@@ -113,6 +125,9 @@ private class WinsockApi {
     fnWSAPoll         = requireProc(mod, c"WSAPoll");
     fnGetAddrInfo     = requireProc(mod, c"getaddrinfo");
     fnFreeAddrInfo    = requireProc(mod, c"freeaddrinfo");
+    fnWSACreateEvent  = requireProc(mod, c"WSACreateEvent");
+    fnWSACloseEvent   = requireProc(mod, c"WSACloseEvent");
+    fnWSAEventSelect  = requireProc(mod, c"WSAEventSelect");
 
     ubyte[512] wsaData;
     mem.fill((void*) &wsaData[0], 0, 512);
@@ -298,20 +313,50 @@ private void win_set_nb(ulong sock, boolean enabled) {
   }
 }
 
+private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long timeoutMillis) {
+  check_interrupted();
+  void*() createEvFn = (void*()) WS.fnWSACreateEvent;
+  int(void*) closeEvFn = (int(void*)) WS.fnWSACloseEvent;
+  int(ulong, void*, int) selFn = (int(ulong, void*, int)) WS.fnWSAEventSelect;
+
+  void* sockEv = createEvFn();
+  if (sockEv == null) {
+    win_throw_net_error("WSACreateEvent", win_last_error());
+  }
+  try {
+    if (selFn(sock, sockEv, netEvents) != 0) {
+      win_throw_net_error("WSAEventSelect", win_last_error());
+    }
+    void*[2] handles;
+    handles[0] = sockEv;
+    handles[1] = (void*) current_thread_wake_handle();
+    uint waitMs = timeoutMillis <= 0l ? WIN_NET_INFINITE
+      : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFFu32 : (uint) timeoutMillis);
+    uint rc = WaitForMultipleObjects(2u32, &handles[0], 0, waitMs);
+    if (rc == WIN_NET_WAIT_OBJECT_0 + 1u32) {
+      check_interrupted();
+      return false;
+    }
+    if (rc == WIN_NET_WAIT_TIMEOUT) {
+      return false;
+    }
+    if (rc != WIN_NET_WAIT_OBJECT_0) {
+      win_throw_net_error("WaitForMultipleObjects(socket)", win_last_error());
+    }
+    return true;
+  } finally {
+    selFn(sock, null, 0);
+    closeEvFn(sockEv);
+  }
+}
+
 @Actual internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis) {
+  check_interrupted();
   WS.ensureLoaded();
   ulong sock = (ulong) handle;
   ubyte[128] sa;
   int saLen = win_encode_sockaddr(addr, &sa[0]);
   int(ulong, const void*, int) connFn = (int(ulong, const void*, int)) WS.fnConnect;
-
-  if (timeoutMillis <= 0) {
-    if (connFn(sock, (const void*) &sa[0], saLen) != 0) {
-      int err = win_last_error();
-      throw new ConnectException("Failed to connect to \{addr} (WSA error \{err})", err);
-    }
-    return;
-  }
 
   win_set_nb(sock, true);
   try {
@@ -324,18 +369,9 @@ private void win_set_nb(ulong sock, boolean enabled) {
       throw new ConnectException("Failed to connect to \{addr} (WSA error \{err})", err);
     }
 
-    WinPollFd pfd;
-    pfd.fd = sock;
-    pfd.events = WIN_POLLWRNORM;
-    pfd.revents = 0;
-    int tms = timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis;
-    int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
-    int prc = pollFn(&pfd, 1u32, tms);
-    if (prc == 0) {
+    boolean ready = win_wait_socket_interruptible(sock, WIN_FD_CONNECT | WIN_FD_CLOSE, timeoutMillis);
+    if (!ready) {
       throw new SocketTimeoutException("Connect to \{addr} timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-    }
-    if (prc < 0) {
-      win_throw_net_error("WSAPoll(connect)", win_last_error());
     }
 
     int soErr = 0;
@@ -352,89 +388,348 @@ private void win_set_nb(ulong sock, boolean enabled) {
   }
 }
 
+@Actual internal boolean native_socket_connect_nb(long handle, SocketAddr addr) {
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  win_set_nb(sock, true);
+  ubyte[128] sa;
+  int saLen = win_encode_sockaddr(addr, &sa[0]);
+  int(ulong, const void*, int) connFn = (int(ulong, const void*, int)) WS.fnConnect;
+  int rc = connFn(sock, (const void*) &sa[0], saLen);
+  if (rc == 0) {
+    return true;
+  }
+  int err = win_last_error();
+  if (err == WSA_EWOULDBLOCK || err == WSA_EINPROGRESS) {
+    return false;
+  }
+  throw new ConnectException("Failed to connect to \{addr} (WSA error \{err})", err);
+}
+
+@Actual internal boolean native_socket_finish_connect(long handle) {
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  WinPollFd pfd;
+  pfd.fd = sock;
+  pfd.events = WIN_POLLWRNORM;
+  pfd.revents = 0;
+  int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
+  int prc = pollFn(&pfd, 1u32, 0);
+  if (prc == 0) {
+    return false;
+  }
+  if (prc < 0) {
+    win_throw_net_error("WSAPoll(finishConnect)", win_last_error());
+  }
+  int soErr = 0;
+  int optLen = 4;
+  int(ulong, int, int, void*, int*) gsoFn = (int(ulong, int, int, void*, int*)) WS.fnGetSockOpt;
+  if (gsoFn(sock, WIN_SOL_SOCKET, WIN_SO_ERROR, (void*) &soErr, &optLen) != 0) {
+    win_throw_net_error("getsockopt(SO_ERROR)", win_last_error());
+  }
+  if (soErr != 0) {
+    throw new ConnectException("Async TCP connect failed (WSA error \{soErr})", soErr);
+  }
+  return true;
+}
+
 @Actual internal NativeAcceptResult native_socket_accept(long handle, long timeoutMillis, boolean nonBlockingTry) {
   WS.ensureLoaded();
   ulong sock = (ulong) handle;
+  ulong(ulong, void*, int*) acceptFn = (ulong(ulong, void*, int*)) WS.fnAccept;
 
-  if (nonBlockingTry || timeoutMillis > 0) {
+  if (nonBlockingTry) {
     WinPollFd pfd;
     pfd.fd = sock;
     pfd.events = WIN_POLLRDNORM;
     pfd.revents = 0;
-    int tms = nonBlockingTry ? 0 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
     int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
-    int prc = pollFn(&pfd, 1u32, tms);
+    int prc = pollFn(&pfd, 1u32, 0);
     if (prc == 0) {
-      if (nonBlockingTry) {
-        return NativeAcceptResult(-1, SocketAddr(), false);
-      }
-      throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-    }
-    if (prc < 0) {
-      win_throw_net_error("WSAPoll(accept)", win_last_error());
-    }
-  }
-
-  ubyte[128] sa;
-  int saLen = 128;
-  ulong(ulong, void*, int*) acceptFn = (ulong(ulong, void*, int*)) WS.fnAccept;
-  ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
-  if (client == WIN_INVALID_SOCK) {
-    int err = win_last_error();
-    if (nonBlockingTry && err == WSA_EWOULDBLOCK) {
       return NativeAcceptResult(-1, SocketAddr(), false);
     }
-    win_throw_net_error("accept", err);
+    if (prc < 0) {
+      win_throw_net_error("WSAPoll(tryAccept)", win_last_error());
+    }
+    ubyte[128] sa;
+    int saLen = 128;
+    ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
+    if (client == WIN_INVALID_SOCK) {
+      int err = win_last_error();
+      if (err == WSA_EWOULDBLOCK) {
+        return NativeAcceptResult(-1, SocketAddr(), false);
+      }
+      win_throw_net_error("accept", err);
+    }
+    return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
   }
-  return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
+
+  // Interruptible blocking accept
+  check_interrupted();
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  win_set_nb(sock, true);
+  try {
+    while (true) {
+      check_interrupted();
+      ubyte[128] sa;
+      int saLen = 128;
+      ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
+      if (client != WIN_INVALID_SOCK) {
+        win_set_nb(client, false);
+        return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
+      }
+      int err = win_last_error();
+      if (err != WSA_EWOULDBLOCK) {
+        win_throw_net_error("accept", err);
+      }
+      long remMs = -1l;
+      if (hasDeadline) {
+        remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+        }
+      }
+      boolean ready = win_wait_socket_interruptible(sock, WIN_FD_ACCEPT | WIN_FD_CLOSE, remMs);
+      if (!ready && hasDeadline) {
+        throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+      }
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
 }
 
-@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len) {
-  if (len == 0) {
-    return 0;
+@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len, long timeoutMillis) {
+  if (len == 0ul) {
+    return 0ul;
+  }
+  check_interrupted();
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  int(ulong, void*, int, int) recvFn = (int(ulong, void*, int, int)) WS.fnRecv;
+
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  win_set_nb(sock, true);
+  try {
+    while (true) {
+      check_interrupted();
+      int n = recvFn(sock, (void*) buf, chunk, 0);
+      if (n >= 0) {
+        return (ulong) n;
+      }
+      int err = win_last_error();
+      if (err == WSA_EWOULDBLOCK) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+          }
+        }
+        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_READ | WIN_FD_CLOSE, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+        }
+        continue;
+      }
+      if (err == WSA_ECONNRESET) {
+        throw new NetException("Connection reset by peer (WSA \{err})", err);
+      }
+      win_throw_net_error("recv", err);
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
+}
+
+@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len, long timeoutMillis) {
+  if (len == 0ul) {
+    return 0ul;
+  }
+  check_interrupted();
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  int(ulong, const void*, int, int) sendFn = (int(ulong, const void*, int, int)) WS.fnSend;
+
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  win_set_nb(sock, true);
+  try {
+    while (true) {
+      check_interrupted();
+      int n = sendFn(sock, (const void*) buf, chunk, 0);
+      if (n >= 0) {
+        return (ulong) n;
+      }
+      int err = win_last_error();
+      if (err == WSA_EWOULDBLOCK) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+          }
+        }
+        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_WRITE | WIN_FD_CLOSE, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+        }
+        continue;
+      }
+      win_throw_net_error("send", err);
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
+}
+
+@Actual internal NativeTryBytes native_socket_try_recv(long handle, ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return NativeTryBytes(true, 0ul);
   }
   WS.ensureLoaded();
   int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
   int(ulong, void*, int, int) recvFn = (int(ulong, void*, int, int)) WS.fnRecv;
   int n = recvFn((ulong) handle, (void*) buf, chunk, 0);
-  if (n < 0) {
-    int err = win_last_error();
-    if (err == WSA_ECONNRESET) {
-      throw new NetException("Connection reset by peer (WSA \{err})", err);
-    }
-    win_throw_net_error("recv", err);
+  if (n >= 0) {
+    return NativeTryBytes(true, (ulong) n);
   }
-  return (ulong) n;
+  int err = win_last_error();
+  if (err == WSA_EWOULDBLOCK) {
+    return NativeTryBytes(false, 0ul);
+  }
+  if (err == WSA_ECONNRESET) {
+    throw new NetException("Connection reset by peer (WSA \{err})", err);
+  }
+  win_throw_net_error("tryRecv", err);
+  return NativeTryBytes(false, 0ul);
 }
 
-@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len) {
-  if (len == 0) {
-    return 0;
+@Actual internal NativeTryBytes native_socket_try_send(long handle, const ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return NativeTryBytes(true, 0ul);
   }
   WS.ensureLoaded();
   int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
   int(ulong, const void*, int, int) sendFn = (int(ulong, const void*, int, int)) WS.fnSend;
   int n = sendFn((ulong) handle, (const void*) buf, chunk, 0);
-  if (n < 0) {
-    win_throw_net_error("send", win_last_error());
+  if (n >= 0) {
+    return NativeTryBytes(true, (ulong) n);
   }
-  return (ulong) n;
+  int err = win_last_error();
+  if (err == WSA_EWOULDBLOCK) {
+    return NativeTryBytes(false, 0ul);
+  }
+  win_throw_net_error("trySend", err);
+  return NativeTryBytes(false, 0ul);
 }
 
-@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len) {
+@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len, long timeoutMillis) {
+  check_interrupted();
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  int(ulong, void*, int, int, void*, int*) rfFn = (int(ulong, void*, int, int, void*, int*)) WS.fnRecvFrom;
+
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  win_set_nb(sock, true);
+  try {
+    while (true) {
+      check_interrupted();
+      ubyte[128] sa;
+      int saLen = 128;
+      int n = rfFn(sock, (void*) buf, chunk, 0, (void*) &sa[0], &saLen);
+      if (n >= 0) {
+        return NativeUdpRecv((ulong) n, win_decode_sockaddr(&sa[0]));
+      }
+      int err = win_last_error();
+      if (err == WSA_EWOULDBLOCK) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+          }
+        }
+        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_READ | WIN_FD_CLOSE, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+        }
+        continue;
+      }
+      win_throw_net_error("recvfrom", err);
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
+}
+
+@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target, long timeoutMillis) {
+  check_interrupted();
+  WS.ensureLoaded();
+  ulong sock = (ulong) handle;
+  int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
+  ubyte[128] sa;
+  int saLen = win_encode_sockaddr(target, &sa[0]);
+  int(ulong, const void*, int, int, const void*, int) stFn =
+    (int(ulong, const void*, int, int, const void*, int)) WS.fnSendTo;
+
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  win_set_nb(sock, true);
+  try {
+    while (true) {
+      check_interrupted();
+      int n = stFn(sock, (const void*) buf, chunk, 0, (const void*) &sa[0], saLen);
+      if (n >= 0) {
+        return (ulong) n;
+      }
+      int err = win_last_error();
+      if (err == WSA_EWOULDBLOCK) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+          }
+        }
+        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_WRITE | WIN_FD_CLOSE, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+        }
+        continue;
+      }
+      win_throw_net_error("sendto", err);
+    }
+  } finally {
+    win_set_nb(sock, false);
+  }
+}
+
+@Actual internal NativeTryUdpRecv native_socket_try_recv_from(long handle, ubyte* buf, ulong len) {
   WS.ensureLoaded();
   int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
   ubyte[128] sa;
   int saLen = 128;
   int(ulong, void*, int, int, void*, int*) rfFn = (int(ulong, void*, int, int, void*, int*)) WS.fnRecvFrom;
   int n = rfFn((ulong) handle, (void*) buf, chunk, 0, (void*) &sa[0], &saLen);
-  if (n < 0) {
-    win_throw_net_error("recvfrom", win_last_error());
+  if (n >= 0) {
+    return NativeTryUdpRecv(true, (ulong) n, win_decode_sockaddr(&sa[0]));
   }
-  return NativeUdpRecv((ulong) n, win_decode_sockaddr(&sa[0]));
+  int err = win_last_error();
+  if (err == WSA_EWOULDBLOCK) {
+    return NativeTryUdpRecv(false, 0ul, SocketAddr());
+  }
+  win_throw_net_error("tryRecvFrom", err);
+  return NativeTryUdpRecv(false, 0ul, SocketAddr());
 }
 
-@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
+@Actual internal NativeTryBytes native_socket_try_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
   WS.ensureLoaded();
   int chunk = len > 0x7FFF_FFFFul ? 0x7FFF_FFFF : (int) len;
   ubyte[128] sa;
@@ -442,10 +737,15 @@ private void win_set_nb(ulong sock, boolean enabled) {
   int(ulong, const void*, int, int, const void*, int) stFn =
     (int(ulong, const void*, int, int, const void*, int)) WS.fnSendTo;
   int n = stFn((ulong) handle, (const void*) buf, chunk, 0, (const void*) &sa[0], saLen);
-  if (n < 0) {
-    win_throw_net_error("sendto", win_last_error());
+  if (n >= 0) {
+    return NativeTryBytes(true, (ulong) n);
   }
-  return (ulong) n;
+  int err = win_last_error();
+  if (err == WSA_EWOULDBLOCK) {
+    return NativeTryBytes(false, 0ul);
+  }
+  win_throw_net_error("trySendTo", err);
+  return NativeTryBytes(false, 0ul);
 }
 
 @Actual internal void native_socket_shutdown(long handle, int mode) {

@@ -1,0 +1,30 @@
+/**module
+ * Native OS threads, universal thread interruption, non-blocking I/O polling,
+ * lock-free atomics, interruptible synchronization primitives, channels, and
+ * structured concurrency for Mar.
+ *
+ * Provides:
+ * - Lock-free atomics backed by LLVM `seq_cst` intrinsics: `AtomicBool`,
+ *   `AtomicInt`, `AtomicLong`, `AtomicULong`, and `memory_fence`;
+ * - Interruptible OS threads: `JoinHandle<T>`, `spawn`, `spawn_named`,
+ *   `spawn_run`, `sleep`, `sleep_millis`, `yield_now`, `current_thread_id`,
+ *   `is_interrupted`, `check_interrupted`, `current_thread_wake_handle`,
+ *   and `wait_interruptible_millis`;
+ * - Non-blocking I/O reactor primitives: `IOPoller`, `IOWaker`, `IOSource`,
+ *   `IOInterest`, `IOToken`, and `IOEvent` (interruptible across Windows/POSIX);
+ * - Interruptible synchronization primitives: `Mutex<T>` / `MutexGuard<T>`,
+ *   `RwLock<T>` / `ReadGuard<T>` / `WriteGuard<T>`, `Semaphore`,
+ *   `CountDownLatch`, `CyclicBarrier` (`BrokenBarrierException`), `Once`,
+ *   and `CancelTokenSource` / `CancelToken` (`CancellationException`);
+ * - Thread-safe MPMC `Channel<T>` (bounded and unbounded);
+ * - `ThreadPool` (implementing `core.Executor` for native `swap (pool) { ... }`
+ *   support), `FutureHandle<T>`, and structured `ThreadScope`.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import mem;
+import time;
+
+import child concurrent.*;

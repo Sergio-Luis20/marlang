@@ -155,7 +155,7 @@ final class LlvmDummyCodegen {
         runtime.requireArcRuntime();
         runtime.requireExceptionRuntime();
         runtime.declareMemcpy();
-        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         boolean isLinkonce = cg.isLinkonceType(owner) && !isPrivate;
         String mangled = NameMangler.mangleDummyCloneFunction(owner);
         FunctionBuilder fn = new FunctionBuilder(
@@ -432,7 +432,7 @@ final class LlvmDummyCodegen {
 
     void emitStaticDummyDescriptor(CompositeSemanticType owner) {
         runtime.declareDummyTypes();
-        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         boolean isLinkonce = cg.isLinkonceType(owner);
         List<FieldSymbol> fields = owner.allInstanceFields();
 

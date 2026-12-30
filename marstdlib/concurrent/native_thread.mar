@@ -1,0 +1,15 @@
+import parent concurrent;
+
+@Expect internal long native_thread_spawn(ulong slotId);
+@Expect internal void native_thread_join(long handle);
+@Expect internal void native_thread_detach(long handle);
+@Expect internal ulong native_thread_current_id();
+@Expect internal void native_thread_yield();
+
+@Expect internal long native_event_create();
+@Expect internal void native_event_signal(long ev);
+@Expect internal void native_event_reset(long ev);
+@Expect internal boolean native_event_wait(long ev, long timeoutMillis);
+@Expect internal int native_event_wait2(long evA, long evB, long timeoutMillis);
+@Expect internal void native_event_destroy(long ev);
+@Expect internal long native_event_wait_handle(long ev);

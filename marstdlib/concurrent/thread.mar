@@ -1,0 +1,380 @@
+import parent concurrent;
+
+// ==================== Per-Thread Interruption & Parking State ====================
+
+internal class ThreadState {
+  internal ulong osThreadId;
+  internal string nameVal;
+  internal AtomicBool interruptedFlag;
+  internal AtomicBool finishedFlag;
+  internal long wakeEvent;
+  internal long doneEvent;
+  internal Throwable uncaughtError;
+
+  internal ThreadState(string nameVal) {
+    this.osThreadId = 0ul;
+    this.nameVal = nameVal;
+    this.interruptedFlag = new AtomicBool(false);
+    this.finishedFlag = new AtomicBool(false);
+    this.wakeEvent = native_event_create();
+    this.doneEvent = native_event_create();
+    this.uncaughtError = null;
+  }
+
+  internal void interrupt() {
+    interruptedFlag.store(true);
+    native_event_signal(wakeEvent);
+  }
+
+  internal void markFinished() {
+    finishedFlag.store(true);
+    native_event_signal(doneEvent);
+  }
+
+  internal void checkAndClearInterrupt() {
+    if (interruptedFlag.exchange(false)) {
+      native_event_reset(wakeEvent);
+      throw new InterruptedException("Thread '\{nameVal}' was interrupted");
+    }
+  }
+}
+
+private class MonitorLock {}
+
+private const MonitorLock THREAD_REG_LOCK = new MonitorLock();
+private HashMap<ulong, ThreadState> THREAD_REGISTRY = null;
+
+internal ThreadState current_thread_state() {
+  ulong tid = native_thread_current_id();
+  synchronized (THREAD_REG_LOCK) {
+    if (THREAD_REGISTRY == null) {
+      THREAD_REGISTRY = new HashMap<ulong, ThreadState>();
+    }
+    Maybe<ThreadState> found = THREAD_REGISTRY.tryGet(tid);
+    if (found.isPresent) {
+      return found.unwrap();
+    }
+    ThreadState mainState = new ThreadState("main");
+    mainState.osThreadId = tid;
+    THREAD_REGISTRY.put(tid, mainState);
+    return mainState;
+  }
+}
+
+private void register_thread_state(ulong tid, ThreadState st) {
+  synchronized (THREAD_REG_LOCK) {
+    if (THREAD_REGISTRY == null) {
+      THREAD_REGISTRY = new HashMap<ulong, ThreadState>();
+    }
+    st.osThreadId = tid;
+    THREAD_REGISTRY.put(tid, st);
+  }
+}
+
+private void unregister_thread_state(ulong tid) {
+  synchronized (THREAD_REG_LOCK) {
+    if (THREAD_REGISTRY != null) {
+      THREAD_REGISTRY.remove(tid);
+    }
+  }
+}
+
+// ==================== Public Thread Status & Sleep Functions ====================
+
+/** Returns the OS-assigned numeric identifier of the calling thread. */
+public ulong current_thread_id() {
+  return native_thread_current_id();
+}
+
+/** Returns the name of the calling thread (`"main"` for the initial thread). */
+public string current_thread_name() {
+  return current_thread_state().nameVal;
+}
+
+/** Returns `true` if the calling thread has a pending interrupt (without clearing it). */
+public boolean is_interrupted() {
+  return current_thread_state().interruptedFlag.load();
+}
+
+/**
+ * Checks whether the calling thread has been interrupted; if so, clears the
+ * interrupt status and **immediately throws `InterruptedException`**.
+ */
+public void check_interrupted() {
+  current_thread_state().checkAndClearInterrupt();
+}
+
+/** Hints to the OS scheduler to yield the current thread's time slice. */
+public void yield_now() {
+  native_thread_yield();
+}
+
+/**
+ * Suspends the calling thread for `duration`.
+ *
+ * Unlike blocking sleeps that ignore interrupts, calling `handle.interrupt()`
+ * wakes this thread immediately via its native wake handle and throws
+ * `InterruptedException`.
+ *
+ * @throws InterruptedException If the thread is interrupted before or during sleep.
+ */
+public void sleep(Duration duration) {
+  ThreadState st = current_thread_state();
+  st.checkAndClearInterrupt();
+  long totalMs = duration.toMillis();
+  if (totalMs <= 0l) {
+    return;
+  }
+  Instant deadline = Instant.now().plus(duration);
+  while (true) {
+    st.checkAndClearInterrupt();
+    Duration rem = deadline.remaining();
+    long remMs = rem.toMillis();
+    if (remMs <= 0l) {
+      return;
+    }
+    boolean woken = native_event_wait(st.wakeEvent, remMs);
+    if (woken || st.interruptedFlag.load()) {
+      st.checkAndClearInterrupt();
+    }
+  }
+}
+
+/** Interruptible sleep for `millis` milliseconds. */
+public void sleep_millis(long millis) {
+  sleep(Duration.ofMillis(millis));
+}
+
+/**
+ * Returns the calling thread's native OS interrupt wake handle:
+ * - On Windows: a manual-reset Win32 `HANDLE` (`CreateEventW`) signaled when
+ *   this thread is interrupted (suitable for `WaitForMultipleObjects`).
+ * - On POSIX: the readable file descriptor (`int`) of this thread's wake pipe
+ *   (suitable for `poll` / `epoll` / `kqueue`).
+ *
+ * @since 0.1.7
+ */
+public long current_thread_wake_handle() {
+  return native_event_wait_handle(current_thread_state().wakeEvent);
+}
+
+/**
+ * Waits up to `millis` milliseconds on the calling thread's wake handle,
+ * throwing `InterruptedException` immediately if interrupted.
+ *
+ * Returns `false` if the wait timed out normally without interruption.
+ *
+ * @since 0.1.7
+ */
+public boolean wait_interruptible_millis(long millis) {
+  ThreadState st = current_thread_state();
+  st.checkAndClearInterrupt();
+  if (millis <= 0l) {
+    return false;
+  }
+  boolean woken = native_event_wait(st.wakeEvent, millis);
+  if (woken || st.interruptedFlag.load()) {
+    st.checkAndClearInterrupt();
+  }
+  return false;
+}
+
+
+// ==================== Internal Thread Launch Trampoline ====================
+
+private class LaunchSlot {
+  internal ulong id;
+  internal Runnable runner;
+  internal ThreadState state;
+
+  internal LaunchSlot(ulong id, Runnable runner, ThreadState state) {
+    this.id = id;
+    this.runner = runner;
+    this.state = state;
+  }
+}
+
+private const MonitorLock LAUNCH_LOCK = new MonitorLock();
+private HashMap<ulong, LaunchSlot> LAUNCH_SLOTS = null;
+private AtomicULong NEXT_LAUNCH_ID = new AtomicULong(1ul);
+
+internal void mar_thread_entry(ulong slotId) {
+  LaunchSlot slot = null;
+  synchronized (LAUNCH_LOCK) {
+    if (LAUNCH_SLOTS != null) {
+      Maybe<LaunchSlot> opt = LAUNCH_SLOTS.remove(slotId);
+      if (opt.isPresent) {
+        slot = opt.unwrap();
+      }
+    }
+  }
+  if (slot == null) {
+    return;
+  }
+
+  ulong tid = native_thread_current_id();
+  register_thread_state(tid, slot.state);
+  try {
+    slot.runner.run();
+  } catch (Throwable ex) {
+    slot.state.uncaughtError = ex;
+  } finally {
+    slot.state.markFinished();
+    unregister_thread_state(tid);
+  }
+}
+
+// ==================== JoinHandle<T> & Spawn Functions ====================
+
+/**
+ * Handle to a running OS thread that produces a result of type `T`.
+ *
+ * Supports universal interruption (`interrupt()`), interruptible `join()` and
+ * `joinTimeout(Duration)`, and automatic exception propagation from the child
+ * thread to the joining caller.
+ *
+ * @see spawn
+ * @see spawn_run
+ * @see ThreadScope
+ * @since 0.1.7
+ */
+public class JoinHandle<T> {
+  internal long osHandle;
+  private ThreadState state;
+  private boolean joinedOrDetached;
+  internal T resultVal;
+  internal boolean hasResult;
+
+  internal JoinHandle(long osHandle, ThreadState state) {
+    this.osHandle = osHandle;
+    this.state = state;
+    this.joinedOrDetached = false;
+    this.hasResult = false;
+  }
+
+  /** Name assigned to this thread. */
+  public string name => state.nameVal;
+
+  /** OS thread identifier (`0` if the thread has not finished registering yet). */
+  public ulong threadId => state.osThreadId;
+
+  /** Whether this thread has finished executing. */
+  public boolean isFinished => state.finishedFlag.load();
+
+  /**
+   * Interrupts this thread, waking it immediately from any `sleep`, `join`,
+   * synchronization primitive, or interruptible I/O call so it throws
+   * `InterruptedException`.
+   */
+  public void interrupt() {
+    state.interrupt();
+  }
+
+  /**
+   * Waits (interruptibly) for this thread to finish and returns its result.
+   *
+   * @throws InterruptedException If the *calling* thread is interrupted while waiting.
+   * @throws Throwable Re-throws any uncaught exception thrown by the child thread.
+   */
+  public T join() {
+    ThreadState caller = current_thread_state();
+    while (!state.finishedFlag.load()) {
+      caller.checkAndClearInterrupt();
+      int which = native_event_wait2(state.doneEvent, caller.wakeEvent, -1l);
+      if (which == 2 || caller.interruptedFlag.load()) {
+        caller.checkAndClearInterrupt();
+      }
+    }
+    synchronized (this) {
+      if (!joinedOrDetached && osHandle != 0l) {
+        native_thread_join(osHandle);
+        osHandle = 0l;
+        joinedOrDetached = true;
+      }
+    }
+    if (state.uncaughtError != null) {
+      throw state.uncaughtError;
+    }
+    return resultVal;
+  }
+
+  /**
+   * Waits (interruptibly) up to `timeout` for this thread to finish, returning
+   * `some(result)` if completed or `Maybe.none()` on timeout.
+   */
+  public Maybe<T> joinTimeout(Duration timeout) {
+    ThreadState caller = current_thread_state();
+    caller.checkAndClearInterrupt();
+    Instant deadline = Instant.now().plus(timeout);
+    while (!state.finishedFlag.load()) {
+      caller.checkAndClearInterrupt();
+      long remMs = deadline.remaining().toMillis();
+      if (remMs <= 0l) {
+        return Maybe<T>.none();
+      }
+      int which = native_event_wait2(state.doneEvent, caller.wakeEvent, remMs);
+      if (which == 2 || caller.interruptedFlag.load()) {
+        caller.checkAndClearInterrupt();
+      }
+    }
+    return some(join());
+  }
+
+  /** Detaches the underlying OS thread handle so its resources are reclaimed automatically on exit. */
+  public synchronized void detach() {
+    if (!joinedOrDetached && osHandle != 0l) {
+      native_thread_detach(osHandle);
+      osHandle = 0l;
+      joinedOrDetached = true;
+    }
+  }
+}
+
+/** Spawns a named OS thread executing `task` and returning a typed `JoinHandle<T>`. */
+public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
+  if (task == null) throw new NullPointerException("task must not be null.");
+  ThreadState st = new ThreadState(name);
+  JoinHandle<T> handle = new JoinHandle<T>(0l, st);
+  ulong slotId = NEXT_LAUNCH_ID.fetchAdd(1ul);
+
+  Runnable wrapper = () -> {
+    T val = task.get();
+    handle.resultVal = val;
+    handle.hasResult = true;
+  };
+  LaunchSlot slot = new LaunchSlot(slotId, wrapper, st);
+
+  synchronized (LAUNCH_LOCK) {
+    if (LAUNCH_SLOTS == null) {
+      LAUNCH_SLOTS = new HashMap<ulong, LaunchSlot>();
+    }
+    LAUNCH_SLOTS.put(slotId, slot);
+  }
+
+  long osHandle = native_thread_spawn(slotId);
+  handle.osHandle = osHandle;
+  return handle;
+}
+
+/** Spawns an OS thread executing `task` and returning a typed `JoinHandle<T>`. */
+public <T> JoinHandle<T> spawn(Supplier<T> task) {
+  return spawn_named("mar-worker", task);
+}
+
+/** Spawns an OS thread executing a void `Runnable` task. */
+public JoinHandle<boolean> spawn_run(Runnable task) {
+  if (task == null) throw new NullPointerException("task must not be null.");
+  return spawn_named<boolean>("mar-worker", () -> {
+    task.run();
+    return true;
+  });
+}
+
+/** Spawns a named OS thread executing a void `Runnable` task. */
+public JoinHandle<boolean> spawn_run(string name, Runnable task) {
+  if (task == null) throw new NullPointerException("task must not be null.");
+  return spawn_named<boolean>(name, () -> {
+    task.run();
+    return true;
+  });
+}

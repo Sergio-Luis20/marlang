@@ -26,6 +26,14 @@ private int io_posix_errno() {
 
 private const int IO_POSIX_EINTR = 4;
 
+private struct PosixIoPollFd {
+  public int fd;
+  public short events;
+  public short revents;
+}
+private extern int fstat(int fd, PosixStatBuf* buf);
+private extern int poll(PosixIoPollFd* fds, ulong nfds, int timeout);
+private const short IO_POSIX_POLLIN = 1;
 private extern long read(int fd, void* buffer, ulong count);
 private extern long write(int fd, const void* buffer, ulong count);
 private extern int close(int fd);
@@ -156,9 +164,35 @@ private const int NATIVE_W_OK = 2;
 @Actual internal const int NATIVE_SEEK_END = 2;
 
 @Actual internal int native_read(int fd, void* buffer, uint count) {
+  check_interrupted();
+  if (fd >= 0 && count > 0u32) {
+    PosixStatBuf st;
+    if (fstat(fd, &st) == 0 && ((((uint) st.st_mode) & 0xF000u32) != 0x8000u32)) {
+      PosixIoPollFd[2] pfds;
+      pfds[0].fd = fd; pfds[0].events = IO_POSIX_POLLIN; pfds[0].revents = 0;
+      pfds[1].fd = (int) current_thread_wake_handle(); pfds[1].events = IO_POSIX_POLLIN; pfds[1].revents = 0;
+      while (true) {
+        int prc = poll(&pfds[0], 2ul, -1);
+        if (prc < 0) {
+          if (io_posix_errno() == IO_POSIX_EINTR) {
+            check_interrupted();
+            continue;
+          }
+          break;
+        }
+        if ((pfds[1].revents & IO_POSIX_POLLIN) != 0) {
+          check_interrupted();
+        }
+        if (pfds[0].revents != 0) {
+          break;
+        }
+      }
+    }
+  }
   while (true) {
     long n = read(fd, buffer, (ulong) count);
     if (n < 0l && io_posix_errno() == IO_POSIX_EINTR) {
+      check_interrupted();
       continue;
     }
     return (int) n;
@@ -166,9 +200,11 @@ private const int NATIVE_W_OK = 2;
 }
 
 @Actual internal int native_write(int fd, const void* buffer, uint count) {
+  check_interrupted();
   while (true) {
     long n = write(fd, buffer, (ulong) count);
     if (n < 0l && io_posix_errno() == IO_POSIX_EINTR) {
+      check_interrupted();
       continue;
     }
     return (int) n;

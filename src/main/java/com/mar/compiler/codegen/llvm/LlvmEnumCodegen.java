@@ -77,7 +77,7 @@ final class LlvmEnumCodegen {
 
     void emitEnumMembers(EnumDeclarationStatement enumDecl) {
         CompositeSemanticType owner = cg.getCompositeOwner(enumDecl);
-        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean ownerPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         String linkage = ownerPrivate ? "internal " : "";
         List<CompositeSemanticType.EnumVariantInfo> variants = owner.enumVariants();
         String backingLlvm = LlvmTypeMapper.map(owner.enumBackingType());
@@ -127,7 +127,7 @@ final class LlvmEnumCodegen {
             } else if (member instanceof FunctionDeclarationStatement method) {
                 FunctionSymbol sym = cg.getFunctionSymbol(method);
                 boolean isStatic = model.isStaticMethod(sym);
-                boolean isPrivate = sym.modifiers().contains(TokenType.KW_PRIVATE) || ownerPrivate;
+                boolean isPrivate = (sym.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous()) || ownerPrivate;
                 String publicMangled = NameMangler.mangleMemberFunction(owner, sym, false, isStatic);
 
                 if (isStatic || isPrivate || !owner.hasVariantOverrideFor(sym)) {

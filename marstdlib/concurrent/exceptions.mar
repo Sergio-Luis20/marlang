@@ -1,0 +1,35 @@
+import parent concurrent;
+
+/**
+ * Thrown when a `CyclicBarrier` is broken because a waiting thread was
+ * interrupted or timed out.
+ *
+ * @see CyclicBarrier
+ * @since 0.1.7
+ */
+public class BrokenBarrierException extends Exception {
+  public BrokenBarrierException() {
+    super("CyclicBarrier is broken");
+  }
+
+  public BrokenBarrierException(string message) {
+    super(message);
+  }
+}
+
+/**
+ * Thrown when a cooperative `CancelToken` has been cancelled.
+ *
+ * @see CancelToken
+ * @see CancelTokenSource
+ * @since 0.1.7
+ */
+public class CancellationException extends Exception {
+  public CancellationException() {
+    super("Operation was cancelled");
+  }
+
+  public CancellationException(string message) {
+    super(message);
+  }
+}

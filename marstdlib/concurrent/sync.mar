@@ -1,0 +1,762 @@
+import parent concurrent;
+
+// ==================== Internal Interruptible Wait Queue Helper ====================
+
+internal class WaiterNode {
+  internal long eventHandle;
+  internal boolean signaled;
+
+  internal WaiterNode() {
+    this.eventHandle = native_event_create();
+    this.signaled = false;
+  }
+
+  internal void wake() {
+    signaled = true;
+    native_event_signal(eventHandle);
+  }
+
+  internal void dispose() {
+    if (eventHandle != 0l) {
+      native_event_destroy(eventHandle);
+      eventHandle = 0l;
+    }
+  }
+}
+
+private boolean wait_node_interruptibly(WaiterNode node, long timeoutMillis) {
+  ThreadState caller = current_thread_state();
+  caller.checkAndClearInterrupt();
+  int which = native_event_wait2(node.eventHandle, caller.wakeEvent, timeoutMillis);
+  if (which == 2 || caller.interruptedFlag.load()) {
+    caller.checkAndClearInterrupt();
+  }
+  return which == 1;
+}
+
+// ==================== Mutex<T> & Closeable MutexGuard<T> ====================
+
+/**
+ * RAII guard returned by `Mutex<T>.lock()` that automatically releases the
+ * mutex on `close()` (use with `try (MutexGuard<T> g = mu.lock()) { ... }`).
+ *
+ * @see Mutex
+ * @since 0.1.7
+ */
+public class MutexGuard<T> implements Closeable {
+  private Mutex<T> owner;
+  private boolean released;
+
+  internal MutexGuard(Mutex<T> owner) {
+    this.owner = owner;
+    this.released = false;
+  }
+
+  /** Reads the protected value. */
+  public T get() {
+    if (released) throw new IllegalStateException("MutexGuard already released");
+    return owner.data;
+  }
+
+  /** Replaces the protected value. */
+  public void set(T value) {
+    if (released) throw new IllegalStateException("MutexGuard already released");
+    owner.data = value;
+  }
+
+  @Override
+  public void close() {
+    if (!released) {
+      released = true;
+      owner.unlockInternal();
+    }
+  }
+}
+
+/**
+ * Interruptible mutual-exclusion container protecting a value of type `T`.
+ *
+ * Unlike raw locks, the protected data lives *inside* the `Mutex<T>` and is
+ * accessed through a `Closeable` `MutexGuard<T>` or `withLock(...)`.
+ *
+ * @see MutexGuard
+ * @see RwLock
+ * @since 0.1.7
+ */
+public class Mutex<T> {
+  internal T data;
+  private boolean locked;
+  private ArrayDeque<WaiterNode> waiters;
+
+  public Mutex(T initialValue) {
+    this.data = initialValue;
+    this.locked = false;
+    this.waiters = new ArrayDeque<WaiterNode>();
+  }
+
+  /** Attempts to acquire the mutex without blocking. */
+  public Maybe<MutexGuard<T>> tryLock() {
+    synchronized (this) {
+      if (!locked) {
+        locked = true;
+        return some(new MutexGuard<T>(this));
+      }
+      return Maybe<MutexGuard<T>>.none();
+    }
+  }
+
+  /** Acquires the mutex, throwing `InterruptedException` immediately if interrupted while waiting. */
+  public MutexGuard<T> lock() {
+    current_thread_state().checkAndClearInterrupt();
+    WaiterNode node = null;
+    synchronized (this) {
+      if (!locked) {
+        locked = true;
+        return new MutexGuard<T>(this);
+      }
+      node = new WaiterNode();
+      waiters.addLast(node);
+    }
+
+    try {
+      while (true) {
+        wait_node_interruptibly(node, -1l);
+        synchronized (this) {
+          if (node.signaled) {
+            return new MutexGuard<T>(this);
+          }
+        }
+      }
+    } catch (Throwable ex) {
+      synchronized (this) {
+        if (node.signaled) {
+          // Ownership was already transferred to us; hand it off to next waiter!
+          unlockInternalLocked();
+        } else {
+          waiters.remove(node);
+        }
+      }
+      throw ex;
+    } finally {
+      node.dispose();
+    }
+  }
+
+  /** Acquires the mutex within `timeout`, returning `Maybe.none()` on timeout. */
+  public Maybe<MutexGuard<T>> lockTimeout(Duration timeout) {
+    current_thread_state().checkAndClearInterrupt();
+    Instant deadline = Instant.now().plus(timeout);
+    WaiterNode node = null;
+    synchronized (this) {
+      if (!locked) {
+        locked = true;
+        return some(new MutexGuard<T>(this));
+      }
+      node = new WaiterNode();
+      waiters.addLast(node);
+    }
+
+    try {
+      while (true) {
+        long remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          synchronized (this) {
+            if (node.signaled) {
+              return some(new MutexGuard<T>(this));
+            }
+            waiters.remove(node);
+            return Maybe<MutexGuard<T>>.none();
+          }
+        }
+        wait_node_interruptibly(node, remMs);
+        synchronized (this) {
+          if (node.signaled) {
+            return some(new MutexGuard<T>(this));
+          }
+        }
+      }
+    } catch (Throwable ex) {
+      synchronized (this) {
+        if (node.signaled) {
+          unlockInternalLocked();
+        } else {
+          waiters.remove(node);
+        }
+      }
+      throw ex;
+    } finally {
+      node.dispose();
+    }
+  }
+
+  /** Acquires the lock, executes `fn` on the protected value, and releases the lock automatically. */
+  public <R> R withLock(Function<T, R> fn) {
+    try (MutexGuard<T> g = lock()) {
+      return fn.apply(g.get());
+    }
+  }
+
+  /** Acquires the lock, executes `action` on the protected value, and releases the lock automatically. */
+  public void withLockVoid(Consumer<T> action) {
+    try (MutexGuard<T> g = lock()) {
+      action.accept(g.get());
+    }
+  }
+
+  private void unlockInternalLocked() {
+    if (!waiters.isEmpty()) {
+      WaiterNode next = waiters.removeFirst();
+      next.wake();
+    } else {
+      locked = false;
+    }
+  }
+
+  internal void unlockInternal() {
+    synchronized (this) {
+      unlockInternalLocked();
+    }
+  }
+}
+
+// ==================== RwLock<T> (Multiple Readers / Single Writer) ====================
+
+/** Closeable read-only guard returned by `RwLock<T>.readLock()`. */
+public class ReadGuard<T> implements Closeable {
+  private RwLock<T> owner;
+  private boolean released;
+
+  internal ReadGuard(RwLock<T> owner) {
+    this.owner = owner;
+    this.released = false;
+  }
+
+  public T get() {
+    if (released) throw new IllegalStateException("ReadGuard already released");
+    return owner.data;
+  }
+
+  @Override
+  public void close() {
+    if (!released) {
+      released = true;
+      owner.releaseRead();
+    }
+  }
+}
+
+/** Closeable exclusive write guard returned by `RwLock<T>.writeLock()`. */
+public class WriteGuard<T> implements Closeable {
+  private RwLock<T> owner;
+  private boolean released;
+
+  internal WriteGuard(RwLock<T> owner) {
+    this.owner = owner;
+    this.released = false;
+  }
+
+  public T get() {
+    if (released) throw new IllegalStateException("WriteGuard already released");
+    return owner.data;
+  }
+
+  public void set(T value) {
+    if (released) throw new IllegalStateException("WriteGuard already released");
+    owner.data = value;
+  }
+
+  @Override
+  public void close() {
+    if (!released) {
+      released = true;
+      owner.releaseWrite();
+    }
+  }
+}
+
+/**
+ * Interruptible reader-writer lock protecting a value of type `T`, allowing
+ * concurrent shared readers or one exclusive writer (with writer preference to
+ * prevent writer starvation).
+ *
+ * @since 0.1.7
+ */
+public class RwLock<T> {
+  internal T data;
+  private ulong activeReaders;
+  private boolean activeWriter;
+  private ulong waitingWriters;
+  private ArrayList<WaiterNode> waitList;
+
+  public RwLock(T initialValue) {
+    this.data = initialValue;
+    this.activeReaders = 0ul;
+    this.activeWriter = false;
+    this.waitingWriters = 0ul;
+    this.waitList = new ArrayList<WaiterNode>(8);
+  }
+
+  private void wakeAllLocked() {
+    for (ulong i = 0; i < waitList.size(); i++) {
+      waitList[i].wake();
+    }
+    waitList.clear();
+  }
+
+  /** Acquires a shared read lock (interruptible). */
+  public ReadGuard<T> readLock() {
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (!activeWriter && waitingWriters == 0ul) {
+          activeReaders++;
+          return new ReadGuard<T>(this);
+        }
+        node = new WaiterNode();
+        waitList.add(node);
+      }
+      try {
+        wait_node_interruptibly(node, -1l);
+      } finally {
+        synchronized (this) {
+          waitList.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  /** Acquires an exclusive write lock (interruptible). */
+  public WriteGuard<T> writeLock() {
+    current_thread_state().checkAndClearInterrupt();
+    synchronized (this) {
+      waitingWriters++;
+    }
+    try {
+      while (true) {
+        current_thread_state().checkAndClearInterrupt();
+        WaiterNode node = null;
+        synchronized (this) {
+          if (!activeWriter && activeReaders == 0ul) {
+            waitingWriters--;
+            activeWriter = true;
+            return new WriteGuard<T>(this);
+          }
+          node = new WaiterNode();
+          waitList.add(node);
+        }
+        try {
+          wait_node_interruptibly(node, -1l);
+        } finally {
+          synchronized (this) {
+            waitList.remove(node);
+          }
+          node.dispose();
+        }
+      }
+    } catch (Throwable ex) {
+      synchronized (this) {
+        if (waitingWriters > 0ul) waitingWriters--;
+        if (!activeWriter && waitingWriters == 0ul) {
+          wakeAllLocked();
+        }
+      }
+      throw ex;
+    }
+  }
+
+  internal void releaseRead() {
+    synchronized (this) {
+      if (activeReaders > 0ul) activeReaders--;
+      if (activeReaders == 0ul) {
+        wakeAllLocked();
+      }
+    }
+  }
+
+  internal void releaseWrite() {
+    synchronized (this) {
+      activeWriter = false;
+      wakeAllLocked();
+    }
+  }
+}
+
+// ==================== Semaphore ====================
+
+/**
+ * Interruptible counting semaphore controlling access to a finite pool of availPermits.
+ *
+ * @since 0.1.7
+ */
+public class Semaphore {
+  private ulong availPermits;
+  private ArrayList<WaiterNode> waiters;
+
+  public Semaphore(ulong initialPermits) {
+    this.availPermits = initialPermits;
+    this.waiters = new ArrayList<WaiterNode>(8);
+  }
+
+  public ulong availablePermits {
+    get {
+      synchronized (this) {
+        return availPermits;
+      }
+    }
+  }
+
+  public boolean tryAcquire() { return tryAcquire(1ul); }
+
+  public boolean tryAcquire(ulong count) {
+    synchronized (this) {
+      if (availPermits >= count) {
+        availPermits -= count;
+        return true;
+      }
+      return false;
+    }
+  }
+
+  public void acquire() { acquire(1ul); }
+
+  /** Acquires `count` availPermits, throwing `InterruptedException` immediately if interrupted. */
+  public void acquire(ulong count) {
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (availPermits >= count) {
+          availPermits -= count;
+          return;
+        }
+        node = new WaiterNode();
+        waiters.add(node);
+      }
+      try {
+        wait_node_interruptibly(node, -1l);
+      } finally {
+        synchronized (this) {
+          waiters.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  /** Acquires `count` availPermits within `timeout`, returning `false` on timeout. */
+  public boolean acquireTimeout(ulong count, Duration timeout) {
+    current_thread_state().checkAndClearInterrupt();
+    Instant deadline = Instant.now().plus(timeout);
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (availPermits >= count) {
+          availPermits -= count;
+          return true;
+        }
+        long remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          return false;
+        }
+        node = new WaiterNode();
+        waiters.add(node);
+      }
+      try {
+        long remMs = deadline.remaining().toMillis();
+        if (remMs > 0l) {
+          wait_node_interruptibly(node, remMs);
+        }
+      } finally {
+        synchronized (this) {
+          waiters.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  public void release() { release(1ul); }
+
+  public void release(ulong count) {
+    synchronized (this) {
+      availPermits += count;
+      for (ulong i = 0; i < waiters.size(); i++) {
+        waiters[i].wake();
+      }
+      waiters.clear();
+    }
+  }
+}
+
+// ==================== CountDownLatch ====================
+
+/**
+ * One-shot synchronization aid allowing one or more threads to wait until a
+ * set of operations being performed in other threads completes.
+ *
+ * @since 0.1.7
+ */
+public class CountDownLatch {
+  private ulong remaining;
+  private long doneEvent;
+
+  public CountDownLatch(ulong count) {
+    this.remaining = count;
+    this.doneEvent = native_event_create();
+    if (count == 0ul) {
+      native_event_signal(this.doneEvent);
+    }
+  }
+
+  public ulong count {
+    get {
+      synchronized (this) {
+        return remaining;
+      }
+    }
+  }
+
+  /** Decrements the latch count, releasing all waiting threads when it reaches zero. */
+  public void countDown() {
+    synchronized (this) {
+      if (remaining > 0ul) {
+        remaining--;
+        if (remaining == 0ul) {
+          native_event_signal(doneEvent);
+        }
+      }
+    }
+  }
+
+  /** Waits (interruptibly) until the count reaches zero. */
+  public void wait() {
+    ThreadState caller = current_thread_state();
+    while (count > 0ul) {
+      caller.checkAndClearInterrupt();
+      int which = native_event_wait2(doneEvent, caller.wakeEvent, -1l);
+      if (which == 2 || caller.interruptedFlag.load()) {
+        caller.checkAndClearInterrupt();
+      }
+    }
+  }
+
+  /** Waits (interruptibly) up to `timeout` for the count to reach zero. */
+  public boolean waitTimeout(Duration timeout) {
+    ThreadState caller = current_thread_state();
+    caller.checkAndClearInterrupt();
+    Instant deadline = Instant.now().plus(timeout);
+    while (count > 0ul) {
+      caller.checkAndClearInterrupt();
+      long remMs = deadline.remaining().toMillis();
+      if (remMs <= 0l) {
+        return false;
+      }
+      int which = native_event_wait2(doneEvent, caller.wakeEvent, remMs);
+      if (which == 2 || caller.interruptedFlag.load()) {
+        caller.checkAndClearInterrupt();
+      }
+    }
+    return true;
+  }
+}
+
+// ==================== CyclicBarrier ====================
+
+/**
+ * Reusable synchronization barrier allowing a fixed number of `parties` threads
+ * to wait for each other to reach a common rendezvous point.
+ *
+ * If any waiting thread is interrupted, the barrier breaks and wakes all other
+ * waiting threads with `BrokenBarrierException`.
+ *
+ * @see BrokenBarrierException
+ * @since 0.1.7
+ */
+public class CyclicBarrier {
+  private ulong partyCount;
+  private ulong waiting;
+  private ulong generation;
+  private boolean broken;
+  private ArrayList<WaiterNode> waiters;
+
+  public CyclicBarrier(ulong parties) {
+    if (parties == 0ul) {
+      throw new IllegalArgumentException("CyclicBarrier parties must be > 0");
+    }
+    this.partyCount = parties;
+    this.waiting = 0ul;
+    this.generation = 0ul;
+    this.broken = false;
+    this.waiters = new ArrayList<WaiterNode>(parties);
+  }
+
+  public ulong parties => partyCount;
+
+  public ulong numberWaiting {
+    get {
+      synchronized (this) {
+        return waiting;
+      }
+    }
+  }
+
+  public boolean isBroken {
+    get {
+      synchronized (this) {
+        return broken;
+      }
+    }
+  }
+
+  private void breakBarrierLocked() {
+    broken = true;
+    for (ulong i = 0; i < waiters.size(); i++) {
+      waiters[i].wake();
+    }
+    waiters.clear();
+  }
+
+  /** Resets the barrier to its initial state, breaking any currently waiting generation. */
+  public void reset() {
+    synchronized (this) {
+      breakBarrierLocked();
+      waiting = 0ul;
+      broken = false;
+      generation++;
+    }
+  }
+
+  /**
+   * Waits (interruptibly) until all `parties` threads have invoked `wait()`.
+   * Returns the arrival index (`0` for the last thread to arrive, `parties - 1` for the first).
+   */
+  public ulong wait() {
+    current_thread_state().checkAndClearInterrupt();
+    WaiterNode node = null;
+    ulong myGen = 0ul;
+    ulong index = 0ul;
+
+    synchronized (this) {
+      if (broken) {
+        throw new BrokenBarrierException();
+      }
+      myGen = generation;
+      waiting++;
+      index = partyCount - waiting;
+      if (waiting == partyCount) {
+        // Trip the barrier for this generation!
+        waiting = 0ul;
+        generation++;
+        for (ulong i = 0; i < waiters.size(); i++) {
+          waiters[i].wake();
+        }
+        waiters.clear();
+        return 0ul;
+      }
+      node = new WaiterNode();
+      waiters.add(node);
+    }
+
+    try {
+      while (true) {
+        wait_node_interruptibly(node, -1l);
+        synchronized (this) {
+          if (generation != myGen) {
+            return index;
+          }
+          if (broken) {
+            throw new BrokenBarrierException();
+          }
+        }
+      }
+    } catch (InterruptedException ie) {
+      synchronized (this) {
+        if (generation == myGen && !broken) {
+          breakBarrierLocked();
+        }
+      }
+      throw ie;
+    } finally {
+      node.dispose();
+    }
+  }
+}
+
+// ==================== Once ====================
+
+/**
+ * Synchronization primitive guaranteeing that a one-time initialization action
+ * runs at most once across any number of concurrent threads.
+ *
+ * @since 0.1.7
+ */
+public class Once {
+  private AtomicBool done;
+
+  public Once() {
+    this.done = new AtomicBool(false);
+  }
+
+  public boolean isCompleted => done.load();
+
+  public void callOnce(Runnable action) {
+    if (done.load()) {
+      return;
+    }
+    synchronized (this) {
+      if (!done.load()) {
+        action.run();
+        done.store(true);
+      }
+    }
+  }
+}
+
+// ==================== CancelTokenSource & CancelToken ====================
+
+/**
+ * Cooperative cancellation token checked by long-running tasks.
+ *
+ * @see CancelTokenSource
+ * @see CancellationException
+ * @since 0.1.7
+ */
+public class CancelToken {
+  private AtomicBool flag;
+
+  internal CancelToken(AtomicBool flag) {
+    this.flag = flag;
+  }
+
+  public boolean isCancelled => flag.load();
+
+  public void throwIfCancelled() {
+    if (flag.load()) {
+      throw new CancellationException();
+    }
+  }
+}
+
+/**
+ * Owner side that creates and triggers cooperative `CancelToken`s.
+ *
+ * @see CancelToken
+ * @since 0.1.7
+ */
+public class CancelTokenSource {
+  private AtomicBool flag;
+
+  public CancelTokenSource() {
+    this.flag = new AtomicBool(false);
+  }
+
+  public CancelToken token => new CancelToken(flag);
+  public boolean isCancelled => flag.load();
+
+  public void cancel() {
+    flag.store(true);
+  }
+}

@@ -129,6 +129,10 @@ public string win_utf16z_to_utf8(const ushort* wptr) {
 // ==================== UCRT & Win32 Wide (*W) Native Bindings ====================
 
 private extern int _read(int fd, void* buffer, uint count);
+private extern long _get_osfhandle(int fd);
+private extern uint GetFileType(void* hFile);
+private extern int PeekNamedPipe(void* hNamedPipe, void* lpBuffer, uint nBufferSize, uint* lpBytesRead, uint* lpTotalBytesAvail, uint* lpBytesLeftThisMessage);
+private const uint WIN_IO_FILE_TYPE_PIPE = 0x0003u32;
 private extern int _write(int fd, const void* buffer, uint count);
 private extern int _close(int fd);
 private extern int _wsopen_s(int* pfh, const ushort* filename, int oflag, int shflag, int pmode);
@@ -230,10 +234,29 @@ private void win_filetime_to_unix(uint lo, uint hi, long* outSecs, int* outNanos
 }
 
 @Actual internal int native_read(int fd, void* buffer, uint count) {
+  check_interrupted();
+  if (fd >= 0 && count > 0u32) {
+    long hRaw = _get_osfhandle(fd);
+    if (hRaw != -1l && hRaw != 0l) {
+      void* h = (void*) hRaw;
+      if (GetFileType(h) == WIN_IO_FILE_TYPE_PIPE) {
+        while (true) {
+          check_interrupted();
+          uint avail = 0u32;
+          int ok = PeekNamedPipe(h, null, 0u32, null, &avail, null);
+          if (ok == 0 || avail > 0u32) {
+            break; // Broken pipe / EOF or bytes ready -> let _read return immediately
+          }
+          wait_interruptible_millis(10l);
+        }
+      }
+    }
+  }
   return _read(fd, buffer, count);
 }
 
 @Actual internal int native_write(int fd, const void* buffer, uint count) {
+  check_interrupted();
   return _write(fd, buffer, count);
 }
 

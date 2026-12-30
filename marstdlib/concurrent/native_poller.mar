@@ -1,0 +1,13 @@
+import parent concurrent;
+
+@Expect internal long native_poller_attach_source(long handle, boolean isSocket, ubyte interestMask);
+@Expect internal void native_poller_update_source(long handle, boolean isSocket, ubyte interestMask, long auxEvent);
+@Expect internal void native_poller_detach_source(long handle, boolean isSocket, long auxEvent);
+@Expect internal boolean native_poller_wait(
+  IOPollerEntry[] entries,
+  long wakerEvent,
+  AtomicBool wakerPending,
+  long threadWakeHandle,
+  long timeoutMillis,
+  ArrayList<IOEvent> outEvents
+);

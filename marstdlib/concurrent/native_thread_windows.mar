@@ -1,0 +1,108 @@
+@file:Platform(os = "windows")
+import parent concurrent;
+
+private extern void* CreateThread(
+  void* lpThreadAttributes,
+  ulong dwStackSize,
+  uint(void*) lpStartAddress,
+  void* lpParameter,
+  uint dwCreationFlags,
+  uint* lpThreadId
+);
+private extern uint WaitForSingleObject(void* hHandle, uint dwMilliseconds);
+internal extern uint WaitForMultipleObjects(uint nCount, void** lpHandles, int bWaitAll, uint dwMilliseconds);
+private extern int CloseHandle(void* hObject);
+private extern uint GetCurrentThreadId();
+private extern int SwitchToThread();
+private extern void* CreateEventW(void* lpEventAttributes, int bManualReset, int bInitialState, const ushort* lpName);
+private extern int SetEvent(void* hEvent);
+private extern int ResetEvent(void* hEvent);
+
+private const uint WIN_INFINITE       = 0xFFFF_FFFFu32;
+private const uint WIN_WAIT_OBJECT_0  = 0x0000_0000u32;
+private const uint WIN_WAIT_TIMEOUT   = 0x0000_0102u32;
+
+private uint win_thread_trampoline(void* rawArg) {
+  mar_thread_entry((ulong) rawArg);
+  return 0u32;
+}
+
+@Actual internal long native_thread_spawn(ulong slotId) {
+  uint tid = 0u32;
+  void* h = CreateThread(null, 0ul, win_thread_trampoline, (void*) slotId, 0u32, &tid);
+  if (h == null) {
+    throw new AllocationException("Failed to create OS thread (CreateThread)");
+  }
+  return (long) h;
+}
+
+@Actual internal void native_thread_join(long handle) {
+  if (handle == 0l) return;
+  void* h = (void*) handle;
+  WaitForSingleObject(h, WIN_INFINITE);
+  CloseHandle(h);
+}
+
+@Actual internal void native_thread_detach(long handle) {
+  if (handle == 0l) return;
+  CloseHandle((void*) handle);
+}
+
+@Actual internal ulong native_thread_current_id() {
+  return (ulong) GetCurrentThreadId();
+}
+
+@Actual internal void native_thread_yield() {
+  SwitchToThread();
+}
+
+@Actual internal long native_event_create() {
+  void* h = CreateEventW(null, 1, 0, null); // manual-reset, initially non-signaled
+  if (h == null) {
+    throw new AllocationException("Failed to create Win32 wait event");
+  }
+  return (long) h;
+}
+
+@Actual internal void native_event_signal(long ev) {
+  if (ev != 0l) {
+    SetEvent((void*) ev);
+  }
+}
+
+@Actual internal void native_event_reset(long ev) {
+  if (ev != 0l) {
+    ResetEvent((void*) ev);
+  }
+}
+
+@Actual internal boolean native_event_wait(long ev, long timeoutMillis) {
+  if (ev == 0l) return false;
+  uint ms = timeoutMillis < 0l ? WIN_INFINITE : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFFu32 : (uint) timeoutMillis);
+  uint rc = WaitForSingleObject((void*) ev, ms);
+  return rc == WIN_WAIT_OBJECT_0;
+}
+
+/**
+ * Waits for either `evA` (returns `1`) or `evB` (returns `2`), or timeout (returns `0`).
+ */
+@Actual internal int native_event_wait2(long evA, long evB, long timeoutMillis) {
+  void*[2] handles;
+  handles[0] = (void*) evA;
+  handles[1] = (void*) evB;
+  uint ms = timeoutMillis < 0l ? WIN_INFINITE : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFFu32 : (uint) timeoutMillis);
+  uint rc = WaitForMultipleObjects(2u32, &handles[0], 0, ms);
+  if (rc == WIN_WAIT_OBJECT_0) return 1;
+  if (rc == WIN_WAIT_OBJECT_0 + 1u32) return 2;
+  return 0;
+}
+
+@Actual internal void native_event_destroy(long ev) {
+  if (ev != 0l) {
+    CloseHandle((void*) ev);
+  }
+}
+
+@Actual internal long native_event_wait_handle(long ev) {
+  return ev;
+}

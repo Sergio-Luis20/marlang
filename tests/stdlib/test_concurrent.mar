@@ -1,0 +1,179 @@
+import concurrent;
+import mario;
+import testing;
+import time;
+
+void test_atomics_and_spawn_join() {
+  AtomicLong counter = new AtomicLong(0l);
+  AtomicBool flag = new AtomicBool(false);
+  assert_true(flag.compareAndSet(false, true));
+  assert_false(flag.compareAndSet(false, true));
+  assert_true(flag.load());
+  assert_true(flag.exchange(false));
+  assert_false(flag.load());
+
+  JoinHandle<long> h1 = spawn<long>(() -> {
+    for (long i = 0l; i < 2000l; i++) {
+      counter.incrementAndGet();
+    }
+    return 100l;
+  });
+  JoinHandle<long> h2 = spawn<long>(() -> {
+    for (long i = 0l; i < 2000l; i++) {
+      counter.incrementAndGet();
+    }
+    return 200l;
+  });
+
+  assert_equals(300l, h1.join() + h2.join());
+  assert_equals(4000l, counter.load());
+}
+
+void test_universal_interruption() {
+  // 1. Interrupting a thread inside sleep(Duration.ofSeconds(10)) wakes it immediately with InterruptedException!
+  AtomicBool caughtSleepInterrupt = new AtomicBool(false);
+  CountDownLatch started = new CountDownLatch(1ul);
+
+  JoinHandle<boolean> sleeper = spawn_run("sleeper", () -> {
+    started.countDown();
+    try {
+      sleep(Duration.ofSeconds(10));
+    } catch (InterruptedException ie) {
+      caughtSleepInterrupt.store(true);
+    }
+  });
+
+  started.wait();
+  sleep_millis(20l);
+  sleeper.interrupt();
+  sleeper.join();
+  assert_true(caughtSleepInterrupt.load());
+
+  // 2. Interrupting a thread blocked on Channel.recv() throws InterruptedException immediately!
+  Channel<int> ch = Channel<int>.unbounded();
+  AtomicBool caughtRecvInterrupt = new AtomicBool(false);
+  CountDownLatch recvStarted = new CountDownLatch(1ul);
+
+  JoinHandle<boolean> reader = spawn_run("reader", () -> {
+    recvStarted.countDown();
+    try {
+      ch.recv();
+    } catch (InterruptedException ie) {
+      caughtRecvInterrupt.store(true);
+    }
+  });
+
+  recvStarted.wait();
+  sleep_millis(20l);
+  reader.interrupt();
+  reader.join();
+  assert_true(caughtRecvInterrupt.load());
+}
+
+void test_mutex_rwlock_semaphore_latch_barrier_once() {
+  // Mutex<long> with try-with-resources MutexGuard<long>
+  Mutex<long> mu = new Mutex<long>(0l);
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int t = 0; t < 4; t++) {
+      scope.spawn(() -> {
+        for (int i = 0; i < 250; i++) {
+          try (MutexGuard<long> g = mu.lock()) {
+            g.set(g.get() + 1l);
+          }
+        }
+      });
+    }
+  }
+  assert_equals(1000l, mu.withLock<long>((long v) -> v));
+
+  // RwLock<string>
+  RwLock<string> rw = new RwLock<string>("initial");
+  try (WriteGuard<string> wg = rw.writeLock()) {
+    wg.set("updated");
+  }
+  try (ReadGuard<string> rg = rw.readLock()) {
+    assert_equals("updated", rg.get());
+  }
+
+  // Semaphore
+  Semaphore sem = new Semaphore(2ul);
+  assert_true(sem.tryAcquire());
+  assert_true(sem.tryAcquire());
+  assert_false(sem.tryAcquire());
+  sem.release(2ul);
+  assert_equals(2ul, sem.availablePermits);
+
+  // CyclicBarrier (3 parties)
+  CyclicBarrier barrier = new CyclicBarrier(3ul);
+  AtomicInt arrived = new AtomicInt(0);
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int i = 0; i < 3; i++) {
+      scope.spawn(() -> {
+        arrived.incrementAndGet();
+        barrier.wait();
+      });
+    }
+  }
+  assert_equals(3, arrived.load());
+
+  // Once
+  Once once = new Once();
+  AtomicInt initCount = new AtomicInt(0);
+  try (ThreadScope scope = new ThreadScope()) {
+    for (int i = 0; i < 4; i++) {
+      scope.spawn(() -> {
+        once.callOnce(() -> { initCount.incrementAndGet(); });
+      });
+    }
+  }
+  assert_equals(1, initCount.load());
+  assert_true(once.isCompleted);
+
+  // CancelTokenSource
+  CancelTokenSource cts = new CancelTokenSource();
+  CancelToken tok = cts.token;
+  assert_false(tok.isCancelled);
+  cts.cancel();
+  assert_true(tok.isCancelled);
+  assert_throws<CancellationException>(() -> { tok.throwIfCancelled(); });
+}
+
+void test_channel_and_thread_pool_with_swap() {
+  // Bounded Channel<int> producer/consumer
+  Channel<int> ch = Channel<int>.bounded(4ul);
+  JoinHandle<int> consumer = spawn<int>(() -> {
+    int sum = 0;
+    while (true) {
+      Maybe<int> item = ch.recv();
+      if (!item.isPresent) break;
+      sum += item.unwrap();
+    }
+    return sum;
+  });
+
+  for (int i = 1; i <= 20; i++) {
+    ch.send(i);
+  }
+  ch.close();
+  assert_equals(210, consumer.join());
+
+  // ThreadPool as Executor + native `swap (pool) { ... }`!
+  try (ThreadPool pool = new ThreadPool(3ul)) {
+    FutureHandle<int> f1 = pool.submit<int>(() -> 6 * 7);
+    assert_equals(42, f1.get());
+
+    int swapped = swap (pool) {
+      yield 123 + 456;
+    };
+    assert_equals(579, swapped);
+  }
+}
+
+int main() {
+  test_atomics_and_spawn_join();
+  test_universal_interruption();
+  test_mutex_rwlock_semaphore_latch_barrier_once();
+  test_channel_and_thread_pool_with_swap();
+  stdout.println("ALL concurrent tests passed!");
+  return 0;
+}

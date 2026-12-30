@@ -64,6 +64,7 @@ private extern void* CreateThread(
     uint* lpThreadId
 );
 private extern uint WaitForSingleObject(void* hHandle, uint dwMilliseconds);
+private extern uint WaitForMultipleObjects(uint nCount, void** lpHandles, int bWaitAll, uint dwMilliseconds);
 private extern int GetExitCodeProcess(void* hProcess, uint* lpExitCode);
 private extern int TerminateProcess(void* hProcess, uint uExitCode);
 private extern int CloseHandle(void* hObject);
@@ -395,12 +396,30 @@ private void* open_win_stdio_file(Stdio s, boolean isInput, WinSecurityAttribute
   } else {
     waitMs = (uint) timeoutMillis;
   }
-  uint r = WaitForSingleObject(h, waitMs);
-  if (r == WIN_WAIT_TIMEOUT) {
-    return null;
-  }
-  if (r != WIN_WAIT_OBJECT_0) {
-    throw new IOException("WaitForSingleObject failed while waiting for child process");
+  if (timeoutMillis == 0l) {
+    uint r0 = WaitForSingleObject(h, 0u32);
+    if (r0 == WIN_WAIT_TIMEOUT) {
+      return null;
+    }
+    if (r0 != WIN_WAIT_OBJECT_0) {
+      throw new IOException("WaitForSingleObject failed while waiting for child process");
+    }
+  } else {
+    check_interrupted();
+    void*[2] handles;
+    handles[0] = h;
+    handles[1] = (void*) current_thread_wake_handle();
+    uint r = WaitForMultipleObjects(2u32, &handles[0], 0, waitMs);
+    if (r == WIN_WAIT_OBJECT_0 + 1u32) {
+      check_interrupted();
+      return null;
+    }
+    if (r == WIN_WAIT_TIMEOUT) {
+      return null;
+    }
+    if (r != WIN_WAIT_OBJECT_0) {
+      throw new IOException("WaitForMultipleObjects failed while waiting for child process");
+    }
   }
   uint code = 0u32;
   if (GetExitCodeProcess(h, &code) == 0) {

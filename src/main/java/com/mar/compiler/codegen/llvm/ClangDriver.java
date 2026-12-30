@@ -187,6 +187,9 @@ public final class ClangDriver {
         }
         command.add("-o");
         command.add(finalExe.toAbsolutePath().toString());
+        if (!isWindows() && !isMacOs()) {
+            command.add("-lpthread");
+        }
         return command;
     }
 

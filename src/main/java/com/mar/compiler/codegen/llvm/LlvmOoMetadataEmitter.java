@@ -53,7 +53,7 @@ final class LlvmOoMetadataEmitter {
             return;
         }
         if (owner.isDummy()) {
-            boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+            boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
             boolean isLinkonce = cg.isLinkonceType(owner);
             runtime.declareOoTypes();
             runtime.requireDummyTypeInfo();
@@ -86,7 +86,7 @@ final class LlvmOoMetadataEmitter {
             );
             return;
         }
-        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean isPrivate = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         boolean isLinkonce = cg.isLinkonceType(owner);
 
         runtime.declareOoTypes();

@@ -1,0 +1,232 @@
+@file:Platform(os = "windows")
+import parent concurrent;
+
+private extern void* LoadLibraryA(const byte* lpLibFileName);
+private extern void* GetProcAddress(void* hModule, const byte* lpProcName);
+
+private const short WIN_POLLER_POLLRDNORM = 0x0100;
+private const short WIN_POLLER_POLLWRNORM = 0x0010;
+private const short WIN_POLLER_POLLERR    = 0x0001;
+private const short WIN_POLLER_POLLHUP    = 0x0002;
+private const short WIN_POLLER_POLLNVAL   = 0x0004;
+
+private const int WIN_POLLER_FD_READ    = 0x01;
+private const int WIN_POLLER_FD_WRITE   = 0x02;
+private const int WIN_POLLER_FD_ACCEPT  = 0x08;
+private const int WIN_POLLER_FD_CONNECT = 0x10;
+private const int WIN_POLLER_FD_CLOSE   = 0x20;
+
+private const uint WIN_POLLER_INFINITE      = 0xFFFF_FFFFu32;
+private const uint WIN_POLLER_WAIT_OBJECT_0 = 0x0000_0000u32;
+private const uint WIN_POLLER_WAIT_TIMEOUT  = 0x0000_0102u32;
+
+private struct WinPollerFd {
+  public ulong fd;
+  public short events;
+  public short revents;
+}
+
+private class WinPollerWsApi {
+  public boolean initialized;
+  public void* fnWSAStartup;
+  public void* fnWSAPoll;
+  public void* fnWSACreateEvent;
+  public void* fnWSACloseEvent;
+  public void* fnWSAEventSelect;
+  public void* fnWSAEnumNetworkEvents;
+
+  public WinPollerWsApi() {
+    this.initialized = false;
+  }
+
+  public synchronized void ensureLoaded() {
+    if (initialized) return;
+    void* mod = LoadLibraryA(c"ws2_32.dll");
+    if (mod == null) {
+      throw new IllegalStateException("Failed to load ws2_32.dll for IOPoller");
+    }
+    fnWSAStartup           = GetProcAddress(mod, c"WSAStartup");
+    fnWSAPoll              = GetProcAddress(mod, c"WSAPoll");
+    fnWSACreateEvent       = GetProcAddress(mod, c"WSACreateEvent");
+    fnWSACloseEvent        = GetProcAddress(mod, c"WSACloseEvent");
+    fnWSAEventSelect       = GetProcAddress(mod, c"WSAEventSelect");
+    fnWSAEnumNetworkEvents = GetProcAddress(mod, c"WSAEnumNetworkEvents");
+
+    ubyte[512] wsaData;
+    mem.fill((void*) &wsaData[0], 0u8, 512ul);
+    int(ushort, void*) startupFn = (int(ushort, void*)) fnWSAStartup;
+    startupFn(0x0202u16, (void*) &wsaData[0]);
+    initialized = true;
+  }
+}
+
+private const WinPollerWsApi WIN_POLLER_WS = new WinPollerWsApi();
+
+private int win_interest_to_fd_mask(ubyte interestMask) {
+  int mask = WIN_POLLER_FD_CLOSE;
+  if ((interestMask & 1u8) != 0u8) {
+    mask |= WIN_POLLER_FD_READ | WIN_POLLER_FD_ACCEPT;
+  }
+  if ((interestMask & 2u8) != 0u8) {
+    mask |= WIN_POLLER_FD_WRITE | WIN_POLLER_FD_CONNECT;
+  }
+  return mask;
+}
+
+@Actual internal long native_poller_attach_source(long handle, boolean isSocket, ubyte interestMask) {
+  if (!isSocket) {
+    return 0l;
+  }
+  WIN_POLLER_WS.ensureLoaded();
+  void*() createEvFn = (void*()) WIN_POLLER_WS.fnWSACreateEvent;
+  int(ulong, void*, int) selFn = (int(ulong, void*, int)) WIN_POLLER_WS.fnWSAEventSelect;
+  void* ev = createEvFn();
+  if (ev == null) {
+    throw new AllocationException("WSACreateEvent failed in IOPoller");
+  }
+  if (selFn((ulong) handle, ev, win_interest_to_fd_mask(interestMask)) != 0) {
+    int(void*) closeEvFn = (int(void*)) WIN_POLLER_WS.fnWSACloseEvent;
+    closeEvFn(ev);
+    throw new IllegalStateException("WSAEventSelect failed while registering socket in IOPoller");
+  }
+  return (long) ev;
+}
+
+@Actual internal void native_poller_update_source(long handle, boolean isSocket, ubyte interestMask, long auxEvent) {
+  if (!isSocket || auxEvent == 0l) {
+    return;
+  }
+  WIN_POLLER_WS.ensureLoaded();
+  int(ulong, void*, int) selFn = (int(ulong, void*, int)) WIN_POLLER_WS.fnWSAEventSelect;
+  selFn((ulong) handle, (void*) auxEvent, win_interest_to_fd_mask(interestMask));
+}
+
+@Actual internal void native_poller_detach_source(long handle, boolean isSocket, long auxEvent) {
+  if (!isSocket || auxEvent == 0l) {
+    return;
+  }
+  WIN_POLLER_WS.ensureLoaded();
+  int(ulong, void*, int) selFn = (int(ulong, void*, int)) WIN_POLLER_WS.fnWSAEventSelect;
+  int(void*) closeEvFn = (int(void*)) WIN_POLLER_WS.fnWSACloseEvent;
+  selFn((ulong) handle, null, 0);
+  closeEvFn((void*) auxEvent);
+}
+
+private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent> outEvents) {
+  ulong n = entries.length;
+  if (n == 0ul) {
+    return 0ul;
+  }
+  WIN_POLLER_WS.ensureLoaded();
+  WinPollerFd[] pfds = new WinPollerFd[n];
+  for (ulong i = 0ul; i < n; i++) {
+    short evs = 0;
+    if ((entries[i].interestMask & 1u8) != 0u8) evs |= WIN_POLLER_POLLRDNORM;
+    if ((entries[i].interestMask & 2u8) != 0u8) evs |= WIN_POLLER_POLLWRNORM;
+    WinPollerFd f;
+    f.fd = (ulong) entries[i].handle;
+    f.events = evs;
+    f.revents = 0;
+    pfds[i] = f;
+  }
+  int(WinPollerFd*, uint, int) pollFn = (int(WinPollerFd*, uint, int)) WIN_POLLER_WS.fnWSAPoll;
+  int(ulong, void*, void*) enumFn = (int(ulong, void*, void*)) WIN_POLLER_WS.fnWSAEnumNetworkEvents;
+
+  int ready = pollFn(pfds.buffer, (uint) n, 0);
+  ulong added = 0ul;
+  ubyte[64] netEvBuf;
+  for (ulong i = 0ul; i < n; i++) {
+    // Drain edge-triggered WSAEVENT state so subsequent WaitForMultipleObjects does not busy-spin
+    if (entries[i].auxEvent != 0l) {
+      enumFn((ulong) entries[i].handle, (void*) entries[i].auxEvent, (void*) &netEvBuf[0]);
+    }
+    if (ready > 0) {
+      short rev = pfds[i].revents;
+      if (rev != 0) {
+        boolean isR = (rev & WIN_POLLER_POLLRDNORM) != 0;
+        boolean isW = (rev & WIN_POLLER_POLLWRNORM) != 0;
+        boolean isE = (rev & (WIN_POLLER_POLLERR | WIN_POLLER_POLLNVAL)) != 0;
+        boolean isH = (rev & WIN_POLLER_POLLHUP) != 0;
+        if (isR || isW || isE || isH) {
+          outEvents.add(IOEvent(IOToken(entries[i].token), isR, isW, isE, isH));
+          added++;
+        }
+      }
+    }
+  }
+  return added;
+}
+
+@Actual internal boolean native_poller_wait(
+    IOPollerEntry[] entries,
+    long wakerEvent,
+    AtomicBool wakerPending,
+    long threadWakeHandle,
+    long timeoutMillis,
+    ArrayList<IOEvent> outEvents
+) {
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+
+  while (true) {
+    // 1. Check immediate thread interruption
+    if (is_interrupted()) {
+      return false;
+    }
+
+    // 2. Check pending IOWaker signal
+    boolean woke = false;
+    if (wakerPending.exchange(false)) {
+      native_event_reset(wakerEvent);
+      woke = true;
+    }
+
+    // 3. Level-triggered scan of registered sockets (0ms WSAPoll)
+    ulong added = win_poller_scan_sockets(entries, outEvents);
+    if (woke || added > 0ul || timeoutMillis == 0l) {
+      return woke;
+    }
+
+    uint waitMs = WIN_POLLER_INFINITE;
+    if (hasDeadline) {
+      long rem = deadline.remaining().toMillis();
+      if (rem <= 0l) {
+        return false;
+      }
+      waitMs = rem > 0x7FFF_FFFFl ? 0x7FFF_FFFFu32 : (uint) rem;
+    }
+
+    ulong n = entries.length;
+    if (n <= 62ul) {
+      // Single kernel WaitForMultipleObjects over [wakerEvent, threadWakeHandle, sockEvents...]
+      void*[64] handles;
+      handles[0] = (void*) wakerEvent;
+      handles[1] = (void*) threadWakeHandle;
+      ulong hCount = 2ul;
+      for (ulong i = 0ul; i < n; i++) {
+        if (entries[i].auxEvent != 0l) {
+          handles[hCount] = (void*) entries[i].auxEvent;
+          hCount++;
+        }
+      }
+      uint rc = WaitForMultipleObjects((uint) hCount, &handles[0], 0, waitMs);
+      if (rc == WIN_POLLER_WAIT_TIMEOUT) {
+        return false;
+      }
+      if (rc == WIN_POLLER_WAIT_OBJECT_0 + 1u32) {
+        return false; // thread interrupt signaled -> caller throws InterruptedException
+      }
+      // Loop back to collect waker/socket readiness cleanly
+    } else {
+      // > 62 sources fallback: wait in 10ms slices on [wakerEvent, threadWakeHandle]
+      uint sliceMs = waitMs > 10u32 ? 10u32 : waitMs;
+      void*[2] pair;
+      pair[0] = (void*) wakerEvent;
+      pair[1] = (void*) threadWakeHandle;
+      uint rc = WaitForMultipleObjects(2u32, &pair[0], 0, sliceMs);
+      if (rc == WIN_POLLER_WAIT_OBJECT_0 + 1u32) {
+        return false;
+      }
+    }
+  }
+}

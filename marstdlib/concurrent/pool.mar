@@ -1,0 +1,198 @@
+import parent concurrent;
+
+/**
+ * Result handle returned by `ThreadPool.submit(...)` supporting interruptible
+ * `get()` and `getTimeout(Duration)` plus exception propagation.
+ *
+ * @see ThreadPool
+ * @since 0.1.7
+ */
+public class FutureHandle<T> {
+  private CountDownLatch latch;
+  internal T resultVal;
+  internal Throwable errorVal;
+
+  internal FutureHandle() {
+    this.latch = new CountDownLatch(1ul);
+    this.errorVal = null;
+  }
+
+  public boolean isDone => latch.count == 0ul;
+
+  internal void complete(T value) {
+    resultVal = value;
+    latch.countDown();
+  }
+
+  internal void fail(Throwable err) {
+    errorVal = err;
+    latch.countDown();
+  }
+
+  /** Waits (interruptibly) for the task to complete and returns its result. */
+  public T get() {
+    latch.wait();
+    if (errorVal != null) {
+      throw errorVal;
+    }
+    return resultVal;
+  }
+
+  /** Waits (interruptibly) up to `timeout` for the task to complete. */
+  public Maybe<T> getTimeout(Duration timeout) {
+    if (!latch.waitTimeout(timeout)) {
+      return Maybe<T>.none();
+    }
+    if (errorVal != null) {
+      throw errorVal;
+    }
+    return some(resultVal);
+  }
+}
+
+/**
+ * Fixed-size OS thread pool implementing `core.Executor` so it integrates
+ * directly with Mar's `swap (pool) { ... }` syntax.
+ *
+ * @see Executor
+ * @see FutureHandle
+ * @since 0.1.7
+ */
+public class ThreadPool implements Executor, Closeable {
+  private Channel<Runnable> tasks;
+  private JoinHandle<boolean>[] workers;
+  private boolean shutDown;
+
+  public ThreadPool(ulong workerCount) {
+    if (workerCount == 0ul) {
+      throw new IllegalArgumentException("ThreadPool workerCount must be > 0");
+    }
+    this.tasks = Channel<Runnable>.unbounded();
+    this.workers = new JoinHandle<boolean>[workerCount];
+    this.shutDown = false;
+
+    for (ulong i = 0ul; i < workerCount; i++) {
+      Channel<Runnable> q = this.tasks;
+      this.workers[i] = spawn_run("mar-pool-\{i}", () -> {
+        while (true) {
+          Maybe<Runnable> next = Maybe<Runnable>.none();
+          try {
+            next = q.recv();
+          } catch (InterruptedException ie) {
+            break;
+          }
+          if (!next.isPresent) {
+            break;
+          }
+          try {
+            next.unwrap().run();
+          } catch (Throwable ignored) {
+            // Uncaught Runnable errors do not kill pool worker threads
+          }
+        }
+      });
+    }
+  }
+
+  /** Number of worker OS threads in this pool. */
+  public ulong workerCount => workers.length;
+
+  @Override
+  public void execute(Runnable task) {
+    if (task == null) throw new NullPointerException("task must not be null.");
+    tasks.send(task);
+  }
+
+  /** Submits a value-producing task and returns a `FutureHandle<T>`. */
+  public <T> FutureHandle<T> submit(Supplier<T> task) {
+    if (task == null) throw new NullPointerException("task must not be null.");
+    FutureHandle<T> fut = new FutureHandle<T>();
+    execute(() -> {
+      try {
+        fut.complete(task.get());
+      } catch (Throwable ex) {
+        fut.fail(ex);
+      }
+    });
+    return fut;
+  }
+
+  /** Gracefully stops accepting new tasks and waits for queued tasks and workers to finish. */
+  public synchronized void shutdown() {
+    if (shutDown) return;
+    shutDown = true;
+    tasks.close();
+    for (ulong i = 0ul; i < workers.length; i++) {
+      workers[i].join();
+    }
+  }
+
+  /** Immediately closes the queue, interrupts all worker threads, and joins them. */
+  public synchronized void shutdownNow() {
+    if (shutDown) return;
+    shutDown = true;
+    tasks.close();
+    for (ulong i = 0ul; i < workers.length; i++) {
+      workers[i].interrupt();
+    }
+    for (ulong i = 0ul; i < workers.length; i++) {
+      workers[i].join();
+    }
+  }
+
+  @Override
+  public void close() {
+    shutdown();
+  }
+}
+
+/**
+ * Structured concurrency scope guaranteeing that every OS thread spawned within
+ * it is joined before leaving `try (ThreadScope scope = new ThreadScope()) { ... }`.
+ *
+ * @since 0.1.7
+ */
+public class ThreadScope implements Closeable {
+  private ArrayList<JoinHandle<boolean>> handles;
+  private boolean closed;
+
+  public ThreadScope() {
+    this.handles = new ArrayList<JoinHandle<boolean>>(8);
+    this.closed = false;
+  }
+
+  /** Spawns a scoped background task tracked by this `ThreadScope`. */
+  public JoinHandle<boolean> spawn(Runnable task) {
+    if (closed) throw new IllegalStateException("ThreadScope is already closed");
+    JoinHandle<boolean> h = spawn_run(task);
+    handles.add(h);
+    return h;
+  }
+
+  /** Interrupts all threads currently tracked by this scope. */
+  public void interruptAll() {
+    for (ulong i = 0ul; i < handles.size(); i++) {
+      handles[i].interrupt();
+    }
+  }
+
+  /** Joins all tracked threads, propagating the first uncaught exception if any. */
+  @Override
+  public void close() {
+    if (closed) return;
+    closed = true;
+    Throwable firstErr = null;
+    for (ulong i = 0ul; i < handles.size(); i++) {
+      try {
+        handles[i].join();
+      } catch (Throwable ex) {
+        if (firstErr == null) {
+          firstErr = ex;
+        }
+      }
+    }
+    if (firstErr != null) {
+      throw firstErr;
+    }
+  }
+}

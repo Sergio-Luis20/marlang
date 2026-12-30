@@ -332,3 +332,26 @@ class ArithmeticException extends Exception {
     super(message, cause);
   }
 }
+
+/**
+ * Thrown immediately when a thread is interrupted while sleeping, waiting on a
+ * synchronization primitive, or performing interruptible blocking I/O.
+ *
+ * @since 0.1.7
+ */
+class InterruptedException extends Exception {
+  /** Creates an `InterruptedException` with a default message. */
+  public InterruptedException() {
+    super("Thread was interrupted");
+  }
+
+  /** Creates an `InterruptedException` with `message`. */
+  public InterruptedException(string message) {
+    super(message);
+  }
+
+  /** Creates an `InterruptedException` with `message` and `cause`. */
+  public InterruptedException(string message, Throwable cause) {
+    super(message, cause);
+  }
+}

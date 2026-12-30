@@ -1,0 +1,353 @@
+import parent concurrent;
+
+/**
+ * Readiness interest flags for registering an `IOSource` with an `IOPoller`.
+ *
+ * @see IOPoller
+ * @see IOSource
+ * @since 0.1.7
+ */
+public enum IOInterest : ubyte {
+  /** Notify when the source can be read or accepted without blocking. */
+  READABLE = 1,
+  /** Notify when the source can be written or finishes connecting without blocking. */
+  WRITABLE = 2,
+  /** Notify on both readability and writability. */
+  BOTH     = 3
+}
+
+/**
+ * Opaque user-chosen identifier associated with an `IOSource` or `IOWaker`
+ * registration inside an `IOPoller`.
+ *
+ * @see IOPoller
+ * @see IOEvent
+ * @since 0.1.7
+ */
+public struct IOToken implements Comparable<IOToken> {
+  /** Raw numeric token value. */
+  public ulong value;
+
+  public IOToken() {
+    this.value = 0ul;
+  }
+
+  public IOToken(ulong value) {
+    this.value = value;
+  }
+
+  @Override
+  public int compareTo(IOToken other) {
+    if (value < other.value) return -1;
+    if (value > other.value) return 1;
+    return 0;
+  }
+
+  @Override
+  public string toString() {
+    return "IOToken(\{value})";
+  }
+}
+
+/**
+ * Readiness notification produced by `IOPoller.poll(...)`.
+ *
+ * @see IOPoller
+ * @see IOToken
+ * @since 0.1.7
+ */
+public struct IOEvent {
+  /** Token supplied when the source (or waker) was registered. */
+  public IOToken token;
+  /** Whether the source is ready for non-blocking read / accept. */
+  public boolean readable;
+  /** Whether the source is ready for non-blocking write / connect completion. */
+  public boolean writable;
+  /** Whether an asynchronous socket/fd error condition was reported. */
+  public boolean error;
+  /** Whether the peer hung up / closed its side of the connection. */
+  public boolean hangup;
+
+  public IOEvent() {
+    this.token = IOToken(0ul);
+    this.readable = false;
+    this.writable = false;
+    this.error = false;
+    this.hangup = false;
+  }
+
+  public IOEvent(IOToken token, boolean readable, boolean writable, boolean error, boolean hangup) {
+    this.token = token;
+    this.readable = readable;
+    this.writable = writable;
+    this.error = error;
+    this.hangup = hangup;
+  }
+
+  /** Whether this event indicates either a socket error or peer hangup. */
+  public boolean isClosedOrError => error || hangup;
+}
+
+/**
+ * Contract implemented by non-blocking I/O sources (`TcpListener`, `TcpStream`,
+ * `UdpSocket`, etc.) that can be multiplexed by `IOPoller`.
+ *
+ * @see IOPoller
+ * @since 0.1.7
+ */
+public interface IOSource {
+  /** Underlying platform OS handle (Winsock `SOCKET` on Windows, file descriptor on POSIX). */
+  long ioRawHandle();
+
+  /** Returns `true` if `ioRawHandle()` refers to a network socket. */
+  boolean isIOSocket();
+}
+
+internal struct IOPollerEntry {
+  internal long handle;
+  internal boolean isSocket;
+  internal ulong token;
+  internal ubyte interestMask;
+  internal long auxEvent; // Win32 WSAEVENT per socket (0 on POSIX)
+
+  internal IOPollerEntry() {
+    this.handle = -1l;
+    this.isSocket = true;
+    this.token = 0ul;
+    this.interestMask = 0u8;
+    this.auxEvent = 0l;
+  }
+
+  internal IOPollerEntry(long handle, boolean isSocket, ulong token, ubyte interestMask, long auxEvent) {
+    this.handle = handle;
+    this.isSocket = isSocket;
+    this.token = token;
+    this.interestMask = interestMask;
+    this.auxEvent = auxEvent;
+  }
+}
+
+/**
+ * Thread-safe handle capable of waking an `IOPoller` blocked in `poll(...)`
+ * from any other thread.
+ *
+ * @see IOPoller
+ * @since 0.1.7
+ */
+public class IOWaker {
+  private long wakeEventHandle;
+  private AtomicBool pendingFlag;
+  private AtomicBool closedFlag;
+
+  internal IOWaker(long wakeEventHandle, AtomicBool pendingFlag, AtomicBool closedFlag) {
+    this.wakeEventHandle = wakeEventHandle;
+    this.pendingFlag = pendingFlag;
+    this.closedFlag = closedFlag;
+  }
+
+  /** Signals the associated `IOPoller`, causing `poll(...)` to return immediately. */
+  public void wake() {
+    if (closedFlag.load()) {
+      return;
+    }
+    pendingFlag.store(true);
+    native_event_signal(wakeEventHandle);
+  }
+}
+
+/**
+ * Cross-platform non-blocking I/O event multiplexer (`IOPoller`) that monitors
+ * multiple `IOSource`s simultaneously with zero busy-wait and universal thread
+ * interruption support.
+ *
+ * Calling `thread.interrupt()` on a thread currently inside `poll(...)` wakes
+ * it immediately and throws `InterruptedException`.
+ *
+ * @see IOSource
+ * @see IOWaker
+ * @see IOEvent
+ * @see IOInterest
+ * @since 0.1.7
+ */
+public class IOPoller implements Closeable {
+  private ArrayList<IOPollerEntry> entries;
+  private long wakerEvent;
+  private AtomicBool wakerPending;
+  private AtomicBool closedFlag;
+  private boolean hasWakerToken;
+  private IOToken wakerTokenVal;
+
+  public IOPoller() {
+    this.entries = new ArrayList<IOPollerEntry>(16);
+    this.wakerEvent = native_event_create();
+    this.wakerPending = new AtomicBool(false);
+    this.closedFlag = new AtomicBool(false);
+    this.hasWakerToken = false;
+    this.wakerTokenVal = IOToken(0ul);
+  }
+
+  private void ensureOpen() {
+    if (closedFlag.load()) {
+      throw new IllegalStateException("IOPoller is closed");
+    }
+  }
+
+  /** Whether this poller has been closed. */
+  public boolean isClosed => closedFlag.load();
+
+  /** Number of currently registered `IOSource`s. */
+  public ulong registeredCount {
+    get {
+      synchronized (this) {
+        return entries.size();
+      }
+    }
+  }
+
+  /**
+   * Creates a thread-safe `IOWaker` that wakes `poll(...)` without emitting a
+   * synthetic `IOEvent`.
+   */
+  public IOWaker createWaker() {
+    ensureOpen();
+    return new IOWaker(wakerEvent, wakerPending, closedFlag);
+  }
+
+  /**
+   * Creates a thread-safe `IOWaker` that wakes `poll(...)` and delivers an
+   * `IOEvent(token, readable=true, ...)` when triggered.
+   */
+  public synchronized IOWaker createWaker(IOToken token) {
+    ensureOpen();
+    hasWakerToken = true;
+    wakerTokenVal = token;
+    return new IOWaker(wakerEvent, wakerPending, closedFlag);
+  }
+
+  /** Registers `source` to be monitored for `interest` readiness under `token`. */
+  public synchronized void register(IOSource source, IOToken token, IOInterest interest) {
+    ensureOpen();
+    if (source == null) {
+      throw new NullPointerException("IOSource must not be null.");
+    }
+    long raw = source.ioRawHandle();
+    if (raw < 0l) {
+      throw new IllegalArgumentException("IOSource has an invalid or closed handle");
+    }
+    for (ulong i = 0ul; i < entries.size(); i++) {
+      if (entries[i].handle == raw) {
+        throw new IllegalStateException("IOSource handle is already registered in this IOPoller");
+      }
+    }
+    ubyte mask = interest.value();
+    long aux = native_poller_attach_source(raw, source.isIOSocket(), mask);
+    entries.add(IOPollerEntry(raw, source.isIOSocket(), token.value, mask, aux));
+  }
+
+  /** Updates the `token` and `interest` of an already-registered `IOSource`. */
+  public synchronized void reregister(IOSource source, IOToken token, IOInterest interest) {
+    ensureOpen();
+    if (source == null) {
+      throw new NullPointerException("IOSource must not be null.");
+    }
+    long raw = source.ioRawHandle();
+    ubyte mask = interest.value();
+    for (ulong i = 0ul; i < entries.size(); i++) {
+      if (entries[i].handle == raw) {
+        IOPollerEntry old = entries[i];
+        native_poller_update_source(raw, old.isSocket, mask, old.auxEvent);
+        entries[i] = IOPollerEntry(raw, old.isSocket, token.value, mask, old.auxEvent);
+        return;
+      }
+    }
+    throw new NoSuchElementException("IOSource is not registered in this IOPoller");
+  }
+
+  /** Removes `source` from this `IOPoller`. */
+  public synchronized void deregister(IOSource source) {
+    if (closedFlag.load() || source == null) {
+      return;
+    }
+    long raw = source.ioRawHandle();
+    for (ulong i = 0ul; i < entries.size(); i++) {
+      if (entries[i].handle == raw) {
+        IOPollerEntry e = entries.removeAt(i);
+        native_poller_detach_source(e.handle, e.isSocket, e.auxEvent);
+        return;
+      }
+    }
+  }
+
+  /**
+   * Waits for readiness events up to `timeout` (`null` waits indefinitely,
+   * `Duration.ZERO` performs an immediate non-blocking poll), appending ready
+   * events to `outEvents` and returning the number of events appended.
+   *
+   * Throws `InterruptedException` immediately if the calling thread is interrupted.
+   */
+  public ulong poll(ArrayList<IOEvent> outEvents, Duration? timeout) {
+    ensureOpen();
+    if (outEvents == null) {
+      throw new NullPointerException("outEvents must not be null.");
+    }
+    current_thread_state().checkAndClearInterrupt();
+
+    long timeoutMs = -1l;
+    if (timeout != null) {
+      long ms = timeout!.toMillis();
+      timeoutMs = ms < 0l ? 0l : ms;
+    }
+
+    IOPollerEntry[] snap;
+    boolean emitWaker = false;
+    IOToken wTok = IOToken(0ul);
+    synchronized (this) {
+      snap = entries.toArray();
+      emitWaker = hasWakerToken;
+      wTok = wakerTokenVal;
+    }
+
+    ulong before = outEvents.size();
+    boolean wokeByWaker = native_poller_wait(
+      snap,
+      wakerEvent,
+      wakerPending,
+      current_thread_wake_handle(),
+      timeoutMs,
+      outEvents
+    );
+
+    // Check interruption right after native wait returns
+    current_thread_state().checkAndClearInterrupt();
+
+    if (wokeByWaker && emitWaker) {
+      outEvents.add(IOEvent(wTok, true, false, false, false));
+    }
+    return outEvents.size() - before;
+  }
+
+  /** Convenience overload returning a newly allocated `IOEvent[]` array. */
+  public IOEvent[] poll(Duration? timeout) {
+    ArrayList<IOEvent> list = new ArrayList<IOEvent>(16);
+    poll(list, timeout);
+    return list.toArray();
+  }
+
+  /** Releases all internal OS polling handles (does not close registered sockets). */
+  @Override
+  public synchronized void close() {
+    if (closedFlag.exchange(true)) {
+      return;
+    }
+    for (ulong i = 0ul; i < entries.size(); i++) {
+      IOPollerEntry e = entries[i];
+      native_poller_detach_source(e.handle, e.isSocket, e.auxEvent);
+    }
+    entries.clear();
+    if (wakerEvent != 0l) {
+      native_event_signal(wakerEvent);
+      native_event_destroy(wakerEvent);
+      wakerEvent = 0l;
+    }
+  }
+}

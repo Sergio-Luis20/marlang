@@ -660,4 +660,58 @@ final class LlvmSyncRuntimeEmitter {
         fn.emitTerminator("ret void");
         module.addFunction(fn);
     }
+
+    void emitAtomicHelpers() {
+        emitAtomicIntFamily("i32", 4);
+        emitAtomicIntFamily("i64", 8);
+
+        FunctionBuilder fenceFn = new FunctionBuilder(
+                cg.buildFunctionHeader("void", "__mar_atomic_fence", "", false, true, false)
+        );
+        fenceFn.emit("fence seq_cst");
+        fenceFn.emitTerminator("ret void");
+        module.addFunction(fenceFn);
+    }
+
+    private void emitAtomicIntFamily(String llvmTy, int align) {
+        FunctionBuilder loadFn = new FunctionBuilder(
+                cg.buildFunctionHeader(llvmTy, "__mar_atomic_load_" + llvmTy, "ptr %p", false, true, false)
+        );
+        loadFn.emit("%v = load atomic " + llvmTy + ", ptr %p seq_cst, align " + align);
+        loadFn.emitTerminator("ret " + llvmTy + " %v");
+        module.addFunction(loadFn);
+
+        FunctionBuilder storeFn = new FunctionBuilder(
+                cg.buildFunctionHeader("void", "__mar_atomic_store_" + llvmTy, "ptr %p, " + llvmTy + " %v", false, true, false)
+        );
+        storeFn.emit("store atomic " + llvmTy + " %v, ptr %p seq_cst, align " + align);
+        storeFn.emitTerminator("ret void");
+        module.addFunction(storeFn);
+
+        FunctionBuilder xchgFn = new FunctionBuilder(
+                cg.buildFunctionHeader(llvmTy, "__mar_atomic_xchg_" + llvmTy, "ptr %p, " + llvmTy + " %v", false, true, false)
+        );
+        xchgFn.emit("%old = atomicrmw xchg ptr %p, " + llvmTy + " %v seq_cst, align " + align);
+        xchgFn.emitTerminator("ret " + llvmTy + " %old");
+        module.addFunction(xchgFn);
+
+        FunctionBuilder casFn = new FunctionBuilder(
+                cg.buildFunctionHeader("i32", "__mar_atomic_cas_" + llvmTy, "ptr %p, " + llvmTy + " %expected, " + llvmTy + " %desired", false, true, false)
+        );
+        casFn.emit("%res = cmpxchg ptr %p, " + llvmTy + " %expected, " + llvmTy + " %desired seq_cst seq_cst, align " + align);
+        casFn.emit("%ok = extractvalue { " + llvmTy + ", i1 } %res, 1");
+        casFn.emit("%ret = zext i1 %ok to i32");
+        casFn.emitTerminator("ret i32 %ret");
+        module.addFunction(casFn);
+
+        String[] ops = { "add", "sub", "and", "or", "xor" };
+        for (String op : ops) {
+            FunctionBuilder rmwFn = new FunctionBuilder(
+                    cg.buildFunctionHeader(llvmTy, "__mar_atomic_" + op + "_" + llvmTy, "ptr %p, " + llvmTy + " %v", false, true, false)
+            );
+            rmwFn.emit("%old = atomicrmw " + op + " ptr %p, " + llvmTy + " %v seq_cst, align " + align);
+            rmwFn.emitTerminator("ret " + llvmTy + " %old");
+            module.addFunction(rmwFn);
+        }
+    }
 }

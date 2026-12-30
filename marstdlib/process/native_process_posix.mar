@@ -247,14 +247,6 @@ private int waitpid_retry(int pid, int* status, int options) {
   int pid = (int) handleValue;
   int status = 0;
 
-  if (timeoutMillis < 0l) {
-    int r = waitpid_retry(pid, &status, 0);
-    if (r < 0) {
-      throw new IOException("waitpid() failed for process \{pid}");
-    }
-    return decode_posix_status(status);
-  }
-
   if (timeoutMillis == 0l) {
     int r = waitpid_retry(pid, &status, POSIX_WNOHANG);
     if (r == 0) return null;
@@ -262,8 +254,11 @@ private int waitpid_retry(int pid, int* status, int options) {
     return decode_posix_status(status);
   }
 
-  Instant deadline = Instant.now().plus(Duration.ofMillis(timeoutMillis));
+  check_interrupted();
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
   while (true) {
+    check_interrupted();
     int r = waitpid_retry(pid, &status, POSIX_WNOHANG);
     if (r > 0) {
       return decode_posix_status(status);
@@ -271,10 +266,15 @@ private int waitpid_retry(int pid, int* status, int options) {
     if (r < 0) {
       throw new IOException("waitpid() failed for process \{pid}");
     }
-    if (deadline.hasElapsed()) {
-      return null;
+    long sliceMs = 10l;
+    if (hasDeadline) {
+      long rem = deadline.remaining().toMillis();
+      if (rem <= 0l) {
+        return null;
+      }
+      if (rem < sliceMs) sliceMs = rem;
     }
-    usleep(1000u32);
+    wait_interruptible_millis(sliceMs);
   }
 }
 

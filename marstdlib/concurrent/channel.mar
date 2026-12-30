@@ -1,0 +1,201 @@
+import parent concurrent;
+
+/**
+ * Thread-safe, interruptible multi-producer multi-consumer (MPMC) message
+ * channel supporting both unbounded and bounded (backpressure) modes.
+ *
+ * - `send(value)` blocks when a bounded channel is full (interruptible).
+ * - `recv()` blocks when empty and returns `Maybe.none()` once the channel is
+ *   closed and all queued items have been drained (interruptible).
+ *
+ * @since 0.1.7
+ */
+public class Channel<T> implements Closeable {
+  private ArrayDeque<T> queue;
+  private ulong capLimit; // 0 == unbounded
+  private boolean closedFlag;
+  private ArrayList<WaiterNode> recvWaiters;
+  private ArrayList<WaiterNode> sendWaiters;
+
+  private Channel(ulong capacityLimit) {
+    this.queue = new ArrayDeque<T>();
+    this.capLimit = capacityLimit;
+    this.closedFlag = false;
+    this.recvWaiters = new ArrayList<WaiterNode>(8);
+    this.sendWaiters = new ArrayList<WaiterNode>(8);
+  }
+
+  /** Creates an unbounded MPMC `Channel<T>`. */
+  public static Channel<T> unbounded() {
+    return new Channel<T>(0ul);
+  }
+
+  /** Creates a bounded MPMC `Channel<T>` with maximum queue size `capacity`. */
+  public static Channel<T> bounded(ulong capacity) {
+    if (capacity == 0ul) {
+      throw new IllegalArgumentException("Bounded Channel capacity must be > 0");
+    }
+    return new Channel<T>(capacity);
+  }
+
+  public ulong size {
+    get {
+      synchronized (this) {
+        return queue.size();
+      }
+    }
+  }
+
+  public boolean isClosed {
+    get {
+      synchronized (this) {
+        return closedFlag;
+      }
+    }
+  }
+
+  private void wakeAll(ArrayList<WaiterNode> list) {
+    for (ulong i = 0; i < list.size(); i++) {
+      list[i].wake();
+    }
+    list.clear();
+  }
+
+  /** Attempts to send `value` without blocking; returns `false` if full or closed. */
+  public boolean trySend(T value) {
+    synchronized (this) {
+      if (closedFlag) return false;
+      if (capLimit > 0ul && queue.size() >= capLimit) return false;
+      queue.addLast(value);
+      wakeAll(recvWaiters);
+      return true;
+    }
+  }
+
+  /**
+   * Sends `value` into the channel, blocking if bounded and full.
+   *
+   * @throws IllegalStateException If the channel is closed.
+   * @throws InterruptedException If the thread is interrupted while waiting for space.
+   */
+  public void send(T value) {
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (closedFlag) {
+          throw new IllegalStateException("Cannot send on a closed Channel");
+        }
+        if (capLimit == 0ul || queue.size() < capLimit) {
+          queue.addLast(value);
+          wakeAll(recvWaiters);
+          return;
+        }
+        node = new WaiterNode();
+        sendWaiters.add(node);
+      }
+      try {
+        wait_node_interruptibly(node, -1l);
+      } finally {
+        synchronized (this) {
+          sendWaiters.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  /** Attempts to receive a value without blocking. */
+  public Maybe<T> tryRecv() {
+    synchronized (this) {
+      if (!queue.isEmpty()) {
+        T val = queue.removeFirst();
+        wakeAll(sendWaiters);
+        return some(val);
+      }
+      return Maybe<T>.none();
+    }
+  }
+
+  /**
+   * Receives the next value from the channel, blocking until a value arrives or
+   * the channel is closed and drained (returning `Maybe.none()`).
+   *
+   * @throws InterruptedException If the thread is interrupted while waiting.
+   */
+  public Maybe<T> recv() {
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (!queue.isEmpty()) {
+          T val = queue.removeFirst();
+          wakeAll(sendWaiters);
+          return some(val);
+        }
+        if (closedFlag) {
+          return Maybe<T>.none();
+        }
+        node = new WaiterNode();
+        recvWaiters.add(node);
+      }
+      try {
+        wait_node_interruptibly(node, -1l);
+      } finally {
+        synchronized (this) {
+          recvWaiters.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  /** Receives the next value within `timeout`, returning `Maybe.none()` on timeout or close. */
+  public Maybe<T> recvTimeout(Duration timeout) {
+    current_thread_state().checkAndClearInterrupt();
+    Instant deadline = Instant.now().plus(timeout);
+    while (true) {
+      current_thread_state().checkAndClearInterrupt();
+      WaiterNode node = null;
+      synchronized (this) {
+        if (!queue.isEmpty()) {
+          T val = queue.removeFirst();
+          wakeAll(sendWaiters);
+          return some(val);
+        }
+        if (closedFlag) {
+          return Maybe<T>.none();
+        }
+        long remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
+          return Maybe<T>.none();
+        }
+        node = new WaiterNode();
+        recvWaiters.add(node);
+      }
+      try {
+        long remMs = deadline.remaining().toMillis();
+        if (remMs > 0l) {
+          wait_node_interruptibly(node, remMs);
+        }
+      } finally {
+        synchronized (this) {
+          recvWaiters.remove(node);
+        }
+        node.dispose();
+      }
+    }
+  }
+
+  /** Closes the channel and wakes all blocked senders and receivers. */
+  @Override
+  public void close() {
+    synchronized (this) {
+      if (!closedFlag) {
+        closedFlag = true;
+        wakeAll(recvWaiters);
+        wakeAll(sendWaiters);
+      }
+    }
+  }
+}

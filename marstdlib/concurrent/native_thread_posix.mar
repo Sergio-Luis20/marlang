@@ -1,0 +1,136 @@
+@file:Platform(osFamily = "unix")
+import parent concurrent;
+
+internal struct PosixPollFdConc {
+  public int fd;
+  public short events;
+  public short revents;
+}
+
+private struct PosixPipeEvent {
+  public int readFd;
+  public int writeFd;
+}
+
+private extern int pthread_create(ulong* thread, const void* attr, void*(void*) start_routine, void* arg);
+private extern int pthread_join(ulong thread, void** retval);
+private extern int pthread_detach(ulong thread);
+private extern ulong pthread_self();
+private extern int sched_yield();
+private extern int pipe(int* fds);
+private extern int fcntl(int fd, int cmd, int arg);
+private extern long read(int fd, void* buf, ulong count);
+private extern long write(int fd, const void* buf, ulong count);
+private extern int close(int fd);
+internal extern int poll(PosixPollFdConc* fds, ulong nfds, int timeout);
+
+private const int POSIX_CONC_F_GETFL = 3;
+private const int POSIX_CONC_F_SETFL = 4;
+private const short POSIX_CONC_POLLIN = 1;
+
+@Expect private const int POSIX_CONC_O_NONBLOCK;
+@Platform(os = "linux") @Actual private const int POSIX_CONC_O_NONBLOCK = 0x0800;
+@Platform(os = "macos") @Actual private const int POSIX_CONC_O_NONBLOCK = 0x0004;
+
+private void* posix_thread_trampoline(void* rawArg) {
+  mar_thread_entry((ulong) rawArg);
+  return null;
+}
+
+@Actual internal long native_thread_spawn(ulong slotId) {
+  ulong tid = 0ul;
+  int rc = pthread_create(&tid, null, posix_thread_trampoline, (void*) slotId);
+  if (rc != 0) {
+    throw new AllocationException("Failed to create OS thread (pthread_create rc=\{rc})");
+  }
+  return (long) tid;
+}
+
+@Actual internal void native_thread_join(long handle) {
+  if (handle == 0l) return;
+  pthread_join((ulong) handle, null);
+}
+
+@Actual internal void native_thread_detach(long handle) {
+  if (handle == 0l) return;
+  pthread_detach((ulong) handle);
+}
+
+@Actual internal ulong native_thread_current_id() {
+  return pthread_self();
+}
+
+@Actual internal void native_thread_yield() {
+  sched_yield();
+}
+
+@Actual internal long native_event_create() {
+  int[2] fds = { -1, -1 };
+  if (pipe(&fds[0]) != 0) {
+    throw new AllocationException("Failed to create POSIX wake event pipe");
+  }
+  int rf = fcntl(fds[0], POSIX_CONC_F_GETFL, 0);
+  if (rf >= 0) fcntl(fds[0], POSIX_CONC_F_SETFL, rf | POSIX_CONC_O_NONBLOCK);
+  int wf = fcntl(fds[1], POSIX_CONC_F_GETFL, 0);
+  if (wf >= 0) fcntl(fds[1], POSIX_CONC_F_SETFL, wf | POSIX_CONC_O_NONBLOCK);
+
+  PosixPipeEvent* ev = (PosixPipeEvent*) mem.malloc(sizeof(PosixPipeEvent));
+  ev.readFd = fds[0];
+  ev.writeFd = fds[1];
+  return (long) ev;
+}
+
+@Actual internal void native_event_signal(long evHandle) {
+  if (evHandle == 0l) return;
+  PosixPipeEvent* ev = (PosixPipeEvent*) evHandle;
+  ubyte one = 1;
+  write(ev.writeFd, (const void*) &one, 1ul);
+}
+
+@Actual internal void native_event_reset(long evHandle) {
+  if (evHandle == 0l) return;
+  PosixPipeEvent* ev = (PosixPipeEvent*) evHandle;
+  ubyte[64] sink;
+  while (read(ev.readFd, (void*) &sink[0], 64ul) > 0l) {
+  }
+}
+
+@Actual internal boolean native_event_wait(long evHandle, long timeoutMillis) {
+  if (evHandle == 0l) return false;
+  PosixPipeEvent* ev = (PosixPipeEvent*) evHandle;
+  PosixPollFdConc pfd;
+  pfd.fd = ev.readFd;
+  pfd.events = POSIX_CONC_POLLIN;
+  pfd.revents = 0;
+  int ms = timeoutMillis < 0l ? -1 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
+  int rc = poll(&pfd, 1ul, ms);
+  return rc > 0 && ((pfd.revents & POSIX_CONC_POLLIN) != 0);
+}
+
+@Actual internal int native_event_wait2(long evA, long evB, long timeoutMillis) {
+  PosixPipeEvent* a = (PosixPipeEvent*) evA;
+  PosixPipeEvent* b = (PosixPipeEvent*) evB;
+  PosixPollFdConc[2] pfds;
+  pfds[0].fd = a.readFd; pfds[0].events = POSIX_CONC_POLLIN; pfds[0].revents = 0;
+  pfds[1].fd = b.readFd; pfds[1].events = POSIX_CONC_POLLIN; pfds[1].revents = 0;
+  int ms = timeoutMillis < 0l ? -1 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
+  int rc = poll(&pfds[0], 2ul, ms);
+  if (rc <= 0) return 0;
+  if ((pfds[0].revents & POSIX_CONC_POLLIN) != 0) return 1;
+  if ((pfds[1].revents & POSIX_CONC_POLLIN) != 0) return 2;
+  return 0;
+}
+
+@Actual internal void native_event_destroy(long evHandle) {
+  if (evHandle == 0l) return;
+  PosixPipeEvent* ev = (PosixPipeEvent*) evHandle;
+  close(ev.readFd);
+  close(ev.writeFd);
+  mem.free((void*) ev);
+}
+
+@Actual internal long native_event_wait_handle(long evHandle) {
+  if (evHandle == 0l) return -1l;
+  PosixPipeEvent* ev = (PosixPipeEvent*) evHandle;
+  return (long) ev.readFd;
+}

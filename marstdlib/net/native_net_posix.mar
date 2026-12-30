@@ -395,23 +395,43 @@ private void posix_set_nb(int fd, boolean enabled) {
   }
 }
 
+private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMillis) {
+  check_interrupted();
+  PosixPollFd[2] pfds;
+  pfds[0].fd = fd;
+  pfds[0].events = events;
+  pfds[0].revents = 0;
+  pfds[1].fd = (int) current_thread_wake_handle();
+  pfds[1].events = POSIX_POLLIN;
+  pfds[1].revents = 0;
+
+  int tms = timeoutMillis <= 0l ? -1 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
+  while (true) {
+    int prc = poll(&pfds[0], 2ul, tms);
+    if (prc < 0) {
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) {
+        check_interrupted();
+        continue;
+      }
+      posix_throw_net_error("poll(socket)", err);
+    }
+    if (prc == 0) {
+      return false;
+    }
+    if ((pfds[1].revents & POSIX_POLLIN) != 0) {
+      check_interrupted();
+      return false;
+    }
+    return true;
+  }
+}
+
 @Actual internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis) {
+  check_interrupted();
   int fd = (int) handle;
   ubyte[128] sa;
   uint saLen = posix_encode_sockaddr(addr, &sa[0]);
-
-  if (timeoutMillis <= 0) {
-    while (true) {
-      if (connect(fd, (const void*) &sa[0], saLen) == 0) {
-        return;
-      }
-      int err = net_posix_errno();
-      if (err == POSIX_EINTR) {
-        continue;
-      }
-      throw new ConnectException("Failed to connect to \{addr} (errno \{err})", err);
-    }
-  }
 
   posix_set_nb(fd, true);
   try {
@@ -423,20 +443,10 @@ private void posix_set_nb(int fd, boolean enabled) {
     if (err != POSIX_EINPROGRESS && err != POSIX_EAGAIN) {
       throw new ConnectException("Failed to connect to \{addr} (errno \{err})", err);
     }
-
-    PosixPollFd pfd;
-    pfd.fd = fd;
-    pfd.events = POSIX_POLLOUT;
-    pfd.revents = 0;
-    int tms = timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis;
-    int prc = poll(&pfd, 1, tms);
-    if (prc == 0) {
+    boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLOUT, timeoutMillis);
+    if (!ready) {
       throw new SocketTimeoutException("Connect to \{addr} timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
     }
-    if (prc < 0) {
-      posix_throw_net_error("poll(connect)", net_posix_errno());
-    }
-
     int soErr = 0;
     uint optLen = 4u32;
     if (getsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_ERROR, (void*) &soErr, &optLen) != 0) {
@@ -450,115 +460,340 @@ private void posix_set_nb(int fd, boolean enabled) {
   }
 }
 
+@Actual internal boolean native_socket_connect_nb(long handle, SocketAddr addr) {
+  int fd = (int) handle;
+  posix_set_nb(fd, true);
+  ubyte[128] sa;
+  uint saLen = posix_encode_sockaddr(addr, &sa[0]);
+  int rc = connect(fd, (const void*) &sa[0], saLen);
+  if (rc == 0) {
+    return true;
+  }
+  int err = net_posix_errno();
+  if (err == POSIX_EINPROGRESS || err == POSIX_EAGAIN) {
+    return false;
+  }
+  throw new ConnectException("Failed to connect to \{addr} (errno \{err})", err);
+}
+
+@Actual internal boolean native_socket_finish_connect(long handle) {
+  int fd = (int) handle;
+  PosixPollFd pfd;
+  pfd.fd = fd;
+  pfd.events = POSIX_POLLOUT;
+  pfd.revents = 0;
+  int prc = poll(&pfd, 1ul, 0);
+  if (prc == 0) {
+    return false;
+  }
+  if (prc < 0) {
+    posix_throw_net_error("poll(finishConnect)", net_posix_errno());
+  }
+  int soErr = 0;
+  uint optLen = 4u32;
+  if (getsockopt(fd, POSIX_SOL_SOCKET, POSIX_SO_ERROR, (void*) &soErr, &optLen) != 0) {
+    posix_throw_net_error("getsockopt(SO_ERROR)", net_posix_errno());
+  }
+  if (soErr != 0) {
+    throw new ConnectException("Async TCP connect failed (errno \{soErr})", soErr);
+  }
+  return true;
+}
+
 @Actual internal NativeAcceptResult native_socket_accept(long handle, long timeoutMillis, boolean nonBlockingTry) {
   int fd = (int) handle;
-  if (nonBlockingTry || timeoutMillis > 0) {
+  if (nonBlockingTry) {
     PosixPollFd pfd;
     pfd.fd = fd;
     pfd.events = POSIX_POLLIN;
     pfd.revents = 0;
-    int tms = nonBlockingTry ? 0 : (timeoutMillis > 0x7FFF_FFFFl ? 0x7FFF_FFFF : (int) timeoutMillis);
-    int prc = poll(&pfd, 1, tms);
+    int prc = poll(&pfd, 1ul, 0);
     if (prc == 0) {
-      if (nonBlockingTry) {
-        return NativeAcceptResult(-1, SocketAddr(), false);
-      }
-      throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
-    }
-    if (prc < 0) {
-      posix_throw_net_error("poll(accept)", net_posix_errno());
-    }
-  }
-
-  ubyte[128] sa;
-  uint saLen = 128u32;
-  while (true) {
-    int cfd = accept(fd, (void*) &sa[0], &saLen);
-    if (cfd >= 0) {
-      posix_disable_sigpipe(cfd);
-      return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
-    }
-    int err = net_posix_errno();
-    if (err == POSIX_EINTR) {
-      continue;
-    }
-    if (nonBlockingTry && err == POSIX_EAGAIN) {
       return NativeAcceptResult(-1, SocketAddr(), false);
     }
-    posix_throw_net_error("accept", err);
+    if (prc < 0) {
+      posix_throw_net_error("poll(tryAccept)", net_posix_errno());
+    }
+    ubyte[128] sa;
+    uint saLen = 128u32;
+    int cfd = accept(fd, (void*) &sa[0], &saLen);
+    if (cfd < 0) {
+      int err = net_posix_errno();
+      if (err == POSIX_EAGAIN) {
+        return NativeAcceptResult(-1, SocketAddr(), false);
+      }
+      posix_throw_net_error("accept", err);
+    }
+    posix_disable_sigpipe(cfd);
+    return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
+  }
+
+  check_interrupted();
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  posix_set_nb(fd, true);
+  try {
+    while (true) {
+      check_interrupted();
+      ubyte[128] sa;
+      uint saLen = 128u32;
+      int cfd = accept(fd, (void*) &sa[0], &saLen);
+      if (cfd >= 0) {
+        posix_disable_sigpipe(cfd);
+        return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) {
+        continue;
+      }
+      if (err == POSIX_EAGAIN) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+          }
+        }
+        boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLIN, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+        }
+        continue;
+      }
+      posix_throw_net_error("accept", err);
+    }
+  } finally {
+    posix_set_nb(fd, false);
   }
 }
 
-@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len) {
-  if (len == 0) {
-    return 0;
+@Actual internal ulong native_socket_recv(long handle, ubyte* buf, ulong len, long timeoutMillis) {
+  if (len == 0ul) {
+    return 0ul;
+  }
+  check_interrupted();
+  int fd = (int) handle;
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  posix_set_nb(fd, true);
+  try {
+    while (true) {
+      check_interrupted();
+      long n = recv(fd, (void*) buf, len, 0);
+      if (n >= 0l) {
+        return (ulong) n;
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) {
+        continue;
+      }
+      if (err == POSIX_EAGAIN) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+          }
+        }
+        boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLIN, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+        }
+        continue;
+      }
+      if (err == POSIX_ECONNRESET) {
+        throw new NetException("Connection reset by peer (errno \{err})", err);
+      }
+      posix_throw_net_error("recv", err);
+    }
+  } finally {
+    posix_set_nb(fd, false);
+  }
+}
+
+@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len, long timeoutMillis) {
+  if (len == 0ul) {
+    return 0ul;
+  }
+  check_interrupted();
+  int fd = (int) handle;
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  posix_set_nb(fd, true);
+  try {
+    while (true) {
+      check_interrupted();
+      long n = send(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL);
+      if (n >= 0l) {
+        return (ulong) n;
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) {
+        continue;
+      }
+      if (err == POSIX_EAGAIN) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+          }
+        }
+        boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLOUT, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+        }
+        continue;
+      }
+      posix_throw_net_error("send", err);
+    }
+  } finally {
+    posix_set_nb(fd, false);
+  }
+}
+
+@Actual internal NativeTryBytes native_socket_try_recv(long handle, ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return NativeTryBytes(true, 0ul);
   }
   int fd = (int) handle;
   while (true) {
     long n = recv(fd, (void*) buf, len, 0);
-    if (n >= 0) {
-      return (ulong) n;
+    if (n >= 0l) {
+      return NativeTryBytes(true, (ulong) n);
     }
     int err = net_posix_errno();
-    if (err == POSIX_EINTR) {
-      continue;
-    }
+    if (err == POSIX_EINTR) continue;
+    if (err == POSIX_EAGAIN) return NativeTryBytes(false, 0ul);
     if (err == POSIX_ECONNRESET) {
       throw new NetException("Connection reset by peer (errno \{err})", err);
     }
-    posix_throw_net_error("recv", err);
+    posix_throw_net_error("tryRecv", err);
   }
 }
 
-@Actual internal ulong native_socket_send(long handle, const ubyte* buf, ulong len) {
-  if (len == 0) {
-    return 0;
+@Actual internal NativeTryBytes native_socket_try_send(long handle, const ubyte* buf, ulong len) {
+  if (len == 0ul) {
+    return NativeTryBytes(true, 0ul);
   }
   int fd = (int) handle;
   while (true) {
     long n = send(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL);
-    if (n >= 0) {
-      return (ulong) n;
+    if (n >= 0l) {
+      return NativeTryBytes(true, (ulong) n);
     }
     int err = net_posix_errno();
-    if (err == POSIX_EINTR) {
-      continue;
-    }
-    posix_throw_net_error("send", err);
+    if (err == POSIX_EINTR) continue;
+    if (err == POSIX_EAGAIN) return NativeTryBytes(false, 0ul);
+    posix_throw_net_error("trySend", err);
   }
 }
 
-@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len) {
+@Actual internal NativeUdpRecv native_socket_recv_from(long handle, ubyte* buf, ulong len, long timeoutMillis) {
+  check_interrupted();
+  int fd = (int) handle;
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  posix_set_nb(fd, true);
+  try {
+    while (true) {
+      check_interrupted();
+      ubyte[128] sa;
+      uint saLen = 128u32;
+      long n = recvfrom(fd, (void*) buf, len, 0, (void*) &sa[0], &saLen);
+      if (n >= 0l) {
+        return NativeUdpRecv((ulong) n, posix_decode_sockaddr(&sa[0]));
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) continue;
+      if (err == POSIX_EAGAIN) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+          }
+        }
+        boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLIN, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+        }
+        continue;
+      }
+      posix_throw_net_error("recvfrom", err);
+    }
+  } finally {
+    posix_set_nb(fd, false);
+  }
+}
+
+@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target, long timeoutMillis) {
+  check_interrupted();
+  int fd = (int) handle;
+  ubyte[128] sa;
+  uint saLen = posix_encode_sockaddr(target, &sa[0]);
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  posix_set_nb(fd, true);
+  try {
+    while (true) {
+      check_interrupted();
+      long n = sendto(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL, (const void*) &sa[0], saLen);
+      if (n >= 0l) {
+        return (ulong) n;
+      }
+      int err = net_posix_errno();
+      if (err == POSIX_EINTR) continue;
+      if (err == POSIX_EAGAIN) {
+        long remMs = -1l;
+        if (hasDeadline) {
+          remMs = deadline.remaining().toMillis();
+          if (remMs <= 0l) {
+            throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+          }
+        }
+        boolean ready = posix_wait_fd_interruptible(fd, POSIX_POLLOUT, remMs);
+        if (!ready && hasDeadline) {
+          throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", POSIX_ETIMEDOUT);
+        }
+        continue;
+      }
+      posix_throw_net_error("sendto", err);
+    }
+  } finally {
+    posix_set_nb(fd, false);
+  }
+}
+
+@Actual internal NativeTryUdpRecv native_socket_try_recv_from(long handle, ubyte* buf, ulong len) {
   int fd = (int) handle;
   ubyte[128] sa;
   uint saLen = 128u32;
   while (true) {
     long n = recvfrom(fd, (void*) buf, len, 0, (void*) &sa[0], &saLen);
-    if (n >= 0) {
-      return NativeUdpRecv((ulong) n, posix_decode_sockaddr(&sa[0]));
+    if (n >= 0l) {
+      return NativeTryUdpRecv(true, (ulong) n, posix_decode_sockaddr(&sa[0]));
     }
     int err = net_posix_errno();
-    if (err == POSIX_EINTR) {
-      continue;
-    }
-    posix_throw_net_error("recvfrom", err);
+    if (err == POSIX_EINTR) continue;
+    if (err == POSIX_EAGAIN) return NativeTryUdpRecv(false, 0ul, SocketAddr());
+    posix_throw_net_error("tryRecvFrom", err);
   }
 }
 
-@Actual internal ulong native_socket_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
+@Actual internal NativeTryBytes native_socket_try_send_to(long handle, const ubyte* buf, ulong len, SocketAddr target) {
   int fd = (int) handle;
   ubyte[128] sa;
   uint saLen = posix_encode_sockaddr(target, &sa[0]);
   while (true) {
     long n = sendto(fd, (const void*) buf, len, POSIX_MSG_NOSIGNAL, (const void*) &sa[0], saLen);
-    if (n >= 0) {
-      return (ulong) n;
+    if (n >= 0l) {
+      return NativeTryBytes(true, (ulong) n);
     }
     int err = net_posix_errno();
-    if (err == POSIX_EINTR) {
-      continue;
-    }
-    posix_throw_net_error("sendto", err);
+    if (err == POSIX_EINTR) continue;
+    if (err == POSIX_EAGAIN) return NativeTryBytes(false, 0ul);
+    posix_throw_net_error("trySendTo", err);
   }
 }
 

@@ -57,12 +57,15 @@ public struct UdpPacket {
  * @see UdpPacket
  * @since 0.1.7
  */
-public class UdpSocket implements Closeable {
+public class UdpSocket implements Closeable, IOSource {
   private long handle;
   private boolean closed;
   private boolean connected;
   private SocketAddr boundAddr;
   private SocketAddr remotePeer;
+  private long readTimeoutMs;
+  private long writeTimeoutMs;
+  private boolean nonBlockingVal;
 
   private UdpSocket(long handle) {
     this.handle = handle;
@@ -70,6 +73,9 @@ public class UdpSocket implements Closeable {
     this.connected = false;
     this.boundAddr = native_socket_local_addr(handle);
     this.remotePeer = SocketAddr();
+    this.readTimeoutMs = 0l;
+    this.writeTimeoutMs = 0l;
+    this.nonBlockingVal = false;
   }
 
   /** Binds a UDP socket to `addr` (pass port `0` for an OS-assigned ephemeral port). */
@@ -113,6 +119,26 @@ public class UdpSocket implements Closeable {
   /** Whether this socket has already been closed. */
   public boolean isClosed => closed;
 
+  /** Whether this UDP socket is currently configured in non-blocking mode. */
+  public boolean isNonBlocking => nonBlockingVal;
+
+  /** Enables or disables OS non-blocking mode for use with `IOPoller` and `tryRecvFrom`/`trySendTo`. */
+  public void setNonBlocking(boolean enabled) {
+    ensureOpen();
+    native_socket_set_nonblocking(handle, enabled);
+    nonBlockingVal = enabled;
+  }
+
+  @Override
+  public long ioRawHandle() {
+    return handle;
+  }
+
+  @Override
+  public boolean isIOSocket() {
+    return true;
+  }
+
   private void ensureOpen() {
     if (closed || handle == -1) {
       throw new IOException("UdpSocket is closed");
@@ -134,19 +160,19 @@ public class UdpSocket implements Closeable {
   /** Sends a datagram containing `data` to `target`, returning bytes sent. */
   public ulong sendTo(Slice<const ubyte> data, SocketAddr target) {
     ensureOpen();
-    return native_socket_send_to(handle, data.buffer, data.length, target);
+    return native_socket_send_to(handle, data.buffer, data.length, target, writeTimeoutMs);
   }
 
   /** Sends the UTF-8 bytes of `text` as a datagram to `target`. */
   public ulong sendTo(string text, SocketAddr target) {
     ensureOpen();
-    return native_socket_send_to(handle, text.buffer, text.length, target);
+    return native_socket_send_to(handle, text.buffer, text.length, target, writeTimeoutMs);
   }
 
   /** Receives a single datagram into `buffer`, returning byte count and sender address. */
   public UdpRecvResult recvFrom(Slice<ubyte> buffer) {
     ensureOpen();
-    NativeUdpRecv r = native_socket_recv_from(handle, buffer.buffer, buffer.length);
+    NativeUdpRecv r = native_socket_recv_from(handle, buffer.buffer, buffer.length, readTimeoutMs);
     return UdpRecvResult(r.bytesRead, r.sender);
   }
 
@@ -157,7 +183,7 @@ public class UdpSocket implements Closeable {
       throw new IllegalArgumentException("maxBytes must be greater than 0");
     }
     ubyte[] tmp = new ubyte[maxBytes];
-    NativeUdpRecv r = native_socket_recv_from(handle, tmp.buffer, maxBytes);
+    NativeUdpRecv r = native_socket_recv_from(handle, tmp.buffer, maxBytes, readTimeoutMs);
     ubyte[] exact = new ubyte[r.bytesRead];
     if (r.bytesRead > 0) {
       mem.copy((void*) exact.buffer, (const void*) tmp.buffer, r.bytesRead);
@@ -171,7 +197,7 @@ public class UdpSocket implements Closeable {
     if (!connected) {
       throw new IllegalStateException("UdpSocket is not connected; call connect() or use sendTo()");
     }
-    return native_socket_send(handle, data.buffer, data.length);
+    return native_socket_send(handle, data.buffer, data.length, writeTimeoutMs);
   }
 
   /** Sends UTF-8 `text` to the connected peer (requires prior `connect(...)`). */
@@ -180,31 +206,54 @@ public class UdpSocket implements Closeable {
     if (!connected) {
       throw new IllegalStateException("UdpSocket is not connected; call connect() or use sendTo()");
     }
-    return native_socket_send(handle, text.buffer, text.length);
+    return native_socket_send(handle, text.buffer, text.length, writeTimeoutMs);
   }
 
   /** Receives a datagram from the connected peer into `buffer`. */
   public ulong recv(Slice<ubyte> buffer) {
     ensureOpen();
-    return native_socket_recv(handle, buffer.buffer, buffer.length);
+    return native_socket_recv(handle, buffer.buffer, buffer.length, readTimeoutMs);
+  }
+
+  /** Non-blocking datagram receive: returns `Maybe.none()` immediately if no packet is queued. */
+  public Maybe<UdpRecvResult> tryRecvFrom(Slice<ubyte> buffer) {
+    ensureOpen();
+    if (!nonBlockingVal) {
+      setNonBlocking(true);
+    }
+    NativeTryUdpRecv r = native_socket_try_recv_from(handle, buffer.buffer, buffer.length);
+    return r.hasResult ? some(UdpRecvResult(r.bytesRead, r.sender)) : Maybe<UdpRecvResult>.none();
+  }
+
+  /** Non-blocking datagram send: returns `Maybe.none()` immediately if the send buffer is full. */
+  public Maybe<ulong> trySendTo(Slice<const ubyte> data, SocketAddr target) {
+    ensureOpen();
+    if (!nonBlockingVal) {
+      setNonBlocking(true);
+    }
+    NativeTryBytes r = native_socket_try_send_to(handle, data.buffer, data.length, target);
+    return r.hasResult ? some(r.count) : Maybe<ulong>.none();
   }
 
   /** Sets the read (`SO_RCVTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
   public void setReadTimeout(Duration timeout) {
     ensureOpen();
-    native_socket_set_timeout(handle, true, duration_to_timeout_ms(timeout));
+    readTimeoutMs = duration_to_timeout_ms(timeout);
+    native_socket_set_timeout(handle, true, readTimeoutMs);
   }
 
   /** Clears any read timeout. */
   public void clearReadTimeout() {
     ensureOpen();
+    readTimeoutMs = 0l;
     native_socket_set_timeout(handle, true, 0);
   }
 
   /** Sets the write (`SO_SNDTIMEO`) timeout (`Duration.ZERO` clears the timeout). */
   public void setWriteTimeout(Duration timeout) {
     ensureOpen();
-    native_socket_set_timeout(handle, false, duration_to_timeout_ms(timeout));
+    writeTimeoutMs = duration_to_timeout_ms(timeout);
+    native_socket_set_timeout(handle, false, writeTimeoutMs);
   }
 
   /** Enables or disables IPv4 broadcast (`SO_BROADCAST`). */

@@ -361,7 +361,7 @@ final class LlvmArcCodegen {
         if (owner.isBuiltin()) {
             cg.requireBuiltinType(owner);
         }
-        boolean priv = owner.modifiers().contains(TokenType.KW_PRIVATE);
+        boolean priv = owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous();
         boolean linkonce = !priv;
         String mangled = NameMangler.mangleDropFunction(owner);
         FunctionBuilder fn = new FunctionBuilder(

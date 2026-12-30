@@ -225,7 +225,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     boolean isLinkonceType(CompositeSemanticType owner) {
         return owner != null
                 && (owner.isGenericSpecialization() || owner.isBuiltin())
-                && !owner.modifiers().contains(TokenType.KW_PRIVATE);
+                && !(owner.modifiers().contains(TokenType.KW_PRIVATE) && model.moduleId().isAnonymous());
     }
 
     private String registerComdat(String symbolNameWithoutAt) {
@@ -3690,6 +3690,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 runtime.requireAllocatorRuntime();
             } else if (LlvmRuntimeEmitter.SAFE_FREE_FN.equals(extName)) {
                 runtime.requireSafeFree();
+            } else if (extName.startsWith("__mar_atomic_")) {
+                runtime.requireAtomicRuntime();
             }
         }
         if (!this.currentlyUnsafe

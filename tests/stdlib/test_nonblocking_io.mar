@@ -1,0 +1,262 @@
+import collections;
+import concurrent;
+import mario;
+import net;
+import os;
+import process;
+import testing;
+import time;
+
+void test_io_poller_waker_and_interrupt() {
+  // 1. IOWaker wakes IOPoller from another thread and emits IOEvent with IOToken
+  try (IOPoller poller = new IOPoller()) {
+    IOToken wakeTok = IOToken(999ul);
+    IOWaker waker = poller.createWaker(wakeTok);
+
+    JoinHandle<boolean> trigger = spawn_run("waker-trigger", () -> {
+      sleep_millis(30l);
+      waker.wake();
+    });
+
+    IOEvent[] evs = poller.poll(Duration.ofSeconds(5));
+    trigger.join();
+    assert_equals(1ul, evs.length);
+    assert_equals(999ul, evs[0].token.value);
+    assert_true(evs[0].readable);
+  }
+
+  // 2. Interrupting a thread inside IOPoller.poll(5s) immediately throws InterruptedException!
+  AtomicBool pollerInterrupted = new AtomicBool(false);
+  CountDownLatch started = new CountDownLatch(1ul);
+  JoinHandle<boolean> waiter = spawn_run("poller-waiter", () -> {
+    try (IOPoller p = new IOPoller()) {
+      started.countDown();
+      try {
+        p.poll(Duration.ofSeconds(10));
+      } catch (InterruptedException ie) {
+        pollerInterrupted.store(true);
+      }
+    }
+  });
+  started.wait();
+  sleep_millis(25l);
+  waiter.interrupt();
+  waiter.join();
+  assert_true(pollerInterrupted.load());
+}
+
+void test_nonblocking_tcp_and_udp_event_loop() {
+  const ulong TOK_LISTENER = 1ul;
+  const ulong TOK_CLIENT   = 2ul;
+  const ulong TOK_SERVER   = 3ul;
+  const ulong TOK_UDP_RX   = 4ul;
+
+  try (IOPoller poller = new IOPoller()) {
+    try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+      listener.setNonBlocking(true);
+      poller.register(listener, IOToken(TOK_LISTENER), IOInterest.READABLE);
+
+      try (TcpStream client = TcpStream.connectNonBlocking(listener.localAddr)) {
+        poller.register(client, IOToken(TOK_CLIENT), IOInterest.BOTH);
+
+        try (UdpSocket udpRx = UdpSocket.bind("127.0.0.1", 0)) {
+          try (UdpSocket udpTx = UdpSocket.bind("127.0.0.1", 0)) {
+            udpRx.setNonBlocking(true);
+            poller.register(udpRx, IOToken(TOK_UDP_RX), IOInterest.READABLE);
+            udpTx.sendTo("udp-nonblocking", udpRx.localAddr);
+
+            TcpStream serverConn = null;
+            boolean clientConnected = false;
+            boolean clientSent = false;
+            boolean serverEchoed = false;
+            boolean clientGotEcho = false;
+            boolean udpReceived = false;
+
+            ArrayList<IOEvent> events = new ArrayList<IOEvent>(16);
+            Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
+
+            while ((!clientGotEcho || !udpReceived) && !deadline.hasElapsed()) {
+              events.clear();
+              poller.poll(events, Duration.ofMillis(200));
+
+              for (ulong i = 0ul; i < events.size(); i++) {
+                IOEvent ev = events[i];
+                if (ev.token.value == TOK_LISTENER && ev.readable && serverConn == null) {
+                  Maybe<TcpStream> acc = listener.tryAccept();
+                  if (acc.isPresent) {
+                    serverConn = acc.unwrap();
+                    serverConn.setNonBlocking(true);
+                    poller.register(serverConn, IOToken(TOK_SERVER), IOInterest.READABLE);
+                  }
+                } else if (ev.token.value == TOK_CLIENT) {
+                  if (!clientConnected && ev.writable) {
+                    if (client.finishConnect()) {
+                      clientConnected = true;
+                    }
+                  }
+                  if (clientConnected && !clientSent && ev.writable) {
+                    Maybe<ulong> sent = client.tryWrite("hello-io-poller".toBytes());
+                    if (sent.isPresent && sent.unwrap() > 0ul) {
+                      clientSent = true;
+                      poller.reregister(client, IOToken(TOK_CLIENT), IOInterest.READABLE);
+                    }
+                  }
+                  if (clientSent && !clientGotEcho && ev.readable) {
+                    ubyte[] buf = new ubyte[64];
+                    Maybe<ulong> rd = client.tryRead(buf);
+                    if (rd.isPresent && rd.unwrap() > 0ul) {
+                      assert_equals("hello-io-poller", string.fromBytes(buf[0..rd.unwrap()]));
+                      clientGotEcho = true;
+                    }
+                  }
+                } else if (ev.token.value == TOK_SERVER && serverConn != null && ev.readable && !serverEchoed) {
+                  ubyte[] buf = new ubyte[64];
+                  Maybe<ulong> rd = serverConn.tryRead(buf);
+                  if (rd.isPresent && rd.unwrap() > 0ul) {
+                    Maybe<ulong> wr = serverConn.tryWrite(buf[0..rd.unwrap()]);
+                    assert_true(wr.isPresent);
+                    assert_equals(rd.unwrap(), wr.unwrap());
+                    serverEchoed = true;
+                  }
+                } else if (ev.token.value == TOK_UDP_RX && ev.readable && !udpReceived) {
+                  ubyte[] ubuf = new ubyte[64];
+                  Maybe<UdpRecvResult> ur = udpRx.tryRecvFrom(ubuf);
+                  if (ur.isPresent) {
+                    UdpRecvResult pkt = ur.unwrap();
+                    assert_equals("udp-nonblocking", string.fromBytes(ubuf[0..pkt.bytesRead]));
+                    udpReceived = true;
+                  }
+                }
+              }
+            }
+
+            if (serverConn != null) {
+              poller.deregister(serverConn);
+              serverConn.close();
+            }
+            poller.deregister(udpRx);
+            poller.deregister(client);
+            poller.deregister(listener);
+
+            assert_true(clientConnected);
+            assert_true(serverEchoed);
+            assert_true(clientGotEcho);
+            assert_true(udpReceived);
+          }
+        }
+      }
+    }
+  }
+}
+
+void test_universal_interruption_on_blocking_sockets() {
+  // 1. Interrupting a thread blocked in TcpListener.accept() throws InterruptedException AND keeps listener healthy!
+  try (TcpListener listener = TcpListener.bind("127.0.0.1", 0)) {
+    AtomicBool acceptInterrupted = new AtomicBool(false);
+    CountDownLatch acceptReady = new CountDownLatch(1ul);
+
+    JoinHandle<boolean> accepter = spawn_run("accept-thread", () -> {
+      acceptReady.countDown();
+      try {
+        TcpStream s = listener.accept();
+        s.close();
+      } catch (InterruptedException ie) {
+        acceptInterrupted.store(true);
+      }
+    });
+
+    acceptReady.wait();
+    sleep_millis(30l);
+    accepter.interrupt();
+    accepter.join();
+    assert_true(acceptInterrupted.load());
+
+    // Listener must still accept a real connection afterwards!
+    try (TcpStream c = TcpStream.connect(listener.localAddr, Duration.ofSeconds(2))) {
+      try (TcpStream s = listener.accept()) {
+        // 2. Interrupting a thread blocked in TcpStream.read() throws InterruptedException AND keeps socket healthy!
+        AtomicBool readInterrupted = new AtomicBool(false);
+        CountDownLatch readReady = new CountDownLatch(1ul);
+        JoinHandle<boolean> reader = spawn_run("tcp-read-thread", () -> {
+          readReady.countDown();
+          ubyte[] buf = new ubyte[32];
+          try {
+            s.read(buf);
+          } catch (InterruptedException ie) {
+            readInterrupted.store(true);
+          }
+        });
+
+        readReady.wait();
+        sleep_millis(30l);
+        reader.interrupt();
+        reader.join();
+        assert_true(readInterrupted.load());
+
+        // Socket must still work cleanly after the interrupt!
+        c.write("still-alive");
+        ubyte[] afterBuf = new ubyte[32];
+        ulong n = s.read(afterBuf);
+        assert_equals("still-alive", string.fromBytes(afterBuf[0..n]));
+      }
+    }
+  }
+
+  // 3. Interrupting a thread blocked in UdpSocket.recvFrom() throws InterruptedException!
+  try (UdpSocket udp = UdpSocket.bind("127.0.0.1", 0)) {
+    AtomicBool udpInterrupted = new AtomicBool(false);
+    CountDownLatch udpReady = new CountDownLatch(1ul);
+    JoinHandle<boolean> udpWaiter = spawn_run("udp-read-thread", () -> {
+      udpReady.countDown();
+      ubyte[] buf = new ubyte[32];
+      try {
+        udp.recvFrom(buf);
+      } catch (InterruptedException ie) {
+        udpInterrupted.store(true);
+      }
+    });
+    udpReady.wait();
+    sleep_millis(30l);
+    udpWaiter.interrupt();
+    udpWaiter.join();
+    assert_true(udpInterrupted.load());
+  }
+}
+
+void test_universal_interruption_on_process_wait() {
+  // Spawn a child process that sleeps for several seconds, wait on it in a worker thread, then interrupt that thread!
+  Command cmd = is_windows()
+    ? new Command("cmd").args("/c", "ping -n 6 127.0.0.1 >nul")
+    : new Command("sleep").arg("5");
+
+  try (Process proc = cmd.stdout(Stdio.discard()).stderr(Stdio.discard()).spawn()) {
+    AtomicBool waitInterrupted = new AtomicBool(false);
+    CountDownLatch waitStarted = new CountDownLatch(1ul);
+    JoinHandle<boolean> waiter = spawn_run("proc-waiter", () -> {
+      waitStarted.countDown();
+      try {
+        proc.waitFor();
+      } catch (InterruptedException ie) {
+        waitInterrupted.store(true);
+      }
+    });
+
+    waitStarted.wait();
+    sleep_millis(40l);
+    waiter.interrupt();
+    waiter.join();
+    assert_true(waitInterrupted.load());
+
+    // Clean up child process
+    proc.killAndWait();
+  }
+}
+
+int main() {
+  test_io_poller_waker_and_interrupt();
+  test_nonblocking_tcp_and_udp_event_loop();
+  test_universal_interruption_on_blocking_sockets();
+  test_universal_interruption_on_process_wait();
+  stdout.println("ALL nonblocking I/O & universal interruption tests passed!");
+  return 0;
+}
