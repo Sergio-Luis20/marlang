@@ -104,7 +104,7 @@ internal class ValueHashMapIterator<K extends object, V> implements Iterator<Map
 }
 
 /**
- * Identity-based `Map<K, V>` (analogous to Java's `IdentityHashMap`) that compares
+ * Identity-based `Map<K, V>` that compares
  * keys strictly by reference identity (`===`) and hashes by object identity
  * (`((object) key).hashCode()`), ignoring custom `equals` / `hashCode` overrides.
  *
@@ -112,7 +112,7 @@ internal class ValueHashMapIterator<K extends object, V> implements Iterator<Map
  *
  * @see ValueHashSet
  * @see HashMap
- * @since 0.1.7
+ * @since 0.1.6
  */
 class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;

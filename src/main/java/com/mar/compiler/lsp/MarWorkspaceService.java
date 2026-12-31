@@ -69,7 +69,7 @@ public final class MarWorkspaceService {
             "extends", "implements", "permits", "import", "as", "is", "has", "new", "this", "super", "null",
             "true", "false", "if", "else", "while", "do", "for", "switch", "case", "break", "continue",
             "return", "yield", "throw", "throws", "try", "catch", "finally", "defer", "unsafe", "safe",
-            "swap", "asm", "sizeof", "typeof", "void", "boolean", "byte", "ubyte", "short", "ushort",
+            "swap", "async", "await", "asm", "sizeof", "typeof", "void", "boolean", "byte", "ubyte", "short", "ushort",
             "int", "uint", "long", "ulong", "float", "double", "decimal", "char", "string", "object", "type"
     );
 
@@ -536,7 +536,7 @@ public final class MarWorkspaceService {
                 }
             }
         }
-        return null;
+        return BuiltinTypes.coreModel().getDocComment(key).orElse(null);
     }
 
     private static DocComment findDocComment(Object key, SemanticModel primaryModel, ProjectAnalysisResult analysis) {
@@ -997,7 +997,7 @@ public final class MarWorkspaceService {
             Optional<SemanticType> rt = model.getResolvedType(mt);
             if (rt.isPresent()) {
                 SemanticType unwrapped = unwrapComposite(rt.get());
-                if (unwrapped instanceof CompositeSemanticType comp && !comp.isBuiltin()) {
+                if (unwrapped instanceof CompositeSemanticType comp) {
                     Position p = extractPosition(comp);
                     if (p != null && p.row() > 0) {
                         return locatePositionInModule(comp.ownerModule(), p, comp.name().length(), analysis, currentFile);
@@ -1026,9 +1026,6 @@ public final class MarWorkspaceService {
             ProjectAnalysisResult analysis,
             Path currentFile
     ) {
-        if (sym instanceof TypeSymbol ts && ts.type().isBuiltin()) {
-            return Optional.empty();
-        }
         Position pos = extractPosition(sym);
         if (pos == null || pos.row() <= 0) {
             return Optional.empty();
@@ -1065,6 +1062,23 @@ public final class MarWorkspaceService {
                 }
             }
             return Optional.of(new TargetLocation(targetMod.rootFile(), pos, len));
+        }
+        if (ownerMod != null && BuiltinTypes.CORE_MODULE_ID.segments().equals(ownerMod.segments())) {
+            Optional<String> coreRel = BuiltinTypes.resolveSourceFileName(pos);
+            if (coreRel.isPresent()) {
+                Path root = effectiveSourceRoot(fallbackFile);
+                try {
+                    Optional<Path> stdlibOpt = StdlibResolver.resolve(compiler.explicitStdlibRoot(), root);
+                    if (stdlibOpt.isPresent()) {
+                        Path phys = stdlibOpt.get().resolve(coreRel.get()).toAbsolutePath().normalize();
+                        if (Files.isRegularFile(phys)) {
+                            return Optional.of(new TargetLocation(phys, pos, len));
+                        }
+                    }
+                } catch (StdlibResolver.InvalidStdlibException ignored) {
+                }
+            }
+            return Optional.empty();
         }
         if (ownerMod != null && ownerMod.sourceFile() != null) {
             return Optional.of(new TargetLocation(ownerMod.sourceFile(), pos, len));
@@ -1207,12 +1221,21 @@ public final class MarWorkspaceService {
         AnalyzedModule mod = analysis != null ? findModuleForFile(analysis, norm) : null;
         SemanticModel model = mod != null ? mod.model() : null;
 
-        // 2. Member completion after '.' or '?.' using the last valid SemanticModel
+        // 2. Member completion after '.' or '?.' (also supports string literals like `"abc".`)
+        if (linePrefix.matches(".*\"\\s*\\.\\s*[A-Za-z0-9_]*$")) {
+            int dot = linePrefix.lastIndexOf('.');
+            String mp = linePrefix.substring(dot + 1).trim();
+            Map<String, Map<String, Object>> strItems = new LinkedHashMap<>();
+            collectMembersOfType(StringSemanticType.INSTANCE, mp, strItems, model, analysis);
+            if (!strItems.isEmpty()) {
+                return new ArrayList<>(strItems.values());
+            }
+        }
         Matcher memMatcher = MEMBER_PREFIX_PATTERN.matcher(linePrefix);
-        if (memMatcher.find() && model != null) {
+        if (memMatcher.find()) {
             String receiverName = memMatcher.group(1);
             String memberPrefix = memMatcher.group(2);
-            List<Map<String, Object>> memberItems = completeMembersOf(receiverName, memberPrefix, norm, mod);
+            List<Map<String, Object>> memberItems = completeMembersOf(receiverName, memberPrefix, norm, mod, analysis);
             if (!memberItems.isEmpty()) {
                 return memberItems;
             }
@@ -1281,81 +1304,127 @@ public final class MarWorkspaceService {
             String receiverName,
             String memberPrefix,
             Path file,
-            AnalyzedModule mod
+            AnalyzedModule mod,
+            ProjectAnalysisResult analysis
     ) {
-        SemanticModel model = mod.model();
+        SemanticModel model = mod != null ? mod.model() : null;
         Map<String, Map<String, Object>> items = new LinkedHashMap<>();
 
         // 2a. Module qualifier (e.g. 'math.' or 'f.')
-        Optional<SemanticModel> modAlias = model.getImportedModuleAlias(receiverName);
-        if (modAlias.isPresent()) {
-            SemanticModel target = modAlias.get();
-            for (SemanticModel.ExportedType et : target.allExportedTypes()) {
-                if (et.exportedName().startsWith(memberPrefix)) {
-                    items.putIfAbsent(et.exportedName(), makeCompletionItem(et.exportedName(), 7, et.symbol().type().displayName()));
+        if (model != null) {
+            Optional<SemanticModel> modAlias = model.getImportedModuleAlias(receiverName);
+            if (modAlias.isPresent()) {
+                SemanticModel target = modAlias.get();
+                for (SemanticModel.ExportedType et : target.allExportedTypes()) {
+                    if (et.exportedName().startsWith(memberPrefix)) {
+                        items.putIfAbsent(et.exportedName(), makeCompletionItem(et.exportedName(), 7, et.symbol().type().displayName(), findDocComment(et.symbol().type(), target, analysis)));
+                    }
                 }
-            }
-            for (SemanticModel.ExportedFunction ef : target.allExportedFunctions()) {
-                if (ef.exportedName().startsWith(memberPrefix)) {
-                    items.putIfAbsent(ef.exportedName(), makeCompletionItem(ef.exportedName(), 3, formatSignatureDetail(ef.symbol())));
+                for (SemanticModel.ExportedGenericType egt : target.allExportedGenericTypes()) {
+                    if (egt.exportedName().startsWith(memberPrefix)) {
+                        items.putIfAbsent(egt.exportedName(), makeCompletionItem(egt.exportedName(), 7, egt.template().name() + "<...>", findDocComment(egt.template(), target, analysis)));
+                    }
                 }
-            }
-            for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
-                if (ev.exportedName().startsWith(memberPrefix)) {
-                    items.putIfAbsent(ev.exportedName(), makeCompletionItem(ev.exportedName(), 6, ev.symbol().type().displayName()));
+                for (SemanticModel.ExportedFunction ef : target.allExportedFunctions()) {
+                    if (ef.exportedName().startsWith(memberPrefix)) {
+                        items.putIfAbsent(ef.exportedName(), makeCompletionItem(ef.exportedName(), 3, formatSignatureDetail(ef.symbol()), findDocComment(ef.symbol(), target, analysis)));
+                    }
                 }
+                for (SemanticModel.ExportedGenericFunction egf : target.allExportedGenericFunctions()) {
+                    if (egf.exportedName().startsWith(memberPrefix)) {
+                        items.putIfAbsent(egf.exportedName(), makeCompletionItem(egf.exportedName(), 3, egf.template().name() + "<...>(...)", findDocComment(egf.template(), target, analysis)));
+                    }
+                }
+                for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
+                    if (ev.exportedName().startsWith(memberPrefix)) {
+                        items.putIfAbsent(ev.exportedName(), makeCompletionItem(ev.exportedName(), 6, ev.symbol().type().displayName(), findDocComment(ev.symbol(), target, analysis)));
+                    }
+                }
+                return new ArrayList<>(items.values());
             }
-            return new ArrayList<>(items.values());
         }
 
-        // 2a-bis. Built-in static factories on 'string.'
+        // 2a-bis. Built-in static members on 'string.' and primitive types ('int.', 'double.', etc.)
+        //         driven directly from the Mar companion structs in core!
         if ("string".equals(receiverName)) {
-            if ("fromBytes".startsWith(memberPrefix)) {
-                items.putIfAbsent("fromBytes", makeCompletionItem("fromBytes", 2, "string (ubyte[] | Slice<ubyte> | const byte*, ulong)"));
-            }
-            if ("fromCString".startsWith(memberPrefix)) {
-                items.putIfAbsent("fromCString", makeCompletionItem("fromCString", 2, "string (const byte*)"));
+            CompositeSemanticType strComp = BuiltinTypes.primitiveCompanionOf(StringSemanticType.INSTANCE);
+            if (strComp != null) {
+                collectStaticMembersOfComposite(strComp, memberPrefix, items, model, analysis, true);
             }
             return new ArrayList<>(items.values());
         }
-
-        // 2a-ter. Built-in static constants & methods on primitive types (e.g. 'double.', 'int.')
         PrimitiveType staticPrim = resolvePrimitiveByName(receiverName);
         if (staticPrim != null) {
-            collectPrimitiveStaticMembers(staticPrim, memberPrefix, items);
+            CompositeSemanticType primComp = BuiltinTypes.primitiveCompanionOf(staticPrim);
+            if (primComp != null) {
+                collectStaticMembersOfComposite(primComp, memberPrefix, items, model, analysis, true);
+            }
             return new ArrayList<>(items.values());
         }
 
-        // 2b. Static access on a type name (e.g. 'User.' or 'Color.')
-        CompositeSemanticType staticType = resolveTypeNameInModel(receiverName, model);
+        // 2b. Static access on a type name (e.g. 'TargetPlatform.', 'User.', 'Color.')
+        CompositeSemanticType staticType = model != null
+                ? resolveTypeNameInModel(receiverName, model)
+                : BuiltinTypes.coreModel().moduleScope().resolveLocalType(receiverName)
+                        .map(TypeSymbol::type)
+                        .filter(t -> !t.modifiers().contains(TokenType.KW_PRIVATE) && !BuiltinTypes.isPrimitiveCompanion(t))
+                        .orElse(null);
         if (staticType != null) {
-            for (FieldSymbol f : staticType.staticFields()) {
-                if (f.name().startsWith(memberPrefix)) {
-                    items.putIfAbsent(f.name(), makeCompletionItem(f.name(), 5, f.type().displayName()));
-                }
-            }
-            for (FunctionSymbol m : staticType.allDeclaredStaticMethods()) {
-                if (m.name().startsWith(memberPrefix)) {
-                    items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m)));
-                }
-            }
-            for (CompositeSemanticType.EnumVariantInfo ev : staticType.enumVariants()) {
-                String evName = extractName(ev);
-                if (evName != null && evName.startsWith(memberPrefix)) {
-                    items.putIfAbsent(evName, makeCompletionItem(evName, 20, staticType.name()));
-                }
-            }
+            collectStaticMembersOfComposite(staticType, memberPrefix, items, model, analysis, false);
             if (!items.isEmpty()) {
                 return new ArrayList<>(items.values());
             }
         }
 
         // 2c. Instance variable/parameter/field in this file -> complete instance members of its SemanticType!
-        SemanticType receiverType = findVariableTypeByName(receiverName, file, mod);
+        SemanticType receiverType = mod != null ? findVariableTypeByName(receiverName, file, mod) : null;
+        if (receiverType == null) {
+            receiverType = inferVariableTypeFromText(receiverName, file, model);
+        }
         if (receiverType != null) {
-            collectMembersOfType(receiverType, memberPrefix, items);
+            collectMembersOfType(receiverType, memberPrefix, items, model, analysis);
         }
         return new ArrayList<>(items.values());
+    }
+
+    private void collectStaticMembersOfComposite(
+            CompositeSemanticType staticType,
+            String memberPrefix,
+            Map<String, Map<String, Object>> items,
+            SemanticModel model,
+            ProjectAnalysisResult analysis,
+            boolean publicOnly
+    ) {
+        for (FieldSymbol f : staticType.staticFields()) {
+            if (publicOnly && !f.modifiers().contains(TokenType.KW_PUBLIC)) {
+                continue;
+            }
+            if (f.name().startsWith(memberPrefix)) {
+                int kind = f.isConst() ? 21 : 5; // Constant = 21, Field = 5
+                items.putIfAbsent(f.name(), makeCompletionItem(f.name(), kind, f.type().displayName(), findDocComment(f, model, analysis)));
+            }
+        }
+        for (CompositeSemanticType.PropertyInfo prop : staticType.allDeclaredProperties()) {
+            if (!prop.isStatic()) continue;
+            if (publicOnly && !prop.modifiers().contains(TokenType.KW_PUBLIC)) continue;
+            if (prop.name().startsWith(memberPrefix)) {
+                items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
+            }
+        }
+        for (FunctionSymbol m : staticType.allDeclaredStaticMethods()) {
+            if (publicOnly && !m.modifiers().contains(TokenType.KW_PUBLIC)) {
+                continue;
+            }
+            if (m.name().startsWith(memberPrefix)) {
+                items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
+            }
+        }
+        for (CompositeSemanticType.EnumVariantInfo ev : staticType.enumVariants()) {
+            String evName = extractName(ev);
+            if (evName != null && evName.startsWith(memberPrefix)) {
+                items.putIfAbsent(evName, makeCompletionItem(evName, 20, staticType.name(), findDocComment(ev, model, analysis)));
+            }
+        }
     }
 
     private static PrimitiveType resolvePrimitiveByName(String name) {
@@ -1405,41 +1474,66 @@ public final class MarWorkspaceService {
         }
     }
 
-    private void collectMembersOfType(SemanticType rawType, String prefix, Map<String, Map<String, Object>> items) {
+    private void collectMembersOfType(
+            SemanticType rawType,
+            String prefix,
+            Map<String, Map<String, Object>> items,
+            SemanticModel model,
+            ProjectAnalysisResult analysis
+    ) {
         SemanticType t = unwrapComposite(rawType);
         if (t instanceof CompositeSemanticType comp) {
             for (FieldSymbol f : comp.allInstanceFields()) {
                 if (f.name().startsWith(prefix)) {
-                    items.putIfAbsent(f.name(), makeCompletionItem(f.name(), 5, f.type().displayName())); // Field = 5
+                    items.putIfAbsent(f.name(), makeCompletionItem(f.name(), 5, f.type().displayName(), findDocComment(f, model, analysis)));
                 }
             }
             for (CompositeSemanticType.PropertyInfo prop : comp.allDeclaredProperties()) {
                 if (!prop.isStatic() && prop.name().startsWith(prefix)) {
-                    items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName())); // Property = 10
+                    items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
                 }
             }
             for (CompositeSemanticType cur = comp; cur != null; cur = cur.superClass().orElse(null)) {
                 for (FunctionSymbol m : cur.allDeclaredInstanceMethods()) {
                     if (m.name().startsWith(prefix)) {
-                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m))); // Method = 2
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
                     }
                 }
             }
             for (CompositeSemanticType iface : comp.allSuperInterfaces()) {
                 for (FunctionSymbol m : iface.allDeclaredInstanceMethods()) {
                     if (m.name().startsWith(prefix)) {
-                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m)));
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
                     }
                 }
             }
         } else if (t == StringSemanticType.INSTANCE) {
-            for (String m : List.of("length", "buffer", "cString", "isNullTerminated", "toCReady", "toBytes", "intLength", "uintLength", "equals", "hashCode", "toString", "compareTo")) {
+            if ("length".startsWith(prefix)) {
+                items.putIfAbsent("length", makeCompletionItem("length", 10, "ulong", "Number of UTF-8 bytes in this string."));
+            }
+            if ("buffer".startsWith(prefix)) {
+                items.putIfAbsent("buffer", makeCompletionItem("buffer", 10, "const ubyte*", "Read-only pointer to this string's underlying UTF-8 byte buffer."));
+            }
+            CompositeSemanticType strComp = BuiltinTypes.primitiveCompanionOf(StringSemanticType.INSTANCE);
+            if (strComp != null) {
+                for (FunctionSymbol m : strComp.allDeclaredInstanceMethods()) {
+                    if (m.modifiers().contains(TokenType.KW_PUBLIC) && m.name().startsWith(prefix)) {
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
+                    }
+                }
+                for (CompositeSemanticType.PropertyInfo prop : strComp.allDeclaredProperties()) {
+                    if (!prop.isStatic() && prop.modifiers().contains(TokenType.KW_PUBLIC) && prop.name().startsWith(prefix)) {
+                        items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
+                    }
+                }
+            }
+            for (String m : List.of("equals", "hashCode", "toString", "compareTo")) {
                 if (m.startsWith(prefix)) {
-                    items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer")) ? 10 : 2, "string"));
+                    items.putIfAbsent(m, makeCompletionItem(m, 2, "string"));
                 }
             }
         } else if (t instanceof SliceSemanticType || t instanceof SliceViewSemanticType || t instanceof FixedArraySemanticType) {
-            for (String m : List.of("length", "buffer", "clone", "toArray")) {
+            for (String m : List.of("length", "buffer", "size", "intLength", "uintLength", "clone", "toArray", "get", "set", "slice")) {
                 if (m.startsWith(prefix)) {
                     items.putIfAbsent(m, makeCompletionItem(m, (m.equals("length") || m.equals("buffer")) ? 10 : 2, t.displayName()));
                 }
@@ -1459,6 +1553,19 @@ public final class MarWorkspaceService {
                 }
             }
         } else if (t instanceof PrimitiveType p && !p.isVoid()) {
+            CompositeSemanticType primComp = BuiltinTypes.primitiveCompanionOf(p);
+            if (primComp != null) {
+                for (FunctionSymbol m : primComp.allDeclaredInstanceMethods()) {
+                    if (m.modifiers().contains(TokenType.KW_PUBLIC) && m.name().startsWith(prefix)) {
+                        items.putIfAbsent(m.name(), makeCompletionItem(m.name(), 2, formatSignatureDetail(m), findDocComment(m, model, analysis)));
+                    }
+                }
+                for (CompositeSemanticType.PropertyInfo prop : primComp.allDeclaredProperties()) {
+                    if (!prop.isStatic() && prop.modifiers().contains(TokenType.KW_PUBLIC) && prop.name().startsWith(prefix)) {
+                        items.putIfAbsent(prop.name(), makeCompletionItem(prop.name(), 10, prop.type().displayName(), findDocComment(prop, model, analysis)));
+                    }
+                }
+            }
             for (String m : List.of("equals", "hashCode", "toString", "compareTo")) {
                 if (m.startsWith(prefix)) {
                     items.putIfAbsent(m, makeCompletionItem(m, 2, p.displayName()));
@@ -1505,10 +1612,47 @@ public final class MarWorkspaceService {
                     items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 6, entry.getValue().getFirst().type().displayName()));
                 }
             }
-            for (CompositeSemanticType builtin : BuiltinTypes.allBuiltinTypes()) {
-                if (builtin.name().startsWith(prefix)) {
-                    items.putIfAbsent(builtin.name(), makeCompletionItem(builtin.name(), 7, "builtin " + builtin.kind().name().toLowerCase(Locale.ROOT)));
+            for (var entry : model.allImportedGenericTypes().entrySet()) {
+                if (entry.getKey().startsWith(prefix) && !entry.getValue().isEmpty()) {
+                    GenericTypeTemplate tpl = entry.getValue().getFirst();
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 7, tpl.name() + "<...>", findDocComment(tpl, model, null)));
                 }
+            }
+            for (var entry : model.allImportedGenericFunctions().entrySet()) {
+                if (entry.getKey().startsWith(prefix) && !entry.getValue().isEmpty()) {
+                    GenericFunctionTemplate fnTpl = entry.getValue().getFirst();
+                    items.putIfAbsent(entry.getKey(), makeCompletionItem(entry.getKey(), 3, fnTpl.name() + "<...>(...)", findDocComment(fnTpl, model, null)));
+                }
+            }
+        }
+        for (CompositeSemanticType builtin : BuiltinTypes.allBuiltinTypes()) {
+            if (builtin.modifiers().contains(TokenType.KW_PRIVATE) || BuiltinTypes.isPrimitiveCompanion(builtin)) {
+                continue;
+            }
+            if (builtin.name().startsWith(prefix)) {
+                items.putIfAbsent(builtin.name(), makeCompletionItem(
+                        builtin.name(), 7,
+                        "builtin " + builtin.kind().name().toLowerCase(Locale.ROOT),
+                        findDocComment(builtin, model, null)
+                ));
+            }
+        }
+        for (GenericTypeTemplate tpl : BuiltinTypes.allBuiltinGenericTypes()) {
+            if (tpl.name().startsWith(prefix)) {
+                items.putIfAbsent(tpl.name(), makeCompletionItem(
+                        tpl.name(), 7,
+                        "builtin " + tpl.name() + "<...>",
+                        findDocComment(tpl, model, null)
+                ));
+            }
+        }
+        for (GenericFunctionTemplate fnTpl : BuiltinTypes.allBuiltinGenericFunctions()) {
+            if (fnTpl.name().startsWith(prefix)) {
+                items.putIfAbsent(fnTpl.name(), makeCompletionItem(
+                        fnTpl.name(), 3,
+                        "builtin " + fnTpl.name() + "<...>(...)",
+                        findDocComment(fnTpl, model, null)
+                ));
             }
         }
         for (String kw : MAR_KEYWORDS) {
@@ -1521,6 +1665,29 @@ public final class MarWorkspaceService {
 
     private static Map<String, Object> makeCompletionItem(String label, int kind, String detail) {
         return JsonCodec.obj("label", label, "kind", kind, "detail", detail);
+    }
+
+    private static Map<String, Object> makeCompletionItem(String label, int kind, String detail, DocComment doc) {
+        if (doc == null || doc.isEmpty()) {
+            return makeCompletionItem(label, kind, detail);
+        }
+        String md = doc.toMarkdown();
+        if (md.isEmpty()) {
+            return makeCompletionItem(label, kind, detail);
+        }
+        return makeCompletionItem(label, kind, detail, md);
+    }
+
+    private static Map<String, Object> makeCompletionItem(String label, int kind, String detail, String markdownDoc) {
+        if (markdownDoc == null || markdownDoc.isEmpty()) {
+            return makeCompletionItem(label, kind, detail);
+        }
+        return JsonCodec.obj(
+                "label", label,
+                "kind", kind,
+                "detail", detail,
+                "documentation", JsonCodec.obj("kind", "markdown", "value", markdownDoc)
+        );
     }
 
     private static String formatSignatureDetail(FunctionSymbol fn) {
@@ -1611,6 +1778,52 @@ public final class MarWorkspaceService {
             }
         });
         return found[0];
+    }
+
+    private SemanticType inferVariableTypeFromText(String varName, Path file, SemanticModel model) {
+        String text = getDocumentText(file);
+        if (text == null || text.isEmpty()) {
+            return null;
+        }
+        Pattern declPat = Pattern.compile(
+                "(?:^|[;{(,\\s])([A-Za-z_][A-Za-z0-9_<>\\[\\]?*^]*)\\s+" + Pattern.quote(varName) + "\\b"
+        );
+        Matcher m = declPat.matcher(text);
+        String matchedType = null;
+        while (m.find()) {
+            String candidate = m.group(1);
+            if (!MAR_KEYWORDS.contains(candidate) || "string".equals(candidate) || resolvePrimitiveByName(candidate) != null) {
+                matchedType = candidate;
+            }
+        }
+        if (matchedType == null) {
+            return null;
+        }
+        if ("string".equals(matchedType)) {
+            return StringSemanticType.INSTANCE;
+        }
+        PrimitiveType pt = resolvePrimitiveByName(matchedType);
+        if (pt != null) {
+            return pt;
+        }
+        if ("type".equals(matchedType)) {
+            return TypeSemanticType.INSTANCE;
+        }
+        if ("dummy".equals(matchedType)) {
+            return DummySemanticType.INSTANCE;
+        }
+        if (matchedType.endsWith("[]")) {
+            return new SliceSemanticType(PrimitiveType.BYTE);
+        }
+        if (model != null) {
+            int lt = matchedType.indexOf('<');
+            String baseName = lt > 0 ? matchedType.substring(0, lt) : matchedType;
+            CompositeSemanticType comp = resolveTypeNameInModel(baseName, model);
+            if (comp != null) {
+                return comp;
+            }
+        }
+        return null;
     }
 
     private static SemanticType unwrapComposite(SemanticType type) {

@@ -430,6 +430,18 @@ final class SemanticCallAnalyzer {
         SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
         CompositeSemanticType owner = sa.extractCompositeOwner(rawObjType);
         if (owner == null) {
+            SemanticType baseObj = QualifiedSemanticType.unwrap(rawObjType);
+            if (baseObj instanceof OptionalSemanticType(SemanticType inner)) {
+                baseObj = QualifiedSemanticType.unwrap(inner);
+            }
+            if (baseObj instanceof PointerSemanticType(SemanticType p)) {
+                baseObj = QualifiedSemanticType.unwrap(p);
+            } else if (baseObj instanceof ManagedRefSemanticType(SemanticType t)) {
+                baseObj = QualifiedSemanticType.unwrap(t);
+            }
+            owner = BuiltinTypes.primitiveCompanionOf(baseObj);
+        }
+        if (owner == null) {
             visitArguments(rawArgs, context);
             return ErrorType.INSTANCE;
         }

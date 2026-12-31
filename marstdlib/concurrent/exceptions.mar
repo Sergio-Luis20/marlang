@@ -5,13 +5,21 @@ import parent concurrent;
  * interrupted or timed out.
  *
  * @see CyclicBarrier
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BrokenBarrierException extends Exception {
+  /**
+   * Constructs a new `BrokenBarrierException` instance.
+   */
   public BrokenBarrierException() {
     super("CyclicBarrier is broken");
   }
 
+  /**
+   * Constructs a new `BrokenBarrierException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public BrokenBarrierException(string message) {
     super(message);
   }
@@ -22,13 +30,21 @@ public class BrokenBarrierException extends Exception {
  *
  * @see CancelToken
  * @see CancelTokenSource
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class CancellationException extends Exception {
+  /**
+   * Constructs a new `CancellationException` instance.
+   */
   public CancellationException() {
     super("Operation was cancelled");
   }
 
+  /**
+   * Constructs a new `CancellationException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public CancellationException(string message) {
     super(message);
   }

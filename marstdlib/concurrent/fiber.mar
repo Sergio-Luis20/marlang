@@ -477,7 +477,7 @@ private class ReactorIOWaiter {
  *
  * @see FiberScheduler
  * @see FiberScope
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class FiberHandle<T> {
   internal FiberState state;
@@ -513,6 +513,7 @@ public class FiberHandle<T> {
    *
    * @throws InterruptedException If the calling task is interrupted while waiting.
    * @throws Throwable Re-throws any uncaught exception thrown by the fiber.
+   * @return The resulting `T` value.
    */
   public T join() {
     state.doneEvent.wait();
@@ -522,7 +523,12 @@ public class FiberHandle<T> {
     return resultVal;
   }
 
-  /** Waits up to `timeout` for this fiber to complete, returning `Maybe.none()` on timeout. */
+  /**
+   * Waits up to `timeout` for this fiber to complete, returning `Maybe.none()` on timeout.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<T> joinTimeout(Duration timeout) {
     if (!state.doneEvent.waitTimeout(timeout)) {
       return Maybe<T>.none();
@@ -549,7 +555,7 @@ internal const int SCHED_MODE_FIXED_DELAY = 2;
  *
  * @see FiberScheduler
  * @see ScheduledFuture
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ScheduledTask {
   internal FiberScheduler scheduler;
@@ -621,7 +627,12 @@ public class ScheduledTask {
     doneEvent.wait();
   }
 
-  /** Waits up to `timeout` for this scheduled task to finish or be cancelled. */
+  /**
+   * Waits up to `timeout` for this scheduled task to finish or be cancelled.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean waitDoneTimeout(Duration timeout) {
     return doneEvent.waitTimeout(timeout);
   }
@@ -703,7 +714,7 @@ public class ScheduledTask {
  *
  * @see FiberScheduler
  * @see ScheduledTask
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ScheduledFuture<T> {
   private ScheduledTask taskHandle;
@@ -738,6 +749,7 @@ public class ScheduledFuture<T> {
    * @throws CancellationException If the task was cancelled before completing.
    * @throws InterruptedException If the calling task is interrupted while waiting.
    * @throws Throwable Re-throws any exception thrown by the scheduled supplier.
+   * @return The resulting `T` value.
    */
   public T get() {
     taskHandle.waitDone();
@@ -750,7 +762,13 @@ public class ScheduledFuture<T> {
     return resultVal;
   }
 
-  /** Waits up to `timeout` for the delayed computation, returning `Maybe.none()` on timeout. */
+  /**
+   * Waits up to `timeout` for the delayed computation, returning `Maybe.none()` on timeout.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws CancellationException If scheduledFuture was cancelled.
+   */
   public Maybe<T> getTimeout(Duration timeout) {
     if (!taskHandle.waitDoneTimeout(timeout)) {
       return Maybe<T>.none();
@@ -780,7 +798,7 @@ public class ScheduledFuture<T> {
  * @see FiberScope
  * @see ScheduledTask
  * @see ScheduledFuture
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class FiberScheduler implements Executor, Closeable {
   private CarrierContext[] carriers;
@@ -803,7 +821,11 @@ public class FiberScheduler implements Executor, Closeable {
   private HashMap<ulong, ReactorIOWaiter> ioWaiters;
   private AtomicULong nextIOToken;
 
-  /** Creates a `FiberScheduler` with `carrierCount` carrier OS threads (minimum `1`). */
+  /**
+   * Creates a `FiberScheduler` with `carrierCount` carrier OS threads (minimum `1`).
+   *
+   * @param carrierCount The carrier count (`ulong`).
+   */
   public FiberScheduler(ulong carrierCount) {
     ulong n = carrierCount == 0ul ? 1ul : carrierCount;
     this.carriers = new CarrierContext[n];
@@ -1159,7 +1181,15 @@ public class FiberScheduler implements Executor, Closeable {
     return f;
   }
 
-  /** Spawns a named Green Thread (Fiber) returning a typed `FiberHandle<T>`. */
+  /**
+   * Spawns a named Green Thread (Fiber) returning a typed `FiberHandle<T>`.
+   *
+   * @param name Identifier or name.
+   * @param task Task to schedule or execute.
+   * @return The resulting `FiberHandle<T>` value.
+   * @throws NullPointerException If task must not be null.
+   * @throws IllegalStateException If fiberScheduler is shutting down.
+   */
   public <T> FiberHandle<T> spawnNamed(string name, Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (shuttingDownFlag.load()) {
@@ -1188,17 +1218,34 @@ public class FiberScheduler implements Executor, Closeable {
     return handle;
   }
 
-  /** Spawns a Green Thread (Fiber) returning a typed `FiberHandle<T>`. */
+  /**
+   * Spawns a Green Thread (Fiber) returning a typed `FiberHandle<T>`.
+   *
+   * @param task Task to schedule or execute.
+   * @return The resulting `FiberHandle<T>` value.
+   */
   public <T> FiberHandle<T> spawn(Supplier<T> task) {
     return spawnNamed<T>("mar-fiber", task);
   }
 
-  /** Spawns a Green Thread (Fiber) executing a void `Runnable`. */
+  /**
+   * Spawns a Green Thread (Fiber) executing a void `Runnable`.
+   *
+   * @param task Task to schedule or execute.
+   * @return The resulting `FiberHandle<boolean>` value.
+   */
   public FiberHandle<boolean> spawnRun(Runnable task) {
     return spawnRun("mar-fiber", task);
   }
 
-  /** Spawns a named Green Thread (Fiber) executing a void `Runnable`. */
+  /**
+   * Spawns a named Green Thread (Fiber) executing a void `Runnable`.
+   *
+   * @param name Identifier or name.
+   * @param task Task to schedule or execute.
+   * @return The resulting `FiberHandle<boolean>` value.
+   * @throws NullPointerException If task must not be null.
+   */
   public FiberHandle<boolean> spawnRun(string name, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     return spawnNamed<boolean>(name, () -> {
@@ -1207,7 +1254,12 @@ public class FiberScheduler implements Executor, Closeable {
     });
   }
 
-  /** Implements `core.Executor` so `swap (fibers) { ... }` executes natively on a Fiber. */
+  /**
+   * Implements `core.Executor` so `swap (fibers) { ... }` executes natively on a Fiber.
+   *
+   * @param task Task to schedule or execute.
+   * @throws NullPointerException If task must not be null.
+   */
   @Override
   public void execute(Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
@@ -1221,6 +1273,12 @@ public class FiberScheduler implements Executor, Closeable {
   /**
    * Schedules a one-shot value-producing `task` to execute inside a Fiber after
    * `delay`, returning a cancelable, interruptible `ScheduledFuture<T>`.
+   *
+   * @param delay Delay duration before execution.
+   * @param task Task to schedule or execute.
+   * @return The resulting `ScheduledFuture<T>` value.
+   * @throws NullPointerException If task must not be null.
+   * @throws IllegalStateException If fiberScheduler is shutting down.
    */
   public <T> ScheduledFuture<T> schedule(Duration delay, Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
@@ -1250,7 +1308,15 @@ public class FiberScheduler implements Executor, Closeable {
     return fut;
   }
 
-  /** Schedules a one-shot `Runnable` to execute inside a Fiber after `delay`. */
+  /**
+   * Schedules a one-shot `Runnable` to execute inside a Fiber after `delay`.
+   *
+   * @param delay Delay duration before execution.
+   * @param task Task to schedule or execute.
+   * @return The resulting `ScheduledTask` value.
+   * @throws NullPointerException If task must not be null.
+   * @throws IllegalStateException If fiberScheduler is shutting down.
+   */
   public ScheduledTask scheduleRun(Duration delay, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     if (shuttingDownFlag.load()) {
@@ -1270,6 +1336,14 @@ public class FiberScheduler implements Executor, Closeable {
   /**
    * Schedules a periodic `Runnable` running in lightweight Fibers at a fixed
    * `period` starting after `initialDelay` (zero extra OS threads).
+   *
+   * @param initialDelay The initial delay (`Duration`).
+   * @param period The period (`Duration`).
+   * @param task Task to schedule or execute.
+   * @return The resulting `ScheduledTask` value.
+   * @throws NullPointerException If task must not be null.
+   * @throws IllegalArgumentException If scheduleAtFixedRate period must be > 0.
+   * @throws IllegalStateException If fiberScheduler is shutting down.
    */
   public ScheduledTask scheduleAtFixedRate(Duration initialDelay, Duration period, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
@@ -1293,6 +1367,14 @@ public class FiberScheduler implements Executor, Closeable {
   /**
    * Schedules a periodic `Runnable` running in lightweight Fibers with a fixed
    * `delay` between the completion of one execution and the start of the next.
+   *
+   * @param initialDelay The initial delay (`Duration`).
+   * @param delay Delay duration before execution.
+   * @param task Task to schedule or execute.
+   * @return The resulting `ScheduledTask` value.
+   * @throws NullPointerException If task must not be null.
+   * @throws IllegalArgumentException If scheduleWithFixedDelay delay must be > 0.
+   * @throws IllegalStateException If fiberScheduler is shutting down.
    */
   public ScheduledTask scheduleWithFixedDelay(Duration initialDelay, Duration delay, Runnable task) {
     if (task == null) throw new NullPointerException("task must not be null.");
@@ -1386,13 +1468,19 @@ public class FiberScheduler implements Executor, Closeable {
  *
  * @see FiberScheduler
  * @see FiberHandle
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class FiberScope implements Closeable {
   private FiberScheduler scheduler;
   private ArrayList<FiberHandle<boolean>> handles;
   private boolean closed;
 
+  /**
+   * Constructs a new `FiberScope` instance.
+   *
+   * @param scheduler Execution `Scheduler` used to run callbacks.
+   * @throws NullPointerException If scheduler must not be null.
+   */
   public FiberScope(FiberScheduler scheduler) {
     if (scheduler == null) throw new NullPointerException("scheduler must not be null.");
     this.scheduler = scheduler;
@@ -1400,11 +1488,20 @@ public class FiberScope implements Closeable {
     this.closed = false;
   }
 
+  /**
+   * Constructs a new `FiberScope` instance.
+   */
   public FiberScope() {
     this(default_fiber_scheduler());
   }
 
-  /** Spawns a scoped Fiber executing `task`. */
+  /**
+   * Spawns a scoped Fiber executing `task`.
+   *
+   * @param task Task to schedule or execute.
+   * @return The resulting `FiberHandle<boolean>` value.
+   * @throws IllegalStateException If fiberScope is already closed.
+   */
   public FiberHandle<boolean> spawn(Runnable task) {
     if (closed) throw new IllegalStateException("FiberScope is already closed");
     FiberHandle<boolean> h = scheduler.spawnRun(task);
@@ -1445,7 +1542,11 @@ public class FiberScope implements Closeable {
 private const FiberLaunchLock DEFAULT_SCHED_LOCK = new FiberLaunchLock();
 private FiberScheduler DEFAULT_FIBER_SCHED = null;
 
-/** Returns the lazily-initialized process-wide default `FiberScheduler` (4 carrier OS threads). */
+/**
+ * Returns the lazily-initialized process-wide default `FiberScheduler` (4 carrier OS threads).
+ *
+ * @return The resulting `FiberScheduler` value.
+ */
 public FiberScheduler default_fiber_scheduler() {
   synchronized (DEFAULT_SCHED_LOCK) {
     if (DEFAULT_FIBER_SCHED == null) {
@@ -1455,22 +1556,44 @@ public FiberScheduler default_fiber_scheduler() {
   }
 }
 
-/** Spawns a named Green Thread (Fiber) on `default_fiber_scheduler()`. */
+/**
+ * Spawns a named Green Thread (Fiber) on `default_fiber_scheduler()`.
+ *
+ * @param name Identifier or name.
+ * @param task Task to schedule or execute.
+ * @return The resulting `FiberHandle<T>` value.
+ */
 public <T> FiberHandle<T> spawn_fiber_named(string name, Supplier<T> task) {
   return default_fiber_scheduler().spawnNamed<T>(name, task);
 }
 
-/** Spawns a Green Thread (Fiber) on `default_fiber_scheduler()`. */
+/**
+ * Spawns a Green Thread (Fiber) on `default_fiber_scheduler()`.
+ *
+ * @param task Task to schedule or execute.
+ * @return The resulting `FiberHandle<T>` value.
+ */
 public <T> FiberHandle<T> spawn_fiber(Supplier<T> task) {
   return default_fiber_scheduler().spawn<T>(task);
 }
 
-/** Spawns a void Green Thread (Fiber) on `default_fiber_scheduler()`. */
+/**
+ * Spawns a void Green Thread (Fiber) on `default_fiber_scheduler()`.
+ *
+ * @param task Task to schedule or execute.
+ * @return The resulting `FiberHandle<boolean>` value.
+ */
 public FiberHandle<boolean> spawn_fiber_run(Runnable task) {
   return default_fiber_scheduler().spawnRun(task);
 }
 
-/** Spawns a named void Green Thread (Fiber) on `default_fiber_scheduler()`. */
+/**
+ * Spawns a named void Green Thread (Fiber) on `default_fiber_scheduler()`.
+ *
+ * @param name Identifier or name.
+ * @param task Task to schedule or execute.
+ * @return The resulting `FiberHandle<boolean>` value.
+ */
 public FiberHandle<boolean> spawn_fiber_run(string name, Runnable task) {
   return default_fiber_scheduler().spawnRun(name, task);
 }
@@ -1487,6 +1610,12 @@ public void fiber_yield() {
  * Inside a Fiber, registers `source` on the scheduler's `IOPoller` reactor and
  * parks the Fiber cooperatively without blocking its carrier OS thread.
  * Always throws `InterruptedException` immediately on interruption.
+ *
+ * @param source Source value or stream.
+ * @param interest The interest (`IOInterest`).
+ * @param timeout Maximum duration to wait before timing out.
+ * @return The resulting `IOEvent` value.
+ * @throws NullPointerException If iOSource must not be null.
  */
 public IOEvent fiber_wait_io(IOSource source, IOInterest interest, Duration? timeout) {
   if (source == null) throw new NullPointerException("IOSource must not be null.");

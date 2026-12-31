@@ -206,6 +206,7 @@ public class ByteReader {
    * Creates a `ByteReader` wrapping `in`.
    *
    * @throws NullPointerException If `in` is `null`.
+   * @param in The in (`InputStream`).
    */
   public ByteReader(InputStream in) {
     this.in = not_null(in, "in");
@@ -229,6 +230,7 @@ public class ByteReader {
    * Pushes `b` back so the next `readByte()` call returns it (LIFO order).
    *
    * @throws IOException If the pushback buffer is full.
+   * @param b Second operand.
    */
   public void unreadByte(ubyte b) {
     if (pushCount >= MAX_PUSHBACK) {
@@ -309,6 +311,8 @@ public abstract class Charset {
 
   /**
    * Returns the platform-neutral default charset (`Charset.UTF_8`).
+   *
+   * @return The resulting `Charset` value.
    */
   public static Charset defaultCharset() {
     return UTF_8;
@@ -317,6 +321,9 @@ public abstract class Charset {
   /**
    * Resolves a standard charset by name or common alias (case-insensitive),
    * or returns `null` if unknown.
+   *
+   * @param name Identifier or name.
+   * @return The resulting `Charset` value.
    */
   public static Charset forNameOrNull(string name) {
     if (charset_name_eq(name, "utf-8") || charset_name_eq(name, "utf8")) {
@@ -347,6 +354,8 @@ public abstract class Charset {
    * Resolves a standard charset by name or alias (case-insensitive).
    *
    * @throws IllegalArgumentException If no charset matches `name`.
+   * @param name Identifier or name.
+   * @return The resulting `Charset` value.
    */
   public static Charset forName(string name) {
     Charset found = forNameOrNull(name);
@@ -356,13 +365,21 @@ public abstract class Charset {
     return found;
   }
 
-  /** Checks whether a charset name or alias is supported by `Charset.forName(...)`. */
+  /**
+   * Checks whether a charset name or alias is supported by `Charset.forName(...)`.
+   *
+   * @param name Identifier or name.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public static boolean isSupported(string name) {
     return forNameOrNull(name) != null;
   }
 
   /**
    * Checks whether `c` can be represented losslessly by this charset.
+   *
+   * @param c Character or byte value.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean canEncode(char c) {
     return true;
@@ -371,6 +388,10 @@ public abstract class Charset {
   /**
    * Encodes a single Unicode scalar `c` into `dest` (which has room for at least
    * `maxBytesPerChar` bytes) and returns the number of bytes written.
+   *
+   * @param c Character or byte value.
+   * @param dest Destination buffer or target.
+   * @return The resulting `ulong` value.
    */
   public abstract ulong encodeChar(char c, ubyte* dest);
 
@@ -378,6 +399,12 @@ public abstract class Charset {
    * Decodes one Unicode scalar starting at `ptr[offset]` (`offset < length`),
    * writes the next byte offset to `*nextOffset` (advancing by at least 1 byte),
    * and returns the decoded `char`.
+   *
+   * @param ptr The ptr (`const ubyte*`).
+   * @param length Number of elements or bytes.
+   * @param offset Byte or element offset.
+   * @param nextOffset The next offset (`ulong*`).
+   * @return The resulting `char` value.
    */
   public abstract char decodeNext(const ubyte* ptr, ulong length, ulong offset, ulong* nextOffset);
 
@@ -388,6 +415,7 @@ public abstract class Charset {
    * more bytes than necessary from interactive streams (e.g. `stdin`).
    *
    * @return Decoded character, or `null` on EOF.
+   * @param src Source value or collection.
    */
   public char? readChar(ByteReader src) {
     ulong limit = maxBytesPerChar;
@@ -425,6 +453,9 @@ public abstract class Charset {
 
   /**
    * Encodes a UTF-8 `string` into a newly allocated `ubyte[]` using this charset.
+   *
+   * @param text Input text string.
+   * @return The resulting `ubyte[]` value.
    */
   public ubyte[] encode(string text) {
     if (text.length == 0) {
@@ -455,6 +486,10 @@ public abstract class Charset {
    * Decodes `length` bytes starting at `ptr + offset` into a UTF-8 `string`.
    *
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @param ptr The ptr (`const ubyte*`).
+   * @param offset Byte or element offset.
+   * @param length Number of elements or bytes.
+   * @return The resulting `string` value.
    */
   public string decode(const ubyte* ptr, ulong offset, ulong length) {
     if (length == 0) {
@@ -479,16 +514,31 @@ public abstract class Charset {
     return acc.toString();
   }
 
-  /** Decodes all bytes of `data` into a UTF-8 `string`. */
+  /**
+   * Decodes all bytes of `data` into a UTF-8 `string`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `string` value.
+   */
   public string decode(ubyte[] data) {
     return decode((const ubyte*) data.buffer, 0ul, data.length);
   }
 
-  /** Decodes all bytes of a slice view into a UTF-8 `string`. */
+  /**
+   * Decodes all bytes of a slice view into a UTF-8 `string`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `string` value.
+   */
   public string decode(Slice<ubyte> data) {
     return decode((const ubyte*) data.buffer, 0ul, data.length);
   }
 
+  /**
+   * Performs `toString`.
+   *
+   * @return The resulting `string` value.
+   */
   public string toString() {
     return canonicalName;
   }

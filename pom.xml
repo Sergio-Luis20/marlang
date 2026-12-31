@@ -6,7 +6,7 @@
 
     <groupId>com.mar</groupId>
     <artifactId>compiler</artifactId>
-    <version>0.1.5-alpha</version>
+    <version>0.1.6-alpha</version>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

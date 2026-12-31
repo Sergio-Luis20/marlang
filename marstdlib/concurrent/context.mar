@@ -51,7 +51,7 @@ private class AmbientSnapshotImpl<T> implements AmbientSnapshot {
  * are automatically cleaned up to prevent memory leaks.
  *
  * @see Ambient
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TaskLocal<T> {
   private HashMap<ulong, T> slots;
@@ -63,13 +63,23 @@ public class TaskLocal<T> {
     this.initialSupplier = null;
   }
 
-  /** Creates a `TaskLocal<T>` lazily initialized per thread via `initializer`. */
+  /**
+   * Creates a `TaskLocal<T>` lazily initialized per thread via `initializer`.
+   *
+   * @param initializer The initializer (`Supplier<T>`).
+   */
   public TaskLocal(Supplier<T> initializer) {
     this.slots = new HashMap<ulong, T>();
     this.initialSupplier = initializer;
   }
 
-  /** Convenience factory creating a `TaskLocal<T>` with an initial-value supplier. */
+  /**
+   * Convenience factory creating a `TaskLocal<T>` with an initial-value supplier.
+   *
+   * @param initializer The initializer (`Supplier<T>`).
+   * @return The resulting `TaskLocal<T>` value.
+   * @throws NullPointerException If initializer must not be null.
+   */
   public static TaskLocal<T> withInitial(Supplier<T> initializer) {
     if (initializer == null) {
       throw new NullPointerException("initializer must not be null.");
@@ -86,6 +96,8 @@ public class TaskLocal<T> {
   /**
    * Returns the calling task's current value wrapped in `Maybe<T>`, without
    * invoking any initial-value supplier if absent.
+   *
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> tryGet() {
     ulong tid = current_task_id();
@@ -98,6 +110,9 @@ public class TaskLocal<T> {
    * Returns the calling task's current value. If not yet set and an initializer
    * was supplied, computes, stores, and returns the initial value; otherwise
    * throws `NoSuchElementException`.
+   *
+   * @return The resulting `T` value.
+   * @throws NoSuchElementException If taskLocal has no value bound on the current thread.
    */
   public T get() {
     ulong tid = current_task_id();
@@ -115,13 +130,22 @@ public class TaskLocal<T> {
     return computed;
   }
 
-  /** Returns the calling task's current value, or `fallback` if unset. */
+  /**
+   * Returns the calling task's current value, or `fallback` if unset.
+   *
+   * @param fallback Fallback value or producer.
+   * @return The resulting `T` value.
+   */
   public T getOrElse(T fallback) {
     Maybe<T> found = tryGet();
     return found.isPresent ? found.unwrap() : fallback;
   }
 
-  /** Sets the calling task's local value to `value`. */
+  /**
+   * Sets the calling task's local value to `value`.
+   *
+   * @param value Value to process or store.
+   */
   public void set(T value) {
     ulong tid = current_task_id();
     boolean firstBind = false;
@@ -137,7 +161,11 @@ public class TaskLocal<T> {
     }
   }
 
-  /** Removes the calling task's local value if present, returning `true` if removed. */
+  /**
+   * Removes the calling task's local value if present, returning `true` if removed.
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean remove() {
     ulong tid = current_task_id();
     synchronized (this) {
@@ -165,7 +193,7 @@ public class TaskLocal<T> {
  * at the end of a `try (AmbientBinding<T> b = VAR.bind(v)) { ... }` block.
  *
  * @see Ambient
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AmbientBinding<T> implements Closeable {
   private Ambient<T> target;
@@ -189,7 +217,7 @@ public class AmbientBinding<T> implements Closeable {
 
 /**
  * Immutable, lexically-scoped execution context variable (Mar's equivalent of
- * Java's `ScopedValue<T>`).
+ * lexically scoped dynamic bindings).
  *
  * Bindings are strictly scoped via `try (AmbientBinding<T> b = VAR.bind(val)) { ... }`,
  * `runWith(val, action)`, or `callWith(val, supplier)`, support nested shadowing,
@@ -199,11 +227,14 @@ public class AmbientBinding<T> implements Closeable {
  *
  * @see AmbientBinding
  * @see TaskLocal
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Ambient<T> implements AmbientCarrier {
   private HashMap<ulong, ArrayList<T>> stacks;
 
+  /**
+   * Constructs a new `Ambient` instance.
+   */
   public Ambient() {
     this.stacks = new HashMap<ulong, ArrayList<T>>();
   }
@@ -219,7 +250,11 @@ public class Ambient<T> implements AmbientCarrier {
     }
   }
 
-  /** Returns the current bound value wrapped in `Maybe<T>`, or `Maybe.none()` if unbound. */
+  /**
+   * Returns the current bound value wrapped in `Maybe<T>`, or `Maybe.none()` if unbound.
+   *
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<T> tryGet() {
     ulong tid = current_task_id();
     synchronized (this) {
@@ -238,6 +273,7 @@ public class Ambient<T> implements AmbientCarrier {
    * Returns the current bound value on the calling thread.
    *
    * @throws NoSuchElementException If this `Ambient<T>` is not bound in the current dynamic scope.
+   * @return The resulting `T` value.
    */
   public T get() {
     Maybe<T> found = tryGet();
@@ -247,7 +283,12 @@ public class Ambient<T> implements AmbientCarrier {
     return found.unwrap();
   }
 
-  /** Returns the current bound value, or `fallback` if unbound. */
+  /**
+   * Returns the current bound value, or `fallback` if unbound.
+   *
+   * @param fallback Fallback value or producer.
+   * @return The resulting `T` value.
+   */
   public T orElse(T fallback) {
     Maybe<T> found = tryGet();
     return found.isPresent ? found.unwrap() : fallback;
@@ -256,6 +297,9 @@ public class Ambient<T> implements AmbientCarrier {
   /**
    * Binds `value` for the lexical scope of the returned `Closeable` `AmbientBinding<T>`,
    * shadowing any outer binding until `close()` restores it.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `AmbientBinding<T>` value.
    */
   public AmbientBinding<T> bind(T value) {
     ulong tid = current_task_id();
@@ -279,7 +323,13 @@ public class Ambient<T> implements AmbientCarrier {
     return new AmbientBinding<T>(this, tid);
   }
 
-  /** Executes `action` with this `Ambient<T>` bound to `value`, automatically restoring on exit. */
+  /**
+   * Executes `action` with this `Ambient<T>` bound to `value`, automatically restoring on exit.
+   *
+   * @param value Value to process or store.
+   * @param action Action to execute.
+   * @throws NullPointerException If action must not be null.
+   */
   public void runWith(T value, Runnable action) {
     if (action == null) {
       throw new NullPointerException("action must not be null.");
@@ -289,7 +339,14 @@ public class Ambient<T> implements AmbientCarrier {
     }
   }
 
-  /** Evaluates `supplier` with this `Ambient<T>` bound to `value`, automatically restoring on exit. */
+  /**
+   * Evaluates `supplier` with this `Ambient<T>` bound to `value`, automatically restoring on exit.
+   *
+   * @param value Value to process or store.
+   * @param supplier Supplier providing a value on demand.
+   * @return The resulting `R` value.
+   * @throws NullPointerException If supplier must not be null.
+   */
   public <R> R callWith(T value, Supplier<R> supplier) {
     if (supplier == null) {
       throw new NullPointerException("supplier must not be null.");

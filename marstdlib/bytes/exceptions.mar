@@ -4,21 +4,40 @@ import parent bytes;
  * Thrown when a relative read on a `ByteBuffer` attempts to read past its `limit`.
  *
  * @see ByteBuffer
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BufferUnderflowException extends Exception {
+  /**
+   * Constructs a new `BufferUnderflowException` instance.
+   */
   public BufferUnderflowException() {
     super("Buffer underflow");
   }
 
+  /**
+   * Constructs a new `BufferUnderflowException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public BufferUnderflowException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `BufferUnderflowException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   public BufferUnderflowException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `BufferUnderflowException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public BufferUnderflowException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -29,21 +48,40 @@ public class BufferUnderflowException extends Exception {
  * write past its `limit`.
  *
  * @see ByteBuffer
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BufferOverflowException extends Exception {
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   */
   public BufferOverflowException() {
     super("Buffer overflow");
   }
 
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public BufferOverflowException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   public BufferOverflowException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public BufferOverflowException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -54,7 +92,7 @@ public class BufferOverflowException extends Exception {
  *
  * @see native_byte_order
  * @see ByteBuffer
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum ByteOrder : ubyte {
   /** Most-significant byte first (network byte order). */
@@ -66,7 +104,7 @@ public enum ByteOrder : ubyte {
 /**
  * Returns the native byte order of the host CPU at runtime.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 @Inline(InlineMode.ALWAYS)
 ByteOrder native_byte_order() {

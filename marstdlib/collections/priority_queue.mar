@@ -92,7 +92,7 @@ internal class PriorityQueueIterator<T extends Comparable<T>> implements Iterato
  *
  * @see Queue
  * @see ArrayDeque
- * @since 0.1.7
+ * @since 0.1.6
  */
 class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;

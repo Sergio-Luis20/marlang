@@ -108,7 +108,7 @@ internal class LinkedHashMapIterator<K, V> implements Iterator<MapEntry<K, V>> {
  * @see Map
  * @see HashMap
  * @see LinkedHashSet
- * @since 0.1.7
+ * @since 0.1.6
  */
 class LinkedHashMap<K, V> implements Map<K, V>, Cloneable {
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;

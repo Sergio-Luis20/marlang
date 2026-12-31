@@ -6,7 +6,7 @@ import parent collections;
  *
  * @see ValueHashMap
  * @see Set
- * @since 0.1.7
+ * @since 0.1.6
  */
 class ValueHashSet<T extends object> implements Set<T>, Cloneable {
   private ValueHashMap<T, boolean> map;

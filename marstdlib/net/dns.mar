@@ -6,7 +6,9 @@ import parent net;
  *
  * @throws IllegalArgumentException If `host` is empty.
  * @throws UnknownHostException If the host cannot be resolved.
- * @since 0.1.7
+ * @param host Hostname or IP address string.
+ * @return The resulting `IpAddr[]` value.
+ * @since 0.1.6
  */
 public IpAddr[] resolve_host(string host) {
   if (host.length == 0) {
@@ -23,7 +25,9 @@ public IpAddr[] resolve_host(string host) {
  * Resolves `host` and returns only IPv4 addresses.
  *
  * @throws UnknownHostException If no IPv4 addresses exist for `host`.
- * @since 0.1.7
+ * @param host Hostname or IP address string.
+ * @return The resulting `Ipv4Addr[]` value.
+ * @since 0.1.6
  */
 public Ipv4Addr[] resolve_host_v4(string host) {
   IpAddr[] all = resolve_host(host);
@@ -43,7 +47,9 @@ public Ipv4Addr[] resolve_host_v4(string host) {
  * Resolves `host` and returns only IPv6 addresses.
  *
  * @throws UnknownHostException If no IPv6 addresses exist for `host`.
- * @since 0.1.7
+ * @param host Hostname or IP address string.
+ * @return The resulting `Ipv6Addr[]` value.
+ * @since 0.1.6
  */
 public Ipv6Addr[] resolve_host_v6(string host) {
   IpAddr[] all = resolve_host(host);
@@ -62,7 +68,10 @@ public Ipv6Addr[] resolve_host_v6(string host) {
 /**
  * Resolves `host` and pairs every returned IP address with `port`.
  *
- * @since 0.1.7
+ * @param host Hostname or IP address string.
+ * @param port TCP/UDP port number.
+ * @return The resulting `SocketAddr[]` value.
+ * @since 0.1.6
  */
 public SocketAddr[] resolve_socket_addr(string host, ushort port) {
   IpAddr[] ips = resolve_host(host);
@@ -76,7 +85,10 @@ public SocketAddr[] resolve_socket_addr(string host, ushort port) {
 /**
  * Resolves `host` and returns the first `SocketAddr` paired with `port`.
  *
- * @since 0.1.7
+ * @param host Hostname or IP address string.
+ * @param port TCP/UDP port number.
+ * @return The resulting `SocketAddr` value.
+ * @since 0.1.6
  */
 public SocketAddr resolve_first(string host, ushort port) {
   SocketAddr[] addrs = resolve_socket_addr(host, port);

@@ -21,7 +21,7 @@
  *   (`X509Certificate`, `TrustStore`, RFC 6125 hostname/wildcard & IP SAN matching,
  *   chain verification, and cross-platform OS root CA trust store loading).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 
 import bytes;

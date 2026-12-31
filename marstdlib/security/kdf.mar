@@ -9,7 +9,7 @@ import parent security;
  * @see hmac
  * @see hmac_sha256
  * @see hmac_verify
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Hmac {
   private HashAlgorithm alg;
@@ -18,6 +18,12 @@ public class Hmac {
   private ubyte[] iPad;
   private ubyte[] oPad;
 
+  /**
+   * Constructs a new `Hmac` instance.
+   *
+   * @param alg The alg (`HashAlgorithm`).
+   * @param key Key to look up or associate.
+   */
   public Hmac(HashAlgorithm alg, Slice<const ubyte> key) {
     this.alg = alg;
     this.innerHasher = new_hasher(alg);
@@ -54,17 +60,29 @@ public class Hmac {
     innerHasher.update(iPad);
   }
 
-  /** Absorbs message bytes into the HMAC state. */
+  /**
+   * Absorbs message bytes into the HMAC state.
+   *
+   * @param data Input byte data.
+   */
   public void update(Slice<const ubyte> data) {
     innerHasher.update(data);
   }
 
-  /** Absorbs UTF-8 text into the HMAC state. */
+  /**
+   * Absorbs UTF-8 text into the HMAC state.
+   *
+   * @param text Input text string.
+   */
   public void update(string text) {
     innerHasher.update(text);
   }
 
-  /** Finalizes and returns the MAC tag (resets internal state for reuse). */
+  /**
+   * Finalizes and returns the MAC tag (resets internal state for reuse).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] digest() {
     ubyte[] inner = innerHasher.digest();
     outerHasher.reset();
@@ -76,7 +94,12 @@ public class Hmac {
     return tag;
   }
 
-  /** Finalizes and verifies the computed MAC against `expectedTag` in constant time. */
+  /**
+   * Finalizes and verifies the computed MAC against `expectedTag` in constant time.
+   *
+   * @param expectedTag The expected tag (`Slice<const ubyte>`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean verify(Slice<const ubyte> expectedTag) {
     ubyte[] actual = digest();
     boolean ok = constant_time_equal(actual, expectedTag);
@@ -91,7 +114,14 @@ public class Hmac {
   }
 }
 
-/** Computes a one-shot HMAC tag using `alg`. */
+/**
+ * Computes a one-shot HMAC tag using `alg`.
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data) {
   Hmac m = new Hmac(alg, key);
   m.update(data);
@@ -100,27 +130,59 @@ public ubyte[] hmac(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte
   return tag;
 }
 
-/** Computes HMAC-SHA1 (20 bytes). */
+/**
+ * Computes HMAC-SHA1 (20 bytes).
+ *
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hmac_sha1(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA1, key, data);
 }
 
-/** Computes HMAC-SHA256 (32 bytes). */
+/**
+ * Computes HMAC-SHA256 (32 bytes).
+ *
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hmac_sha256(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA256, key, data);
 }
 
-/** Computes HMAC-SHA384 (48 bytes). */
+/**
+ * Computes HMAC-SHA384 (48 bytes).
+ *
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hmac_sha384(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA384, key, data);
 }
 
-/** Computes HMAC-SHA512 (64 bytes). */
+/**
+ * Computes HMAC-SHA512 (64 bytes).
+ *
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hmac_sha512(Slice<const ubyte> key, Slice<const ubyte> data) {
   return hmac(HashAlgorithm.SHA512, key, data);
 }
 
-/** Verifies an HMAC tag in constant time. */
+/**
+ * Verifies an HMAC tag in constant time.
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @param expectedTag The expected tag (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<const ubyte> data, Slice<const ubyte> expectedTag) {
   ubyte[] actual = hmac(alg, key, data);
   boolean ok = constant_time_equal(actual, expectedTag);
@@ -134,7 +196,11 @@ public boolean hmac_verify(HashAlgorithm alg, Slice<const ubyte> key, Slice<cons
  * **HKDF-Extract** (RFC 5869 §2.2): `PRK = HMAC-Hash(salt, ikm)`.
  * If `salt` is empty, uses a zero-filled salt of `HashLen` bytes per RFC 5869.
  *
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param ikm The ikm (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm) {
   if (salt.length == 0) {
@@ -151,7 +217,12 @@ public ubyte[] hkdf_extract(HashAlgorithm alg, Slice<const ubyte> salt, Slice<co
  * material (`OKM`) from pseudorandom key `prk` and context `info`.
  *
  * @throws IllegalArgumentException If `outLen > 255 * HashLen`.
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param prk The prk (`Slice<const ubyte>`).
+ * @param info The info (`Slice<const ubyte>`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<const ubyte> info, ulong outLen) {
   ulong hashLen = new_hasher(alg).digestSize();
@@ -197,7 +268,16 @@ public ubyte[] hkdf_expand(HashAlgorithm alg, Slice<const ubyte> prk, Slice<cons
   return okm;
 }
 
-/** Full **HKDF** (Extract + Expand, RFC 5869). */
+/**
+ * Full **HKDF** (Extract + Expand, RFC 5869).
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param ikm The ikm (`Slice<const ubyte>`).
+ * @param info The info (`Slice<const ubyte>`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   ubyte[] prk = hkdf_extract(alg, salt, ikm);
   ubyte[] okm = hkdf_expand(alg, prk, info, outLen);
@@ -205,12 +285,28 @@ public ubyte[] hkdf(HashAlgorithm alg, Slice<const ubyte> salt, Slice<const ubyt
   return okm;
 }
 
-/** Convenience HKDF-SHA256. */
+/**
+ * Convenience HKDF-SHA256.
+ *
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param ikm The ikm (`Slice<const ubyte>`).
+ * @param info The info (`Slice<const ubyte>`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hkdf_sha256(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   return hkdf(HashAlgorithm.SHA256, salt, ikm, info, outLen);
 }
 
-/** Convenience HKDF-SHA384. */
+/**
+ * Convenience HKDF-SHA384.
+ *
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param ikm The ikm (`Slice<const ubyte>`).
+ * @param info The info (`Slice<const ubyte>`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slice<const ubyte> info, ulong outLen) {
   return hkdf(HashAlgorithm.SHA384, salt, ikm, info, outLen);
 }
@@ -222,7 +318,13 @@ public ubyte[] hkdf_sha384(Slice<const ubyte> salt, Slice<const ubyte> ikm, Slic
  * **PBKDF2-HMAC** with `iterations` rounds.
  *
  * @throws IllegalArgumentException If `iterations == 0`.
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param password The password (`Slice<const ubyte>`).
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param iterations The iterations (`uint`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] pbkdf2(
     HashAlgorithm alg,
@@ -280,12 +382,28 @@ public ubyte[] pbkdf2(
   return dk;
 }
 
-/** Convenience PBKDF2-HMAC-SHA256. */
+/**
+ * Convenience PBKDF2-HMAC-SHA256.
+ *
+ * @param password The password (`Slice<const ubyte>`).
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param iterations The iterations (`uint`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] pbkdf2_sha256(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
   return pbkdf2(HashAlgorithm.SHA256, password, salt, iterations, outLen);
 }
 
-/** Convenience PBKDF2-HMAC-SHA512. */
+/**
+ * Convenience PBKDF2-HMAC-SHA512.
+ *
+ * @param password The password (`Slice<const ubyte>`).
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @param iterations The iterations (`uint`).
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] pbkdf2_sha512(Slice<const ubyte> password, Slice<const ubyte> salt, uint iterations, ulong outLen) {
   return pbkdf2(HashAlgorithm.SHA512, password, salt, iterations, outLen);
 }

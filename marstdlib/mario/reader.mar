@@ -62,17 +62,33 @@ public abstract class Reader implements Closeable {
     return total;
   }
 
-  /** Reads up to `length` characters into the memory region starting at `ptr`. */
+  /**
+   * Reads up to `length` characters into the memory region starting at `ptr`.
+   *
+   * @param ptr The ptr (`char*`).
+   * @param length Number of elements or bytes.
+   * @return The resulting `ulong` value.
+   */
   public synchronized ulong read(char* ptr, ulong length) {
     return read(ptr, 0, length);
   }
 
-  /** Reads up to `buffer.length` characters into the given `char[]` array. */
+  /**
+   * Reads up to `buffer.length` characters into the given `char[]` array.
+   *
+   * @param buffer Target buffer.
+   * @return The resulting `ulong` value.
+   */
   public synchronized ulong read(char[] buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
 
-  /** Reads up to `buffer.length` characters directly into the given slice view. */
+  /**
+   * Reads up to `buffer.length` characters directly into the given slice view.
+   *
+   * @param buffer Target buffer.
+   * @return The resulting `ulong` value.
+   */
   public synchronized ulong read(Slice<char> buffer) {
     return read((char*) buffer.buffer, 0, buffer.length);
   }
@@ -235,6 +251,12 @@ public class InputStreamReader extends Reader {
    * call are only read while data is already buffered or reported as `available`
    * by the underlying `InputStream`, preventing deadlocks on interactive streams
    * such as TCP sockets, pipes, and `stdin`.
+   *
+   * @param ptr The ptr (`char*`).
+   * @param offset Byte or element offset.
+   * @param length Number of elements or bytes.
+   * @return The resulting `ulong` value.
+   * @throws IllegalArgumentException If destination character pointer cannot be null.
    */
   @Override
   public synchronized ulong read(char* ptr, ulong offset, ulong length) {
@@ -326,7 +348,11 @@ public class BufferedReader extends Reader {
   /** Total capacity of the internal character buffer. */
   public ulong bufferCapacity => buffer.length;
 
-  /** Creates a buffered reader wrapping `in` with the default buffer size (8192 chars). */
+  /**
+   * Creates a buffered reader wrapping `in` with the default buffer size (8192 chars).
+   *
+   * @param in The in (`Reader`).
+   */
   public BufferedReader(Reader in) {
     this(in, DEFAULT_BUFFER_SIZE);
   }
@@ -345,22 +371,42 @@ public class BufferedReader extends Reader {
     this.closed = false;
   }
 
-  /** Creates a buffered UTF-8 reader directly over an `InputStream`. */
+  /**
+   * Creates a buffered UTF-8 reader directly over an `InputStream`.
+   *
+   * @param in The in (`InputStream`).
+   */
   public BufferedReader(InputStream in) {
     this(in, Charset.UTF_8, DEFAULT_BUFFER_SIZE);
   }
 
-  /** Creates a buffered UTF-8 reader directly over an `InputStream` with a custom buffer size. */
+  /**
+   * Creates a buffered UTF-8 reader directly over an `InputStream` with a custom buffer size.
+   *
+   * @param in The in (`InputStream`).
+   * @param bufferSize The buffer size (`ulong`).
+   */
   public BufferedReader(InputStream in, ulong bufferSize) {
     this(in, Charset.UTF_8, bufferSize);
   }
 
-  /** Creates a buffered reader over an `InputStream` using the specified `Charset`. */
+  /**
+   * Creates a buffered reader over an `InputStream` using the specified `Charset`.
+   *
+   * @param in The in (`InputStream`).
+   * @param charset Character encoding (`Charset`).
+   */
   public BufferedReader(InputStream in, Charset charset) {
     this(in, charset, DEFAULT_BUFFER_SIZE);
   }
 
-  /** Creates a buffered reader over an `InputStream` using the specified `Charset` and buffer size. */
+  /**
+   * Creates a buffered reader over an `InputStream` using the specified `Charset` and buffer size.
+   *
+   * @param in The in (`InputStream`).
+   * @param charset Character encoding (`Charset`).
+   * @param bufferSize The buffer size (`ulong`).
+   */
   public BufferedReader(InputStream in, Charset charset, ulong bufferSize) {
     ulong sz = gt(bufferSize, 0ul, "Buffer size must be greater than 0.");
     this(new InputStreamReader(new BufferedInputStream(not_null(in, "in"), sz), not_null(charset, "charset")), sz);
@@ -481,24 +527,42 @@ public class FileReader extends InputStreamReader {
   /** Filesystem path used to open this reader. */
   public string path => filePath;
 
-  /** Opens an existing file for UTF-8 text reading. */
+  /**
+   * Opens an existing file for UTF-8 text reading.
+   *
+   * @param path Filesystem path.
+   */
   public FileReader(string path) {
     this(path, Charset.UTF_8);
   }
 
-  /** Opens an existing file for text reading using the specified `Charset`. */
+  /**
+   * Opens an existing file for text reading using the specified `Charset`.
+   *
+   * @param path Filesystem path.
+   * @param charset Character encoding (`Charset`).
+   */
   public FileReader(string path, Charset charset) {
     not_null(charset, "charset");
     this.filePath = path;
     super(new BufferedInputStream(new FileInputStream(path)), charset);
   }
 
-  /** Opens the file at `path` for UTF-8 text reading. */
+  /**
+   * Opens the file at `path` for UTF-8 text reading.
+   *
+   * @param path Filesystem path.
+   */
   public FileReader(Path path) {
     this(path, Charset.UTF_8);
   }
 
-  /** Opens the file at `path` for text reading using the specified `Charset`. */
+  /**
+   * Opens the file at `path` for text reading using the specified `Charset`.
+   *
+   * @param path Filesystem path.
+   * @param charset Character encoding (`Charset`).
+   */
   public FileReader(Path path, Charset charset) {
     this(path.raw, charset);
   }
@@ -521,7 +585,11 @@ public class StringReader extends Reader {
   /** Remaining unread bytes in the source string. */
   public ulong remainingBytes => pos < text.length ? text.length - pos : 0ul;
 
-  /** Creates an in-memory UTF-8 reader over `text`. */
+  /**
+   * Creates an in-memory UTF-8 reader over `text`.
+   *
+   * @param text Input text string.
+   */
   public StringReader(string text) {
     this.text = text;
     this.pos = 0;

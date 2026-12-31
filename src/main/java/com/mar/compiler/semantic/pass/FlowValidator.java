@@ -159,28 +159,36 @@ public final class FlowValidator {
     }
 
     public static boolean definitelyYields(List<Statement> statements) {
-        return analyzeSequenceStatic(statements) == FlowOutcome.RETURNS;
+        return definitelyYields(null, statements);
+    }
+
+    public static boolean definitelyYields(SemanticModel model, List<Statement> statements) {
+        return analyzeSequenceStatic(model, statements) == FlowOutcome.RETURNS;
     }
 
     public static boolean definitelyReturns(List<Statement> statements) {
-        return analyzeReturnsStatic(statements) == FlowOutcome.RETURNS;
+        return definitelyReturns(null, statements);
     }
 
-    private static FlowOutcome analyzeReturnsStatic(List<Statement> statements) {
+    public static boolean definitelyReturns(SemanticModel model, List<Statement> statements) {
+        return analyzeReturnsStatic(model, statements) == FlowOutcome.RETURNS;
+    }
+
+    private static FlowOutcome analyzeReturnsStatic(SemanticModel model, List<Statement> statements) {
         for (Statement stmt : statements) {
             FlowOutcome out = switch (stmt) {
                 case ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
                 case ExpressionStatement(Expression e) when isNoReturnAsm(e) -> FlowOutcome.RETURNS;
                 case TryStatement tryStmt -> {
-                    FlowOutcome tryOut = analyzeReturnsStatic(tryStmt.tryBlock().statements());
+                    FlowOutcome tryOut = analyzeReturnsStatic(model, tryStmt.tryBlock().statements());
                     boolean allRet = (tryOut == FlowOutcome.RETURNS);
                     for (TryStatement.CatchClause c : tryStmt.catchClauses()) {
-                        if (analyzeReturnsStatic(c.body().statements()) != FlowOutcome.RETURNS) {
+                        if (analyzeReturnsStatic(model, c.body().statements()) != FlowOutcome.RETURNS) {
                             allRet = false;
                         }
                     }
                     if (tryStmt.finallyBlock() != null) {
-                        FlowOutcome finOut = analyzeReturnsStatic(tryStmt.finallyBlock().statements());
+                        FlowOutcome finOut = analyzeReturnsStatic(model, tryStmt.finallyBlock().statements());
                         if (finOut != FlowOutcome.CONTINUES) {
                             yield finOut;
                         }
@@ -188,10 +196,10 @@ public final class FlowValidator {
                     yield allRet ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
                 case BreakStatement _, ContinueStatement _, YieldStatement _ -> FlowOutcome.JUMPS;
-                case BlockStatement block -> analyzeReturnsStatic(block.statements());
-                case SafetyBlockStatement sb -> analyzeReturnsStatic(sb.body().statements());
-                case SynchronizedStatement sync -> analyzeReturnsStatic(sync.body().statements());
-                case LabeledStatement labeled -> analyzeLabeledReturnsStatic(labeled);
+                case BlockStatement block -> analyzeReturnsStatic(model, block.statements());
+                case SafetyBlockStatement sb -> analyzeReturnsStatic(model, sb.body().statements());
+                case SynchronizedStatement sync -> analyzeReturnsStatic(model, sync.body().statements());
+                case LabeledStatement labeled -> analyzeLabeledReturnsStatic(model, labeled);
                 case WhileStatement whileStmt -> isAlwaysTrue(whileStmt.condition())
                         && !containsBreakTargeting(whileStmt.body(), null, 0)
                         ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
@@ -199,17 +207,28 @@ public final class FlowValidator {
                         && !containsBreakTargeting(forStmt.body(), null, 0)
                         ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 case DoWhileStatement doWhile -> {
-                    FlowOutcome bodyOut = analyzeReturnsStatic(List.of(doWhile.body()));
+                    FlowOutcome bodyOut = analyzeReturnsStatic(model, List.of(doWhile.body()));
                     boolean infinite = isAlwaysTrue(doWhile.condition()) && !containsBreakTargeting(doWhile.body(), null, 0);
                     yield (infinite || (bodyOut == FlowOutcome.RETURNS && !containsBreakTargeting(doWhile.body(), null, 0)))
                             ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
                 case IfStatement ifStmt -> {
-                    FlowOutcome thenOut = analyzeReturnsStatic(List.of(ifStmt.thenBranch()));
+                    if (ifStmt.isConst() && model != null) {
+                        var dec = model.getConstIfDecision(ifStmt);
+                        if (dec.isPresent()) {
+                            if (dec.get()) {
+                                yield analyzeReturnsStatic(model, List.of(ifStmt.thenBranch()));
+                            }
+                            yield ifStmt.elseBranch() == null
+                                    ? FlowOutcome.CONTINUES
+                                    : analyzeReturnsStatic(model, List.of(ifStmt.elseBranch()));
+                        }
+                    }
+                    FlowOutcome thenOut = analyzeReturnsStatic(model, List.of(ifStmt.thenBranch()));
                     if (ifStmt.elseBranch() == null) {
                         yield FlowOutcome.CONTINUES;
                     }
-                    FlowOutcome elseOut = analyzeReturnsStatic(List.of(ifStmt.elseBranch()));
+                    FlowOutcome elseOut = analyzeReturnsStatic(model, List.of(ifStmt.elseBranch()));
                     yield (thenOut == FlowOutcome.RETURNS && elseOut == FlowOutcome.RETURNS)
                             ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
@@ -225,7 +244,7 @@ public final class FlowValidator {
                         if (!c.isArrow() && c.statements().isEmpty() && i + 1 < cases.size()) {
                             continue;
                         }
-                        if (analyzeReturnsStatic(c.statements()) != FlowOutcome.RETURNS) {
+                        if (analyzeReturnsStatic(model, c.statements()) != FlowOutcome.RETURNS) {
                             allRet = false;
                         }
                     }
@@ -309,6 +328,17 @@ public final class FlowValidator {
     }
 
     private FlowOutcome analyzeIf(IfStatement ifStmt, boolean emitWarnings) {
+        if (ifStmt.isConst()) {
+            var dec = model.getConstIfDecision(ifStmt);
+            if (dec.isPresent()) {
+                if (dec.get()) {
+                    return analyzeStatement(ifStmt.thenBranch(), emitWarnings);
+                }
+                return ifStmt.elseBranch() == null
+                        ? FlowOutcome.CONTINUES
+                        : analyzeStatement(ifStmt.elseBranch(), emitWarnings);
+            }
+        }
         FlowOutcome thenOutcome = analyzeStatement(ifStmt.thenBranch(), emitWarnings);
         if (ifStmt.elseBranch() == null) {
             return FlowOutcome.CONTINUES;
@@ -376,20 +406,20 @@ public final class FlowValidator {
         return coveredOrdinals.size() == allVariants.size();
     }
 
-    private static FlowOutcome analyzeSequenceStatic(List<Statement> statements) {
+    private static FlowOutcome analyzeSequenceStatic(SemanticModel model, List<Statement> statements) {
         for (Statement stmt : statements) {
             FlowOutcome out = switch (stmt) {
                 case YieldStatement _, ReturnStatement _, ThrowStatement _ -> FlowOutcome.RETURNS;
                 case TryStatement tryStmt -> {
-                    FlowOutcome tryOut = analyzeSequenceStatic(tryStmt.tryBlock().statements());
+                    FlowOutcome tryOut = analyzeSequenceStatic(model, tryStmt.tryBlock().statements());
                     boolean allYield = (tryOut == FlowOutcome.RETURNS);
                     for (TryStatement.CatchClause c : tryStmt.catchClauses()) {
-                        if (analyzeSequenceStatic(c.body().statements()) != FlowOutcome.RETURNS) {
+                        if (analyzeSequenceStatic(model, c.body().statements()) != FlowOutcome.RETURNS) {
                             allYield = false;
                         }
                     }
                     if (tryStmt.finallyBlock() != null) {
-                        FlowOutcome finOut = analyzeSequenceStatic(tryStmt.finallyBlock().statements());
+                        FlowOutcome finOut = analyzeSequenceStatic(model, tryStmt.finallyBlock().statements());
                         if (finOut != FlowOutcome.CONTINUES) {
                             yield finOut;
                         }
@@ -397,15 +427,26 @@ public final class FlowValidator {
                     yield allYield ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
                 }
                 case BreakStatement _, ContinueStatement _ -> FlowOutcome.JUMPS;
-                case BlockStatement block -> analyzeSequenceStatic(block.statements());
-                case SafetyBlockStatement sb -> analyzeSequenceStatic(sb.body().statements());
-                case SynchronizedStatement sync -> analyzeSequenceStatic(sync.body().statements());
+                case BlockStatement block -> analyzeSequenceStatic(model, block.statements());
+                case SafetyBlockStatement sb -> analyzeSequenceStatic(model, sb.body().statements());
+                case SynchronizedStatement sync -> analyzeSequenceStatic(model, sync.body().statements());
                 case IfStatement ifStmt -> {
-                    FlowOutcome thenOut = analyzeSequenceStatic(List.of(ifStmt.thenBranch()));
+                    if (ifStmt.isConst() && model != null) {
+                        var dec = model.getConstIfDecision(ifStmt);
+                        if (dec.isPresent()) {
+                            if (dec.get()) {
+                                yield analyzeSequenceStatic(model, List.of(ifStmt.thenBranch()));
+                            }
+                            yield ifStmt.elseBranch() == null
+                                    ? FlowOutcome.CONTINUES
+                                    : analyzeSequenceStatic(model, List.of(ifStmt.elseBranch()));
+                        }
+                    }
+                    FlowOutcome thenOut = analyzeSequenceStatic(model, List.of(ifStmt.thenBranch()));
                     if (ifStmt.elseBranch() == null) {
                         yield FlowOutcome.CONTINUES;
                     }
-                    FlowOutcome elseOut = analyzeSequenceStatic(List.of(ifStmt.elseBranch()));
+                    FlowOutcome elseOut = analyzeSequenceStatic(model, List.of(ifStmt.elseBranch()));
                     yield (thenOut == FlowOutcome.RETURNS && elseOut == FlowOutcome.RETURNS)
                             ? FlowOutcome.RETURNS
                             : FlowOutcome.CONTINUES;
@@ -422,7 +463,7 @@ public final class FlowValidator {
                         if (!c.isArrow() && c.statements().isEmpty() && i + 1 < cases.size()) {
                             continue;
                         }
-                        if (analyzeSequenceStatic(c.statements()) != FlowOutcome.RETURNS) {
+                        if (analyzeSequenceStatic(model, c.statements()) != FlowOutcome.RETURNS) {
                             allYield = false;
                         }
                     }
@@ -468,7 +509,7 @@ public final class FlowValidator {
                 ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
     }
 
-    private static FlowOutcome analyzeLabeledReturnsStatic(LabeledStatement labeled) {
+    private static FlowOutcome analyzeLabeledReturnsStatic(SemanticModel model, LabeledStatement labeled) {
         String lbl = labeled.label().lexeme();
         Statement inner = labeled.statement();
         if (inner instanceof WhileStatement w) {
@@ -480,12 +521,12 @@ public final class FlowValidator {
                     ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
         }
         if (inner instanceof DoWhileStatement d) {
-            FlowOutcome bodyOut = analyzeReturnsStatic(List.of(d.body()));
+            FlowOutcome bodyOut = analyzeReturnsStatic(model, List.of(d.body()));
             boolean noBreak = !containsBreakTargeting(d.body(), lbl, 0);
             return noBreak && (bodyOut == FlowOutcome.RETURNS || isAlwaysTrue(d.condition()))
                     ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
         }
-        FlowOutcome out = analyzeReturnsStatic(List.of(inner));
+        FlowOutcome out = analyzeReturnsStatic(model, List.of(inner));
         return out == FlowOutcome.RETURNS && !containsBreakTargeting(inner, lbl, 0)
                 ? FlowOutcome.RETURNS : FlowOutcome.CONTINUES;
     }

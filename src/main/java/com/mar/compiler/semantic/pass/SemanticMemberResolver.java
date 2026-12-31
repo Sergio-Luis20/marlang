@@ -454,6 +454,50 @@ final class SemanticMemberResolver {
             }
         }
 
+        // Caso 2.5: membros/métodos de instância declarados no companion Mar do tipo primitivo ou 'string' em 'core'.
+        CompositeSemanticType companion = BuiltinTypes.primitiveCompanionOf(baseType);
+        if (companion != null) {
+            List<FunctionSymbol> compMethods = companion.resolveInstanceMethodsInHierarchy(memberName).stream()
+                    .filter(m -> sa.isMemberAccessible(m.modifiers(), companion, companion, true, context))
+                    .toList();
+            List<GenericFunctionTemplate> compGenMethods = companion.resolveGenericInstanceMethodsInHierarchy(memberName).stream()
+                    .filter(m -> sa.isMemberAccessible(m.modifiers(), companion, companion, true, context))
+                    .toList();
+            if (!compMethods.isEmpty() || !compGenMethods.isEmpty()) {
+                if (!context.isExpectingCallee()) {
+                    model.diagnostics().error(
+                            "E3067",
+                            expr.identifier().pos(),
+                            "Built-in method '" + memberName + "' must be called with '()'."
+                    );
+                    return ErrorType.INSTANCE;
+                }
+                SemanticType placeholderSig = !compMethods.isEmpty()
+                        ? compMethods.getFirst().signature()
+                        : new FunctionSemanticType(ErrorType.INSTANCE, List.of());
+                ResolvedMember compMember = new ResolvedMember(
+                        MemberKind.USER_METHOD, memberName, placeholderSig, true, true, autoDeref
+                );
+                model.recordMember(expr, compMember);
+                return compMember.type();
+            }
+            Optional<CompositeSemanticType.PropertyInfo> compPropOpt = companion.resolvePropertyInHierarchy(memberName);
+            if (compPropOpt.isPresent()) {
+                CompositeSemanticType.PropertyInfo compProp = compPropOpt.get();
+                if (!compProp.isStatic() && sa.isMemberAccessible(compProp.modifiers(), compProp.owner(), companion, true, context)) {
+                    if (sa.validatePropertyAccess(compProp, companion, true, expr.identifier().pos(), context, expr, viaConstRef)) {
+                        ResolvedMember propMem = new ResolvedMember(
+                                MemberKind.PROPERTY, memberName, compProp.type(), false, !compProp.hasSetter(), autoDeref
+                        );
+                        model.recordMember(expr, propMem);
+                        model.recordResolvedProperty(expr, compProp);
+                        return expr.safe() ? safeWrapType(compProp.type()) : compProp.type();
+                    }
+                    return ErrorType.INSTANCE;
+                }
+            }
+        }
+
         // Caso 3: membros e métodos embutidos (string, slices, equals/hashCode/toString).
         ResolvedMember member = resolveBuiltInMember(baseType, memberName, autoDeref);
         if (member == null) {
@@ -805,8 +849,8 @@ final class SemanticMemberResolver {
             IdentifierExpression typeId,
             AnalysisContext context
     ) {
-        model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
         if (expr.safe()) {
+            model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
             model.diagnostics().error(
                     "E3065",
                     expr.identifier().pos(),
@@ -814,43 +858,13 @@ final class SemanticMemberResolver {
             );
             return ErrorType.INSTANCE;
         }
-        String memberName = expr.identifier().lexeme();
-        PrimitiveStaticMember psm = switch (memberName) {
-            case "fromBytes" -> new PrimitiveStaticMember(
-                    StringSemanticType.INSTANCE,
-                    PrimitiveStaticMember.Kind.STRING_FROM_BYTES,
-                    memberName,
-                    new FunctionSemanticType(StringSemanticType.INSTANCE, List.of(new SliceSemanticType(PrimitiveType.UBYTE)))
-            );
-            case "fromCString" -> new PrimitiveStaticMember(
-                    StringSemanticType.INSTANCE,
-                    PrimitiveStaticMember.Kind.STRING_FROM_C_STRING,
-                    memberName,
-                    new FunctionSemanticType(
-                            StringSemanticType.INSTANCE,
-                            List.of(new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.BYTE, true, false)))
-                    )
-            );
-            default -> null;
-        };
-        if (psm == null) {
-            model.diagnostics().error(
-                    "E3066",
-                    expr.identifier().pos(),
-                    "Type 'string' has no static member named '" + memberName + "'."
-            );
-            return ErrorType.INSTANCE;
+        CompositeSemanticType companion = BuiltinTypes.primitiveCompanionOf(StringSemanticType.INSTANCE);
+        if (companion != null) {
+            return resolveStaticTypeMemberAccess(expr, typeId, new TypeSymbol(companion), context);
         }
-        if (!context.isExpectingCallee()) {
-            model.diagnostics().error(
-                    "E3067",
-                    expr.identifier().pos(),
-                    "Static method 'string." + memberName + "' must be called with '()'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        model.recordPrimitiveStaticMember(expr, psm);
-        return psm.type();
+        model.recordExpressionType(typeId, StringSemanticType.INSTANCE);
+        model.diagnostics().error("E3066", expr.identifier().pos(), "Type 'string' has no static member named '" + expr.identifier().lexeme() + "'.");
+        return ErrorType.INSTANCE;
     }
 
     private SemanticType resolvePrimitiveStaticMemberAccessForPrimitive(
@@ -859,9 +873,8 @@ final class SemanticMemberResolver {
             PrimitiveType prim,
             AnalysisContext context
     ) {
-        model.recordExpressionType(typeId, prim);
-
         if (expr.safe()) {
+            model.recordExpressionType(typeId, prim);
             model.diagnostics().error(
                     "E3065",
                     expr.identifier().pos(),
@@ -869,27 +882,13 @@ final class SemanticMemberResolver {
             );
             return ErrorType.INSTANCE;
         }
-
-        String memberName = expr.identifier().lexeme();
-        PrimitiveStaticMember psm = resolvePrimitiveStaticMember(prim, memberName);
-        if (psm == null) {
-            model.diagnostics().error(
-                    "E3066",
-                    expr.identifier().pos(),
-                    "Primitive type '" + prim.displayName() + "' has no static member named '" + memberName + "'."
-            );
-            return ErrorType.INSTANCE;
+        CompositeSemanticType companion = BuiltinTypes.primitiveCompanionOf(prim);
+        if (companion != null) {
+            return resolveStaticTypeMemberAccess(expr, typeId, new TypeSymbol(companion), context);
         }
-        if (psm.isMethod() && !context.isExpectingCallee()) {
-            model.diagnostics().error(
-                    "E3067",
-                    expr.identifier().pos(),
-                    "Static method '" + prim.displayName() + "." + memberName + "' must be called with '()'."
-            );
-            return ErrorType.INSTANCE;
-        }
-        model.recordPrimitiveStaticMember(expr, psm);
-        return psm.type();
+        model.recordExpressionType(typeId, prim);
+        model.diagnostics().error("E3066", expr.identifier().pos(), "Primitive type '" + prim.displayName() + "' has no static member named '" + expr.identifier().lexeme() + "'.");
+        return ErrorType.INSTANCE;
     }
 
     private PrimitiveStaticMember resolvePrimitiveStaticMember(PrimitiveType prim, String name) {
@@ -1406,54 +1405,6 @@ final class SemanticMemberResolver {
                         "buffer",
                         new PointerSemanticType(new QualifiedSemanticType(PrimitiveType.UBYTE, true, false)),
                         false,
-                        true,
-                        autoDeref
-                );
-                case "toBytes" -> new ResolvedMember(
-                        MemberKind.STRING_TO_BYTES,
-                        "toBytes",
-                        new FunctionSemanticType(new SliceSemanticType(PrimitiveType.UBYTE), List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "intLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_INT,
-                        "intLength",
-                        new FunctionSemanticType(PrimitiveType.INT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "uintLength" -> new ResolvedMember(
-                        MemberKind.LENGTH_UINT,
-                        "uintLength",
-                        new FunctionSemanticType(PrimitiveType.UINT, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "cString" -> new ResolvedMember(
-                        MemberKind.STRING_C_STRING,
-                        "cString",
-                        new FunctionSemanticType(TypeCompatibility.C_STRING_TYPE, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "isNullTerminated" -> new ResolvedMember(
-                        MemberKind.STRING_IS_NULL_TERMINATED,
-                        "isNullTerminated",
-                        new FunctionSemanticType(PrimitiveType.BOOLEAN, List.of()),
-                        true,
-                        true,
-                        autoDeref
-                );
-                case "toCReady" -> new ResolvedMember(
-                        MemberKind.STRING_TO_C_READY,
-                        "toCReady",
-                        new FunctionSemanticType(StringSemanticType.INSTANCE, List.of()),
-                        true,
                         true,
                         autoDeref
                 );

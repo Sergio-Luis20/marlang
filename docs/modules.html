@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.5-alpha</span>
+        <span class="version-pill">v0.1.6-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -126,10 +126,13 @@ public import util.math;
 public import util.math.triple as tripleValue;</code></pre>
             </div>
             <div class="callout">
-                <strong>Diamond Re-Exports &amp; Conflict Safety</strong>
-                Re-exporting the same declaration through multiple paths (a diamond facade) preserves declaration
-                identity cleanly. Re-exporting two distinct functions, variables, or types under the same name is
-                preserved as an ambiguity error instead of silently shadowing.
+                <strong>Intra-Project Cyclic Imports &amp; Diamond Re-Exports</strong>
+                The compiler resolves intra-project module graphs in synchronized multi-phase passes, supporting direct
+                (<code>a &lt;-&gt; b</code>), transitive (<code>a -&gt; b -&gt; c -&gt; a</code>), single-symbol,
+                wildcard, and cyclic <code>public import</code> re-exports (converging to a fixed point without recursion
+                overflow) while still rejecting illegal cross-module inheritance cycles (<code>E2040</code>) and
+                by-value struct inclusion cycles (<code>E2033</code>). Re-exporting the same declaration through multiple
+                paths preserves identity cleanly, while colliding distinct symbols are reported as ambiguity errors.
             </div>
 
             <h2 id="multifile">Multifile Logical Modules (<code>import child</code> / <code>import parent</code>)</h2>
@@ -212,6 +215,35 @@ import parent mario;
 private extern int close(int fd);
 @Actual internal int native_close(int fd) { return close(fd); }</code></pre>
             </div>
+            <h3>Compile-Time Branching: <code>const if</code> &amp; <code>core.TargetPlatform</code></h3>
+            <p>Inside function, method, constructor, and generic bodies, <code>const if (...) { ... } else const if (...) { ... } else { ... }</code>
+                evaluates a compile-time constant boolean expression and <strong>statically discards the dead branch</strong>
+                before semantic analysis, flow validation, and LLVM codegen (emitting <code>E3093</code> if the condition
+                is not compile-time constant). Conditions can fold literals, <code>const</code> globals/fields,
+                <code>sizeof(T)</code> per monomorphized generic specialization, and the built-in
+                <code>core.TargetPlatform</code> metadata (<code>OS</code>, <code>OS_FAMILY</code>, <code>ARCH</code>,
+                <code>TRIPLE</code>, <code>POINTER_BITS</code>, <code>IS_WINDOWS</code>, <code>IS_LINUX</code>,
+                <code>IS_MACOS</code>, <code>IS_UNIX</code>, <code>IS_X86_64</code>, <code>IS_AARCH64</code>):</p>
+            <div class="code-block">
+                <div class="code-header"><span>Compile-time const if with TargetPlatform &amp; sizeof(T)</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">&lt;T&gt; ulong optimalBatchSize() {
+    const if (sizeof(T) &lt;= 8ul) {
+        return 64ul;
+    } else {
+        return 16ul;
+    }
+}
+
+string defaultNewline() {
+    const if (TargetPlatform.IS_WINDOWS) {
+        return "\r\n";
+    } else {
+        return "\n";
+    }
+}</code></pre>
+            </div>
 
             <h2 id="doc-comments">Documentation Comments (<code>/** ... */</code> &amp; <code>/**module ... */</code>)
             </h2>
@@ -259,8 +291,10 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                 </li>
                 <li><strong>Supported LSP v1 capabilities:</strong> real-time <code>publishDiagnostics</code> with full
                     multi-line spans (syntax + semantic errors &amp; warnings), Markdown <code>hover</code> with doc
-                    comments and strict multifile isolation (no sibling file leakage), local/cross-module/multifile
-                    <code>definition</code>, <code>documentSymbol</code>, live cross-file cache invalidation, and
+                    comments and strict multifile isolation (no sibling file leakage), local/cross-module/cyclic/multifile
+                    <code>definition</code> (including navigating straight into <code>marstdlib/core/*.mar</code> for
+                    built-in types, primitives, and <code>string</code>), <code>documentSymbol</code>, live cross-file
+                    cache invalidation, and
                     context-aware <code>completion</code> (member access after <code>.</code>/<code>?.</code>, import
                     paths, and scope/keywords using the last valid semantic model).
                 </li>
@@ -280,8 +314,8 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                 </li>
             </ul>
             <h2 id="marstdlib">Standard Library (<code>marstdlib</code>)</h2>
-            <p>Mar ships a growing modular standard library built directly on top of monomorphized generics, ARC, <code>@Platform</code>/<code>@Expect</code>,
-                and <code>@UnsafeCall</code>:</p>
+            <p>Mar ships a comprehensive, modular standard library written in Mar on top of monomorphized generics, ARC,
+                <code>@Platform</code>/<code>@Expect</code>, <code>const if</code>, and <code>@UnsafeCall</code>:</p>
             <div class="table-wrap">
                 <table>
                     <thead>
@@ -293,126 +327,148 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
                     <tbody>
                     <tr>
                         <td><code>core</code> <em>(implicit prelude)</em></td>
-                        <td>Automatically imported into every compilation unit: exception hierarchy, <code>StackTraceElement</code>,
-                            <code>Closeable</code>, <code>Cloneable</code>, <code>Comparable&lt;T&gt;</code>, <code>Comparator&lt;T&gt;</code>,
-                            ISP indexing/slicing protocols, numeric bounds
-                            (<code>Number</code>..<code>FloatingPoint</code>), functional SAM interfaces, <code>Maybe&lt;T&gt;</code>,
-                            <code>TextSink</code>, and compiler annotations (including <code>@Inline(InlineMode)</code> and <code>@FullArgs</code>).
+                        <td>Automatically imported into every compilation unit: Mar-backed primitive &amp; <code>string</code>
+                            companions (<code>core/primitives.mar</code>, <code>core/strings.mar</code>),
+                            <code>TargetPlatform</code> compile-time metadata, stackless async contracts
+                            (<code>Unit</code>, <code>Poll&lt;T&gt;</code>, <code>Waker</code>, <code>TaskContext</code>,
+                            <code>Promise&lt;T&gt;</code>), exception hierarchy (including <code>InterruptedException</code>),
+                            <code>StackTraceElement</code>, <code>Closeable</code>, <code>Cloneable</code>,
+                            <code>Comparable&lt;T&gt;</code>, <code>Comparator&lt;T&gt;</code>, ISP indexing/slicing
+                            protocols, numeric bounds (<code>Number</code>..<code>FloatingPoint</code>), functional SAM
+                            interfaces, <code>Maybe&lt;T&gt;</code>, <code>TextSink</code>, and built-in annotations
+                            (<code>@Inline(InlineMode)</code>, <code>@FullArgs</code>, <code>@OpenForMetacode</code>,
+                            <code>@Platform</code>, <code>@Expect</code>/<code>@Actual</code>).
                         </td>
                     </tr>
                     <tr>
                         <td><code>mario</code></td>
-                        <td>Cross-platform I/O &amp; filesystem via <code>@Expect</code>/<code>@Actual</code> (Windows &amp; POSIX):
-                            <code>stdin</code>/<code>stdout</code>/<code>stderr</code>, buffered and memory streams,
-                            unified <code>struct Path</code> (lexical manipulation, OS filesystem ops, and direct file I/O),
-                            <code>FileType</code>/<code>FileStat</code>/<code>DirEntry</code>, pluggable virtual filesystems
-                            (<code>FileSystem</code>, <code>WritableFileSystem</code>, <code>OsFileSystem</code> / <code>os_fs</code>,
-                            <code>MemoryFileSystem</code>), <code>Charset</code> codecs, and text readers/writers.
+                        <td>Cross-platform I/O &amp; filesystem (Windows &amp; POSIX): <code>stdin</code>/<code>stdout</code>/<code>stderr</code>,
+                            buffered and memory streams, unified <code>struct Path</code>, <code>FileType</code>/<code>FileStat</code>/<code>DirEntry</code>,
+                            pluggable virtual filesystems (<code>FileSystem</code>, <code>WritableFileSystem</code>,
+                            <code>OsFileSystem</code> / <code>os_fs</code>, <code>MemoryFileSystem</code>),
+                            <code>Charset</code> codecs (UTF-8, ASCII, ISO-8859-1, Windows-1252, UTF-16LE/BE),
+                            text readers/writers, and interruptible pipe/stream I/O.
                         </td>
                     </tr>
                     <tr>
                         <td><code>strings</code></td>
-                        <td>UTF-8 string inspection, search, transformation, Unicode scalar decoding, and mutable <code>StringBuilder</code>.
+                        <td>UTF-8 string inspection, search, transformation, Unicode scalar decoding, and mutable
+                            <code>StringBuilder</code>.
                         </td>
                     </tr>
                     <tr>
                         <td><code>collections</code></td>
-                        <td>Collection contracts (<code>Iterator</code>, <code>Iterable</code>, <code>Collection</code>,
-                            <code>List</code>, <code>Queue</code>, <code>Deque</code>, <code>Set</code>,
-                            <code>Map</code>, <code>MapEntry</code>) and zero-boxing implementations: <code>ArrayList&lt;T&gt;</code>,
-                            <code>ArrayDeque&lt;T&gt;</code>, <code>HashMap&lt;K, V&gt;</code> (Robin Hood +
-                            backward-shift deletion), <code>HashSet&lt;T&gt;</code>, <code>TreeMap&lt;K, V&gt;</code>
-                            (parentless LLRB tree), and <code>TreeSet&lt;T&gt;</code>. Iterators and
-                            <code>forEach</code>/<code>forEachEntry</code> are fail-fast in safe contexts (throwing
-                            <code>ConcurrentModificationException</code>) and dispatch to unchecked
-                            <code>@UnsafeCall</code> siblings inside <code>unsafe</code> blocks;
-                            <code>to_string(...)</code> and default <code>toString()</code> use
-                            <code>StringBuilder</code> with self-reference protection.
+                        <td>Zero-boxing collection contracts (<code>Iterator</code>, <code>Iterable</code>,
+                            <code>Collection</code>, <code>List</code>, <code>Queue</code>, <code>Deque</code>,
+                            <code>Set</code>, <code>Map</code>, <code>NavigableSet</code>, <code>NavigableMap</code>)
+                            and implementations: <code>ArrayList&lt;T&gt;</code>, <code>ArrayDeque&lt;T&gt;</code>,
+                            <code>LinkedList&lt;T&gt;</code>, <code>HashMap&lt;K, V&gt;</code> / <code>HashSet&lt;T&gt;</code>,
+                            <code>LinkedHashMap&lt;K, V&gt;</code> (insertion &amp; LRU order) / <code>LinkedHashSet&lt;T&gt;</code>,
+                            <code>TreeMap&lt;K, V&gt;</code> / <code>TreeSet&lt;T&gt;</code> (parentless LLRB),
+                            <code>ValueHashMap</code> (identity <code>===</code>), <code>WeakHashMap</code> /
+                            <code>WeakValueHashMap</code> (ARC <code>weak</code> keys), <code>PriorityQueue&lt;T&gt;</code>,
+                            sorting &amp; search algorithms, <code>unmodifiable_*</code>/<code>synchronized_*</code>
+                            views, and <strong>lazy functional pipelines</strong> (<code>Pipeline&lt;T&gt;</code>
+                            integrated with <code>|&gt;</code>).
                         </td>
                     </tr>
                     <tr>
-                        <td><code>validation</code> &amp; <code>testing</code></td>
-                        <td>Null/numeric precondition guards (<code>not_null</code>, <code>gt</code>, <code>ge</code>,
-                            <code>lt</code>, <code>le</code>, <code>eq</code>, <code>diff</code>) and lightweight test
-                            assertions (<code>assert_true</code>, <code>assert_equals</code>, <code>assert_approx</code>,
-                            <code>assert_throws&lt;E&gt;</code>).
+                        <td><code>collections.concurrent</code></td>
+                        <td>Thread-safe concurrent collections: lock-striped sharded <code>ConcurrentHashMap&lt;K, V&gt;</code>
+                            (with atomic <code>computeIfAbsent</code>/<code>merge</code>), <code>ConcurrentHashSet&lt;T&gt;</code>,
+                            <code>ConcurrentQueue&lt;T&gt;</code>, <code>ConcurrentDeque&lt;T&gt;</code>,
+                            interruptible bounded/unbounded <code>BlockingQueue&lt;T&gt;</code>, and
+                            <code>CopyOnWriteArrayList&lt;T&gt;</code>.
                         </td>
                     </tr>
                     <tr>
-                        <td><code>mem</code></td>
-                        <td>Low-level memory operations and high-throughput buffer utilities for
-                            <code>marstdlib</code> and performance-sensitive code.
+                        <td><code>mem</code> &amp; <code>bytes</code></td>
+                        <td>Low-level memory primitives plus pure-Mar binary utilities: <code>ByteOrder</code>,
+                            bit operations across all 10 integer types (<code>byte_swap</code>, <code>popcount</code>,
+                            <code>leading_zeros</code>, <code>rotate_left</code>/<code>right</code>, etc.),
+                            Big/Little-Endian codecs (integers 16–128 bit &amp; all 4 IEEE 754 floats), byte-slice
+                            utilities, RFC 4648 Hex &amp; Base64 (standard + URL-safe), and fixed/dynamic
+                            <code>ByteBuffer</code>.
                         </td>
                     </tr>
                     <tr>
                         <td><code>math</code></td>
                         <td>Pure-Mar IEEE 754 math library (zero <code>libm</code> dependency) across all 4 floating-point
                             precisions (<code>half</code>, <code>float</code>, <code>double</code>, <code>decimal</code>)
-                            and all 10 integer types: 17 constants, bit classification/manipulation
-                            (<code>to_bits</code>, <code>signbit</code>, <code>copysign</code>, <code>frexp</code>,
-                            <code>ldexp</code>, <code>nextafter</code>, <code>ulp</code>), rounding &amp; integer helpers,
-                            overflow-checked <code>*_exact</code> arithmetic &amp; conversions, roots/exponentials/logs/<code>pow</code>,
-                            and all 24 circular trigonometric &amp; hyperbolic functions (plus <code>acot_signed</code>,
-                            <code>atan2</code>, and <code>sincos</code>) with strict <code>NAN</code>/<code>POS_INF</code>/<code>NEG_INF</code>/<code>-0.0</code>
-                            semantics.
+                            and all 10 integer types: 17 constants, bit classification/manipulation, overflow-checked
+                            <code>*_exact</code> arithmetic, roots/exponentials/logs/<code>pow</code>, all 24 circular
+                            &amp; hyperbolic functions, plus arbitrary-precision immutable and mutable arithmetic
+                            (<code>BigUInt</code>/<code>MutBigUInt</code>, <code>BigInt</code>/<code>MutBigInt</code>,
+                            <code>BigDec</code>/<code>MutBigDec</code>, <code>RoundingMode</code>, <code>modPow</code>,
+                            <code>modInverse</code>, <code>isProbablePrime</code>, DER encoding).
                         </td>
                     </tr>
                     <tr>
-                        <td><code>time</code></td>
-                        <td>Cross-platform clocks, calendar, UTC offsets, and formatting via
-                            <code>@file:Platform</code>/<code>@Expect</code>/<code>@Actual</code> (Windows Win32 &amp;
-                            POSIX): signed nanosecond <code>Duration</code> (human <code>toString()</code> +
-                            <code>toISO8601String()</code>), monotonic <code>Instant</code> &amp; <code>Stopwatch</code>,
-                            UTC <code>SystemTime</code>, proleptic Gregorian <code>DayOfWeek</code>, <code>Month</code>,
-                            <code>Date</code>, <code>LocalTime</code>, <code>DateTime</code>, fixed <code>UtcOffset</code>
-                            (with OS <code>local()</code>), <code>OffsetDateTime</code>, ISO-8601/RFC-3339 parsers, and
-                            pattern-based <code>format</code>/<code>parse_*</code>.
+                        <td><code>compression</code></td>
+                        <td>Pure-Mar compression &amp; archiving: <code>Crc32</code> (with <code>crc32_combine</code>),
+                            <code>Adler32</code>, RFC 1951 DEFLATE/INFLATE, RFC 1950 Zlib, RFC 1952 Gzip (including
+                            multi-member streams), <code>mario</code>-integrated compression streams,
+                            <code>ZipArchive</code> (with path-traversal protection), and <code>ZipFileSystem</code>
+                            implementing <code>mario.WritableFileSystem</code>.
                         </td>
                     </tr>
                     <tr>
-                        <td><code>random</code></td>
-                        <td>Cross-platform CSPRNG entropy via <code>@file:Platform</code>/<code>@Expect</code>/<code>@Actual</code>
-                            (Windows dynamic <code>BCryptGenRandom</code>/<code>RtlGenRandom</code>, Linux <code>getrandom</code>,
-                            macOS <code>arc4random_buf</code>): unified <code>Random</code> interface with default methods
-                            covering all 15 numeric primitives (except <code>char</code>), unbiased rejection-sampled bounds
-                            for every integer &amp; floating-point type, <code>randChance</code>, stateless Box-Muller
-                            <code>randNormal</code>, <code>randExponential</code>, bulk <code>fillBytes</code>/<code>randBytes</code>,
-                            and Fisher-Yates <code>shuffle</code>/<code>choose</code> (supporting arrays, <code>Slice&lt;T&gt;</code>,
-                            and <code>Indexable</code>/<code>WritableIndexable</code>), plus <code>XoshiroRandom</code>
-                            (Xoshiro256** with <code>jump</code>/<code>split</code>/<code>clone</code>),
-                            thread-safe <code>SyncRandom</code>, OS-backed <code>SecureRandom</code>, and the shared
-                            global <code>rng</code> instance.
+                        <td><code>net</code></td>
+                        <td>Cross-platform networking (Win32 dynamic <code>ws2_32.dll</code> + POSIX BSD sockets):
+                            <code>Ipv4Addr</code>, <code>Ipv6Addr</code>, <code>IpAddr</code>, <code>SocketAddr</code>,
+                            DNS resolution, blocking/non-blocking &amp; interruptible <code>TcpStream</code>,
+                            <code>TcpListener</code>, <code>UdpSocket</code>, pure-Mar <strong>TLS 1.3</strong>
+                            (RFC 8446 <code>TlsStream</code> with AES-128/256-GCM &amp; ChaCha20-Poly1305, X25519/P-256,
+                            SNI, ALPN, <code>KeyUpdate</code>, X.509/hostname verification), <strong>SOCKS5</strong>
+                            &amp; <strong>HTTP <code>CONNECT</code></strong> proxies, and stackless
+                            <code>AsyncTcpListener</code> / <code>AsyncTcpStream</code>.
                         </td>
                     </tr>
                     <tr>
-                        <td><code>env</code></td>
-                        <td>Cross-platform process environment inspection and mutation (<code>get</code>,
-                            <code>get_or</code>, <code>is_set</code>, <code>set</code>, <code>remove</code>,
-                            <code>all</code>), <code>PATH</code> splitting (<code>path_entries</code>), and
-                            <code>$VAR</code>/<code>${VAR}</code> expansion (<code>expand</code>) via Win32 &amp; POSIX backends.
+                        <td><code>security</code></td>
+                        <td>Pure-Mar cryptography &amp; PKI: constant-time primitives &amp; <code>secure_zero</code>,
+                            SHA-1/256/384/512, BLAKE2b, HMAC, HKDF, PBKDF2, AES-128/192/256 &amp; AES-GCM,
+                            ChaCha20-Poly1305, X25519 &amp; Ed25519, NIST P-256 (ECDHE + deterministic ECDSA RFC 6979),
+                            RSA (PKCS#1 v1.5 &amp; PSS), strict ASN.1/DER &amp; PEM codecs, X.509 v3 certificate chain
+                            validation, and cross-platform OS <code>TrustStore</code> loading.
                         </td>
                     </tr>
                     <tr>
-                        <td><code>os</code></td>
-                        <td>Platform metadata (<code>OS_NAME</code>, <code>OS_FAMILY</code>, <code>ARCH_NAME</code>,
-                            <code>is_windows</code>/<code>is_unix</code>/<code>is_linux</code>/<code>is_macos</code>),
-                            host &amp; process queries (<code>pid</code>, <code>available_processors</code>,
-                            <code>hostname</code>, <code>username</code>, <code>cwd</code>, <code>chdir</code>,
-                            <code>executable_path</code>, <code>home_dir</code>, <code>temp_dir</code>),
-                            and termination (<code>exit</code>, <code>abort</code>).
+                        <td><code>concurrent</code></td>
+                        <td>Full concurrency runtime: <code>seq_cst</code> atomics, OS threads with universal
+                            <code>InterruptedException</code>, <code>Mutex</code>, <code>RwLock</code>,
+                            <code>ReentrantLock</code>, <code>Semaphore</code>, <code>CountDownLatch</code>,
+                            <code>CyclicBarrier</code>, <code>Once</code>, <code>WaitEvent</code>,
+                            <code>CancelToken</code>, MPMC <code>Channel&lt;T&gt;</code>, <code>ThreadPool</code>,
+                            <code>ThreadScope</code>, <code>TaskLocal&lt;T&gt;</code>, <code>Ambient&lt;T&gt;</code>,
+                            <code>IOPoller</code>/<code>IOWaker</code>, M:N work-stealing <code>FiberScheduler</code>
+                            with native scheduling, and stackless multi-worker <code>AsyncRuntime</code>.
                         </td>
                     </tr>
                     <tr>
-                        <td><code>process</code></td>
-                        <td>Child process spawning and control: fluent <code>Command</code> builder
-                            (<code>arg</code>/<code>args</code>, <code>workingDir</code>,
-                            <code>env</code>/<code>envs</code>/<code>removeEnv</code>/<code>clearEnv</code>,
-                            <code>stdin</code>/<code>stdout</code>/<code>stderr</code> via <code>Stdio</code>,
-                            <code>mergeStderr</code>, <code>stdinText</code>/<code>stdinBytes</code>),
-                            live <code>Process</code> handles integrated with <code>mario</code> streams
-                            (<code>waitFor</code>, <code>waitFor(Duration)</code>, <code>tryWait</code>,
-                            <code>isAlive</code>, <code>kill</code>), deadlock-free <code>ProcessOutput</code>
-                            capture, and <code>exec</code>/<code>capture</code> helpers.
+                        <td><code>reactive</code></td>
+                        <td>Reactive Streams contracts (<code>Publisher&lt;T&gt;</code>, <code>Subscriber&lt;T&gt;</code>,
+                            <code>Subscription</code>, <code>Processor&lt;T, R&gt;</code>), backpressure-aware
+                            multicast <code>SubmissionPublisher&lt;T&gt;</code>, fluent <code>Flow&lt;T&gt;</code>
+                            operators integrated with <code>|&gt;</code>, fiber/executor scheduling
+                            (<code>subscribeOn</code>/<code>publishOn</code>), and native <code>Promise&lt;T&gt;</code>
+                            bridges.
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>time</code>, <code>random</code>, <code>env</code>, <code>os</code>, <code>process</code></td>
+                        <td>Monotonic/UTC clocks &amp; Gregorian calendar/formatting (<code>time</code>), OS CSPRNG
+                            entropy &amp; Xoshiro256** (<code>random</code>), environment variables &amp;
+                            <code>$VAR</code> expansion (<code>env</code>), host/platform metadata (<code>os</code>),
+                            and child process spawning with <code>mario</code> pipes &amp; interruptible timeouts
+                            (<code>process</code>).
+                        </td>
+                    </tr>
+                    <tr>
+                        <td><code>validation</code> &amp; <code>testing</code></td>
+                        <td>Null/numeric precondition guards (<code>not_null</code>, <code>gt</code>..<code>diff</code>)
+                            and lightweight test assertions (<code>assert_true</code>, <code>assert_equals</code>,
+                            <code>assert_approx</code>, <code>assert_throws&lt;E&gt;</code>).
                         </td>
                     </tr>
                     </tbody>
@@ -420,18 +476,23 @@ mar ir app.mar --target arm64-apple-darwin</code></pre>
             </div>
             <h2 id="roadmap">Roadmap</h2>
             <ol>
-                <li><strong>Stage 15 (In Progress):</strong> Expanding <code>marstdlib</code> &mdash;
-                    <code>compression</code> (CRC-32, Adler-32, Deflate/Gzip/Zlib, ZIP &amp; <code>ZipFileSystem</code>),
-                    <code>bytes</code> &amp; SIMD/vectorization primitives (building on <code>mem</code>), collection
-                    algorithms &amp; immutable/synchronized views, <code>collections.concurrent</code>, and OS/virtual
-                    threads.
+                <li><strong>Stage 15 (Completed):</strong> Full <code>marstdlib</code> &mdash; <code>core</code>,
+                    <code>mario</code>, <code>strings</code>, <code>collections</code> (+ <code>pipeline</code> &amp;
+                    <code>concurrent</code>), <code>mem</code>, <code>bytes</code>, <code>math</code> (IEEE 754 +
+                    arbitrary-precision <code>Big*</code>), <code>time</code>, <code>random</code>, <code>env</code>,
+                    <code>os</code>, <code>process</code>, <code>compression</code>, <code>net</code> (TCP/UDP/DNS +
+                    TLS 1.3 + proxies + async TCP), <code>security</code> (crypto + X.509), <code>concurrent</code>
+                    (OS threads, Fibers, stackless <code>AsyncRuntime</code>), and <code>reactive</code>.
                 </li>
-                <li><strong>Stage 16 (Phase 2):</strong> Compile-time <code>const if (platform.*)</code> blocks and
-                    built-in <code>platform</code> metadata (complementing Phase 1 <code>@Platform</code>, <code>@file:Platform</code>,
-                    and <code>@Expect</code>/<code>@Actual</code>).
+                <li><strong>Stage 16 (Completed):</strong> Full conditional compilation &mdash; Phase 1
+                    (<code>@Platform</code>, <code>@file:Platform</code>, <code>@Expect</code>/<code>@Actual</code>)
+                    &amp; Phase 2 (<code>const if</code> + <code>core.TargetPlatform</code> + Mar-backed core
+                    companions), plus intra-project cyclic imports.
                 </li>
-                <li><strong>Stage 17 (Self-Hosting):</strong> Rewriting the Mar compiler in Mar itself using <code>marstdlib</code>
-                    and <code>mario</code>.
+                <li><strong>Stage 17 (Next &mdash; Self-Hosting):</strong> Low-level self-hosting primitives
+                    (<code>@Naked</code>, <code>@Intrinsic</code>, <code>threadlocal</code>), migrating runtime helpers
+                    from LLVM emitters into pure Mar, and rewriting the Mar compiler in Mar itself using
+                    <code>marstdlib</code>.
                 </li>
             </ol>
 

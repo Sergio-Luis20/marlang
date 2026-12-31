@@ -25,7 +25,7 @@
  * Native backends are isolated via `@file:Platform` / `@Expect` / `@Actual`
  * (Windows dynamic Winsock2 `ws2_32.dll` + POSIX BSD sockets on Linux/macOS).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 
 import bytes;

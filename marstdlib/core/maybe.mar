@@ -25,18 +25,31 @@ struct Maybe<T> {
     this.present = false;
   }
 
-  /** Creates a populated `Maybe<T>` containing `value`. */
+  /**
+   * Creates a populated `Maybe<T>` containing `value`.
+   *
+   * @param value Value to process or store.
+   */
   Maybe(T value) {
     this.present = true;
     this.val = value;
   }
 
-  /** Returns an empty `Maybe<T>`. */
+  /**
+   * Returns an empty `Maybe<T>`.
+   *
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   static Maybe<T> none() {
     return Maybe<T>();
   }
 
-  /** Returns a populated `Maybe<T>` holding `value`. */
+  /**
+   * Returns a populated `Maybe<T>` holding `value`.
+   *
+   * @param value Value to process or store.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   static Maybe<T> some(T value) {
     return Maybe<T>(value);
   }
@@ -45,6 +58,7 @@ struct Maybe<T> {
    * Returns the contained value.
    *
    * @throws NoSuchElementException If this `Maybe<T>` is empty.
+   * @return The resulting `T` value.
    */
   T unwrap() {
     if (!present) {
@@ -55,6 +69,10 @@ struct Maybe<T> {
 
   /**
    * Returns the contained value, or throws `NoSuchElementException(message)` if empty.
+   *
+   * @param message Human-readable error message.
+   * @return The resulting `T` value.
+   * @throws NoSuchElementException If no element is available.
    */
   T expect(string message) {
     if (!present) {
@@ -63,12 +81,23 @@ struct Maybe<T> {
     return val;
   }
 
-  /** Returns the contained value if present, otherwise returns `fallback`. */
+  /**
+   * Returns the contained value if present, otherwise returns `fallback`.
+   *
+   * @param fallback Fallback value or producer.
+   * @return The resulting `T` value.
+   */
   T orElse(T fallback) {
     return present ? val : fallback;
   }
 
-  /** Returns the contained value if present, otherwise computes one via `supplier`. */
+  /**
+   * Returns the contained value if present, otherwise computes one via `supplier`.
+   *
+   * @param supplier Supplier providing a value on demand.
+   * @return The resulting `T` value.
+   * @throws NullPointerException If supplier must not be null.
+   */
   T orElseGet(Supplier<T> supplier) {
     if (present) {
       return val;
@@ -79,7 +108,12 @@ struct Maybe<T> {
     return supplier.get();
   }
 
-  /** Invokes `action` with the contained value if present. */
+  /**
+   * Invokes `action` with the contained value if present.
+   *
+   * @param action Action to execute.
+   * @throws NullPointerException If action must not be null.
+   */
   void ifPresent(Consumer<T> action) {
     if (present) {
       if (action == null) {
@@ -89,7 +123,13 @@ struct Maybe<T> {
     }
   }
 
-  /** Transforms the contained value via `mapper`, returning an empty `Maybe<R>` if empty. */
+  /**
+   * Transforms the contained value via `mapper`, returning an empty `Maybe<R>` if empty.
+   *
+   * @param mapper Transformation function applied to each element.
+   * @return A `Maybe<R>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws NullPointerException If mapper must not be null.
+   */
   <R> Maybe<R> map(Function<T, R> mapper) {
     if (!present) {
       return Maybe<R>();
@@ -100,7 +140,13 @@ struct Maybe<T> {
     return Maybe<R>(mapper.apply(val));
   }
 
-  /** Transforms the contained value into another `Maybe<R>` without double-wrapping. */
+  /**
+   * Transforms the contained value into another `Maybe<R>` without double-wrapping.
+   *
+   * @param mapper Transformation function applied to each element.
+   * @return A `Maybe<R>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws NullPointerException If mapper must not be null.
+   */
   <R> Maybe<R> flatMap(Function<T, Maybe<R>> mapper) {
     if (!present) {
       return Maybe<R>();
@@ -111,7 +157,13 @@ struct Maybe<T> {
     return mapper.apply(val);
   }
 
-  /** Keeps the value only if it satisfies `predicate`, otherwise returns an empty `Maybe<T>`. */
+  /**
+   * Keeps the value only if it satisfies `predicate`, otherwise returns an empty `Maybe<T>`.
+   *
+   * @param predicate Predicate used to test elements.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws NullPointerException If predicate must not be null.
+   */
   Maybe<T> filter(Predicate<T> predicate) {
     if (!present) {
       return Maybe<T>();
@@ -131,7 +183,12 @@ struct Maybe<T> {
   }
 }
 
-/** Convenience factory returning a populated `Maybe<T>` with inferred type argument. */
+/**
+ * Convenience factory returning a populated `Maybe<T>` with inferred type argument.
+ *
+ * @param value Value to process or store.
+ * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+ */
 <T> Maybe<T> some(T value) {
   return Maybe<T>(value);
 }

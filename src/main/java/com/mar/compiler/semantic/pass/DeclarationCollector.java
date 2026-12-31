@@ -61,6 +61,8 @@ public final class DeclarationCollector {
     private final SemanticModel model;
     private TypeResolver typeResolver;
     private final Map<FunctionSymbol, Position> overrideMarkedMethods = new IdentityHashMap<>();
+    private List<Statement> phasedTopLevel = List.of();
+    private List<Statement> phasedTypeDecls = List.of();
 
     public DeclarationCollector(SemanticModel model) {
         this(model, new TypeResolver(model));
@@ -119,58 +121,98 @@ public final class DeclarationCollector {
     }
 
     public void collect(List<Statement> topLevelDeclarations) {
+        collectPhase1TypeHeaders(topLevelDeclarations);
+        try {
+            collectPhase2Hierarchies();
+            collectPhase3TypeBodies();
+            collectPhase4Contracts();
+            computeAllCompositeLayouts();
+        } finally {
+            finishTypeCollectionPhase();
+        }
+        collectPhase5FunctionsAndGlobals();
+    }
+
+    /** Phase 1 (multi-module safe): filters @Platform declarations and registers all type headers & generic type templates. */
+    public void collectPhase1TypeHeaders(List<Statement> topLevelDeclarations) {
         List<Statement> activeTopLevel = new ArrayList<>(topLevelDeclarations.size());
         for (Statement stmt : topLevelDeclarations) {
             if (PlatformFilter.isActive(stmt, model.layout().platform(), model.diagnostics())) {
                 activeTopLevel.add(stmt);
             }
         }
-        topLevelDeclarations = activeTopLevel;
+        this.phasedTopLevel = activeTopLevel;
         List<Statement> typeDecls = new ArrayList<>();
+        this.phasedTypeDecls = typeDecls;
         model.genericInstantiator().setDeferLayoutToCollectionPass(true);
-        try {
-            // Passo 1: registra todos os nomes de tipos (incluindo tipos aninhados) e templates genéricos.
-            for (Statement stmt : topLevelDeclarations) {
-                if (isTypeDeclarationStatement(stmt)) {
-                    collectTypeHeader(stmt, null, typeDecls);
-                }
+        for (Statement stmt : activeTopLevel) {
+            if (isTypeDeclarationStatement(stmt)) {
+                collectTypeHeader(stmt, null, typeDecls);
             }
-
-            TypeResolver baseResolver = this.typeResolver;
-            try {
-                // Passo 1.5: resolve hierarquias (extends, implements, permits), detecta ciclos e valida sealed.
-                for (Statement stmt : typeDecls) {
-                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
-                    resolveTypeHierarchy(stmt);
-                }
-                this.typeResolver = baseResolver;
-                validateSealedHierarchies(typeDecls);
-                markGenericTemplateSuperclasses();
-
-                // Passo 2: coleta campos, construtores e métodos de cada tipo.
-                for (Statement stmt : typeDecls) {
-                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
-                    collectTypeBodyFor(stmt);
-                }
-
-                // Passo 2.5: valida sobrescritas, @Override e implementação de métodos abstratos.
-                for (Statement stmt : typeDecls) {
-                    this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
-                    validateTypeContracts(stmt);
-                }
-            } finally {
-                this.typeResolver = baseResolver;
-            }
-
-            // Passo 3: detecta ciclos de inclusão por valor e calcula layout (tamanho, alinhamento e offsets).
-            computeAllCompositeLayouts();
-        } finally {
-            model.genericInstantiator().setDeferLayoutToCollectionPass(false);
         }
+    }
 
-        // Passo 4: coleta funções e variáveis globais em 2 sub-passos (não-@Actual primeiro, depois @Actual).
+    /** Phase 2 (multi-module safe): resolves extends/implements/permits hierarchies, detects cycles, validates sealed. */
+    public void collectPhase2Hierarchies() {
+        TypeResolver baseResolver = this.typeResolver;
+        try {
+            for (Statement stmt : phasedTypeDecls) {
+                this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                resolveTypeHierarchy(stmt);
+            }
+            this.typeResolver = baseResolver;
+            validateSealedHierarchies(phasedTypeDecls);
+            markGenericTemplateSuperclasses();
+        } finally {
+            this.typeResolver = baseResolver;
+        }
+    }
+
+    /** Phase 3 (multi-module safe): collects fields, properties, constructors, and methods of each composite type. */
+    public void collectPhase3TypeBodies() {
+        TypeResolver baseResolver = this.typeResolver;
+        try {
+            for (Statement stmt : phasedTypeDecls) {
+                this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                collectTypeBodyFor(stmt);
+            }
+        } finally {
+            this.typeResolver = baseResolver;
+        }
+    }
+
+    /** Phase 4 (multi-module safe): validates overrides, @Override annotations, and abstract method implementations. */
+    public void collectPhase4Contracts() {
+        TypeResolver baseResolver = this.typeResolver;
+        try {
+            for (Statement stmt : phasedTypeDecls) {
+                this.typeResolver = baseResolver.withEnclosingType(getRegisteredComposite(stmt).orElse(null));
+                validateTypeContracts(stmt);
+            }
+        } finally {
+            this.typeResolver = baseResolver;
+        }
+    }
+
+    /** Computes layouts for all declared composites in this module, following cross-module edges cleanly for cyclic imports. */
+    public void computeLayoutsCrossModule(
+            Map<CompositeSemanticType, Integer> sharedState,
+            Map<ModuleId, DeclarationCollector> collectorsByModule
+    ) {
+        for (CompositeSemanticType composite : model.declaredTypes()) {
+            computeLayoutDfs(composite, sharedState, collectorsByModule);
+        }
+    }
+
+    /** Finalizes the deferred-layout collection window for generic instantiations. */
+    public void finishTypeCollectionPhase() {
+        model.genericInstantiator().setDeferLayoutToCollectionPass(false);
+    }
+
+    /** Phase 5 (multi-module safe): collects top-level functions and global variables (@Expect before @Actual). */
+    public void collectPhase5FunctionsAndGlobals() {
         List<Statement> deferredActuals = new ArrayList<>();
-        for (Statement stmt : topLevelDeclarations) {
+        for (Statement stmt : phasedTopLevel) {
             switch (stmt) {
                 case ImportDeclarationStatement _,
                      StructDeclarationStatement _,
@@ -940,6 +982,9 @@ public final class DeclarationCollector {
                 } else {
                     model.recordFieldDeclaration(declarator, field);
                     model.bindDocFromAst(fieldDecl, field);
+                    if (declarator.initializer() != null) {
+                        model.markFieldHasDefault(field);
+                    }
                 }
             }
         }
@@ -2981,6 +3026,14 @@ public final class DeclarationCollector {
     }
 
     private void computeLayoutDfs(CompositeSemanticType composite, Map<CompositeSemanticType, Integer> state) {
+        computeLayoutDfs(composite, state, null);
+    }
+
+    private void computeLayoutDfs(
+            CompositeSemanticType composite,
+            Map<CompositeSemanticType, Integer> state,
+            Map<ModuleId, DeclarationCollector> collectorsByModule
+    ) {
         int current = state.getOrDefault(composite, 0);
         if (current == 2) {
             return;
@@ -2995,7 +3048,12 @@ public final class DeclarationCollector {
         if ((composite.isClass() || composite.isDummy()) && composite.superClass().isPresent()) {
             CompositeSemanticType superCls = composite.superClass().get();
             if (superCls.ownerModule().equals(model.moduleId())) {
-                computeLayoutDfs(superCls, state);
+                computeLayoutDfs(superCls, state, collectorsByModule);
+            } else if (collectorsByModule != null) {
+                DeclarationCollector ownerDc = collectorsByModule.get(superCls.ownerModule());
+                if (ownerDc != null) {
+                    ownerDc.computeLayoutDfs(superCls, state, collectorsByModule);
+                }
             }
             if (superCls.isLayoutInvalid()) {
                 composite.markLayoutInvalid();
@@ -3018,9 +3076,17 @@ public final class DeclarationCollector {
                     composite.markLayoutInvalid();
                     nested.markLayoutInvalid();
                 } else if (nested.ownerModule().equals(model.moduleId())) {
-                    computeLayoutDfs(nested, state);
+                    computeLayoutDfs(nested, state, collectorsByModule);
                     if (nested.isLayoutInvalid()) {
                         composite.markLayoutInvalid();
+                    }
+                } else if (collectorsByModule != null) {
+                    DeclarationCollector ownerDc = collectorsByModule.get(nested.ownerModule());
+                    if (ownerDc != null) {
+                        ownerDc.computeLayoutDfs(nested, state, collectorsByModule);
+                        if (nested.isLayoutInvalid()) {
+                            composite.markLayoutInvalid();
+                        }
                     }
                 }
             }
@@ -3140,7 +3206,10 @@ public final class DeclarationCollector {
                 returnType = ErrorType.INSTANCE;
             }
         }
-        if (isExtern && !TypeCompatibility.isCApiCompatible(returnType, true, false)) {
+        boolean isCoreInternalHook = isExtern
+                && name.startsWith("__mar_")
+                && "core".equals(model.moduleId().qualifiedName());
+        if (isExtern && !isCoreInternalHook && !TypeCompatibility.isCApiCompatible(returnType, true, false)) {
             model.diagnostics().error(
                     "E2006",
                     fn.returnType().pos(),
@@ -3159,7 +3228,7 @@ public final class DeclarationCollector {
             return;
         }
 
-        ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern);
+        ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern && !isCoreInternalHook);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(fn.thrownTypes());
         FunctionSymbol.InlineMode fnInline = extractInlineMode(fn.annotations(), fn.body() == null, isExtern, isExpect, "function '" + name + "'");

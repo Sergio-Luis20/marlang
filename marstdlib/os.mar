@@ -13,53 +13,89 @@ import child os.*;
 import mario;
 import env;
 
-/** Returns `true` when compiled for Windows. */
+/**
+ * Returns `true` when compiled for Windows.
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 @Inline(InlineMode.ALWAYS)
 public boolean is_windows() {
   return OS_FAMILY == "windows";
 }
 
-/** Returns `true` when compiled for a Unix-family OS (Linux, macOS). */
+/**
+ * Returns `true` when compiled for a Unix-family OS (Linux, macOS).
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 @Inline(InlineMode.ALWAYS)
 public boolean is_unix() {
   return OS_FAMILY == "unix";
 }
 
-/** Returns `true` when compiled for Linux. */
+/**
+ * Returns `true` when compiled for Linux.
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 @Inline(InlineMode.ALWAYS)
 public boolean is_linux() {
   return OS_NAME == "linux";
 }
 
-/** Returns `true` when compiled for macOS. */
+/**
+ * Returns `true` when compiled for macOS.
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 @Inline(InlineMode.ALWAYS)
 public boolean is_macos() {
   return OS_NAME == "macos";
 }
 
-/** Returns the current process identifier (PID). */
+/**
+ * Returns the current process identifier (PID).
+ *
+ * @return The resulting `uint` value.
+ */
 @Inline
 public uint pid() {
   return native_os_pid();
 }
 
-/** Returns the number of logical CPU cores available to the process (at least `1`). */
+/**
+ * Returns the number of logical CPU cores available to the process (at least `1`).
+ *
+ * @return The resulting `uint` value.
+ */
 @Inline
 public uint available_processors() {
   return native_os_available_processors();
 }
 
-/** Returns the machine's host name. */
+/**
+ * Returns the machine's host name.
+ *
+ * @return The resulting `string` value.
+ */
 public string hostname() {
   return native_os_hostname();
 }
 
-/** Returns the current OS user's login name (or `"unknown"` if unavailable). */
+/**
+ * Returns the current OS user's login name (or `"unknown"` if unavailable).
+ *
+ * @return The resulting `string` value.
+ */
 public string username() {
   return native_os_username();
 }
 
-/** Returns the current working directory of this process. */
+/**
+ * Returns the current working directory of this process.
+ *
+ * @return The resulting `Path` value.
+ */
 @Inline
 public Path cwd() {
   return Path.cwd();
@@ -69,35 +105,56 @@ public Path cwd() {
  * Changes the current working directory of this process to `dir`.
  *
  * @throws IOException If the directory does not exist or cannot be entered.
+ * @param dir The dir (`Path`).
  */
 @Inline
 public void chdir(Path dir) {
   Path.setCwd(dir);
 }
 
-/** Changes the current working directory of this process to `dir`. */
+/**
+ * Changes the current working directory of this process to `dir`.
+ *
+ * @param dir The dir (`string`).
+ */
 @Inline
 public void chdir(string dir) {
   chdir(Path.of(dir));
 }
 
-/** Returns the full filesystem `Path` to the currently running executable. */
+/**
+ * Returns the full filesystem `Path` to the currently running executable.
+ *
+ * @return The resulting `Path` value.
+ */
 public Path executable_path() {
   return Path.of(native_os_executable_path());
 }
 
-/** Returns the current user's home directory, or `null` if it cannot be determined. */
+/**
+ * Returns the current user's home directory, or `null` if it cannot be determined.
+ *
+ * @return The resulting `Path?` value.
+ */
 public Path? home_dir() {
   return native_os_home_dir();
 }
 
-/** Returns the operating system's temporary directory. */
+/**
+ * Returns the operating system's temporary directory.
+ *
+ * @return The resulting `Path` value.
+ */
 @Inline
 public Path temp_dir() {
   return Path.tempDir();
 }
 
-/** Terminates the current process immediately with exit status `code`. */
+/**
+ * Terminates the current process immediately with exit status `code`.
+ *
+ * @param code The code (`int`).
+ */
 public void exit(int code) {
   native_os_exit(code);
 }

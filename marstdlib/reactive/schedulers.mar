@@ -1,0 +1,815 @@
+import parent reactive;
+
+// ==================== subscribeOn (Executor / FiberScheduler) ====================
+
+internal class SubscribeOnSubscriber<T> implements Subscriber<T>, Subscription {
+  private Subscriber<T> downstream;
+  private Executor executor;
+  private Subscription upstream;
+  private ulong pendingDemand;
+  private boolean cancelled;
+
+  internal SubscribeOnSubscriber(Subscriber<T> downstream, Executor executor) {
+    this.downstream = downstream;
+    this.executor = executor;
+    this.upstream = null;
+    this.pendingDemand = 0ul;
+    this.cancelled = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    ulong deferred = 0ul;
+    boolean shouldCancel = false;
+    synchronized (this) {
+      if (cancelled) {
+        shouldCancel = true;
+      } else {
+        upstream = subscription;
+        deferred = pendingDemand;
+        pendingDemand = 0ul;
+      }
+    }
+    if (shouldCancel) {
+      subscription.cancel();
+      return;
+    }
+    if (deferred > 0ul) {
+      ulong req = deferred;
+      executor.execute(() -> {
+        subscription.request(req);
+      });
+    }
+  }
+
+  @Override
+  public void onNext(T item) {
+    downstream.onNext(item);
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    downstream.onError(error);
+  }
+
+  @Override
+  public void onComplete() {
+    downstream.onComplete();
+  }
+
+  @Override
+  public void request(ulong n) {
+    if (n == 0ul) {
+      cancel();
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    Subscription up = null;
+    synchronized (this) {
+      if (cancelled) return;
+      if (upstream == null) {
+        pendingDemand = add_demand(pendingDemand, n);
+        return;
+      }
+      up = upstream;
+    }
+    Subscription target = up;
+    executor.execute(() -> {
+      target.request(n);
+    });
+  }
+
+  @Override
+  public void cancel() {
+    Subscription up = null;
+    synchronized (this) {
+      if (cancelled) return;
+      cancelled = true;
+      up = upstream;
+      upstream = null;
+    }
+    if (up != null) {
+      Subscription target = up;
+      executor.execute(() -> {
+        target.cancel();
+      });
+    }
+  }
+}
+
+internal class SubscribeOnPublisher<T> implements Publisher<T> {
+  private Publisher<T> source;
+  private Executor executor;
+
+  internal SubscribeOnPublisher(Publisher<T> source, Executor executor) {
+    this.source = source;
+    this.executor = executor;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
+    SubscribeOnSubscriber<T> sub = new SubscribeOnSubscriber<T>(subscriber, executor);
+    subscriber.onSubscribe(sub);
+    Publisher<T> src = source;
+    executor.execute(() -> {
+      src.subscribe(sub);
+    });
+  }
+}
+
+// ==================== publishOn (Executor / FiberScheduler with Bounded Prefetch) ====================
+
+internal class PublishOnSubscriber<T> implements Subscriber<T>, Subscription {
+  private Subscriber<T> downstream;
+  private Executor executor;
+  private ulong prefetch;
+  private ulong replenishThreshold;
+  private Subscription upstream;
+  private ArrayDeque<T> queue;
+  private ulong demand;
+  private ulong consumedSinceReplenish;
+  private boolean cancelled;
+  private boolean upstreamDone;
+  private Throwable upstreamErr;
+  private boolean terminated;
+  private boolean scheduled;
+
+  internal PublishOnSubscriber(Subscriber<T> downstream, Executor executor, ulong prefetch) {
+    this.downstream = downstream;
+    this.executor = executor;
+    this.prefetch = prefetch;
+    ulong thr = prefetch >> 1ul;
+    this.replenishThreshold = thr == 0ul ? 1ul : thr;
+    this.upstream = null;
+    this.queue = new ArrayDeque<T>(prefetch > 64ul ? 64ul : prefetch);
+    this.demand = 0ul;
+    this.consumedSinceReplenish = 0ul;
+    this.cancelled = false;
+    this.upstreamDone = false;
+    this.upstreamErr = null;
+    this.terminated = false;
+    this.scheduled = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.upstream = subscription;
+    downstream.onSubscribe(this);
+    subscription.request(prefetch);
+  }
+
+  @Override
+  public void onNext(T item) {
+    boolean needSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated || upstreamDone) return;
+      queue.addLast(item);
+      if (!scheduled && demand > 0ul) {
+        scheduled = true;
+        needSchedule = true;
+      }
+    }
+    if (needSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    boolean needSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated || upstreamDone) return;
+      upstreamErr = error;
+      upstreamDone = true;
+      if (!scheduled) {
+        scheduled = true;
+        needSchedule = true;
+      }
+    }
+    if (needSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void onComplete() {
+    boolean needSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated || upstreamDone) return;
+      upstreamDone = true;
+      if (!scheduled) {
+        scheduled = true;
+        needSchedule = true;
+      }
+    }
+    if (needSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean needSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated) return;
+      if (n == 0ul) {
+        upstreamErr = new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0");
+        upstreamDone = true;
+      } else {
+        demand = add_demand(demand, n);
+      }
+      if (!scheduled) {
+        scheduled = true;
+        needSchedule = true;
+      }
+    }
+    if (needSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void cancel() {
+    Subscription up = null;
+    synchronized (this) {
+      if (cancelled) return;
+      cancelled = true;
+      terminated = true;
+      queue.clear();
+      up = upstream;
+      upstream = null;
+    }
+    if (up != null) up.cancel();
+  }
+
+  private void scheduleDrain() {
+    PublishOnSubscriber<T> self = this;
+    executor.execute(() -> {
+      self.drainOnExecutor();
+    });
+  }
+
+  internal void drainOnExecutor() {
+    while (true) {
+      T item;
+      boolean hasItem = false;
+      boolean finishOk = false;
+      Throwable finishErr = null;
+      ulong toReplenish = 0ul;
+      Subscription up = null;
+
+      synchronized (this) {
+        if (cancelled || terminated) {
+          scheduled = false;
+          return;
+        }
+        if (upstreamErr != null) {
+          finishErr = upstreamErr;
+          terminated = true;
+          queue.clear();
+          scheduled = false;
+        } else if (!queue.isEmpty() && demand > 0ul) {
+          item = queue.removeFirst();
+          hasItem = true;
+          if (demand != UNBOUNDED_DEMAND) demand--;
+          consumedSinceReplenish++;
+          if (consumedSinceReplenish >= replenishThreshold && !upstreamDone && upstream != null) {
+            toReplenish = consumedSinceReplenish;
+            consumedSinceReplenish = 0ul;
+            up = upstream;
+          }
+        } else if (upstreamDone && queue.isEmpty()) {
+          finishOk = true;
+          terminated = true;
+          scheduled = false;
+        } else {
+          scheduled = false;
+          return;
+        }
+      }
+
+      if (toReplenish > 0ul && up != null) {
+        up.request(toReplenish);
+      }
+      if (finishErr != null) {
+        downstream.onError(finishErr);
+        return;
+      }
+      if (finishOk) {
+        downstream.onComplete();
+        return;
+      }
+      if (hasItem) {
+        downstream.onNext(item);
+      }
+    }
+  }
+}
+
+internal class PublishOnPublisher<T> implements Publisher<T> {
+  private Publisher<T> source;
+  private Executor executor;
+  private ulong prefetch;
+
+  internal PublishOnPublisher(Publisher<T> source, Executor executor, ulong prefetch) {
+    this.source = source;
+    this.executor = executor;
+    this.prefetch = prefetch;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
+    source.subscribe(new PublishOnSubscriber<T>(subscriber, executor, prefetch));
+  }
+}
+
+// ==================== Async / Await (`Promise<T>`) Bridges ====================
+
+internal class CollectListAsyncSubscriber<T> implements Subscriber<T> {
+  private ArrayList<T> items;
+  private OneshotSender<ArrayList<T>> sender;
+  private boolean done;
+
+  internal CollectListAsyncSubscriber(OneshotSender<ArrayList<T>> sender) {
+    this.items = new ArrayList<T>();
+    this.sender = sender;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    subscription.request(UNBOUNDED_DEMAND);
+  }
+
+  @Override
+  public void onNext(T item) {
+    synchronized (this) {
+      if (done) return;
+      items.add(item);
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    ArrayList<T> out;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      out = items;
+    }
+    sender.send(out);
+  }
+}
+
+internal class FirstAsyncSubscriber<T> implements Subscriber<T> {
+  private OneshotSender<Maybe<T>> sender;
+  private Subscription sub;
+  private boolean done;
+
+  internal FirstAsyncSubscriber(OneshotSender<Maybe<T>> sender) {
+    this.sender = sender;
+    this.sub = null;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+    subscription.request(1ul);
+  }
+
+  @Override
+  public void onNext(T item) {
+    Subscription s = null;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      s = sub;
+      sub = null;
+    }
+    if (s != null) s.cancel();
+    sender.send(some(item));
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.send(Maybe<T>.none());
+  }
+}
+
+internal class SingleAsyncSubscriber<T> implements Subscriber<T> {
+  private OneshotSender<T> sender;
+  private Subscription sub;
+  private boolean hasVal;
+  private T val;
+  private boolean done;
+
+  internal SingleAsyncSubscriber(OneshotSender<T> sender) {
+    this.sender = sender;
+    this.sub = null;
+    this.hasVal = false;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+    subscription.request(2ul);
+  }
+
+  @Override
+  public void onNext(T item) {
+    Subscription s = null;
+    boolean tooMany = false;
+    synchronized (this) {
+      if (done) return;
+      if (hasVal) {
+        done = true;
+        tooMany = true;
+        s = sub;
+        sub = null;
+      } else {
+        hasVal = true;
+        val = item;
+      }
+    }
+    if (tooMany) {
+      if (s != null) s.cancel();
+      sender.fail(new IllegalStateException("Flow.singleAsync() received more than one item"));
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    boolean present = false;
+    T out;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      present = hasVal;
+      out = val;
+    }
+    if (!present) {
+      sender.fail(new NoSuchElementException("Flow.singleAsync() completed without emitting any item"));
+    } else {
+      sender.send(out);
+    }
+  }
+}
+
+internal class FoldAsyncSubscriber<T, R> implements Subscriber<T> {
+  private R acc;
+  private BiFunction<R, T, R> accumulator;
+  private OneshotSender<R> sender;
+  private Subscription sub;
+  private boolean done;
+
+  internal FoldAsyncSubscriber(R initial, BiFunction<R, T, R> accumulator, OneshotSender<R> sender) {
+    this.acc = initial;
+    this.accumulator = accumulator;
+    this.sender = sender;
+    this.sub = null;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+    subscription.request(UNBOUNDED_DEMAND);
+  }
+
+  @Override
+  public void onNext(T item) {
+    synchronized (this) {
+      if (done) return;
+    }
+    try {
+      R next = accumulator.apply(acc, item);
+      synchronized (this) {
+        acc = next;
+      }
+    } catch (Throwable ex) {
+      Subscription s = null;
+      synchronized (this) {
+        if (done) return;
+        done = true;
+        s = sub;
+        sub = null;
+      }
+      if (s != null) s.cancel();
+      sender.fail(ex);
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    R out;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      out = acc;
+    }
+    sender.send(out);
+  }
+}
+
+internal class ReduceAsyncSubscriber<T> implements Subscriber<T> {
+  private BiFunction<T, T, T> accumulator;
+  private OneshotSender<Maybe<T>> sender;
+  private Subscription sub;
+  private boolean hasAcc;
+  private T acc;
+  private boolean done;
+
+  internal ReduceAsyncSubscriber(BiFunction<T, T, T> accumulator, OneshotSender<Maybe<T>> sender) {
+    this.accumulator = accumulator;
+    this.sender = sender;
+    this.sub = null;
+    this.hasAcc = false;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+    subscription.request(UNBOUNDED_DEMAND);
+  }
+
+  @Override
+  public void onNext(T item) {
+    synchronized (this) {
+      if (done) return;
+      if (!hasAcc) {
+        acc = item;
+        hasAcc = true;
+        return;
+      }
+    }
+    try {
+      T next = accumulator.apply(acc, item);
+      synchronized (this) {
+        acc = next;
+      }
+    } catch (Throwable ex) {
+      Subscription s = null;
+      synchronized (this) {
+        if (done) return;
+        done = true;
+        s = sub;
+        sub = null;
+      }
+      if (s != null) s.cancel();
+      sender.fail(ex);
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    boolean present = false;
+    T out;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      present = hasAcc;
+      out = acc;
+    }
+    sender.send(present ? some(out) : Maybe<T>.none());
+  }
+}
+
+internal class ForEachAsyncSubscriber<T> implements Subscriber<T> {
+  private Consumer<T> action;
+  private OneshotSender<Unit> sender;
+  private Subscription sub;
+  private boolean done;
+
+  internal ForEachAsyncSubscriber(Consumer<T> action, OneshotSender<Unit> sender) {
+    this.action = action;
+    this.sender = sender;
+    this.sub = null;
+    this.done = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+    subscription.request(UNBOUNDED_DEMAND);
+  }
+
+  @Override
+  public void onNext(T item) {
+    synchronized (this) {
+      if (done) return;
+    }
+    try {
+      action.accept(item);
+    } catch (Throwable ex) {
+      Subscription s = null;
+      synchronized (this) {
+        if (done) return;
+        done = true;
+        s = sub;
+        sub = null;
+      }
+      if (s != null) s.cancel();
+      sender.fail(ex);
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.fail(error);
+  }
+
+  @Override
+  public void onComplete() {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
+    sender.send(Unit());
+  }
+}
+
+// ==================== Promise<T> -> Flow<T> Bridge ====================
+
+internal class PromiseSubscription<T> implements Subscription {
+  private AsyncRuntime runtime;
+  private Promise<T> promise;
+  private Subscriber<T> downstream;
+  private boolean started;
+  private boolean cancelled;
+  private TaskHandle<Unit> task;
+
+  internal PromiseSubscription(AsyncRuntime runtime, Promise<T> promise, Subscriber<T> downstream) {
+    this.runtime = runtime;
+    this.promise = promise;
+    this.downstream = downstream;
+    this.started = false;
+    this.cancelled = false;
+    this.task = null;
+  }
+
+  @Override
+  public void request(ulong n) {
+    if (n == 0ul) {
+      cancel();
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    synchronized (this) {
+      if (started || cancelled) return;
+      started = true;
+    }
+    AsyncRuntime rt = runtime != null ? runtime : current_async_runtime();
+    Promise<T> prom = promise;
+    Subscriber<T> ds = downstream;
+    PromiseSubscription<T> self = this;
+
+    TaskHandle<Unit> h = rt.spawn<Unit>(async {
+      try {
+        T val = await prom;
+        boolean ok = false;
+        synchronized (self) {
+          ok = !self.cancelled;
+        }
+        if (ok) {
+          ds.onNext(val);
+          ds.onComplete();
+        }
+      } catch (Throwable ex) {
+        boolean ok = false;
+        synchronized (self) {
+          ok = !self.cancelled;
+        }
+        if (ok) {
+          ds.onError(ex);
+        }
+      }
+    });
+
+    boolean cancelImmediately = false;
+    synchronized (this) {
+      task = h;
+      if (cancelled) {
+        cancelImmediately = true;
+      }
+    }
+    if (cancelImmediately) {
+      h.cancel();
+    }
+  }
+
+  @Override
+  public void cancel() {
+    TaskHandle<Unit> h = null;
+    synchronized (this) {
+      if (cancelled) return;
+      cancelled = true;
+      h = task;
+      task = null;
+    }
+    if (h != null) {
+      h.cancel();
+    }
+  }
+}
+
+internal class PromisePublisher<T> implements Publisher<T> {
+  private AsyncRuntime runtime;
+  private Promise<T> promise;
+
+  internal PromisePublisher(AsyncRuntime runtime, Promise<T> promise) {
+    this.runtime = runtime;
+    this.promise = promise;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) throw new NullPointerException("subscriber must not be null.");
+    subscriber.onSubscribe(new PromiseSubscription<T>(runtime, promise, subscriber));
+  }
+}
+
+/**
+ * Adapts a stackless `Promise<T>` into a lazy 1-element `Flow<T>` driven on the
+ * currently active (or default) `AsyncRuntime` when downstream requests demand.
+ *
+ * @param promise Asynchronous `Promise` to drive or compose.
+ * @return A `Flow<T>` applying this stage.
+ * @throws NullPointerException If promise must not be null.
+ */
+public <T> Flow<T> flow_from_promise(Promise<T> promise) {
+  if (promise == null) throw new NullPointerException("promise must not be null.");
+  return new Flow<T>(new PromisePublisher<T>(null, promise));
+}
+
+/**
+ * Adapts a stackless `Promise<T>` into a lazy 1-element `Flow<T>` driven on the
+ * specified `AsyncRuntime` when downstream requests demand.
+ *
+ * @param runtime Target `AsyncRuntime` instance.
+ * @param promise Asynchronous `Promise` to drive or compose.
+ * @return A `Flow<T>` applying this stage.
+ * @throws NullPointerException If runtime must not be null.
+ */
+public <T> Flow<T> flow_from_promise(AsyncRuntime runtime, Promise<T> promise) {
+  if (runtime == null) throw new NullPointerException("runtime must not be null.");
+  if (promise == null) throw new NullPointerException("promise must not be null.");
+  return new Flow<T>(new PromisePublisher<T>(runtime, promise));
+}

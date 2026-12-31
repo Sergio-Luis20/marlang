@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Concurrency &amp; Low-Level — Mar Language Documentation</title>
     <meta name="description"
-          content="Lambdas and closures, deadlock-free swap (exec), synchronized monitors, volatile happens-before, extended inline asm, and first-class typeof / type.">
+          content="Stackless async/await, OS threads, M:N Fibers, Reactive Streams, lambdas and closures, deadlock-free swap (exec), synchronized monitors, volatile happens-before, extended inline asm, and first-class typeof / type.">
     <link rel="icon" type="image/png" href="assets/mar-icon.png">
     <link rel="stylesheet" href="assets/style.css">
 </head>
@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.5-alpha</span>
+        <span class="version-pill">v0.1.6-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -67,7 +67,7 @@
                 alongside bare-metal LLVM inline assembly and runtime type introspection.</p>
 
             <h2 id="lambdas">Lambdas, Delegates &amp; Functional Interfaces</h2>
-            <p>Java-style lambdas (<code>x -&gt; expr</code>, <code>(a, b) -&gt; { ... }</code>) adapt automatically to
+            <p>First-class lambdas (<code>x -&gt; expr</code>, <code>(a, b) -&gt; { ... }</code>, and <code>async (x) -&gt; ...</code>) adapt automatically to
                 function pointers, ARC-managed delegates, and Single Abstract Method (SAM) interfaces:</p>
             <ul>
                 <li><strong>Non-capturing lambdas</strong> compile to plain 8-byte function pointers
@@ -96,6 +96,89 @@ int main() {
     return res;
 }</code></pre>
             </div>
+            <h2 id="async-await">Stackless <code>async</code> / <code>await</code> &amp; <code>AsyncRuntime</code></h2>
+            <p>Mar implements lazy, zero-stack-per-task asynchronous state machines directly in the compiler and
+                <code>core</code> prelude:</p>
+            <ul>
+                <li><strong>Core contracts (<code>core</code>):</strong> <code>struct Unit</code>, zero-allocation
+                    <code>struct Poll&lt;T&gt;</code> (<code>isReady</code>/<code>isPending</code>),
+                    <code>interface Waker</code>, <code>class TaskContext</code>, and lazy
+                    <code>interface Promise&lt;T&gt;</code>. Nothing runs until driven by <code>await</code>,
+                    <code>AsyncRuntime.blockOn(...)</code>, or <code>AsyncRuntime.spawn(...)</code>.
+                </li>
+                <li><strong>Native syntax:</strong> declare <code>async T fn(...)</code> (returning
+                    <code>Promise&lt;T&gt;</code>; <code>async void</code> returns <code>Promise&lt;Unit&gt;</code>),
+                    <code>async { ... }</code> blocks, and <code>async (...) -&gt; ...</code> lambdas. Inside any async
+                    context, prefix <code>await expr</code> suspends the generated state machine without blocking the OS
+                    thread (and <code>await</code> on <code>Promise&lt;Unit&gt;</code> evaluates transparently to
+                    <code>void</code>). Full ARC unwinding, <code>try</code>/<code>catch</code>/<code>finally</code>,
+                    and try-with-resources are preserved across <code>await</code> suspension points.
+                </li>
+                <li><strong>Multi-worker executor &amp; async I/O:</strong> <code>concurrent.AsyncRuntime</code> couples
+                    a worker pool with an integrated <code>IOPoller</code> and nanosecond timer min-heap, providing
+                    <code>TaskHandle&lt;T&gt;</code>, <code>async_sleep</code>, <code>async_yield</code>,
+                    <code>async_join_all</code>, <code>async_select</code>, <code>async_timeout</code>,
+                    <code>OneshotChannel&lt;T&gt;</code>, and <code>net.AsyncTcpListener</code> /
+                    <code>net.AsyncTcpStream</code>.
+                </li>
+            </ul>
+            <div class="code-block">
+                <div class="code-header"><span>Stackless async/await with timers &amp; async TCP</span>
+                    <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre><code class="lang-mar">import concurrent;
+import net;
+import time;
+
+async int delayedDouble(int x, long ms) {
+    await async_sleep(Duration.ofMillis(ms));
+    return x * 2;
+}
+
+int main() {
+    try (AsyncRuntime rt = new AsyncRuntime(2ul)) {
+        int total = rt.blockOn&lt;int&gt;(async {
+            int a = await delayedDouble(10, 5l);
+            int b = await delayedDouble(11, 5l);
+            return a + b;
+        });
+        return total == 42 ? 0 : 1;
+    }
+}</code></pre>
+            </div>
+
+            <h2 id="threads-fibers">OS Threads, Fibers &amp; Reactive Streams</h2>
+            <p>Alongside stackless <code>async</code>/<code>await</code>, <code>marstdlib</code> ships complete
+                cooperative and preemptive concurrency building blocks:</p>
+            <ul>
+                <li><strong>OS Threads &amp; Universal Interruption (<code>concurrent</code>):</strong>
+                    <code>spawn</code>/<code>spawn_named</code>/<code>spawn_run</code>, <code>JoinHandle&lt;T&gt;</code>,
+                    <code>ThreadScope</code>, <code>ThreadPool</code>, lock-free <code>seq_cst</code> atomics
+                    (<code>AtomicBool</code>, <code>AtomicInt</code>, <code>AtomicLong</code>, <code>AtomicULong</code>),
+                    <code>Mutex&lt;T&gt;</code>, <code>RwLock&lt;T&gt;</code>, <code>ReentrantLock</code>,
+                    <code>Semaphore</code>, <code>CountDownLatch</code>, <code>CyclicBarrier</code>, <code>Once</code>,
+                    <code>WaitEvent</code>, <code>CancelToken</code>, MPMC <code>Channel&lt;T&gt;</code>, and
+                    <code>IOPoller</code>. Interrupting a thread throws <code>InterruptedException</code> immediately
+                    from sleeps, joins, sync primitives, channels, and blocking I/O.
+                </li>
+                <li><strong>M:N Green Threads / Fibers (<code>concurrent</code>):</strong>
+                    <code>FiberScheduler</code> multiplexes lightweight fibers across OS workers via work-stealing,
+                    integrated <code>IOPoller</code> + timer heap, <code>Executor</code> compatibility
+                    (<code>swap (fibers) { ... }</code>), native scheduling (<code>schedule</code>,
+                    <code>scheduleAtFixedRate</code>, <code>scheduleWithFixedDelay</code>,
+                    <code>ScheduledFuture&lt;T&gt;</code>), and unified <code>TaskLocal&lt;T&gt;</code> /
+                    <code>Ambient&lt;T&gt;</code> context propagation.
+                </li>
+                <li><strong>Reactive Streams &amp; Pipelines (<code>reactive</code>, <code>collections.pipeline</code>):</strong>
+                    demand-driven backpressure contracts (<code>Publisher&lt;T&gt;</code>,
+                    <code>Subscriber&lt;T&gt;</code>, <code>Subscription</code>, <code>Processor&lt;T, R&gt;</code>),
+                    multicast <code>SubmissionPublisher&lt;T&gt;</code>, fluent <code>Flow&lt;T&gt;</code> operators
+                    integrated with the <code>|&gt;</code> operator, <code>subscribeOn</code>/<code>publishOn</code>
+                    scheduling, and native <code>Promise&lt;T&gt;</code> bridges (<code>flow_from_promise</code>,
+                    <code>collectListAsync</code>, <code>foldAsync</code>).
+                </li>
+            </ul>
+
             <h2 id="swap">Synchronous Context Switch: <code>swap (exec)</code></h2>
             <p><code>swap (executor)</code> executes a block or arrow expression on any <code>Executor</code> while
                 synchronously suspending the caller thread with full release/acquire happens-before barriers, direct

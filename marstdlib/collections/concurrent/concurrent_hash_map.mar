@@ -89,7 +89,7 @@ private class ConcurrentHashMapIterator<K, V> implements Iterator<MapEntry<K, V>
  *
  * @see ConcurrentHashSet
  * @see Map
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ConcurrentHashMap<K, V> implements Map<K, V> {
   /** Default number of independent lock shards (power of 2). */
@@ -134,12 +134,21 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
     this(DEFAULT_SHARD_COUNT, 0ul);
   }
 
-  /** Creates an empty `ConcurrentHashMap<K, V>` pre-sized for `expectedEntries`. */
+  /**
+   * Creates an empty `ConcurrentHashMap<K, V>` pre-sized for `expectedEntries`.
+   *
+   * @param expectedEntries The expected entries (`ulong`).
+   */
   public ConcurrentHashMap(ulong expectedEntries) {
     this(DEFAULT_SHARD_COUNT, expectedEntries);
   }
 
-  /** Creates an empty `ConcurrentHashMap<K, V>` with `shardCount` shards (rounded to power of 2). */
+  /**
+   * Creates an empty `ConcurrentHashMap<K, V>` with `shardCount` shards (rounded to power of 2).
+   *
+   * @param shardCount The shard count (`ulong`).
+   * @param expectedEntries The expected entries (`ulong`).
+   */
   public ConcurrentHashMap(ulong shardCount, ulong expectedEntries) {
     ulong sc = normalizeShards(shardCount);
     ulong perShard = expectedEntries / sc;
@@ -183,7 +192,13 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
     }
   }
 
-  /** Returns the value mapped to `key`, or `defaultValue` if absent. */
+  /**
+   * Returns the value mapped to `key`, or `defaultValue` if absent.
+   *
+   * @param key Key to look up or associate.
+   * @param defaultValue Fallback value returned when absent.
+   * @return The resulting `V` value.
+   */
   public V getOrDefault(K key, V defaultValue) {
     Maybe<V> found = tryGet(key);
     return found.isPresent ? found.unwrap() : defaultValue;
@@ -216,6 +231,11 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
   /**
    * Atomically computes and inserts `mappingFn.apply(key)` if `key` is absent,
    * returning either the existing or newly computed value.
+   *
+   * @param key Key to look up or associate.
+   * @param mappingFn The mapping fn (`Function<K, V>`).
+   * @return The resulting `V` value.
+   * @throws NullPointerException If mappingFn must not be null.
    */
   public V computeIfAbsent(K key, Function<K, V> mappingFn) {
     if (mappingFn == null) {
@@ -234,7 +254,13 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
     }
   }
 
-  /** Atomically replaces the value for `key` only if `key` is currently present. */
+  /**
+   * Atomically replaces the value for `key` only if `key` is currently present.
+   *
+   * @param key Key to look up or associate.
+   * @param value Value to process or store.
+   * @return A `Maybe<V>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<V> replace(K key, V value) {
     HashMapShard<K, V> shard = shardFor(key);
     synchronized (shard) {
@@ -245,7 +271,14 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
     }
   }
 
-  /** Atomically replaces the entry for `key` only if currently mapped to `expected`. */
+  /**
+   * Atomically replaces the entry for `key` only if currently mapped to `expected`.
+   *
+   * @param key Key to look up or associate.
+   * @param expected The expected (`V`).
+   * @param newValue The new value (`V`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean replaceIfEquals(K key, V expected, V newValue) {
     HashMapShard<K, V> shard = shardFor(key);
     synchronized (shard) {
@@ -258,7 +291,13 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
     }
   }
 
-  /** Atomically removes `key` only if currently mapped to `expected`. */
+  /**
+   * Atomically removes `key` only if currently mapped to `expected`.
+   *
+   * @param key Key to look up or associate.
+   * @param expected The expected (`V`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean removeIfEquals(K key, V expected) {
     HashMapShard<K, V> shard = shardFor(key);
     synchronized (shard) {
@@ -275,6 +314,12 @@ public class ConcurrentHashMap<K, V> implements Map<K, V> {
   /**
    * Atomically associates `key` with `value` if absent, or replaces the existing
    * value with `remappingFn.apply(oldValue, value)` if present.
+   *
+   * @param key Key to look up or associate.
+   * @param value Value to process or store.
+   * @param remappingFn The remapping fn (`BiFunction<V, V, V>`).
+   * @return The resulting `V` value.
+   * @throws NullPointerException If remappingFn must not be null.
    */
   public V merge(K key, V value, BiFunction<V, V, V> remappingFn) {
     if (remappingFn == null) {

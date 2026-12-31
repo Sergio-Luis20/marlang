@@ -3,13 +3,24 @@ import parent security;
 /**
  * Base exception for cryptographic and security errors.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class SecurityException extends Exception {
+  /**
+   * Constructs a new `SecurityException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public SecurityException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `SecurityException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public SecurityException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -19,13 +30,21 @@ public class SecurityException extends Exception {
  * Thrown when AEAD decryption (`AES-GCM` or `ChaCha20-Poly1305`) or MAC
  * verification fails authentication tag validation.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AuthenticationException extends SecurityException {
+  /**
+   * Constructs a new `AuthenticationException` instance.
+   */
   public AuthenticationException() {
     super("Authentication tag verification failed");
   }
 
+  /**
+   * Constructs a new `AuthenticationException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public AuthenticationException(string message) {
     super(message);
   }
@@ -35,7 +54,7 @@ public class AuthenticationException extends SecurityException {
  * Supported cryptographic hash algorithms for generic `new_hasher`, `Hmac`,
  * `HKDF`, and `PBKDF2` APIs.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum HashAlgorithm : ubyte {
   /** SHA-1 (160-bit / 20-byte digest; legacy & WebSocket handshake compatibility). */
@@ -57,19 +76,35 @@ public enum HashAlgorithm : ubyte {
  *
  * @see HashAlgorithm
  * @see new_hasher
- * @since 0.1.7
+ * @since 0.1.6
  */
 public interface Hasher {
-  /** Output digest length in bytes. */
+  /**
+   * Output digest length in bytes.
+   *
+   * @return The resulting `ulong` value.
+   */
   ulong digestSize();
 
-  /** Internal compression block size in bytes. */
+  /**
+   * Internal compression block size in bytes.
+   *
+   * @return The resulting `ulong` value.
+   */
   ulong blockSize();
 
-  /** Absorbs `data` into the hash state. */
+  /**
+   * Absorbs `data` into the hash state.
+   *
+   * @param data Input byte data.
+   */
   void update(Slice<const ubyte> data);
 
-  /** Absorbs the UTF-8 bytes of `text` into the hash state. */
+  /**
+   * Absorbs the UTF-8 bytes of `text` into the hash state.
+   *
+   * @param text Input text string.
+   */
   default void update(string text) {
     update(text.toBytes());
   }
@@ -77,10 +112,16 @@ public interface Hasher {
   /**
    * Finalizes and returns the digest bytes without destroying the hasher
    * (resets internal state so the instance can be reused).
+   *
+   * @return The resulting `ubyte[]` value.
    */
   ubyte[] digest();
 
-  /** Finalizes and returns the digest formatted as lowercase hexadecimal. */
+  /**
+   * Finalizes and returns the digest formatted as lowercase hexadecimal.
+   *
+   * @return The resulting `string` value.
+   */
   default string hexDigest() {
     return bytes.hex_encode(digest());
   }
@@ -94,7 +135,7 @@ public interface Hasher {
  *
  * @see aes_gcm_seal
  * @see chacha20_poly1305_seal
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct AeadSealed {
   /** Encrypted payload (same length as plaintext). */
@@ -102,11 +143,20 @@ public struct AeadSealed {
   /** 16-byte authentication tag (GMAC or Poly1305). */
   public ubyte[] tag;
 
+  /**
+   * Constructs a new `AeadSealed` instance.
+   */
   public AeadSealed() {
     this.ciphertext = new ubyte[0];
     this.tag = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `AeadSealed` instance.
+   *
+   * @param ciphertext Ciphertext input bytes.
+   * @param tag Authentication tag bytes.
+   */
   public AeadSealed(ubyte[] ciphertext, ubyte[] tag) {
     this.ciphertext = ciphertext;
     this.tag = tag;

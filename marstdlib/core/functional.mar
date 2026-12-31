@@ -18,7 +18,11 @@ interface Runnable {
  * @since 0.1.1
  */
 interface Executor {
-  /** Schedules or runs `task`. */
+  /**
+   * Schedules or runs `task`.
+   *
+   * @param task Task to schedule or execute.
+   */
   void execute(Runnable task);
 }
 
@@ -29,7 +33,11 @@ interface Executor {
  * @since 0.1.1
  */
 interface Consumer<T> {
-  /** Performs this operation on `value`. */
+  /**
+   * Performs this operation on `value`.
+   *
+   * @param value Value to process or store.
+   */
   void accept(T value);
 }
 
@@ -40,7 +48,12 @@ interface Consumer<T> {
  * @since 0.1.2
  */
 interface BiConsumer<A, B> {
-  /** Performs this operation on `first` and `second`. */
+  /**
+   * Performs this operation on `first` and `second`.
+   *
+   * @param first The first (`A`).
+   * @param second The second (`B`).
+   */
   void accept(A first, B second);
 }
 
@@ -50,7 +63,12 @@ interface BiConsumer<A, B> {
  * @since 0.1.1
  */
 interface Predicate<T> {
-  /** Evaluates this predicate on `value`. */
+  /**
+   * Evaluates this predicate on `value`.
+   *
+   * @param value Value to process or store.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   boolean test(T value);
 }
 
@@ -60,7 +78,13 @@ interface Predicate<T> {
  * @since 0.1.2
  */
 interface BiPredicate<A, B> {
-  /** Evaluates this predicate on `first` and `second`. */
+  /**
+   * Evaluates this predicate on `first` and `second`.
+   *
+   * @param first The first (`A`).
+   * @param second The second (`B`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   boolean test(A first, B second);
 }
 
@@ -70,7 +94,12 @@ interface BiPredicate<A, B> {
  * @since 0.1.1
  */
 interface Function<A, B> {
-  /** Applies this function to `value`. */
+  /**
+   * Applies this function to `value`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `B` value.
+   */
   B apply(A value);
 }
 
@@ -80,7 +109,13 @@ interface Function<A, B> {
  * @since 0.1.2
  */
 interface BiFunction<A, B, R> {
-  /** Applies this function to `first` and `second`. */
+  /**
+   * Applies this function to `first` and `second`.
+   *
+   * @param first The first (`A`).
+   * @param second The second (`B`).
+   * @return The resulting `R` value.
+   */
   R apply(A first, B second);
 }
 
@@ -90,6 +125,10 @@ interface BiFunction<A, B, R> {
  * @since 0.1.1
  */
 interface Supplier<T> {
-  /** Produces a value of type `T`. */
+  /**
+   * Produces a value of type `T`.
+   *
+   * @return The resulting `T` value.
+   */
   T get();
 }

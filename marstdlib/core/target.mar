@@ -1,0 +1,51 @@
+import parent core;
+
+/**
+ * Compile-time target platform metadata automatically substituted by the
+ * compiler for the active `TargetPlatform` (including cross-compilation via
+ * `--target <triple>`).
+ *
+ * All fields are true compile-time constants and can be used directly inside
+ * `const if` conditions, `const` global initializers, or normal runtime
+ * expressions with zero runtime overhead.
+ *
+ * @see Platform
+ * @since 0.1.6
+ */
+public struct TargetPlatform {
+  /** Target operating system name (`"windows"`, `"linux"`, `"macos"`, or `"other"`). */
+  public static const string OS = "unknown";
+
+  /** Target operating system family (`"windows"` or `"unix"`). */
+  public static const string OS_FAMILY = "unknown";
+
+  /** Target CPU architecture name (`"x86_64"`, `"aarch64"`, or `"other"`). */
+  public static const string ARCH = "unknown";
+
+  /** Target byte order (`"little"` or `"big"`). */
+  public static const string ENDIAN = "little";
+
+  /** Width of a native pointer in bits (`64ul` on 64-bit targets, `32ul` on 32-bit targets). */
+  public static const ulong POINTER_WIDTH = 64ul;
+
+  /** `true` when compiling for Windows (`OS == "windows"`). */
+  public static const boolean IS_WINDOWS = false;
+
+  /** `true` when compiling for a Unix-family operating system (`OS_FAMILY == "unix"`). */
+  public static const boolean IS_UNIX = false;
+
+  /** `true` when compiling for Linux (`OS == "linux"`). */
+  public static const boolean IS_LINUX = false;
+
+  /** `true` when compiling for macOS / Darwin (`OS == "macos"`). */
+  public static const boolean IS_MACOS = false;
+
+  /** `true` when compiling for the `x86_64` / AMD64 CPU architecture. */
+  public static const boolean IS_X86_64 = false;
+
+  /** `true` when compiling for the `aarch64` / ARM64 CPU architecture. */
+  public static const boolean IS_AARCH64 = false;
+
+  /** `true` when compiling for a little-endian target architecture. */
+  public static const boolean IS_LITTLE_ENDIAN = true;
+}

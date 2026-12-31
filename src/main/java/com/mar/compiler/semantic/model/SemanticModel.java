@@ -9,6 +9,7 @@ import com.mar.compiler.ast.concrete.expression.*;
 import com.mar.compiler.ast.concrete.statement.ConstructorDeclarationStatement;
 import com.mar.compiler.ast.concrete.statement.DeferStatement;
 import com.mar.compiler.ast.concrete.statement.PropertyDeclarationStatement;
+import com.mar.compiler.ast.concrete.statement.IfStatement;
 import com.mar.compiler.ast.concrete.statement.TryStatement;
 import com.mar.compiler.ast.concrete.statement.VariableDeclarationStatement;
 import com.mar.compiler.ast.concrete.subnodes.AnnotationUse;
@@ -19,6 +20,7 @@ import com.mar.compiler.ast.concrete.subnodes.PropertyAccessor;
 import com.mar.compiler.ast.concrete.subnodes.VariableDeclarator;
 import com.mar.compiler.ast.MarType;
 import com.mar.compiler.semantic.diagnostic.DiagnosticBag;
+import com.mar.compiler.semantic.pass.ConstExpressionEvaluator;
 import com.mar.compiler.semantic.pass.GenericInstantiator;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
@@ -63,6 +65,8 @@ public final class SemanticModel {
     private final Map<AsmExpression, AsmPlan> asmPlans = new IdentityHashMap<>();
     private final Map<TypeOfExpression, TypeOfPlan> typeOfPlans = new IdentityHashMap<>();
     private final Map<Object, String> constStringValues = new IdentityHashMap<>();
+    private final Map<Object, ConstExpressionEvaluator.ConstValue> constValues = new IdentityHashMap<>();
+    private final Map<IfStatement, Boolean> constIfDecisions = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, TypeSymbol>> nestedTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, GenericTypeTemplate>> nestedGenericTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, CompositeSemanticType> enclosingTypes = new IdentityHashMap<>();
@@ -403,6 +407,8 @@ public final class SemanticModel {
     private final Map<String, List<FunctionSymbol>> importedFunctions = new LinkedHashMap<>();
     private final Map<String, List<TypeSymbol>> importedTypes = new LinkedHashMap<>();
     private final Set<CompositeSemanticType> importedComposites = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Set<CompositeSemanticType> importedCompositeFullMetadata = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<CompositeSemanticType, SemanticModel> importedTypeSourceModels = new IdentityHashMap<>();
 
     // Re-exported symbols via 'public import' (preserving true defining owner module & model for linking/visibility).
     public record ExportedVariable(String exportedName, VariableSymbol symbol, ModuleId ownerModule) {}
@@ -629,6 +635,47 @@ public final class SemanticModel {
 
     public Optional<String> getConstStringValue(Object symbol) {
         return symbol == null ? Optional.empty() : Optional.ofNullable(constStringValues.get(symbol));
+    }
+
+    public void recordConstValue(Object symbol, ConstExpressionEvaluator.ConstValue value) {
+        if (symbol != null && value != null) {
+            constValues.put(symbol, value);
+        }
+    }
+
+    public Optional<ConstExpressionEvaluator.ConstValue> getConstValue(Object symbol) {
+        return symbol == null ? Optional.empty() : Optional.ofNullable(constValues.get(symbol));
+    }
+
+    public Optional<ConstExpressionEvaluator.ConstValue> findConstValue(Object symbol) {
+        if (symbol == null) {
+            return Optional.empty();
+        }
+        ConstExpressionEvaluator.ConstValue local = constValues.get(symbol);
+        if (local != null) {
+            return Optional.of(local);
+        }
+        if (this != BuiltinTypes.coreModel()) {
+            ConstExpressionEvaluator.ConstValue coreVal = BuiltinTypes.coreModel().constValues.get(symbol);
+            if (coreVal != null) {
+                return Optional.of(coreVal);
+            }
+        }
+        for (SemanticModel ref : referencedModelsById.values()) {
+            ConstExpressionEvaluator.ConstValue refVal = ref.constValues.get(symbol);
+            if (refVal != null) {
+                return Optional.of(refVal);
+            }
+        }
+        return Optional.empty();
+    }
+
+    public void recordConstIfDecision(IfStatement stmt, boolean taken) {
+        constIfDecisions.put(stmt, taken);
+    }
+
+    public Optional<Boolean> getConstIfDecision(IfStatement stmt) {
+        return Optional.ofNullable(constIfDecisions.get(stmt));
     }
 
     public String allocateDeferId() { return "D" + (nextDeferId++); }
@@ -1149,7 +1196,16 @@ public final class SemanticModel {
     }
 
     public boolean hasFieldDefault(FieldSymbol field) {
-        return fieldsWithDefaultValue.contains(field);
+        if (fieldsWithDefaultValue.contains(field)) {
+            return true;
+        }
+        if (field != null && field.owner() != null) {
+            SemanticModel ownerModel = referencedModelsById.get(field.owner().ownerModule());
+            if (ownerModel != null && ownerModel.fieldsWithDefaultValue.contains(field)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public void recordVariantConstructor(EnumVariant variant, FunctionSymbol ctor) {
@@ -1615,10 +1671,63 @@ public final class SemanticModel {
     }
 
     private void registerImportedComposite(CompositeSemanticType composite, SemanticModel sourceModel) {
-        if (!importedComposites.add(composite)) {
+        if (composite == null) {
             return;
         }
-        if (sourceModel != null) {
+        if (sourceModel != null && sourceModel != this) {
+            importedTypeSourceModels.putIfAbsent(composite, sourceModel);
+        }
+        boolean firstVisit = importedComposites.add(composite);
+        boolean needSourceMetadata = sourceModel != null && importedCompositeFullMetadata.add(composite);
+        if (!firstVisit && !needSourceMetadata) {
+            return;
+        }
+        if (firstVisit) {
+            boolean isLocalNonGeneric = !composite.isGenericSpecialization() && composite.ownerModule().equals(moduleId);
+            for (FunctionSymbol ctor : composite.constructors()) {
+                if (!memberOwners.containsKey(ctor)) {
+                    recordConstructorOwner(ctor, composite);
+                }
+                if (!isLocalNonGeneric) {
+                    registerExternalSymbol(ctor, composite.ownerModule());
+                }
+            }
+            for (FunctionSymbol m : composite.allDeclaredInstanceMethods()) {
+                if (!memberOwners.containsKey(m)) {
+                    recordMethodOwner(m, composite, false);
+                }
+                if (!isLocalNonGeneric) {
+                    registerExternalSymbol(m, composite.ownerModule());
+                }
+            }
+            for (FunctionSymbol m : composite.allDeclaredStaticMethods()) {
+                if (!memberOwners.containsKey(m)) {
+                    recordMethodOwner(m, composite, true);
+                }
+                if (!isLocalNonGeneric) {
+                    registerExternalSymbol(m, composite.ownerModule());
+                }
+            }
+            for (CompositeSemanticType.PropertyInfo prop : composite.allDeclaredProperties()) {
+                prop.getter().ifPresent(g -> {
+                    if (!memberOwners.containsKey(g)) {
+                        recordMethodOwner(g, composite, prop.isStatic());
+                    }
+                    if (!isLocalNonGeneric) {
+                        registerExternalSymbol(g, composite.ownerModule());
+                    }
+                });
+                prop.setter().ifPresent(s -> {
+                    if (!memberOwners.containsKey(s)) {
+                        recordMethodOwner(s, composite, prop.isStatic());
+                    }
+                    if (!isLocalNonGeneric) {
+                        registerExternalSymbol(s, composite.ownerModule());
+                    }
+                });
+            }
+        }
+        if (needSourceMetadata) {
             for (var entry : sourceModel.memberOwners.entrySet()) {
                 if (entry.getValue() == composite) {
                     FunctionSymbol fn = entry.getKey();
@@ -1640,23 +1749,6 @@ public final class SemanticModel {
                     fieldsWithDefaultValue.add(field);
                 }
             }
-        }
-        if (composite.superClass().isPresent()) {
-            registerImportedComposite(composite.superClass().get(), sourceModel);
-        }
-        for (CompositeSemanticType iface : composite.interfaces()) {
-            registerImportedComposite(iface, sourceModel);
-        }
-        for (FieldSymbol field : composite.instanceFields()) {
-            registerNestedComposites(field.type(), sourceModel);
-        }
-        for (FieldSymbol field : composite.staticFields()) {
-            registerNestedComposites(field.type(), sourceModel);
-        }
-        for (CompositeSemanticType.PropertyInfo prop : composite.allDeclaredProperties()) {
-            registerNestedComposites(prop.type(), sourceModel);
-        }
-        if (sourceModel != null) {
             sourceModel.getDeprecatedInfo(composite).ifPresent(d -> deprecatedSymbols.put(composite, d));
             for (TypeSymbol nt : sourceModel.getDirectNestedTypes(composite)) {
                 String sn = sourceModel.getSimpleTypeName(nt.type());
@@ -1670,11 +1762,43 @@ public final class SemanticModel {
                 }
             }
         }
+        if (composite.superClass().isPresent()) {
+            registerImportedComposite(composite.superClass().get(), sourceModel);
+        }
+        for (CompositeSemanticType iface : composite.interfaces()) {
+            registerImportedComposite(iface, sourceModel);
+        }
+        for (SemanticType typeArg : composite.genericTypeArguments()) {
+            registerNestedComposites(typeArg, sourceModel);
+        }
+        for (FieldSymbol field : composite.instanceFields()) {
+            registerNestedComposites(field.type(), sourceModel);
+        }
+        for (FieldSymbol field : composite.staticFields()) {
+            registerNestedComposites(field.type(), sourceModel);
+        }
+        for (CompositeSemanticType.PropertyInfo prop : composite.allDeclaredProperties()) {
+            registerNestedComposites(prop.type(), sourceModel);
+        }
+        for (FunctionSymbol ctor : composite.constructors()) {
+            registerNestedComposites(ctor.signature(), sourceModel);
+        }
+        for (FunctionSymbol m : composite.allDeclaredInstanceMethods()) {
+            registerNestedComposites(m.signature(), sourceModel);
+        }
+        for (FunctionSymbol m : composite.allDeclaredStaticMethods()) {
+            registerNestedComposites(m.signature(), sourceModel);
+        }
     }
 
     private void registerNestedComposites(SemanticType type, SemanticModel sourceModel) {
-        switch (type) {
+        if (type == null || type.isError()) {
+            return;
+        }
+        SemanticType unwrapped = QualifiedSemanticType.unwrap(type);
+        switch (unwrapped) {
             case CompositeSemanticType nested -> registerImportedComposite(nested, sourceModel);
+            case OptionalSemanticType(SemanticType inner) -> registerNestedComposites(inner, sourceModel);
             case PointerSemanticType p -> registerNestedComposites(p.pointee(), sourceModel);
             case ManagedRefSemanticType r -> registerNestedComposites(r.target(), sourceModel);
             case SliceSemanticType s -> registerNestedComposites(s.elementType(), sourceModel);
@@ -1699,13 +1823,61 @@ public final class SemanticModel {
         registerImportedComposite(composite, sourceModel);
     }
 
+    /**
+     * Refreshes cached metadata (superclasses, fields, constructors, methods, properties,
+     * nested types) for all imported composites after multi-phase declaration collection
+     * settles across mutually importing (cyclic) modules.
+     */
+    public void refreshImportedTypeMetadata() {
+        if (importedTypeSourceModels.isEmpty() && importedComposites.isEmpty()) {
+            return;
+        }
+        List<Map.Entry<CompositeSemanticType, SemanticModel>> snapshot =
+                new ArrayList<>(importedTypeSourceModels.entrySet());
+        List<CompositeSemanticType> bareSnapshot = new ArrayList<>(importedComposites);
+        importedComposites.clear();
+        importedCompositeFullMetadata.clear();
+        for (var entry : snapshot) {
+            registerImportedComposite(entry.getKey(), entry.getValue());
+        }
+        for (CompositeSemanticType comp : bareSnapshot) {
+            registerImportedComposite(comp, importedTypeSourceModels.get(comp));
+        }
+    }
+
+    /**
+     * Total count of currently bound imported and re-exported symbols/aliases; used to
+     * detect fixed-point convergence during cyclic multi-module import binding.
+     */
+    public int importedAndExportedSymbolCount() {
+        int total = importedModuleAliases.size();
+        for (var l : importedVariables.values()) total += l.size();
+        for (var l : explicitImportedVariables.values()) total += l.size();
+        for (var l : importedFunctions.values()) total += l.size();
+        for (var l : explicitImportedFunctions.values()) total += l.size();
+        for (var l : importedTypes.values()) total += l.size();
+        for (var l : explicitImportedTypes.values()) total += l.size();
+        for (var l : importedGenericTypes.values()) total += l.size();
+        for (var l : explicitImportedGenericTypes.values()) total += l.size();
+        for (var l : importedGenericFunctions.values()) total += l.size();
+        for (var l : explicitImportedGenericFunctions.values()) total += l.size();
+        for (var l : reExportedVariables.values()) total += l.size();
+        for (var l : reExportedFunctions.values()) total += l.size();
+        for (var l : reExportedTypes.values()) total += l.size();
+        for (var l : reExportedGenericTypes.values()) total += l.size();
+        for (var l : reExportedGenericFunctions.values()) total += l.size();
+        return total;
+    }
+
     public void addImportedVariable(VariableSymbol symbol, ModuleId ownerModule) {
         registerExternalSymbol(symbol, ownerModule);
+        registerNestedComposites(symbol.type(), null);
         addUnique(importedVariables.computeIfAbsent(symbol.name(), _ -> new ArrayList<>()), symbol);
     }
 
     public void addImportedFunction(FunctionSymbol symbol, ModuleId ownerModule) {
         registerExternalSymbol(symbol, ownerModule);
+        registerNestedComposites(symbol.signature(), null);
         addUnique(importedFunctions.computeIfAbsent(symbol.name(), _ -> new ArrayList<>()), symbol);
     }
 
@@ -1717,11 +1889,13 @@ public final class SemanticModel {
 
     public void addExplicitImportedVariable(String localName, VariableSymbol symbol, ModuleId ownerModule) {
         registerExternalSymbol(symbol, ownerModule);
+        registerNestedComposites(symbol.type(), null);
         addUnique(explicitImportedVariables.computeIfAbsent(localName, _ -> new ArrayList<>()), symbol);
     }
 
     public void addExplicitImportedFunction(String localName, FunctionSymbol symbol, ModuleId ownerModule) {
         registerExternalSymbol(symbol, ownerModule);
+        registerNestedComposites(symbol.signature(), null);
         addUnique(explicitImportedFunctions.computeIfAbsent(localName, _ -> new ArrayList<>()), symbol);
     }
 

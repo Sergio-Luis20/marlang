@@ -616,32 +616,44 @@ final class LlvmExceptionCodegen {
     // ==================== AST Try-Statement Scanner (for optnone safety under -O2) ====================
 
     static boolean containsTryStatement(Statement stmt) {
+        return containsTryStatement(stmt, null);
+    }
+
+    static boolean containsTryStatement(Statement stmt, SemanticModel model) {
         if (stmt == null) {
             return false;
         }
         return switch (stmt) {
             case TryStatement _ -> true;
-            case BlockStatement b -> b.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement);
-            case SafetyBlockStatement sb -> containsTryStatement(sb.body());
-            case SynchronizedStatement ss -> containsTryExpression(ss.lockExpression()) || containsTryStatement(ss.body());
+            case BlockStatement b -> b.statements().stream().anyMatch(s -> containsTryStatement(s, model));
+            case SafetyBlockStatement sb -> containsTryStatement(sb.body(), model);
+            case SynchronizedStatement ss -> containsTryExpression(ss.lockExpression()) || containsTryStatement(ss.body(), model);
             case DeferStatement _ -> false;
-            case IfStatement i -> containsTryExpression(i.condition())
-                    || containsTryStatement(i.thenBranch())
-                    || containsTryStatement(i.elseBranch());
+            case IfStatement i -> {
+                if (i.isConst() && model != null) {
+                    var dec = model.getConstIfDecision(i);
+                    if (dec.isPresent()) {
+                        yield dec.get() ? containsTryStatement(i.thenBranch(), model) : containsTryStatement(i.elseBranch(), model);
+                    }
+                }
+                yield containsTryExpression(i.condition())
+                        || containsTryStatement(i.thenBranch(), model)
+                        || containsTryStatement(i.elseBranch(), model);
+            }
             case WhileStatement w -> containsTryExpression(w.condition())
-                    || containsTryStatement(w.body())
-                    || containsTryStatement(w.elseBody());
-            case DoWhileStatement d -> containsTryStatement(d.body())
+                    || containsTryStatement(w.body(), model)
+                    || containsTryStatement(w.elseBody(), model);
+            case DoWhileStatement d -> containsTryStatement(d.body(), model)
                     || containsTryExpression(d.condition());
-            case ForStatement f -> containsTryStatement(f.initializer())
+            case ForStatement f -> containsTryStatement(f.initializer(), model)
                     || containsTryExpression(f.condition())
                     || f.updates().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression)
-                    || containsTryStatement(f.body());
+                    || containsTryStatement(f.body(), model);
             case SwitchStatement s -> containsTryExpression(s.condition())
                     || s.cases().stream().anyMatch(c ->
                     c.expressions().stream().anyMatch(LlvmExceptionCodegen::containsTryExpression)
-                            || c.statements().stream().anyMatch(LlvmExceptionCodegen::containsTryStatement));
-            case LabeledStatement l -> containsTryStatement(l.statement());
+                            || c.statements().stream().anyMatch(st -> containsTryStatement(st, model)));
+            case LabeledStatement l -> containsTryStatement(l.statement(), model);
             case ExpressionStatement e -> containsTryExpression(e.expression());
             case ReturnStatement r -> containsTryExpression(r.value());
             case ThrowStatement t -> containsTryExpression(t.expression());

@@ -17,7 +17,7 @@
  * - `CopyOnWriteArrayList<T>`: lock-free read/snapshot-iteration `List<T>`
  *   optimized for read-heavy observer and callback registries.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 
 import collections;

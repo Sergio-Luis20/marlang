@@ -58,17 +58,25 @@ internal class SnapshotSliceIterator<T> implements Iterator<T> {
  *
  * @see ConcurrentDeque
  * @see BlockingQueue
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ConcurrentQueue<T> implements Queue<T> {
   private ArrayDeque<T> inner;
 
   public ulong length => size();
 
+  /**
+   * Constructs a new `ConcurrentQueue` instance.
+   */
   public ConcurrentQueue() {
     this.inner = new ArrayDeque<T>();
   }
 
+  /**
+   * Constructs a new `ConcurrentQueue` instance.
+   *
+   * @param initialCapacity Initial backing capacity.
+   */
   public ConcurrentQueue(ulong initialCapacity) {
     this.inner = new ArrayDeque<T>(initialCapacity);
   }
@@ -149,7 +157,13 @@ public class ConcurrentQueue<T> implements Queue<T> {
     }
   }
 
-  /** Atomically drains all queued elements into `dest` and returns the number drained. */
+  /**
+   * Atomically drains all queued elements into `dest` and returns the number drained.
+   *
+   * @param dest Destination buffer or target.
+   * @return The resulting `ulong` value.
+   * @throws NullPointerException If dest must not be null.
+   */
   public ulong drainTo(ArrayList<T> dest) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
@@ -162,7 +176,14 @@ public class ConcurrentQueue<T> implements Queue<T> {
     }
   }
 
-  /** Atomically drains up to `maxElements` into `dest` and returns the number drained. */
+  /**
+   * Atomically drains up to `maxElements` into `dest` and returns the number drained.
+   *
+   * @param dest Destination buffer or target.
+   * @param maxElements The max elements (`ulong`).
+   * @return The resulting `ulong` value.
+   * @throws NullPointerException If dest must not be null.
+   */
   public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
@@ -186,17 +207,25 @@ public class ConcurrentQueue<T> implements Queue<T> {
  * `Deque<T>` (suitable for work-stealing schedulers and concurrent stacks/queues).
  *
  * @see ConcurrentQueue
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ConcurrentDeque<T> implements Deque<T> {
   private ArrayDeque<T> inner;
 
   public ulong length => size();
 
+  /**
+   * Constructs a new `ConcurrentDeque` instance.
+   */
   public ConcurrentDeque() {
     this.inner = new ArrayDeque<T>();
   }
 
+  /**
+   * Constructs a new `ConcurrentDeque` instance.
+   *
+   * @param initialCapacity Initial backing capacity.
+   */
   public ConcurrentDeque(ulong initialCapacity) {
     this.inner = new ArrayDeque<T>(initialCapacity);
   }

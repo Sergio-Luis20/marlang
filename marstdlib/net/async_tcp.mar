@@ -182,7 +182,7 @@ internal class AsyncTcpWriteAllPromise implements Promise<ulong> {
  *
  * @see AsyncTcpListener
  * @see AsyncRuntime
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AsyncTcpStream implements Closeable {
   private TcpStream raw;
@@ -191,7 +191,12 @@ public class AsyncTcpStream implements Closeable {
     this.raw = raw;
   }
 
-  /** Asynchronously connects to `addr` without blocking the worker thread. */
+  /**
+   * Asynchronously connects to `addr` without blocking the worker thread.
+   *
+   * @param addr Socket or network address.
+   * @return A lazy `Promise<AsyncTcpStream>` resolving to the asynchronous result.
+   */
   public static Promise<AsyncTcpStream> connect(SocketAddr addr) {
     return new AsyncTcpConnectPromise(addr);
   }
@@ -200,17 +205,32 @@ public class AsyncTcpStream implements Closeable {
   public SocketAddr peerAddr => raw.peerAddr;
   public boolean isClosed => raw.isClosed;
 
-  /** Returns a stackless `Promise<ulong>` reading up to `buffer.length` bytes (`0` on EOF). */
+  /**
+   * Returns a stackless `Promise<ulong>` reading up to `buffer.length` bytes (`0` on EOF).
+   *
+   * @param buffer Target buffer.
+   * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
+   */
   public Promise<ulong> read(Slice<ubyte> buffer) {
     return new AsyncTcpReadPromise(raw, buffer);
   }
 
-  /** Returns a stackless `Promise<ulong>` writing at least one chunk of `data`. */
+  /**
+   * Returns a stackless `Promise<ulong>` writing at least one chunk of `data`.
+   *
+   * @param data Input byte data.
+   * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
+   */
   public Promise<ulong> write(Slice<const ubyte> data) {
     return new AsyncTcpWritePromise(raw, data);
   }
 
-  /** Returns a stackless `Promise<ulong>` writing all bytes of `data`. */
+  /**
+   * Returns a stackless `Promise<ulong>` writing all bytes of `data`.
+   *
+   * @param data Input byte data.
+   * @return A lazy `Promise<ulong>` resolving to the asynchronous result.
+   */
   public Promise<ulong> writeAll(Slice<const ubyte> data) {
     return new AsyncTcpWriteAllPromise(raw, data);
   }
@@ -226,7 +246,7 @@ public class AsyncTcpStream implements Closeable {
  *
  * @see AsyncTcpStream
  * @see AsyncRuntime
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AsyncTcpListener implements Closeable {
   private TcpListener raw;
@@ -235,21 +255,37 @@ public class AsyncTcpListener implements Closeable {
     this.raw = raw;
   }
 
-  /** Binds a non-blocking `AsyncTcpListener` to `addr`. */
+  /**
+   * Binds a non-blocking `AsyncTcpListener` to `addr`.
+   *
+   * @param addr Socket or network address.
+   * @return The resulting `AsyncTcpListener` value.
+   */
   public static AsyncTcpListener bind(SocketAddr addr) {
     TcpListener l = TcpListener.bind(addr);
     l.setNonBlocking(true);
     return new AsyncTcpListener(l);
   }
 
-  /** Binds a non-blocking `AsyncTcpListener` to `host` and `port` (`0` for ephemeral port). */
+  /**
+   * Binds a non-blocking `AsyncTcpListener` to `host` and `port` (`0` for ephemeral port).
+   *
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @return The resulting `AsyncTcpListener` value.
+   */
   public static AsyncTcpListener bind(string host, ushort port) {
     TcpListener l = TcpListener.bind(host, port);
     l.setNonBlocking(true);
     return new AsyncTcpListener(l);
   }
 
-  /** Binds a non-blocking `AsyncTcpListener` to `"host:port"`. */
+  /**
+   * Binds a non-blocking `AsyncTcpListener` to `"host:port"`.
+   *
+   * @param addrText The addr text (`string`).
+   * @return The resulting `AsyncTcpListener` value.
+   */
   public static AsyncTcpListener bind(string addrText) {
     TcpListener l = TcpListener.bind(addrText);
     l.setNonBlocking(true);
@@ -259,7 +295,11 @@ public class AsyncTcpListener implements Closeable {
   public SocketAddr localAddr => raw.localAddr;
   public boolean isClosed => raw.isClosed;
 
-  /** Returns a stackless `Promise<AsyncTcpStream>` accepting the next incoming connection. */
+  /**
+   * Returns a stackless `Promise<AsyncTcpStream>` accepting the next incoming connection.
+   *
+   * @return A lazy `Promise<AsyncTcpStream>` resolving to the asynchronous result.
+   */
   public Promise<AsyncTcpStream> accept() {
     return new AsyncTcpAcceptPromise(raw);
   }

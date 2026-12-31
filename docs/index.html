@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.5-alpha</span>
+        <span class="version-pill">v0.1.6-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -68,19 +68,23 @@
                 dummies, and inline assembly.</p>
 
             <div class="callout">
-                <strong>Project Status: Stage 0 Compiler (v0.1.5-alpha)</strong>
-                The core language, ARC runtime, pure-IR IEEE 754 <code>half</code>/<code>decimal</code> &amp;
-                128-bit integer runtime, conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
-                <code>@Expect</code>/<code>@Actual</code>), <code>@Inline(InlineMode)</code>, <code>@FullArgs</code>,
-                flexible constructor prologues, native doc comments, LLVM native backend, editor-agnostic LSP server,
-                and foundational <code>marstdlib</code> modules (<code>core</code>, <code>mario</code>,
+                <strong>Project Status: Stage 0 Compiler (v0.1.6-alpha)</strong>
+                The complete core language, ARC runtime, pure-IR IEEE 754 <code>half</code>/<code>decimal</code> &amp;
+                128-bit integer runtime, full conditional compilation (<code>@Platform</code>, <code>@file:Platform</code>,
+                <code>@Expect</code>/<code>@Actual</code>, and compile-time <code>const if</code> + <code>TargetPlatform</code>),
+                intra-project cyclic imports, native stackless <code>async</code>/<code>await</code>,
+                <code>@Inline(InlineMode)</code>, <code>@FullArgs</code>, Mar-backed core primitive/<code>string</code>
+                companions, native doc comments, LLVM native backend, editor-agnostic LSP server with warm IDE
+                compilation, and the full <code>marstdlib</code> (<code>core</code>, <code>mario</code>,
                 <code>strings</code>, <code>validation</code>, <code>testing</code>, <code>collections</code>,
-                <code>mem</code>, <code>math</code>, <code>time</code>, <code>random</code>, <code>env</code>,
-                <code>os</code>, and <code>process</code>) are implemented and passing end-to-end
-                tests in the Stage 0 Java 25 + LLVM 21 bootstrap compiler, backed by an incremental on-disk build cache
-                and warm LSP compilation. Next milestones: <code>compression</code> (Deflate/Gzip/Zlib/ZIP +
-                <code>ZipFileSystem</code>), <code>net</code>, <code>bytes</code>/SIMD primitives,
-                <code>collections.concurrent</code> &amp; OS/virtual threads, and Stage 1 self-hosting in Mar.
+                <code>collections.pipeline</code>, <code>collections.concurrent</code>, <code>mem</code>,
+                <code>bytes</code>, <code>math</code> + arbitrary-precision <code>Big*</code>, <code>time</code>,
+                <code>random</code>, <code>env</code>, <code>os</code>, <code>process</code>,
+                <code>compression</code>, <code>net</code> + pure-Mar TLS 1.3 / proxies / async TCP,
+                <code>security</code> + X.509 / OS trust store, <code>concurrent</code> OS threads / Fibers /
+                <code>AsyncRuntime</code>, and <code>reactive</code>) are implemented and passing end-to-end tests in
+                the Stage 0 Java 25 + LLVM 21 bootstrap compiler. Next milestone: low-level self-hosting primitives
+                (<code>@Naked</code>, <code>@Intrinsic</code>, <code>threadlocal</code>) and Stage 1 self-hosting in Mar.
             </div>
 
             <h2 id="quick-tour">Quick Tour</h2>
@@ -131,19 +135,19 @@ int main() {
                 </a>
                 <a class="card" href="dummies.html">
                     <div class="card-title">Static &amp; Dynamic Dummies</div>
-                    <p class="card-desc">JS-style structural heap objects with inheritance, destructuring parameters,
+                    <p class="card-desc">Structural and dynamic heap objects with inheritance, destructuring parameters,
                         schema checks, and cycle-safe equality &amp; hashing.</p>
                 </a>
                 <a class="card" href="generics.html">
                     <div class="card-title">Monomorphized Generics</div>
-                    <p class="card-desc">Zero-boxing specialization, upper/lower/F-bounded bounds, <code>has</code>
-                        constraints, PECS wildcards, and built-in <code>Indexable</code>/<code>Sliceable</code>
-                        protocols.</p>
+                    <p class="card-desc">Zero-boxing specialization, upper/lower/F-bounded bounds, numeric protocols,
+                        <code>has</code> constraints, PECS wildcards, and <code>Indexable</code>/<code>Sliceable</code>.</p>
                 </a>
                 <a class="card" href="concurrency.html">
-                    <div class="card-title">Concurrency &amp; Inline ASM</div>
-                    <p class="card-desc">Java-style lambdas, deadlock-free <code>swap (exec)</code>,
-                        <code>synchronized</code> monitors, <code>volatile</code> happens-before, and LLVM-parity <code>asm</code>.
+                    <div class="card-title">Concurrency, Async &amp; ASM</div>
+                    <p class="card-desc">Stackless <code>async</code>/<code>await</code>, M:N Fibers, OS threads,
+                        Reactive Streams, deadlock-free <code>swap (exec)</code>, <code>synchronized</code>/<code>volatile</code>,
+                        and LLVM-parity <code>asm</code>.
                     </p>
                 </a>
             </div>

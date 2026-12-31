@@ -8,7 +8,7 @@ import parent concurrent;
  * - `recv()` blocks when empty and returns `Maybe.none()` once the channel is
  *   closed and all queued items have been drained (interruptible).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Channel<T> implements Closeable {
   private ArrayDeque<T> queue;
@@ -25,12 +25,22 @@ public class Channel<T> implements Closeable {
     this.sendWaiters = new ArrayList<WaiterNode>(8);
   }
 
-  /** Creates an unbounded MPMC `Channel<T>`. */
+  /**
+   * Creates an unbounded MPMC `Channel<T>`.
+   *
+   * @return The resulting `Channel<T>` value.
+   */
   public static Channel<T> unbounded() {
     return new Channel<T>(0ul);
   }
 
-  /** Creates a bounded MPMC `Channel<T>` with maximum queue size `capacity`. */
+  /**
+   * Creates a bounded MPMC `Channel<T>` with maximum queue size `capacity`.
+   *
+   * @param capacity Initial or minimum capacity.
+   * @return The resulting `Channel<T>` value.
+   * @throws IllegalArgumentException If bounded Channel capacity must be > 0.
+   */
   public static Channel<T> bounded(ulong capacity) {
     if (capacity == 0ul) {
       throw new IllegalArgumentException("Bounded Channel capacity must be > 0");
@@ -61,7 +71,12 @@ public class Channel<T> implements Closeable {
     list.clear();
   }
 
-  /** Attempts to send `value` without blocking; returns `false` if full or closed. */
+  /**
+   * Attempts to send `value` without blocking; returns `false` if full or closed.
+   *
+   * @param value Value to process or store.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean trySend(T value) {
     synchronized (this) {
       if (closedFlag) return false;
@@ -77,6 +92,7 @@ public class Channel<T> implements Closeable {
    *
    * @throws IllegalStateException If the channel is closed.
    * @throws InterruptedException If the thread is interrupted while waiting for space.
+   * @param value Value to process or store.
    */
   public void send(T value) {
     while (true) {
@@ -105,7 +121,11 @@ public class Channel<T> implements Closeable {
     }
   }
 
-  /** Attempts to receive a value without blocking. */
+  /**
+   * Attempts to receive a value without blocking.
+   *
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<T> tryRecv() {
     synchronized (this) {
       if (!queue.isEmpty()) {
@@ -122,6 +142,7 @@ public class Channel<T> implements Closeable {
    * the channel is closed and drained (returning `Maybe.none()`).
    *
    * @throws InterruptedException If the thread is interrupted while waiting.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> recv() {
     while (true) {
@@ -150,7 +171,12 @@ public class Channel<T> implements Closeable {
     }
   }
 
-  /** Receives the next value within `timeout`, returning `Maybe.none()` on timeout or close. */
+  /**
+   * Receives the next value within `timeout`, returning `Maybe.none()` on timeout or close.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<T> recvTimeout(Duration timeout) {
     current_thread_state().checkAndClearInterrupt();
     Instant deadline = Instant.now().plus(timeout);

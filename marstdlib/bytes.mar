@@ -19,7 +19,7 @@
  *   `mark`/`reset`/`flip`/`rewind`/`clear`/`compact`, zero-copy `slice`/`duplicate`,
  *   read-only views, `WritableSliceable<ubyte>`, and `Cloneable`.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 
 import math;

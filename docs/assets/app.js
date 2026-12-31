@@ -286,6 +286,18 @@
             "desc": "Lambdas and closures, deadlock-free swap (exec), synchronized monitors, volatile happens-before, extended inline asm, and first-class typeof / type."
         },
         {
+            "title": "Stackless async / await & AsyncRuntime",
+            "page": "Concurrency & Low-Level",
+            "url": "concurrency.html#async-await",
+            "desc": "Lazy stackless Promise<T>, Poll<T>, Waker, Unit, async functions/blocks/lambdas, await, AsyncRuntime, combinators, OneshotChannel, and AsyncTcpStream."
+        },
+        {
+            "title": "OS Threads, Fibers & Reactive Streams",
+            "page": "Concurrency & Low-Level",
+            "url": "concurrency.html#threads-fibers",
+            "desc": "Multi-platform OS threads with universal InterruptedException, M:N work-stealing FiberScheduler with native scheduling, IOPoller, TaskLocal/Ambient, and Reactive Streams Flow<T>."
+        },
+        {
             "title": "Synchronous Context Switch: swap (exec)",
             "page": "Concurrency & Low-Level",
             "url": "concurrency.html#swap",
@@ -313,31 +325,31 @@
             "title": "Modules & Tooling",
             "page": "Modules & Tooling",
             "url": "modules.html",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Directory-Based Modules & Visibility",
             "page": "Modules & Tooling",
             "url": "modules.html#module-model",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Import Forms & public import",
             "page": "Modules & Tooling",
             "url": "modules.html#imports",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Multifile Logical Modules (import child / import parent)",
             "page": "Modules & Tooling",
             "url": "modules.html#multifile",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Conditional Compilation & Platform Contracts",
             "page": "Modules & Tooling",
             "url": "modules.html#conditional-compilation",
-            "desc": "@Platform, @file:Platform, @Expect and @Actual zero-overhead contracts, wildcard child filtering, and strict platform isolation (E2070-E2073)."
+            "desc": "@Platform, @file:Platform, @Expect/@Actual zero-overhead contracts, compile-time const if with dead-branch elimination, core.TargetPlatform, and strict platform isolation (E2070-E2073, E3093)."
         },
         {
             "title": "Documentation Comments (/** ... */ & /**module ... */)",
@@ -349,7 +361,7 @@
             "title": "Target Platforms (--target)",
             "page": "Modules & Tooling",
             "url": "modules.html#cross-target",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Language Server Protocol (LSP)",
@@ -361,13 +373,13 @@
             "title": "Roadmap",
             "page": "Modules & Tooling",
             "url": "modules.html#roadmap",
-            "desc": "Directory-inferred modules, directional visibility, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
+            "desc": "Directory-inferred modules, directional visibility, intra-project cyclic imports, public import re-exports, multifile import child/parent handshakes, cross-target compilation, and LSP."
         },
         {
             "title": "Standard Library (marstdlib)",
             "page": "Modules & Tooling",
             "url": "modules.html#marstdlib",
-            "desc": "Implicit core prelude (@Inline/InlineMode, @FullArgs, TextSink), mario I/O (Path, FileSystem, WritableFileSystem, OsFileSystem, MemoryFileSystem), strings & StringBuilder, collections (ArrayList, ArrayDeque, HashMap, HashSet, TreeMap, TreeSet), validation, testing, mem, pure-Mar IEEE 754 math, time, random, env, os, and process (Command, Stdio, Process, ProcessOutput)."
+            "desc": "Full marstdlib: core prelude (TargetPlatform, Promise/Poll/Waker/Unit, Mar primitive/string companions), mario I/O, strings, collections (plus Pipeline and collections.concurrent), mem & bytes, math (IEEE 754 + BigUInt/BigInt/BigDec), compression (Deflate/Zlib/Gzip/ZIP), net (TCP/UDP/TLS 1.3/proxies/AsyncTcp), security (AES-GCM/ChaCha20/Ed25519/P-256/RSA/X.509/TrustStore), concurrent (OS threads/Fibers/AsyncRuntime), reactive (Flow/SubmissionPublisher), time, random, env, os, process, validation, and testing."
         },
     ];
 
@@ -542,7 +554,22 @@
     "Date","LocalTime","DateTime","UtcOffset","OffsetDateTime",
     "Random","XoshiroRandom","SyncRandom","SecureRandom",
     "Path","FileType","FileStat","DirEntry","FileSystem","WritableFileSystem","OsFileSystem","MemoryFileSystem",
-    "StdioKind","Stdio","Command","Process","ProcessOutput"
+    "StdioKind","Stdio","Command","Process","ProcessOutput",
+    "TargetPlatform","Unit","Poll","Waker","TaskContext","Promise",
+    "InterruptedException","CancellationException","BrokenBarrierException","BufferOverflowException",
+    "AsyncRuntime","TaskHandle","OneshotChannel","OneshotSender","OneshotReceiver","SelectResult",
+    "AtomicBool","AtomicInt","AtomicLong","AtomicULong","Mutex","RwLock","ReentrantLock",
+    "Semaphore","CountDownLatch","CyclicBarrier","Once","WaitEvent","CancelToken","Channel",
+    "ThreadPool","ThreadScope","JoinHandle","TaskLocal","Ambient","IOPoller","IOWaker","IOSource",
+    "IOEvent","IOInterest","FiberScheduler","FiberHandle","FiberScope","ScheduledFuture",
+    "Pipeline","IndexedItem","ConcurrentHashMap","ConcurrentHashSet","ConcurrentQueue",
+    "ConcurrentDeque","BlockingQueue","CopyOnWriteArrayList",
+    "ByteOrder","ByteBuffer","BigUInt","BigInt","BigDec","MutBigUInt","MutBigInt","MutBigDec","RoundingMode",
+    "Crc32","Adler32","ZipArchive","ZipEntry","ZipFileSystem",
+    "Ipv4Addr","Ipv6Addr","IpAddr","SocketAddr","TcpStream","TcpListener","UdpSocket",
+    "AsyncTcpStream","AsyncTcpListener","TlsStream","TlsConfig","ProxyConfig",
+    "Sha256","Sha512","Blake2b","Hmac","AesGcm","ChaCha20Poly1305","X509Certificate","TrustStore",
+    "Publisher","Subscriber","Subscription","Processor","Flow","SubmissionPublisher","BackpressureStrategy"
   ]);
 
     const MAR_TOKEN_RE = new RegExp(

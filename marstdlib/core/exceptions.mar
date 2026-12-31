@@ -8,18 +8,37 @@ import parent core;
  * @since 0.1.0
  */
 class Error extends Throwable {
+  /**
+   * Constructs a new `Error` instance.
+   */
   Error() {
     super();
   }
 
+  /**
+   * Constructs a new `Error` instance.
+   *
+   * @param message Human-readable error message.
+   */
   Error(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `Error` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   Error(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `Error` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   Error(string message, Throwable cause) {
     super(message, cause);
   }
@@ -34,18 +53,37 @@ class Error extends Throwable {
  * @since 0.1.2
  */
 class AssertionError extends Error {
+  /**
+   * Constructs a new `AssertionError` instance.
+   */
   AssertionError() {
     super("Assertion failed");
   }
 
+  /**
+   * Constructs a new `AssertionError` instance.
+   *
+   * @param message Human-readable error message.
+   */
   AssertionError(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `AssertionError` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   AssertionError(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `AssertionError` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   AssertionError(string message, Throwable cause) {
     super(message, cause);
   }
@@ -58,18 +96,37 @@ class AssertionError extends Error {
  * @since 0.1.2
  */
 class StackOverflowError extends Error {
+  /**
+   * Constructs a new `StackOverflowError` instance.
+   */
   StackOverflowError() {
     super();
   }
 
+  /**
+   * Constructs a new `StackOverflowError` instance.
+   *
+   * @param message Human-readable error message.
+   */
   StackOverflowError(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `StackOverflowError` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   StackOverflowError(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `StackOverflowError` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   StackOverflowError(string message, Throwable cause) {
     super(message, cause);
   }
@@ -82,18 +139,37 @@ class StackOverflowError extends Error {
  * @since 0.1.2
  */
 class OutOfMemoryError extends Error {
+  /**
+   * Constructs a new `OutOfMemoryError` instance.
+   */
   OutOfMemoryError() {
     super();
   }
 
+  /**
+   * Constructs a new `OutOfMemoryError` instance.
+   *
+   * @param message Human-readable error message.
+   */
   OutOfMemoryError(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `OutOfMemoryError` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   OutOfMemoryError(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `OutOfMemoryError` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   OutOfMemoryError(string message, Throwable cause) {
     super(message, cause);
   }
@@ -106,18 +182,37 @@ class OutOfMemoryError extends Error {
  * @since 0.1.0
  */
 class Exception extends Throwable {
+  /**
+   * Constructs a new `Exception` instance.
+   */
   Exception() {
     super();
   }
 
+  /**
+   * Constructs a new `Exception` instance.
+   *
+   * @param message Human-readable error message.
+   */
   Exception(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `Exception` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   Exception(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `Exception` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   Exception(string message, Throwable cause) {
     super(message, cause);
   }
@@ -129,18 +224,37 @@ class Exception extends Throwable {
  * @since 0.1.0
  */
 class NullPointerException extends Exception {
+  /**
+   * Constructs a new `NullPointerException` instance.
+   */
   NullPointerException() {
     super();
   }
 
+  /**
+   * Constructs a new `NullPointerException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   NullPointerException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `NullPointerException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   NullPointerException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `NullPointerException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   NullPointerException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -152,18 +266,37 @@ class NullPointerException extends Exception {
  * @since 0.1.0
  */
 class CastException extends Exception {
+  /**
+   * Constructs a new `CastException` instance.
+   */
   CastException() {
     super();
   }
 
+  /**
+   * Constructs a new `CastException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   CastException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `CastException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   CastException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `CastException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   CastException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -175,18 +308,37 @@ class CastException extends Exception {
  * @since 0.1.0
  */
 class IndexOutOfBoundsException extends Exception {
+  /**
+   * Constructs a new `IndexOutOfBoundsException` instance.
+   */
   IndexOutOfBoundsException() {
     super();
   }
 
+  /**
+   * Constructs a new `IndexOutOfBoundsException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   IndexOutOfBoundsException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `IndexOutOfBoundsException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   IndexOutOfBoundsException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `IndexOutOfBoundsException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   IndexOutOfBoundsException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -198,18 +350,37 @@ class IndexOutOfBoundsException extends Exception {
  * @since 0.1.0
  */
 class IllegalArgumentException extends Exception {
+  /**
+   * Constructs a new `IllegalArgumentException` instance.
+   */
   IllegalArgumentException() {
     super();
   }
 
+  /**
+   * Constructs a new `IllegalArgumentException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   IllegalArgumentException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `IllegalArgumentException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   IllegalArgumentException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `IllegalArgumentException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   IllegalArgumentException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -221,18 +392,37 @@ class IllegalArgumentException extends Exception {
  * @since 0.1.2
  */
 class IllegalStateException extends Exception {
+  /**
+   * Constructs a new `IllegalStateException` instance.
+   */
   IllegalStateException() {
     super();
   }
 
+  /**
+   * Constructs a new `IllegalStateException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   IllegalStateException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `IllegalStateException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   IllegalStateException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `IllegalStateException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   IllegalStateException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -245,18 +435,37 @@ class IllegalStateException extends Exception {
  * @since 0.1.2
  */
 class NoSuchElementException extends Exception {
+  /**
+   * Constructs a new `NoSuchElementException` instance.
+   */
   NoSuchElementException() {
     super();
   }
 
+  /**
+   * Constructs a new `NoSuchElementException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   NoSuchElementException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `NoSuchElementException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   NoSuchElementException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `NoSuchElementException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   NoSuchElementException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -268,18 +477,37 @@ class NoSuchElementException extends Exception {
  * @since 0.1.0
  */
 class AllocationException extends Exception {
+  /**
+   * Constructs a new `AllocationException` instance.
+   */
   AllocationException() {
     super();
   }
 
+  /**
+   * Constructs a new `AllocationException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   AllocationException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `AllocationException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   AllocationException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `AllocationException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   AllocationException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -292,18 +520,37 @@ class AllocationException extends Exception {
  * @since 0.1.0
  */
 class UnsupportedOperationException extends Exception {
+  /**
+   * Constructs a new `UnsupportedOperationException` instance.
+   */
   UnsupportedOperationException() {
     super();
   }
 
+  /**
+   * Constructs a new `UnsupportedOperationException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   UnsupportedOperationException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `UnsupportedOperationException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   UnsupportedOperationException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `UnsupportedOperationException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   UnsupportedOperationException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -316,18 +563,37 @@ class UnsupportedOperationException extends Exception {
  * @since 0.1.0
  */
 class ArithmeticException extends Exception {
+  /**
+   * Constructs a new `ArithmeticException` instance.
+   */
   ArithmeticException() {
     super();
   }
 
+  /**
+   * Constructs a new `ArithmeticException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   ArithmeticException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `ArithmeticException` instance.
+   *
+   * @param cause Underlying cause of this error.
+   */
   ArithmeticException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs a new `ArithmeticException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   ArithmeticException(string message, Throwable cause) {
     super(message, cause);
   }
@@ -337,7 +603,7 @@ class ArithmeticException extends Exception {
  * Thrown immediately when a thread is interrupted while sleeping, waiting on a
  * synchronization primitive, or performing interruptible blocking I/O.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 class InterruptedException extends Exception {
   /** Creates an `InterruptedException` with a default message. */
@@ -345,12 +611,21 @@ class InterruptedException extends Exception {
     super("Thread was interrupted");
   }
 
-  /** Creates an `InterruptedException` with `message`. */
+  /**
+   * Creates an `InterruptedException` with `message`.
+   *
+   * @param message Human-readable error message.
+   */
   public InterruptedException(string message) {
     super(message);
   }
 
-  /** Creates an `InterruptedException` with `message` and `cause`. */
+  /**
+   * Creates an `InterruptedException` with `message` and `cause`.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public InterruptedException(string message, Throwable cause) {
     super(message, cause);
   }

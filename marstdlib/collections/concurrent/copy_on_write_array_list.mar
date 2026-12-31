@@ -18,17 +18,25 @@ private class CowSnapshot<T> {
  * outnumbers mutation.
  *
  * @see List
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
   private volatile CowSnapshot<T> holder;
 
   public ulong length => holder.data.length;
 
+  /**
+   * Constructs a new `CopyOnWriteArrayList` instance.
+   */
   public CopyOnWriteArrayList() {
     this.holder = new CowSnapshot<T>(new T[0]);
   }
 
+  /**
+   * Constructs a new `CopyOnWriteArrayList` instance.
+   *
+   * @param items The items (`T[]`).
+   */
   public CopyOnWriteArrayList(T[] items) {
     T[] copy = new T[items.length];
     for (ulong i = 0ul; i < items.length; i++) {
@@ -91,7 +99,12 @@ public class CopyOnWriteArrayList<T> implements List<T>, Cloneable {
     return true;
   }
 
-  /** Atomically appends `value` only if it is not already present (`==`). */
+  /**
+   * Atomically appends `value` only if it is not already present (`==`).
+   *
+   * @param value Value to process or store.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public synchronized boolean addIfAbsent(T value) {
     T[] cur = holder.data;
     for (ulong i = 0ul; i < cur.length; i++) {

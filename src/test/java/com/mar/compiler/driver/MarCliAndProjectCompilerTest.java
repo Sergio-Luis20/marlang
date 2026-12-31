@@ -197,15 +197,14 @@ class MarCliAndProjectCompilerTest {
         }
 
         @Test
-        @DisplayName("Detects direct, transitive, single-symbol, and wildcard circular imports")
-        void detectsAllCircularImportShapes(@TempDir Path tempDir) throws Exception {
+        @DisplayName("Supports direct, transitive, single-symbol, and wildcard intra-project cyclic imports")
+        void supportsAllCircularImportShapes(@TempDir Path tempDir) throws Exception {
             // 1. Direct cycle: a <-> b
             Path d1 = tempDir.resolve("direct");
             Path a1 = writeFile(d1, "a.mar", "import b; int fa() { return 1; } int main() { return fb(); }");
             writeFile(d1, "b.mar", "import a; int fb() { return fa(); }");
             var r1 = compiler.emitIr(a1, d1);
-            assertFalse(r1.succeeded());
-            assertAnyErrorContains(r1.errors(), "Circular import detected");
+            assertTrue(r1.succeeded(), () -> "Direct cycle failed: " + r1.errors());
 
             // 2. Transitive cycle: a -> b -> c -> a
             Path d2 = tempDir.resolve("transitive");
@@ -213,24 +212,21 @@ class MarCliAndProjectCompilerTest {
             writeFile(d2, "b.mar", "import c; int fb() { return fc(); }");
             writeFile(d2, "c.mar", "import a; int fc() { return fa(); }");
             var r2 = compiler.emitIr(a2, d2);
-            assertFalse(r2.succeeded());
-            assertAnyErrorContains(r2.errors(), "Circular import detected");
+            assertTrue(r2.succeeded(), () -> "Transitive cycle failed: " + r2.errors());
 
             // 3. Single-symbol cycle: a imports b.fb, b imports a.fa
             Path d3 = tempDir.resolve("single_sym");
             Path a3 = writeFile(d3, "a.mar", "import b.fb; int fa() { return 1; } int main() { return fb(); }");
             writeFile(d3, "b.mar", "import a.fa; int fb() { return fa(); }");
             var r3 = compiler.emitIr(a3, d3);
-            assertFalse(r3.succeeded());
-            assertAnyErrorContains(r3.errors(), "Circular import detected");
+            assertTrue(r3.succeeded(), () -> "Single-symbol cycle failed: " + r3.errors());
 
             // 4. Wildcard cycle: root imports sub.*, sub/child imports root
             Path d4 = tempDir.resolve("wildcard");
             Path a4 = writeFile(d4, "root.mar", "import sub.*; int r() { return 1; } int main() { return c(); }");
             writeFile(d4, "sub/child.mar", "import root; int c() { return r(); }");
             var r4 = compiler.emitIr(a4, d4);
-            assertFalse(r4.succeeded());
-            assertAnyErrorContains(r4.errors(), "Circular import detected");
+            assertTrue(r4.succeeded(), () -> "Wildcard cycle failed: " + r4.errors());
         }
 
         @Test
@@ -611,12 +607,12 @@ class MarCliAndProjectCompilerTest {
             assertEquals(1, missing.exitCode());
             assertTrue(missing.stderr().contains("Source file not found"));
 
-            Path d = tempDir.resolve("cycle");
-            Path a = writeFile(d, "a.mar", "import b; int main() { return 0; }");
-            writeFile(d, "b.mar", "import a; int f() { return 1; }");
+            Path d = tempDir.resolve("cycle_value");
+            Path a = writeFile(d, "a.mar", "import b; public struct SA { public SB b; } int main() { return 0; }");
+            writeFile(d, "b.mar", "import a; public struct SB { public SA a; }");
             CliOutput cycle = invokeCli("run", a.toString(), "--src", d.toString());
             assertEquals(1, cycle.exitCode());
-            assertTrue(cycle.stderr().contains("Circular import detected"));
+            assertTrue(cycle.stderr().contains("E2033"), () -> "Expected E2033 cyclic value struct error: " + cycle.stderr());
 
             Path bad = writeFile(tempDir, "bad_run.mar", "int main() { return unknown_var; }");
             CliOutput sem = invokeCli("run", bad.toString());

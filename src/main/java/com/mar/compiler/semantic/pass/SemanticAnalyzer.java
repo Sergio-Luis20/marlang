@@ -781,6 +781,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         );
                     } else {
                         adaptFloatLiteralIfUntyped(init, fieldType);
+                        if (field.isStatic() && field.isConst() && !field.modifiers().contains(TokenType.KW_VOLATILE)) {
+                            ConstExpressionEvaluator.tryEvaluateForTargetType(init, fieldType, model)
+                                    .ifPresent(cv -> model.recordConstValue(field, cv));
+                        }
                     }
                 }
             }
@@ -1245,6 +1249,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         model.recordVariableDeclaration(declarator, sym);
                         if (declarator.initializer() != null) {
                             dummyPass.onVariableInitialized(sym, declarator.initializer());
+                            if (sym.isConst() && !sym.modifiers().contains(TokenType.KW_VOLATILE)) {
+                                ConstExpressionEvaluator.tryEvaluateForTargetType(declarator.initializer(), inferred, model)
+                                        .ifPresent(cv -> model.recordConstValue(sym, cv));
+                            }
                         }
                     }
                 }
@@ -1313,9 +1321,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         final SemanticType finalDeclaredType = declaredType;
                         model.getVariableDeclaration(declarator).ifPresent(v -> {
                             dummyPass.onVariableInitialized(v, init);
-                            if (v.isConst() && finalDeclaredType == StringSemanticType.INSTANCE) {
-                                String cs = asmPass.resolveCompileTimeString(init);
-                                if (cs != null) model.recordConstStringValue(v, cs);
+                            if (v.isConst() && !v.modifiers().contains(TokenType.KW_VOLATILE)) {
+                                ConstExpressionEvaluator.tryEvaluateForTargetType(init, finalDeclaredType, model)
+                                        .ifPresent(cv -> model.recordConstValue(v, cv));
+                                if (finalDeclaredType == StringSemanticType.INSTANCE) {
+                                    String cs = asmPass.resolveCompileTimeString(init);
+                                    if (cs != null) model.recordConstStringValue(v, cs);
+                                }
                             }
                         });
                     }
@@ -1435,6 +1447,37 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     @Override
     public SemanticType visitIfStatement(IfStatement ifStatement, AnalysisContext context) {
+        if (ifStatement.isConst()) {
+            SemanticType condType = visitExpression(ifStatement.condition(), context.withExpectedType(PrimitiveType.BOOLEAN));
+            if (condType.isError()) {
+                return PrimitiveType.VOID;
+            }
+            if (!condType.isBoolean()) {
+                model.diagnostics().error(
+                        "E3035",
+                        ifStatement.condition().pos(),
+                        "Condition of 'const if' must have type 'boolean' (got '" + condType.displayName() + "')."
+                );
+                return PrimitiveType.VOID;
+            }
+            Optional<ConstExpressionEvaluator.ConstValue> evalOpt =
+                    ConstExpressionEvaluator.tryEvaluate(ifStatement.condition(), model);
+            if (evalOpt.isEmpty() || !(evalOpt.get() instanceof ConstExpressionEvaluator.BoolVal(boolean taken))) {
+                model.diagnostics().error(
+                        "E3093",
+                        ifStatement.condition().pos(),
+                        "Condition of 'const if' must be a compile-time constant boolean expression."
+                );
+                return PrimitiveType.VOID;
+            }
+            model.recordConstIfDecision(ifStatement, taken);
+            if (taken) {
+                visitStatement(ifStatement.thenBranch(), context);
+            } else if (ifStatement.elseBranch() != null) {
+                visitStatement(ifStatement.elseBranch(), context);
+            }
+            return PrimitiveType.VOID;
+        }
         requireBooleanCondition(ifStatement.condition(), context, "if");
         FlowBindings condFlow = flowOf(ifStatement.condition());
 
@@ -1641,7 +1684,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return false;
     }
 
-    private static boolean isVarMutatedOrAddressTaken(Statement stmt, String varName) {
+    private boolean isVarMutatedOrAddressTaken(Statement stmt, String varName) {
         if (stmt == null) return false;
         return switch (stmt) {
             case BlockStatement b -> b.statements().stream().anyMatch(s -> isVarMutatedOrAddressTaken(s, varName));
@@ -1651,9 +1694,19 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case ExpressionStatement es -> isVarMutatedInExpr(es.expression(), varName);
             case VariableDeclarationStatement vd -> vd.declarators().stream()
                     .anyMatch(d -> isVarMutatedInExpr(d.initializer(), varName));
-            case IfStatement i -> isVarMutatedInExpr(i.condition(), varName)
-                    || isVarMutatedOrAddressTaken(i.thenBranch(), varName)
-                    || isVarMutatedOrAddressTaken(i.elseBranch(), varName);
+            case IfStatement i -> {
+                if (i.isConst()) {
+                    Optional<Boolean> dec = model.getConstIfDecision(i);
+                    if (dec.isPresent()) {
+                        yield dec.get()
+                                ? isVarMutatedOrAddressTaken(i.thenBranch(), varName)
+                                : isVarMutatedOrAddressTaken(i.elseBranch(), varName);
+                    }
+                }
+                yield isVarMutatedInExpr(i.condition(), varName)
+                        || isVarMutatedOrAddressTaken(i.thenBranch(), varName)
+                        || isVarMutatedOrAddressTaken(i.elseBranch(), varName);
+            }
             case WhileStatement w -> isVarMutatedInExpr(w.condition(), varName)
                     || isVarMutatedOrAddressTaken(w.body(), varName)
                     || isVarMutatedOrAddressTaken(w.elseBody(), varName);
@@ -1677,7 +1730,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         };
     }
 
-    private static boolean isVarMutatedInExpr(Expression expr, String varName) {
+    private boolean isVarMutatedInExpr(Expression expr, String varName) {
         if (expr == null) return false;
         return switch (expr) {
             case AssignmentExpression a -> (a.target() instanceof IdentifierExpression id && varName.equals(id.token().lexeme()))
@@ -3298,7 +3351,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (collector.isEmpty()) {
             return PrimitiveType.VOID;
         }
-        if (!FlowValidator.definitelyYields(expr.statements())) {
+        if (!FlowValidator.definitelyYields(model, expr.statements())) {
             model.diagnostics().error(
                     "E3087",
                     expr.pos(),
@@ -3346,7 +3399,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
 
-        if (!FlowValidator.definitelyYields(expr.statements())) {
+        if (!FlowValidator.definitelyYields(model, expr.statements())) {
             model.diagnostics().error("E3087", expr.pos(), "Block expression with 'yield' must yield a value on all control-flow paths.");
         }
 
@@ -3931,7 +3984,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             if (expectedRetType != null) {
                 if (!expectedRetType.isVoid() && !expectedRetType.isError()
-                        && !FlowValidator.definitelyReturns(expr.blockBody().statements())) {
+                        && !FlowValidator.definitelyReturns(model, expr.blockBody().statements())) {
                     model.diagnostics().error(
                             "E4001",
                             expr.pos(),
@@ -3959,7 +4012,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
                             curLit = null;
                         }
-                        if (!cur.isError() && !FlowValidator.definitelyReturns(expr.blockBody().statements())) {
+                        if (!cur.isError() && !FlowValidator.definitelyReturns(model, expr.blockBody().statements())) {
                             model.diagnostics().error(
                                     "E4001",
                                     expr.pos(),
@@ -4069,7 +4122,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         SemanticType finalLogicalRet;
         if (expectedLogicalRet != null) {
             if (!expectedLogicalRet.isVoid() && !expectedLogicalRet.isError()
-                    && !FlowValidator.definitelyReturns(expr.body().statements())) {
+                    && !FlowValidator.definitelyReturns(model, expr.body().statements())) {
                 model.diagnostics().error(
                         "E4001",
                         expr.pos(),
@@ -4097,7 +4150,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
                         curLit = null;
                     }
-                    if (!cur.isError() && !FlowValidator.definitelyReturns(expr.body().statements())) {
+                    if (!cur.isError() && !FlowValidator.definitelyReturns(model, expr.body().statements())) {
                         model.diagnostics().error(
                                 "E4001",
                                 expr.pos(),
@@ -4184,7 +4237,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 resultType = PrimitiveType.VOID;
             } else {
                 List<Statement> flowStmts = (body instanceof BlockStatement bs) ? bs.statements() : List.of(body);
-                if (!FlowValidator.definitelyYields(flowStmts)) {
+                if (!FlowValidator.definitelyYields(model, flowStmts)) {
                     model.diagnostics().error(
                             "E3087",
                             expr.pos(),
@@ -4474,6 +4527,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 yield true;
             }
             case IfStatement ifStmt -> {
+                if (ifStmt.isConst()) {
+                    Optional<Boolean> dec = model.getConstIfDecision(ifStmt);
+                    if (dec.isPresent()) {
+                        if (dec.get()) {
+                            yield canStatementCompleteNormally(ifStmt.thenBranch());
+                        }
+                        yield ifStmt.elseBranch() == null || canStatementCompleteNormally(ifStmt.elseBranch());
+                    }
+                }
                 if (ifStmt.elseBranch() == null) {
                     yield true;
                 }
@@ -4489,8 +4551,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return switch (stmt) {
             case BreakStatement b -> b.label() == null;
             case BlockStatement block -> block.statements().stream().anyMatch(this::containsDirectBreak);
-            case IfStatement ifStmt -> containsDirectBreak(ifStmt.thenBranch())
-                    || (ifStmt.elseBranch() != null && containsDirectBreak(ifStmt.elseBranch()));
+            case IfStatement ifStmt -> {
+                if (ifStmt.isConst()) {
+                    Optional<Boolean> dec = model.getConstIfDecision(ifStmt);
+                    if (dec.isPresent()) {
+                        yield dec.get()
+                                ? containsDirectBreak(ifStmt.thenBranch())
+                                : (ifStmt.elseBranch() != null && containsDirectBreak(ifStmt.elseBranch()));
+                    }
+                }
+                yield containsDirectBreak(ifStmt.thenBranch())
+                        || (ifStmt.elseBranch() != null && containsDirectBreak(ifStmt.elseBranch()));
+            }
             case LabeledStatement labeled -> containsDirectBreak(labeled.statement());
             case TryStatement tryStmt -> containsDirectBreak(tryStmt.tryBlock())
                     || tryStmt.catchClauses().stream().anyMatch(c -> containsDirectBreak(c.body()))

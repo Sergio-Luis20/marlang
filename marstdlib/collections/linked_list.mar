@@ -103,7 +103,7 @@ internal class LinkedListIterator<T> implements Iterator<T> {
  * @see Deque
  * @see ArrayList
  * @see ArrayDeque
- * @since 0.1.7
+ * @since 0.1.6
  */
 class LinkedList<T> implements List<T>, Deque<T>, Cloneable {
   private LinkedNode<T> head;

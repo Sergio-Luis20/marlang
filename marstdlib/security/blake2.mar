@@ -27,7 +27,7 @@ private const ubyte[160] BLAKE2B_SIGMA = {
  * @see blake2b_256
  * @see blake2b_512
  * @see blake2b_keyed
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Blake2b implements Hasher {
   public static const ulong BLOCK_SIZE = 128;
@@ -45,12 +45,22 @@ public class Blake2b implements Hasher {
     this(64, new ubyte[0]);
   }
 
-  /** Creates an unkeyed `Blake2b` hasher with a custom digest length (`1..64` bytes). */
+  /**
+   * Creates an unkeyed `Blake2b` hasher with a custom digest length (`1..64` bytes).
+   *
+   * @param digestLen The digest len (`ulong`).
+   */
   public Blake2b(ulong digestLen) {
     this(digestLen, new ubyte[0]);
   }
 
-  /** Creates a keyed (or unkeyed if `key.length == 0`) `Blake2b` hasher (`digestLen in 1..64`, `key.length <= 64`). */
+  /**
+   * Creates a keyed (or unkeyed if `key.length == 0`) `Blake2b` hasher (`digestLen in 1..64`, `key.length <= 64`).
+   *
+   * @param digestLen The digest len (`ulong`).
+   * @param key Key to look up or associate.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public Blake2b(ulong digestLen, Slice<const ubyte> key) {
     if (digestLen < 1 || digestLen > 64) {
       throw new IllegalArgumentException("BLAKE2b digest length must be in 1..64 (got \{digestLen})");
@@ -183,25 +193,58 @@ public class Blake2b implements Hasher {
   }
 }
 
-/** Computes a BLAKE2b digest of custom length `outLen` (`1..64` bytes). */
+/**
+ * Computes a BLAKE2b digest of custom length `outLen` (`1..64` bytes).
+ *
+ * @param data Input byte data.
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b(Slice<const ubyte> data, ulong outLen) {
   Blake2b b = new Blake2b(outLen);
   b.update(data);
   return b.digest();
 }
 
-/** Computes a keyed BLAKE2b MAC of length `outLen` (`1..64` bytes). */
+/**
+ * Computes a keyed BLAKE2b MAC of length `outLen` (`1..64` bytes).
+ *
+ * @param key Key to look up or associate.
+ * @param data Input byte data.
+ * @param outLen The out len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b_keyed(Slice<const ubyte> key, Slice<const ubyte> data, ulong outLen) {
   Blake2b b = new Blake2b(outLen, key);
   b.update(data);
   return b.digest();
 }
 
-/** Computes the 32-byte BLAKE2b-256 digest of `data`. */
+/**
+ * Computes the 32-byte BLAKE2b-256 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b_256(Slice<const ubyte> data) { return blake2b(data, 32); }
-/** Computes the 32-byte BLAKE2b-256 digest of `text`. */
+/**
+ * Computes the 32-byte BLAKE2b-256 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b_256(string text) { return blake2b(text.toBytes(), 32); }
-/** Computes the 64-byte BLAKE2b-512 digest of `data`. */
+/**
+ * Computes the 64-byte BLAKE2b-512 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b_512(Slice<const ubyte> data) { return blake2b(data, 64); }
-/** Computes the 64-byte BLAKE2b-512 digest of `text`. */
+/**
+ * Computes the 64-byte BLAKE2b-512 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] blake2b_512(string text) { return blake2b(text.toBytes(), 64); }

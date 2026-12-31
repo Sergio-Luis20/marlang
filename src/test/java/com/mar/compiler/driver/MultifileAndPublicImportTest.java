@@ -380,36 +380,33 @@ class MultifileAndPublicImportTest {
     }
 
     @Test
-    @DisplayName("Diagnostics: ordinary cyclic imports terminate with a diagnostic")
-    void cyclicImportsRejected(@TempDir Path tempDir) throws Exception {
+    @DisplayName("Intra-project cyclic imports succeed cleanly across mutually referencing modules")
+    void cyclicImportsSupported(@TempDir Path tempDir) throws Exception {
         Path src = tempDir.resolve("src");
 
         writeMar(src, "a.mar", """
             import b;
             public int aValue() { return 1; }
+            public int aPlusB() { return aValue() + bValue(); }
             """);
 
         writeMar(src, "b.mar", """
             import a;
             public int bValue() { return 2; }
+            public int bPlusA() { return bValue() + aValue(); }
             """);
 
         Path app = writeMar(src, "app.mar", """
             import a;
-            int main() { return aValue(); }
+            int main() { return aPlusB(); }
             """);
 
         MarProjectCompiler.CompilationResult res = compiler.emitIr(app, src);
-
-        assertFalse(res.succeeded(), "Ordinary cyclic imports must be rejected");
-        assertTrue(
-                res.errors().stream().anyMatch(e -> e.contains("Circular import")),
-                () -> "Expected circular import diagnostic: " + res.errors()
-        );
+        assertTrue(res.succeeded(), () -> "Ordinary cyclic imports should succeed: " + res.errors());
     }
 
     @Test
-    @DisplayName("Diagnostics: cyclic public reexports terminate without recursion overflow")
+    @DisplayName("Cyclic public reexports converge cleanly to a fixed point without recursion overflow")
     void cyclicPublicReexports(@TempDir Path tempDir) throws Exception {
         Path src = tempDir.resolve("src");
 
@@ -430,16 +427,11 @@ class MultifileAndPublicImportTest {
 
         Path app = writeMar(src, "app.mar", """
             import a;
-            int main() { return aValue(); }
+            int main() { return aValue() + bValue() + cValue(); }
             """);
 
         MarProjectCompiler.CompilationResult res = compiler.emitIr(app, src);
-
-        assertFalse(res.succeeded(), "Cyclic reexports must be rejected");
-        assertTrue(
-                res.errors().stream().anyMatch(e -> e.contains("Circular import")),
-                () -> "Expected circular import diagnostic: " + res.errors()
-        );
+        assertTrue(res.succeeded(), () -> "Cyclic public reexports should converge cleanly: " + res.errors());
     }
 
     @Test

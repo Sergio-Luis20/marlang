@@ -6,7 +6,7 @@ import parent security;
  *
  * @see pem_decode_all
  * @see pem_encode
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct PemBlock {
   /** PEM armor label between `-----BEGIN ` and `-----`. */
@@ -14,11 +14,20 @@ public struct PemBlock {
   /** Decoded DER payload bytes. */
   public ubyte[] data;
 
+  /**
+   * Constructs a new `PemBlock` instance.
+   */
   public PemBlock() {
     this.label = "";
     this.data = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `PemBlock` instance.
+   *
+   * @param label The label (`string`).
+   * @param data Input byte data.
+   */
   public PemBlock(string label, ubyte[] data) {
     this.label = label;
     this.data = data;
@@ -59,7 +68,9 @@ private boolean pem_is_ws(ubyte ch) {
  * commentary outside `-----BEGIN ...-----` / `-----END ...-----` delimiters.
  *
  * @throws SecurityException If a PEM block is malformed or has mismatched labels.
- * @since 0.1.7
+ * @param pemText The pem text (`string`).
+ * @return The resulting `PemBlock[]` value.
+ * @since 0.1.6
  */
 public PemBlock[] pem_decode_all(string pemText) {
   const ubyte* ptr = pemText.buffer;
@@ -156,7 +167,12 @@ public PemBlock[] pem_decode_all(string pemText) {
   return blocks.toArray();
 }
 
-/** Decodes the first PEM block in `pemText`, or returns `Maybe.none()` if none is present. */
+/**
+ * Decodes the first PEM block in `pemText`, or returns `Maybe.none()` if none is present.
+ *
+ * @param pemText The pem text (`string`).
+ * @return A `Maybe<PemBlock>` containing the result if present, or `Maybe.none()` otherwise.
+ */
 public Maybe<PemBlock> pem_decode_first(string pemText) {
   PemBlock[] all = pem_decode_all(pemText);
   if (all.length == 0) {
@@ -165,7 +181,13 @@ public Maybe<PemBlock> pem_decode_first(string pemText) {
   return some(all[0]);
 }
 
-/** Encodes `derBytes` as an RFC 7468 PEM block with standard 64-character line wrapping. */
+/**
+ * Encodes `derBytes` as an RFC 7468 PEM block with standard 64-character line wrapping.
+ *
+ * @param label The label (`string`).
+ * @param derBytes The der bytes (`Slice<const ubyte>`).
+ * @return The resulting `string` value.
+ */
 public string pem_encode(string label, Slice<const ubyte> derBytes) {
   string b64 = bytes.base64_encode(derBytes);
   ArrayList<ubyte> out = new ArrayList<ubyte>(b64.length + label.length * 2 + 48);

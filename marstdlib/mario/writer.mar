@@ -64,6 +64,9 @@ public abstract class Writer implements Closeable, TextSink {
 
   /**
    * Writes `length` characters starting at `ptr`.
+   *
+   * @param ptr The ptr (`const char*`).
+   * @param length Number of elements or bytes.
    */
   public synchronized void write(const char* ptr, ulong length) {
     write(ptr, 0, length);
@@ -71,6 +74,8 @@ public abstract class Writer implements Closeable, TextSink {
 
   /**
    * Writes all characters from the given `char[]` array.
+   *
+   * @param data Input byte data.
    */
   public synchronized void write(char[] data) {
     write((const char*) data.buffer, 0, data.length);
@@ -78,6 +83,8 @@ public abstract class Writer implements Closeable, TextSink {
 
   /**
    * Writes all characters from the given slice view without copying.
+   *
+   * @param data Input byte data.
    */
   public synchronized void write(Slice<char> data) {
     write((const char*) data.buffer, 0, data.length);
@@ -337,6 +344,8 @@ public class BufferedWriter extends Writer {
 
   /**
    * Creates a buffered writer with the default 8 KiB buffer size.
+   *
+   * @param out The out (`Writer`).
    */
   public BufferedWriter(Writer out) {
     this(out, DEFAULT_BUFFER_SIZE);
@@ -357,6 +366,8 @@ public class BufferedWriter extends Writer {
 
   /**
    * Creates a buffered UTF-8 writer directly over an `OutputStream` with the default 8 KiB buffer.
+   *
+   * @param out The out (`OutputStream`).
    */
   public BufferedWriter(OutputStream out) {
     this(new OutputStreamWriter(not_null(out, "out")), DEFAULT_BUFFER_SIZE);
@@ -364,6 +375,9 @@ public class BufferedWriter extends Writer {
 
   /**
    * Creates a buffered UTF-8 writer directly over an `OutputStream` with a custom buffer size.
+   *
+   * @param out The out (`OutputStream`).
+   * @param bufferSize The buffer size (`ulong`).
    */
   public BufferedWriter(OutputStream out, ulong bufferSize) {
     this(new OutputStreamWriter(not_null(out, "out")), bufferSize);
@@ -371,6 +385,9 @@ public class BufferedWriter extends Writer {
 
   /**
    * Creates a buffered writer over an `OutputStream` using the specified `Charset`.
+   *
+   * @param out The out (`OutputStream`).
+   * @param charset Character encoding (`Charset`).
    */
   public BufferedWriter(OutputStream out, Charset charset) {
     this(new OutputStreamWriter(not_null(out, "out"), not_null(charset, "charset")), DEFAULT_BUFFER_SIZE);
@@ -378,6 +395,10 @@ public class BufferedWriter extends Writer {
 
   /**
    * Creates a buffered writer over an `OutputStream` using the specified `Charset` and buffer size.
+   *
+   * @param out The out (`OutputStream`).
+   * @param charset Character encoding (`Charset`).
+   * @param bufferSize The buffer size (`ulong`).
    */
   public BufferedWriter(OutputStream out, Charset charset, ulong bufferSize) {
     this(new OutputStreamWriter(not_null(out, "out"), not_null(charset, "charset")), bufferSize);
@@ -505,44 +526,84 @@ public class FileWriter extends OutputStreamWriter {
   /** Filesystem path used to open this writer. */
   public string path => filePath;
 
-  /** Opens or creates a file for UTF-8 writing, truncating any existing contents. */
+  /**
+   * Opens or creates a file for UTF-8 writing, truncating any existing contents.
+   *
+   * @param path Filesystem path.
+   */
   public FileWriter(string path) {
     this(path, FileOpenMode.TRUNCATE, Charset.UTF_8);
   }
 
-  /** Opens or creates a file for UTF-8 writing using the specified `FileOpenMode`. */
+  /**
+   * Opens or creates a file for UTF-8 writing using the specified `FileOpenMode`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   */
   public FileWriter(string path, FileOpenMode mode) {
     this(path, mode, Charset.UTF_8);
   }
 
-  /** Opens or creates a file for writing with the given `Charset`, truncating any existing contents. */
+  /**
+   * Opens or creates a file for writing with the given `Charset`, truncating any existing contents.
+   *
+   * @param path Filesystem path.
+   * @param charset Character encoding (`Charset`).
+   */
   public FileWriter(string path, Charset charset) {
     this(path, FileOpenMode.TRUNCATE, charset);
   }
 
-  /** Opens or creates a file for writing using the specified `FileOpenMode` and `Charset`. */
+  /**
+   * Opens or creates a file for writing using the specified `FileOpenMode` and `Charset`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   * @param charset Character encoding (`Charset`).
+   */
   public FileWriter(string path, FileOpenMode mode, Charset charset) {
     not_null(charset, "charset");
     this.filePath = path;
     super(new BufferedOutputStream(new FileOutputStream(path, mode)), charset);
   }
 
-  /** Opens or creates the file at `path` for UTF-8 writing, truncating any existing contents. */
+  /**
+   * Opens or creates the file at `path` for UTF-8 writing, truncating any existing contents.
+   *
+   * @param path Filesystem path.
+   */
   public FileWriter(Path path) {
     this(path, FileOpenMode.TRUNCATE, Charset.UTF_8);
   }
 
-  /** Opens or creates the file at `path` for UTF-8 writing using the specified `FileOpenMode`. */
+  /**
+   * Opens or creates the file at `path` for UTF-8 writing using the specified `FileOpenMode`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   */
   public FileWriter(Path path, FileOpenMode mode) {
     this(path, mode, Charset.UTF_8);
   }
 
-  /** Opens or creates the file at `path` for writing using the specified `Charset`. */
+  /**
+   * Opens or creates the file at `path` for writing using the specified `Charset`.
+   *
+   * @param path Filesystem path.
+   * @param charset Character encoding (`Charset`).
+   */
   public FileWriter(Path path, Charset charset) {
     this(path, FileOpenMode.TRUNCATE, charset);
   }
 
-  /** Opens or creates the file at `path` for writing using the specified `FileOpenMode` and `Charset`. */
+  /**
+   * Opens or creates the file at `path` for writing using the specified `FileOpenMode` and `Charset`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   * @param charset Character encoding (`Charset`).
+   */
   public FileWriter(Path path, FileOpenMode mode, Charset charset) {
     this(path.raw, mode, charset);
   }
@@ -601,7 +662,11 @@ public class StringWriter extends Writer {
     buffer.reset();
   }
 
-  /** Returns all accumulated text as a `string`. */
+  /**
+   * Returns all accumulated text as a `string`.
+   *
+   * @return The resulting `string` value.
+   */
   public synchronized string toString() {
     return buffer.toString();
   }

@@ -28,7 +28,12 @@ public class Command {
   private boolean hasStdinPayload;
   private ubyte[] stdinPayload;
 
-  /** Creates a new `Command` targeting `program` (resolved via `PATH` if not a path). */
+  /**
+   * Creates a new `Command` targeting `program` (resolved via `PATH` if not a path).
+   *
+   * @param program The program (`string`).
+   * @throws IllegalArgumentException If program name cannot be empty.
+   */
   public Command(string program) {
     if (program.length == 0ul) {
       throw new IllegalArgumentException("Program name cannot be empty.");
@@ -47,7 +52,11 @@ public class Command {
     this.stdinPayload = new ubyte[0];
   }
 
-  /** Creates a new `Command` targeting the executable at `program`. */
+  /**
+   * Creates a new `Command` targeting the executable at `program`.
+   *
+   * @param program The program (`Path`).
+   */
   public Command(Path program) {
     this(program.raw);
   }
@@ -57,13 +66,23 @@ public class Command {
 
   // ==================== Arguments ====================
 
-  /** Appends a single command-line argument. */
+  /**
+   * Appends a single command-line argument.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `Command` value.
+   */
   public Command arg(string value) {
     argList.add(value);
     return this;
   }
 
-  /** Appends zero or more command-line arguments. */
+  /**
+   * Appends zero or more command-line arguments.
+   *
+   * @param values The values (`string...`).
+   * @return The resulting `Command` value.
+   */
   public Command args(string... values) {
     for (ulong i = 0ul; i < values.length; i++) {
       argList.add(values[i]);
@@ -71,7 +90,12 @@ public class Command {
     return this;
   }
 
-  /** Appends all elements of `values` as command-line arguments. */
+  /**
+   * Appends all elements of `values` as command-line arguments.
+   *
+   * @param values The values (`string[]`).
+   * @return The resulting `Command` value.
+   */
   public Command args(string[] values) {
     for (ulong i = 0ul; i < values.length; i++) {
       argList.add(values[i]);
@@ -79,7 +103,12 @@ public class Command {
     return this;
   }
 
-  /** Appends all elements of `values` slice as command-line arguments. */
+  /**
+   * Appends all elements of `values` slice as command-line arguments.
+   *
+   * @param values The values (`Slice<string>`).
+   * @return The resulting `Command` value.
+   */
   public Command args(Slice<string> values) {
     for (ulong i = 0ul; i < values.length; i++) {
       argList.add(values[i]);
@@ -87,7 +116,13 @@ public class Command {
     return this;
   }
 
-  /** Appends all strings yielded by `values` as command-line arguments. */
+  /**
+   * Appends all strings yielded by `values` as command-line arguments.
+   *
+   * @param values The values (`ReadOnlyIterable<string>`).
+   * @return The resulting `Command` value.
+   * @throws NullPointerException If values cannot be null.
+   */
   public Command args(ReadOnlyIterable<string> values) {
     if (values == null) {
       throw new NullPointerException("values cannot be null.");
@@ -98,7 +133,13 @@ public class Command {
 
   // ==================== Working Directory ====================
 
-  /** Sets the child process's initial working directory. */
+  /**
+   * Sets the child process's initial working directory.
+   *
+   * @param dir The dir (`Path`).
+   * @return The resulting `Command` value.
+   * @throws IllegalArgumentException If working directory cannot be empty.
+   */
   public Command workingDir(Path dir) {
     if (dir.isEmpty) {
       throw new IllegalArgumentException("Working directory cannot be empty.");
@@ -107,14 +148,26 @@ public class Command {
     return this;
   }
 
-  /** Sets the child process's initial working directory. */
+  /**
+   * Sets the child process's initial working directory.
+   *
+   * @param dir The dir (`string`).
+   * @return The resulting `Command` value.
+   */
   public Command workingDir(string dir) {
     return workingDir(Path.of(dir));
   }
 
   // ==================== Environment Variables ====================
 
-  /** Sets or overrides environment variable `key` to `value` for the child process. */
+  /**
+   * Sets or overrides environment variable `key` to `value` for the child process.
+   *
+   * @param key Key to look up or associate.
+   * @param value Value to process or store.
+   * @return The resulting `Command` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public Command env(string key, string value) {
     if (key.length == 0ul || contains(key, '=')) {
       throw new IllegalArgumentException("Invalid environment variable name: '\{key}'");
@@ -124,7 +177,13 @@ public class Command {
     return this;
   }
 
-  /** Applies all entries from `variables` as environment overrides for the child process. */
+  /**
+   * Applies all entries from `variables` as environment overrides for the child process.
+   *
+   * @param variables The variables (`ReadOnlyMap<string, string>`).
+   * @return The resulting `Command` value.
+   * @throws NullPointerException If variables cannot be null.
+   */
   public Command envs(ReadOnlyMap<string, string> variables) {
     if (variables == null) {
       throw new NullPointerException("variables cannot be null.");
@@ -133,7 +192,13 @@ public class Command {
     return this;
   }
 
-  /** Removes environment variable `key` from the child process's environment. */
+  /**
+   * Removes environment variable `key` from the child process's environment.
+   *
+   * @param key Key to look up or associate.
+   * @return The resulting `Command` value.
+   * @throws IllegalArgumentException If environment variable name cannot be empty.
+   */
   public Command removeEnv(string key) {
     if (key.length == 0ul) {
       throw new IllegalArgumentException("Environment variable name cannot be empty.");
@@ -143,7 +208,11 @@ public class Command {
     return this;
   }
 
-  /** Clears all inherited environment variables for the child process. */
+  /**
+   * Clears all inherited environment variables for the child process.
+   *
+   * @return The resulting `Command` value.
+   */
   public Command clearEnv() {
     clearEnvironment = true;
     envOverrides.clear();
@@ -153,38 +222,68 @@ public class Command {
 
   // ==================== Standard I/O Redirection ====================
 
-  /** Configures how the child's `stdin` stream is connected. */
+  /**
+   * Configures how the child's `stdin` stream is connected.
+   *
+   * @param cfg The cfg (`Stdio`).
+   * @return The resulting `Command` value.
+   */
   public Command stdin(Stdio cfg) {
     this.inCfg = cfg;
     return this;
   }
 
-  /** Configures how the child's `stdout` stream is connected. */
+  /**
+   * Configures how the child's `stdout` stream is connected.
+   *
+   * @param cfg The cfg (`Stdio`).
+   * @return The resulting `Command` value.
+   */
   public Command stdout(Stdio cfg) {
     this.outCfg = cfg;
     return this;
   }
 
-  /** Configures how the child's `stderr` stream is connected. */
+  /**
+   * Configures how the child's `stderr` stream is connected.
+   *
+   * @param cfg The cfg (`Stdio`).
+   * @return The resulting `Command` value.
+   */
   public Command stderr(Stdio cfg) {
     this.errCfg = cfg;
     return this;
   }
 
-  /** When `true`, redirects the child's `stderr` to the same target as `stdout`. */
+  /**
+   * When `true`, redirects the child's `stderr` to the same target as `stdout`.
+   *
+   * @param merge The merge (`boolean`).
+   * @return The resulting `Command` value.
+   */
   public Command mergeStderr(boolean merge) {
     this.mergeErr = merge;
     return this;
   }
 
-  /** Supplies raw bytes to be written to the child's `stdin` during `output()`. */
+  /**
+   * Supplies raw bytes to be written to the child's `stdin` during `output()`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `Command` value.
+   */
   public Command stdinBytes(ubyte[] data) {
     this.hasStdinPayload = true;
     this.stdinPayload = data;
     return this;
   }
 
-  /** Supplies UTF-8 text to be written to the child's `stdin` during `output()`. */
+  /**
+   * Supplies UTF-8 text to be written to the child's `stdin` during `output()`.
+   *
+   * @param text Input text string.
+   * @return The resulting `Command` value.
+   */
   public Command stdinText(string text) {
     return stdinBytes(Charset.UTF_8.encode(text));
   }
@@ -228,13 +327,21 @@ public class Command {
     );
   }
 
-  /** Spawns the child process and returns a live `Process` handle. */
+  /**
+   * Spawns the child process and returns a live `Process` handle.
+   *
+   * @return The resulting `Process` value.
+   */
   public Process spawn() {
     NativeSpawnConfig cfg = buildSpawnConfig(inCfg, outCfg, errCfg);
     return new Process(native_process_spawn(cfg));
   }
 
-  /** Spawns the child process, waits for completion, closes the handle, and returns its exit code. */
+  /**
+   * Spawns the child process, waits for completion, closes the handle, and returns its exit code.
+   *
+   * @return The resulting `int` value.
+   */
   public int run() {
     try (Process p = spawn()) {
       return p.waitFor();
@@ -250,6 +357,8 @@ public class Command {
    * If `stdin(Stdio.piped())` was configured without `stdinBytes`/`stdinText`,
    * the child's `stdin` pipe is immediately closed (EOF) so it cannot hang
    * waiting for input.
+   *
+   * @return The resulting `ProcessOutput` value.
    */
   public ProcessOutput output() {
     Stdio effIn = hasStdinPayload ? Stdio.piped() : inCfg;

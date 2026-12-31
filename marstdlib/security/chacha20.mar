@@ -52,7 +52,13 @@ private void chacha20_block_raw(const ubyte* key32, uint counter, const ubyte* n
  * Encrypts or decrypts `data` using **ChaCha20** (RFC 8439) with a 32-byte
  * `key`, 12-byte `nonce`, and initial 32-bit block `counter`.
  *
- * @since 0.1.7
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param counter The counter (`uint`).
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If an argument is invalid or out of range.
+ * @since 0.1.6
  */
 public ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, uint counter, Slice<const ubyte> data) {
   if (key.length != 32) {
@@ -89,7 +95,7 @@ public ubyte[] chacha20_xor(Slice<const ubyte> key, Slice<const ubyte> nonce, ui
  *
  * @see poly1305_mac
  * @see ChaCha20Poly1305
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Poly1305 {
   public static const ulong KEY_SIZE = 32;
@@ -102,6 +108,12 @@ public class Poly1305 {
   private ubyte[16] buf;
   private ulong bufLen;
 
+  /**
+   * Constructs a new `Poly1305` instance.
+   *
+   * @param key32 The key32 (`Slice<const ubyte>`).
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public Poly1305(Slice<const ubyte> key32) {
     if (key32.length != KEY_SIZE) {
       throw new IllegalArgumentException("Poly1305 key must be 32 bytes (got \{key32.length})");
@@ -146,7 +158,11 @@ public class Poly1305 {
     c = h0 >> 26; h0 &= 0x3FFFFFFul; h1 += c;
   }
 
-  /** Absorbs message bytes into the Poly1305 state. */
+  /**
+   * Absorbs message bytes into the Poly1305 state.
+   *
+   * @param data Input byte data.
+   */
   public void update(Slice<const ubyte> data) {
     const ubyte* ptr = data.buffer;
     ulong len = data.length;
@@ -183,7 +199,11 @@ public class Poly1305 {
     }
   }
 
-  /** Finalizes and returns the 16-byte Poly1305 authentication tag. */
+  /**
+   * Finalizes and returns the 16-byte Poly1305 authentication tag.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] finish() {
     if (bufLen > 0) {
       buf[bufLen] = 1;
@@ -251,7 +271,13 @@ public class Poly1305 {
   }
 }
 
-/** One-shot Poly1305 MAC computation (32-byte key -> 16-byte tag). */
+/**
+ * One-shot Poly1305 MAC computation (32-byte key -> 16-byte tag).
+ *
+ * @param key32 The key32 (`Slice<const ubyte>`).
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
   Poly1305 p = new Poly1305(key32);
   p.update(data);
@@ -266,7 +292,7 @@ public ubyte[] poly1305_mac(Slice<const ubyte> key32, Slice<const ubyte> data) {
  *
  * @see chacha20_poly1305_seal
  * @see chacha20_poly1305_open
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ChaCha20Poly1305 {
   public static const ulong KEY_SIZE   = 32;
@@ -275,6 +301,12 @@ public class ChaCha20Poly1305 {
 
   private ubyte[] keyCopy;
 
+  /**
+   * Constructs a new `ChaCha20Poly1305` instance.
+   *
+   * @param key32 The key32 (`Slice<const ubyte>`).
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public ChaCha20Poly1305(Slice<const ubyte> key32) {
     if (key32.length != KEY_SIZE) {
       throw new IllegalArgumentException("ChaCha20-Poly1305 key must be 32 bytes (got \{key32.length})");
@@ -307,7 +339,15 @@ public class ChaCha20Poly1305 {
     return poly.finish();
   }
 
-  /** Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`. */
+  /**
+   * Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param plaintext Plaintext input bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `AeadSealed` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     if (nonce.length != NONCE_SIZE) {
       throw new IllegalArgumentException("ChaCha20-Poly1305 nonce must be 12 bytes (got \{nonce.length})");
@@ -321,6 +361,12 @@ public class ChaCha20Poly1305 {
    * Verifies `tag` in constant time and decrypts `ciphertext`.
    *
    * @throws AuthenticationException If the 16-byte tag does not match.
+   * @param nonce Cryptographic nonce bytes.
+   * @param ciphertext Ciphertext input bytes.
+   * @param tag Authentication tag bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
    */
   public ubyte[] open(
       Slice<const ubyte> nonce,
@@ -343,13 +389,28 @@ public class ChaCha20Poly1305 {
     return chacha20_xor(keyCopy, nonce, 1u32, ciphertext);
   }
 
-  /** Encrypts and returns `ciphertext || tag`. */
+  /**
+   * Encrypts and returns `ciphertext || tag`.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param plaintext Plaintext input bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     AeadSealed enc = seal(nonce, plaintext, aad);
     return bytes.bytes_concat(enc.ciphertext, enc.tag);
   }
 
-  /** Authenticates and decrypts a combined `ciphertext || tag` payload. */
+  /**
+   * Authenticates and decrypts a combined `ciphertext || tag` payload.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param combined The combined (`Slice<const ubyte>`).
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
+   * @throws AuthenticationException If chaCha20-Poly1305 combined payload shorter than 16-byte tag.
+   */
   public ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
     if (combined.length < TAG_SIZE) {
       throw new AuthenticationException("ChaCha20-Poly1305 combined payload shorter than 16-byte tag");
@@ -364,7 +425,15 @@ public class ChaCha20Poly1305 {
   }
 }
 
-/** One-shot ChaCha20-Poly1305 authenticated encryption. */
+/**
+ * One-shot ChaCha20-Poly1305 authenticated encryption.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param plaintext Plaintext input bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `AeadSealed` value.
+ */
 public AeadSealed chacha20_poly1305_seal(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -377,7 +446,16 @@ public AeadSealed chacha20_poly1305_seal(
   return out;
 }
 
-/** One-shot ChaCha20-Poly1305 authenticated decryption. */
+/**
+ * One-shot ChaCha20-Poly1305 authenticated decryption.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param ciphertext Ciphertext input bytes.
+ * @param tag Authentication tag bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] chacha20_poly1305_open(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -393,7 +471,15 @@ public ubyte[] chacha20_poly1305_open(
   }
 }
 
-/** One-shot ChaCha20-Poly1305 returning `ciphertext || tag`. */
+/**
+ * One-shot ChaCha20-Poly1305 returning `ciphertext || tag`.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param plaintext Plaintext input bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] chacha20_poly1305_encrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -406,7 +492,15 @@ public ubyte[] chacha20_poly1305_encrypt_combined(
   return out;
 }
 
-/** One-shot ChaCha20-Poly1305 decrypting `ciphertext || tag`. */
+/**
+ * One-shot ChaCha20-Poly1305 decrypting `ciphertext || tag`.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param combined The combined (`Slice<const ubyte>`).
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] chacha20_poly1305_decrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,

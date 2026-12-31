@@ -8,7 +8,7 @@ import parent collections;
  *
  * @see WeakHashMap
  * @see Set
- * @since 0.1.7
+ * @since 0.1.6
  */
 class WeakHashSet<T extends object> implements Set<T>, Cloneable {
   private WeakHashMap<T, boolean> map;

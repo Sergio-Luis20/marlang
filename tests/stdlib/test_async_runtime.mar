@@ -180,8 +180,8 @@ void test_stackless_async_tcp_echo_with_native_await_on_single_worker() {
     try (AsyncTcpListener listener = AsyncTcpListener.bind("127.0.0.1", 0)) {
       SocketAddr addr = listener.localAddr;
       TaskHandle<Unit> serverTask = rt.spawn<Unit>(echoServerOneShot(listener));
-      string echoed = rt.blockOn<string>(echoClientPing(addr, "tokio-async-await-ping"));
-      assert_equals("tokio-async-await-ping", echoed);
+      string echoed = rt.blockOn<string>(echoClientPing(addr, "async-await-ping"));
+      assert_equals("async-await-ping", echoed);
       serverTask.blockGet();
     }
   }
@@ -191,6 +191,6 @@ int main() {
   test_generic_println_override_and_single_autoflush();
   test_native_async_await_combinators_timers_oneshot_and_cancel();
   test_stackless_async_tcp_echo_with_native_await_on_single_worker();
-  stdout.println("ALL Async/Await (Phase 3 Tokio-style Stackless Promises + Async TCP) tests passed!");
+  stdout.println("ALL Async/Await (Stackless Promises + Async TCP) tests passed!");
   return 0;
 }

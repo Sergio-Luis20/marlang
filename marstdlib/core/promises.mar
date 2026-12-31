@@ -8,7 +8,7 @@ import parent core;
  *
  * @see Promise
  * @see Poll
- * @since 0.1.7
+ * @since 0.1.6
  */
 struct Unit {
   @Override
@@ -22,11 +22,11 @@ struct Unit {
  * completed with a value of type `T` (`isReady`).
  *
  * Zero-allocation value type mirroring `Maybe<T>`, serving as the foundation
- * for Mar's Tokio-style `AsyncRuntime` and native `async`/`await` state machines.
+ * for Mar's stackless `AsyncRuntime` and native `async`/`await` state machines.
  *
  * @see Promise
  * @see TaskContext
- * @since 0.1.7
+ * @since 0.1.6
  */
 struct Poll<T> {
   private boolean readyFlag;
@@ -43,18 +43,31 @@ struct Poll<T> {
     this.readyFlag = false;
   }
 
-  /** Creates a ready `Poll<T>` holding `value`. */
+  /**
+   * Creates a ready `Poll<T>` holding `value`.
+   *
+   * @param value Value to process or store.
+   */
   Poll(T value) {
     this.readyFlag = true;
     this.val = value;
   }
 
-  /** Returns a pending `Poll<T>`. */
+  /**
+   * Returns a pending `Poll<T>`.
+   *
+   * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+   */
   static Poll<T> pending() {
     return Poll<T>();
   }
 
-  /** Returns a ready `Poll<T>` containing `value`. */
+  /**
+   * Returns a ready `Poll<T>` containing `value`.
+   *
+   * @param value Value to process or store.
+   * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+   */
   static Poll<T> ready(T value) {
     return Poll<T>(value);
   }
@@ -63,6 +76,7 @@ struct Poll<T> {
    * Extracts the ready value.
    *
    * @throws IllegalStateException If called on a pending `Poll<T>`.
+   * @return The resulting `T` value.
    */
   T unwrap() {
     if (!readyFlag) {
@@ -71,7 +85,13 @@ struct Poll<T> {
     return val;
   }
 
-  /** Transforms a ready value via `mapper`, preserving pending state unchanged. */
+  /**
+   * Transforms a ready value via `mapper`, preserving pending state unchanged.
+   *
+   * @param mapper Transformation function applied to each element.
+   * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+   * @throws NullPointerException If mapper must not be null.
+   */
   <R> Poll<R> map(Function<T, R> mapper) {
     if (!readyFlag) {
       return Poll<R>();
@@ -91,12 +111,21 @@ struct Poll<T> {
   }
 }
 
-/** Convenience factory returning a ready `Poll<T>` with inferred type argument. */
+/**
+ * Convenience factory returning a ready `Poll<T>` with inferred type argument.
+ *
+ * @param value Value to process or store.
+ * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+ */
 <T> Poll<T> poll_ready(T value) {
   return Poll<T>(value);
 }
 
-/** Convenience factory returning a pending `Poll<T>`. */
+/**
+ * Convenience factory returning a pending `Poll<T>`.
+ *
+ * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+ */
 <T> Poll<T> poll_pending() {
   return Poll<T>();
 }
@@ -107,7 +136,7 @@ struct Poll<T> {
  *
  * @see TaskContext
  * @see Promise
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface Waker {
   /** Signals the associated task scheduler to re-poll the task. */
@@ -120,12 +149,17 @@ interface Waker {
  *
  * @see Waker
  * @see Promise
- * @since 0.1.7
+ * @since 0.1.6
  */
 class TaskContext {
   private Waker wakerRef;
 
-  /** Creates a `TaskContext` backed by `waker`. */
+  /**
+   * Creates a `TaskContext` backed by `waker`.
+   *
+   * @param waker Waker notified when readiness arrives.
+   * @throws NullPointerException If waker must not be null.
+   */
   TaskContext(Waker waker) {
     if (waker == null) {
       throw new NullPointerException("waker must not be null.");
@@ -143,9 +177,9 @@ class TaskContext {
 }
 
 /**
- * Core stackless **lazy** asynchronous computation protocol (Tokio-style poll model).
+ * Core stackless **lazy** asynchronous computation protocol (poll-driven state machine model).
  *
- * Unlike eager JS promises, a `Promise<T>` does not execute until driven via
+ * Unlike eager promises, a `Promise<T>` does not begin executing until driven via
  * `await`, `AsyncRuntime.blockOn(...)`, or `AsyncRuntime.spawn(...)`:
  * - Return `Poll<T>.ready(value)` when the computation finishes;
  * - Return `Poll<T>.pending()` after arranging for `cx.waker.wake()` to be called
@@ -155,9 +189,14 @@ class TaskContext {
  * @see Poll
  * @see Waker
  * @see TaskContext
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface Promise<T> {
-  /** Attempts to resolve this promise to a final value without blocking the OS thread. */
+  /**
+   * Attempts to resolve this promise to a final value without blocking the OS thread.
+   *
+   * @param cx Polling `TaskContext` carrying the active task's `Waker`.
+   * @return `Poll.ready(...)` when completed, or `Poll.pending()` if awaiting readiness.
+   */
   Poll<T> poll(TaskContext cx);
 }

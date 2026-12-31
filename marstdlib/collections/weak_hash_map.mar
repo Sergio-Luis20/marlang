@@ -110,7 +110,7 @@ internal class WeakHashMapIterator<K extends object, V> implements Iterator<MapE
  *
  * @see WeakHashSet
  * @see HashMap
- * @since 0.1.7
+ * @since 0.1.6
  */
 class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public static const ulong DEFAULT_INITIAL_CAPACITY = 16ul;

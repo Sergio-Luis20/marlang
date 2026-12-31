@@ -21,12 +21,21 @@ public class DeflateOutputStream extends OutputStream {
   /** Whether the compressed payload has already been finalized and written. */
   public boolean isFinished => finished;
 
-  /** Creates a `DeflateOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`. */
+  /**
+   * Creates a `DeflateOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
+   *
+   * @param out The out (`OutputStream`).
+   */
   public DeflateOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
   }
 
-  /** Creates a `DeflateOutputStream` with an explicit compression `level` and closing `out` on `close()`. */
+  /**
+   * Creates a `DeflateOutputStream` with an explicit compression `level` and closing `out` on `close()`.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   */
   public DeflateOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, true);
   }
@@ -141,12 +150,21 @@ public class DeflateInputStream extends InputStream {
   private ubyte[] decoded;
   private ulong pos;
 
-  /** Creates a `DeflateInputStream` with unlimited output and closing `in` on `close()`. */
+  /**
+   * Creates a `DeflateInputStream` with unlimited output and closing `in` on `close()`.
+   *
+   * @param in The in (`InputStream`).
+   */
   public DeflateInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
-  /** Creates a `DeflateInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited). */
+  /**
+   * Creates a `DeflateInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
+   *
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   */
   public DeflateInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
@@ -155,6 +173,9 @@ public class DeflateInputStream extends InputStream {
    * Creates a `DeflateInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
    *
    * @throws IllegalArgumentException If `in` is `null`.
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param closeUnderlying The close underlying (`boolean`).
    */
   public DeflateInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
@@ -260,17 +281,33 @@ public class ZlibOutputStream extends OutputStream {
   /** Whether the Zlib stream has already been finalized and written. */
   public boolean isFinished => finished;
 
-  /** Creates a `ZlibOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`. */
+  /**
+   * Creates a `ZlibOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
+   *
+   * @param out The out (`OutputStream`).
+   */
   public ZlibOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
   }
 
-  /** Creates a `ZlibOutputStream` with an explicit compression `level`. */
+  /**
+   * Creates a `ZlibOutputStream` with an explicit compression `level`.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   */
   public ZlibOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, true);
   }
 
-  /** Creates a `ZlibOutputStream` with explicit `level` and `closeUnderlying` policy. */
+  /**
+   * Creates a `ZlibOutputStream` with explicit `level` and `closeUnderlying` policy.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   * @param closeUnderlying The close underlying (`boolean`).
+   * @throws IllegalArgumentException If target OutputStream cannot be null.
+   */
   public ZlibOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
@@ -370,17 +407,33 @@ public class ZlibInputStream extends InputStream {
   private ubyte[] decoded;
   private ulong pos;
 
-  /** Creates a `ZlibInputStream` with unlimited output and closing `in` on `close()`. */
+  /**
+   * Creates a `ZlibInputStream` with unlimited output and closing `in` on `close()`.
+   *
+   * @param in The in (`InputStream`).
+   */
   public ZlibInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
-  /** Creates a `ZlibInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited). */
+  /**
+   * Creates a `ZlibInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
+   *
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   */
   public ZlibInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
 
-  /** Creates a `ZlibInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy. */
+  /**
+   * Creates a `ZlibInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
+   *
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param closeUnderlying The close underlying (`boolean`).
+   * @throws IllegalArgumentException If source InputStream cannot be null.
+   */
   public ZlibInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;
@@ -491,17 +544,32 @@ public class GzipOutputStream extends OutputStream {
   /** Whether the Gzip member has already been finalized and written. */
   public boolean isFinished => finished;
 
-  /** Creates a `GzipOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`. */
+  /**
+   * Creates a `GzipOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
+   *
+   * @param out The out (`OutputStream`).
+   */
   public GzipOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, "", "", 0u32, true);
   }
 
-  /** Creates a `GzipOutputStream` with an explicit compression `level`. */
+  /**
+   * Creates a `GzipOutputStream` with an explicit compression `level`.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   */
   public GzipOutputStream(OutputStream out, CompressionLevel level) {
     this(out, level, "", "", 0u32, true);
   }
 
-  /** Creates a `GzipOutputStream` with explicit `level` and `closeUnderlying` policy. */
+  /**
+   * Creates a `GzipOutputStream` with explicit `level` and `closeUnderlying` policy.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   * @param closeUnderlying The close underlying (`boolean`).
+   */
   public GzipOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     this(out, level, "", "", 0u32, closeUnderlying);
   }
@@ -509,6 +577,14 @@ public class GzipOutputStream extends OutputStream {
   /**
    * Creates a `GzipOutputStream` with explicit `level`, header metadata
    * (`filename`, `comment`, Unix `mtime`), and `closeUnderlying` policy.
+   *
+   * @param out The out (`OutputStream`).
+   * @param level Compression level.
+   * @param filename The filename (`string`).
+   * @param comment The comment (`string`).
+   * @param mtime The mtime (`uint`).
+   * @param closeUnderlying The close underlying (`boolean`).
+   * @throws IllegalArgumentException If target OutputStream cannot be null.
    */
   public GzipOutputStream(
     OutputStream out,
@@ -621,17 +697,33 @@ public class GzipInputStream extends InputStream {
   private ubyte[] decoded;
   private ulong pos;
 
-  /** Creates a `GzipInputStream` with unlimited output and closing `in` on `close()`. */
+  /**
+   * Creates a `GzipInputStream` with unlimited output and closing `in` on `close()`.
+   *
+   * @param in The in (`InputStream`).
+   */
   public GzipInputStream(InputStream in) {
     this(in, 0ul, true);
   }
 
-  /** Creates a `GzipInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited). */
+  /**
+   * Creates a `GzipInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
+   *
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   */
   public GzipInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
   }
 
-  /** Creates a `GzipInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy. */
+  /**
+   * Creates a `GzipInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
+   *
+   * @param in The in (`InputStream`).
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param closeUnderlying The close underlying (`boolean`).
+   * @throws IllegalArgumentException If source InputStream cannot be null.
+   */
   public GzipInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
     this.ownsFd = false;

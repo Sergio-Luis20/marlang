@@ -46,9 +46,14 @@ public const string OID_EXT_EKU           = "2.5.29.37";
 /**
  * Thrown when decoding malformed or non-canonical ASN.1 DER data.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Asn1Exception extends SecurityException {
+  /**
+   * Constructs a new `Asn1Exception` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public Asn1Exception(string message) {
     super(message);
   }
@@ -59,7 +64,7 @@ public class Asn1Exception extends SecurityException {
  * its complete `raw` TLV bytes (tag + length + value).
  *
  * @see Asn1Reader
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct Asn1Element {
   /** Single-byte DER tag octet. */
@@ -69,12 +74,22 @@ public struct Asn1Element {
   /** Value payload bytes without tag or length header. */
   public ubyte[] content;
 
+  /**
+   * Constructs a new `Asn1Element` instance.
+   */
   public Asn1Element() {
     this.tag = 0;
     this.raw = new ubyte[0];
     this.content = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `Asn1Element` instance.
+   *
+   * @param tag Authentication tag bytes.
+   * @param raw The raw (`ubyte[]`).
+   * @param content The content (`ubyte[]`).
+   */
   public Asn1Element(ubyte tag, ubyte[] raw, ubyte[] content) {
     this.tag = tag;
     this.raw = raw;
@@ -111,7 +126,13 @@ private void append_u64_dec(ArrayList<ubyte> dst, ulong val) {
   }
 }
 
-/** Decodes DER OID value bytes (without tag/length) into a dotted string (e.g. `"1.2.840.113549.1.1.11"`). */
+/**
+ * Decodes DER OID value bytes (without tag/length) into a dotted string (e.g. `"1.2.840.113549.1.1.11"`).
+ *
+ * @param content The content (`Slice<const ubyte>`).
+ * @return The resulting `string` value.
+ * @throws Asn1Exception If aSN.1 OID cannot be empty.
+ */
 public string asn1_decode_oid(Slice<const ubyte> content) {
   if (content.length == 0) {
     throw new Asn1Exception("ASN.1 OID cannot be empty");
@@ -162,7 +183,13 @@ public string asn1_decode_oid(Slice<const ubyte> content) {
   return string.fromBytes(out.toArray());
 }
 
-/** Encodes a dotted OID string (e.g. `"2.5.4.3"`) into DER OID value bytes (without tag/length). */
+/**
+ * Encodes a dotted OID string (e.g. `"2.5.4.3"`) into DER OID value bytes (without tag/length).
+ *
+ * @param dotted The dotted (`string`).
+ * @return The resulting `ubyte[]` value.
+ * @throws Asn1Exception If the operation fails with `Asn1Exception`.
+ */
 public ubyte[] asn1_encode_oid_value(string dotted) {
   if (dotted.length < 3) {
     throw new Asn1Exception("Invalid OID string: '\{dotted}'");
@@ -236,12 +263,17 @@ public ubyte[] asn1_encode_oid_value(string dotted) {
  *
  * @see Asn1Writer
  * @see Asn1Element
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Asn1Reader {
   private ubyte[] buf;
   private ulong pos;
 
+  /**
+   * Constructs a new `Asn1Reader` instance.
+   *
+   * @param data Input byte data.
+   */
   public Asn1Reader(Slice<const ubyte> data) {
     this.buf = new ubyte[data.length];
     if (data.length > 0) {
@@ -259,7 +291,12 @@ public class Asn1Reader {
   /** Current byte cursor position. */
   public ulong position => pos;
 
-  /** Peeks at the next tag byte without advancing, throwing `Asn1Exception` at EOF. */
+  /**
+   * Peeks at the next tag byte without advancing, throwing `Asn1Exception` at EOF.
+   *
+   * @return The resulting `ubyte` value.
+   * @throws Asn1Exception If unexpected end of ASN.1 DER stream.
+   */
   public ubyte peekTag() {
     if (pos >= buf.length) {
       throw new Asn1Exception("Unexpected end of ASN.1 DER stream");
@@ -267,14 +304,23 @@ public class Asn1Reader {
     return buf[pos];
   }
 
-  /** Throws `Asn1Exception` if trailing unread bytes remain. */
+  /**
+   * Throws `Asn1Exception` if trailing unread bytes remain.
+   *
+   * @throws Asn1Exception If the operation fails with `Asn1Exception`.
+   */
   public void expectEnd() {
     if (pos != buf.length) {
       throw new Asn1Exception("Unexpected trailing bytes in ASN.1 DER structure (\{buf.length - pos} bytes left)");
     }
   }
 
-  /** Reads the next TLV element strictly according to DER rules. */
+  /**
+   * Reads the next TLV element strictly according to DER rules.
+   *
+   * @return The resulting `Asn1Element` value.
+   * @throws Asn1Exception If truncated ASN.1 DER TLV header.
+   */
   public Asn1Element readElement() {
     if (pos + 2 > buf.length) {
       throw new Asn1Exception("Truncated ASN.1 DER TLV header");
@@ -328,7 +374,13 @@ public class Asn1Reader {
     return Asn1Element(tag, raw, content);
   }
 
-  /** Reads an element and asserts that its tag equals `expectedTag`. */
+  /**
+   * Reads an element and asserts that its tag equals `expectedTag`.
+   *
+   * @param expectedTag The expected tag (`ubyte`).
+   * @return The resulting `Asn1Element` value.
+   * @throws Asn1Exception If the operation fails with `Asn1Exception`.
+   */
   public Asn1Element readTag(ubyte expectedTag) {
     Asn1Element el = readElement();
     if (el.tag != expectedTag) {
@@ -337,17 +389,30 @@ public class Asn1Reader {
     return el;
   }
 
-  /** Reads a `SEQUENCE` (`0x30`) and returns a sub-reader over its contents. */
+  /**
+   * Reads a `SEQUENCE` (`0x30`) and returns a sub-reader over its contents.
+   *
+   * @return The resulting `Asn1Reader` value.
+   */
   public Asn1Reader readSequence() {
     return new Asn1Reader(readTag(ASN1_TAG_SEQUENCE).content);
   }
 
-  /** Reads a `SET` (`0x31`) and returns a sub-reader over its contents. */
+  /**
+   * Reads a `SET` (`0x31`) and returns a sub-reader over its contents.
+   *
+   * @return The resulting `Asn1Reader` value.
+   */
   public Asn1Reader readSet() {
     return new Asn1Reader(readTag(ASN1_TAG_SET).content);
   }
 
-  /** Reads a DER `BOOLEAN` (`0x01`, enforcing `0x00` or `0xFF`). */
+  /**
+   * Reads a DER `BOOLEAN` (`0x01`, enforcing `0x00` or `0xFF`).
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   * @throws Asn1Exception If aSN.1 BOOLEAN must be 1 byte.
+   */
   public boolean readBoolean() {
     Asn1Element el = readTag(ASN1_TAG_BOOLEAN);
     if (el.content.length != 1) {
@@ -358,7 +423,11 @@ public class Asn1Reader {
     throw new Asn1Exception("Non-canonical DER BOOLEAN value");
   }
 
-  /** Reads a DER `NULL` (`0x05`, empty content). */
+  /**
+   * Reads a DER `NULL` (`0x05`, empty content).
+   *
+   * @throws Asn1Exception If aSN.1 NULL must have length 0.
+   */
   public void readNull() {
     Asn1Element el = readTag(ASN1_TAG_NULL);
     if (el.content.length != 0) {
@@ -366,7 +435,12 @@ public class Asn1Reader {
     }
   }
 
-  /** Reads a DER `INTEGER` (`0x02`) as a signed `math.BigInt`, enforcing minimal encoding. */
+  /**
+   * Reads a DER `INTEGER` (`0x02`) as a signed `math.BigInt`, enforcing minimal encoding.
+   *
+   * @return The resulting `BigInt` value.
+   * @throws Asn1Exception If aSN.1 INTEGER cannot be empty.
+   */
   public BigInt readInteger() {
     Asn1Element el = readTag(ASN1_TAG_INTEGER);
     if (el.content.length == 0) {
@@ -382,7 +456,12 @@ public class Asn1Reader {
     return BigInt.fromSignedBytesBE(el.content);
   }
 
-  /** Reads a non-negative DER `INTEGER` (`0x02`) as a `math.BigUInt`. */
+  /**
+   * Reads a non-negative DER `INTEGER` (`0x02`) as a `math.BigUInt`.
+   *
+   * @return The resulting `BigUInt` value.
+   * @throws Asn1Exception If expected non-negative ASN.1 INTEGER.
+   */
   public BigUInt readUnsignedInteger() {
     BigInt v = readInteger();
     if (v.isNegative) {
@@ -391,12 +470,21 @@ public class Asn1Reader {
     return v.magnitude();
   }
 
-  /** Reads a DER `OCTET STRING` (`0x04`). */
+  /**
+   * Reads a DER `OCTET STRING` (`0x04`).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] readOctetString() {
     return readTag(ASN1_TAG_OCTET_STRING).content;
   }
 
-  /** Reads a DER `BIT STRING` (`0x03`), returning its raw payload bytes (requiring `0` unused bits). */
+  /**
+   * Reads a DER `BIT STRING` (`0x03`), returning its raw payload bytes (requiring `0` unused bits).
+   *
+   * @return The resulting `ubyte[]` value.
+   * @throws Asn1Exception If aSN.1 BIT STRING missing unused-bits byte.
+   */
   public ubyte[] readBitStringBytes() {
     Asn1Element el = readTag(ASN1_TAG_BIT_STRING);
     if (el.content.length == 0) {
@@ -413,12 +501,21 @@ public class Asn1Reader {
     return out;
   }
 
-  /** Reads a DER `OBJECT IDENTIFIER` (`0x06`) as a dotted string. */
+  /**
+   * Reads a DER `OBJECT IDENTIFIER` (`0x06`) as a dotted string.
+   *
+   * @return The resulting `string` value.
+   */
   public string readOid() {
     return asn1_decode_oid(readTag(ASN1_TAG_OID).content);
   }
 
-  /** Reads a DER string element (`UTF8String`, `PrintableString`, `IA5String`, `TeletexString`, or `BMPString`). */
+  /**
+   * Reads a DER string element (`UTF8String`, `PrintableString`, `IA5String`, `TeletexString`, or `BMPString`).
+   *
+   * @return The resulting `string` value.
+   * @throws Asn1Exception If invalid BMPString byte length.
+   */
   public string readString() {
     Asn1Element el = readElement();
     if (el.tag == ASN1_TAG_UTF8_STRING
@@ -456,11 +553,14 @@ public class Asn1Reader {
  * Builder for canonical **ASN.1 DER** structures.
  *
  * @see Asn1Reader
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Asn1Writer {
   private ArrayList<ubyte> buf;
 
+  /**
+   * Constructs a new `Asn1Writer` instance.
+   */
   public Asn1Writer() {
     this.buf = new ArrayList<ubyte>(64);
   }
@@ -486,7 +586,13 @@ public class Asn1Writer {
     }
   }
 
-  /** Appends an arbitrary DER TLV (`tag || derLength(content.length) || content`). */
+  /**
+   * Appends an arbitrary DER TLV (`tag || derLength(content.length) || content`).
+   *
+   * @param tag Authentication tag bytes.
+   * @param content The content (`Slice<const ubyte>`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeTlv(ubyte tag, Slice<const ubyte> content) {
     buf.add(tag);
     writeLength(content.length);
@@ -496,7 +602,12 @@ public class Asn1Writer {
     return this;
   }
 
-  /** Appends already-encoded raw DER bytes verbatim. */
+  /**
+   * Appends already-encoded raw DER bytes verbatim.
+   *
+   * @param rawDer The raw der (`Slice<const ubyte>`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeRaw(Slice<const ubyte> rawDer) {
     for (ulong i = 0; i < rawDer.length; i++) {
       buf.add(rawDer.buffer[i]);
@@ -504,27 +615,62 @@ public class Asn1Writer {
     return this;
   }
 
+  /**
+   * Performs `writeBoolean`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeBoolean(boolean value) {
     ubyte[1] b = { value ? 0xFFu8 : 0x00u8 };
     return writeTlv(ASN1_TAG_BOOLEAN, b);
   }
 
+  /**
+   * Performs `writeNull`.
+   *
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeNull() {
     return writeTlv(ASN1_TAG_NULL, new ubyte[0]);
   }
 
+  /**
+   * Performs `writeInteger`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeInteger(BigInt value) {
     return writeTlv(ASN1_TAG_INTEGER, value.toSignedBytesBE());
   }
 
+  /**
+   * Performs `writeUnsignedInteger`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeUnsignedInteger(BigUInt value) {
     return writeTlv(ASN1_TAG_INTEGER, BigInt.of(value).toSignedBytesBE());
   }
 
+  /**
+   * Performs `writeOctetString`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeOctetString(Slice<const ubyte> data) {
     return writeTlv(ASN1_TAG_OCTET_STRING, data);
   }
 
+  /**
+   * Performs `writeBitString`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeBitString(Slice<const ubyte> data) {
     ubyte[] payload = new ubyte[data.length + 1];
     payload[0] = 0;
@@ -534,27 +680,62 @@ public class Asn1Writer {
     return writeTlv(ASN1_TAG_BIT_STRING, payload);
   }
 
+  /**
+   * Performs `writeOid`.
+   *
+   * @param dottedOid The dotted oid (`string`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeOid(string dottedOid) {
     return writeTlv(ASN1_TAG_OID, asn1_encode_oid_value(dottedOid));
   }
 
+  /**
+   * Performs `writeUtf8String`.
+   *
+   * @param text Input text string.
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeUtf8String(string text) {
     return writeTlv(ASN1_TAG_UTF8_STRING, text.toBytes());
   }
 
+  /**
+   * Performs `writeSequence`.
+   *
+   * @param body The body (`Slice<const ubyte>`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeSequence(Slice<const ubyte> body) {
     return writeTlv(ASN1_TAG_SEQUENCE, body);
   }
 
+  /**
+   * Performs `writeSet`.
+   *
+   * @param body The body (`Slice<const ubyte>`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeSet(Slice<const ubyte> body) {
     return writeTlv(ASN1_TAG_SET, body);
   }
 
+  /**
+   * Performs `writeContextExplicit`.
+   *
+   * @param tagNumber The tag number (`ubyte`).
+   * @param body The body (`Slice<const ubyte>`).
+   * @return The resulting `Asn1Writer` value.
+   */
   public Asn1Writer writeContextExplicit(ubyte tagNumber, Slice<const ubyte> body) {
     return writeTlv((ubyte) (0xA0 | (tagNumber & 0x1F)), body);
   }
 
-  /** Returns the accumulated DER bytes. */
+  /**
+   * Returns the accumulated DER bytes.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toBytes() {
     return buf.toArray();
   }

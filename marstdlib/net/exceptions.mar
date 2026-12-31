@@ -6,7 +6,7 @@ import parent net;
  * Extends `mario.IOException` so network I/O integrates seamlessly with generic
  * stream error handling while exposing the underlying OS error code (`errorCode`).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class NetException extends IOException {
   private int code;
@@ -14,16 +14,33 @@ public class NetException extends IOException {
   /** Underlying platform socket error code (Winsock WSA error or POSIX `errno`, `0` if none). */
   public int errorCode => code;
 
+  /**
+   * Constructs a new `NetException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public NetException(string message) {
     super(message);
     this.code = 0;
   }
 
+  /**
+   * Constructs a new `NetException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param errorCode The error code (`int`).
+   */
   public NetException(string message, int errorCode) {
     super(message);
     this.code = errorCode;
   }
 
+  /**
+   * Constructs a new `NetException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public NetException(string message, Throwable cause) {
     super(message, cause);
     this.code = 0;
@@ -33,13 +50,24 @@ public class NetException extends IOException {
 /**
  * Thrown when DNS resolution cannot resolve a hostname or service.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class UnknownHostException extends NetException {
+  /**
+   * Constructs a new `UnknownHostException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public UnknownHostException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `UnknownHostException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param errorCode The error code (`int`).
+   */
   public UnknownHostException(string message, int errorCode) {
     super(message, errorCode);
   }
@@ -49,13 +77,24 @@ public class UnknownHostException extends NetException {
  * Thrown when establishing a remote TCP connection fails (e.g. connection refused
  * or host unreachable).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ConnectException extends NetException {
+  /**
+   * Constructs a new `ConnectException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public ConnectException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `ConnectException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param errorCode The error code (`int`).
+   */
   public ConnectException(string message, int errorCode) {
     super(message, errorCode);
   }
@@ -65,13 +104,24 @@ public class ConnectException extends NetException {
  * Thrown when binding a socket to a local address or port fails (e.g. address
  * already in use or permission denied).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BindException extends NetException {
+  /**
+   * Constructs a new `BindException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public BindException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `BindException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param errorCode The error code (`int`).
+   */
   public BindException(string message, int errorCode) {
     super(message, errorCode);
   }
@@ -81,13 +131,24 @@ public class BindException extends NetException {
  * Thrown when a connect, accept, read, or write socket operation exceeds its
  * configured `Duration` timeout.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class SocketTimeoutException extends NetException {
+  /**
+   * Constructs a new `SocketTimeoutException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public SocketTimeoutException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs a new `SocketTimeoutException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param errorCode The error code (`int`).
+   */
   public SocketTimeoutException(string message, int errorCode) {
     super(message, errorCode);
   }
@@ -96,7 +157,7 @@ public class SocketTimeoutException extends NetException {
 /**
  * Half-close direction passed to `TcpStream.shutdown(ShutdownMode)`.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum ShutdownMode : int {
   /** Disables further receives on the socket (`SHUT_RD` / `SD_RECEIVE`). */
@@ -111,7 +172,7 @@ public enum ShutdownMode : int {
  * Thrown when a TLS handshake, certificate/hostname verification, record
  * decryption, or TLS alert fails.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TlsException extends NetException {
   private int alertVal;
@@ -119,16 +180,33 @@ public class TlsException extends NetException {
   /** RFC 8446 TLS AlertDescription code (`-1` if not associated with a wire alert). */
   public int alertCode => alertVal;
 
+  /**
+   * Constructs a new `TlsException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public TlsException(string message) {
     super(message);
     this.alertVal = -1;
   }
 
+  /**
+   * Constructs a new `TlsException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param alertCode The alert code (`int`).
+   */
   public TlsException(string message, int alertCode) {
     super(message, alertCode);
     this.alertVal = alertCode;
   }
 
+  /**
+   * Constructs a new `TlsException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public TlsException(string message, Throwable cause) {
     super(message, cause);
     this.alertVal = -1;
@@ -138,7 +216,7 @@ public class TlsException extends NetException {
 /**
  * Thrown when negotiating a SOCKS5 or HTTP `CONNECT` proxy tunnel fails.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ProxyException extends NetException {
   private int statusVal;
@@ -146,11 +224,22 @@ public class ProxyException extends NetException {
   /** SOCKS5 reply code (`0x01..0x08`) or HTTP status code (e.g. `407`), or `0` if none. */
   public int statusCode => statusVal;
 
+  /**
+   * Constructs a new `ProxyException` instance.
+   *
+   * @param message Human-readable error message.
+   */
   public ProxyException(string message) {
     super(message);
     this.statusVal = 0;
   }
 
+  /**
+   * Constructs a new `ProxyException` instance.
+   *
+   * @param message Human-readable error message.
+   * @param statusCode The status code (`int`).
+   */
   public ProxyException(string message, int statusCode) {
     super(message, statusCode);
     this.statusVal = statusCode;

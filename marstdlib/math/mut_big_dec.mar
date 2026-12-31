@@ -10,7 +10,7 @@ import parent math;
  * @see BigDec
  * @see RoundingMode
  * @see MutBigInt
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
   internal MutBigInt unscaledVal;
@@ -22,59 +22,130 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     this.scaleVal = 0;
   }
 
-  /** Creates a mutable decimal initialized from a `long` (scale `0`). */
+  /**
+   * Creates a mutable decimal initialized from a `long` (scale `0`).
+   *
+   * @param value Value to process or store.
+   */
   public MutBigDec(long value) {
     this.unscaledVal = new MutBigInt(value);
     this.scaleVal = 0;
   }
 
-  /** Creates a mutable decimal initialized to `unscaled * 10^(-scale)`. */
+  /**
+   * Creates a mutable decimal initialized to `unscaled * 10^(-scale)`.
+   *
+   * @param unscaled The unscaled (`long`).
+   * @param scale The scale (`int`).
+   */
   public MutBigDec(long unscaled, int scale) {
     this.unscaledVal = new MutBigInt(unscaled);
     this.scaleVal = scale;
   }
 
-  /** Creates a mutable copy of an immutable `BigDec`. */
+  /**
+   * Creates a mutable copy of an immutable `BigDec`.
+   *
+   * @param value Value to process or store.
+   * @throws NullPointerException If value must not be null.
+   */
   public MutBigDec(BigDec value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     this.unscaledVal = new MutBigInt(value.unscaledValue);
     this.scaleVal = value.scale;
   }
 
-  /** Factory creating a `MutBigDec` from a `long`. */
+  /**
+   * Factory creating a `MutBigDec` from a `long`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec of(long value) { return new MutBigDec(value); }
-  /** Factory creating a `MutBigDec` from `unscaled * 10^(-scale)`. */
+  /**
+   * Factory creating a `MutBigDec` from `unscaled * 10^(-scale)`.
+   *
+   * @param unscaled The unscaled (`long`).
+   * @param scale The scale (`int`).
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec of(long unscaled, int scale) { return new MutBigDec(unscaled, scale); }
-  /** Factory creating a `MutBigDec` from a `ulong`. */
+  /**
+   * Factory creating a `MutBigDec` from a `ulong`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec ofULong(ulong value) { return new MutBigDec(BigDec.ofULong(value)); }
-  /** Factory creating a `MutBigDec` from a `BigInt` with scale `0`. */
+  /**
+   * Factory creating a `MutBigDec` from a `BigInt` with scale `0`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec of(BigInt value) { return new MutBigDec(BigDec.of(value)); }
-  /** Factory creating a `MutBigDec` from `unscaled * 10^(-scale)`. */
+  /**
+   * Factory creating a `MutBigDec` from `unscaled * 10^(-scale)`.
+   *
+   * @param unscaled The unscaled (`BigInt`).
+   * @param scale The scale (`int`).
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec of(BigInt unscaled, int scale) { return new MutBigDec(BigDec.of(unscaled, scale)); }
-  /** Factory creating a `MutBigDec` from an immutable `BigDec`. */
+  /**
+   * Factory creating a `MutBigDec` from an immutable `BigDec`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec of(BigDec value) { return new MutBigDec(value); }
-  /** Factory creating a `MutBigDec` from a `double`. */
+  /**
+   * Factory creating a `MutBigDec` from a `double`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec ofDouble(double value) { return new MutBigDec(BigDec.ofDouble(value)); }
-  /** Parses a decimal/scientific string into a `MutBigDec`. */
+  /**
+   * Parses a decimal/scientific string into a `MutBigDec`.
+   *
+   * @param text Input text string.
+   * @return The resulting `MutBigDec` value.
+   */
   public static MutBigDec parse(string text) { return new MutBigDec(BigDec.parse(text)); }
 
   // ==================== Setters & In-Place Mutators ====================
 
-  /** Resets this decimal to `0` with scale `0`. */
+  /**
+   * Resets this decimal to `0` with scale `0`.
+   *
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec setZero() {
     unscaledVal.setZero();
     scaleVal = 0;
     return this;
   }
 
-  /** Assigns a `long` (scale `0`) to this `MutBigDec`. */
+  /**
+   * Assigns a `long` (scale `0`) to this `MutBigDec`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec set(long value) {
     unscaledVal.set(value);
     scaleVal = 0;
     return this;
   }
 
-  /** Assigns an immutable `BigDec` to this `MutBigDec`. */
+  /**
+   * Assigns an immutable `BigDec` to this `MutBigDec`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If value must not be null.
+   */
   public MutBigDec set(BigDec value) {
     if (value == null) throw new NullPointerException("value must not be null.");
     unscaledVal.set(value.unscaledValue);
@@ -82,7 +153,13 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Copies another `MutBigDec` into this `MutBigDec`. */
+  /**
+   * Copies another `MutBigDec` into this `MutBigDec`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec set(MutBigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) return this;
@@ -91,24 +168,42 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Negates this decimal in place (`this = -this`). */
+  /**
+   * Negates this decimal in place (`this = -this`).
+   *
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec negateInPlace() {
     unscaledVal.negateInPlace();
     return this;
   }
 
-  /** Replaces this decimal with `|this|` in place. */
+  /**
+   * Replaces this decimal with `|this|` in place.
+   *
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec absInPlace() {
     unscaledVal.absInPlace();
     return this;
   }
 
-  /** Rescales this decimal in place to `newScale` using `mode`. */
+  /**
+   * Rescales this decimal in place to `newScale` using `mode`.
+   *
+   * @param newScale The new scale (`int`).
+   * @param mode The mode (`RoundingMode`).
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec setScaleInPlace(int newScale, RoundingMode mode) {
     return set(toBigDec().setScale(newScale, mode));
   }
 
-  /** Removes trailing zeros from this decimal in place. */
+  /**
+   * Removes trailing zeros from this decimal in place.
+   *
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec stripTrailingZerosInPlace() {
     if (unscaledVal.isZero) {
       scaleVal = 0;
@@ -128,25 +223,46 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Multiplies in place by `10^n`. */
+  /**
+   * Multiplies in place by `10^n`.
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec scaleByPowerOfTenInPlace(int n) {
     scaleVal = bd_checked_scale((long) scaleVal - (long) n);
     return this;
   }
 
-  /** Moves the decimal point `n` places left in place (`this *= 10^(-n)`). */
+  /**
+   * Moves the decimal point `n` places left in place (`this *= 10^(-n)`).
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec movePointLeftInPlace(int n) {
     scaleVal = bd_checked_scale((long) scaleVal + (long) n);
     return this;
   }
 
-  /** Moves the decimal point `n` places right in place (`this *= 10^n`). */
+  /**
+   * Moves the decimal point `n` places right in place (`this *= 10^n`).
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec movePointRightInPlace(int n) {
     scaleVal = bd_checked_scale((long) scaleVal - (long) n);
     return this;
   }
 
-  /** Adds an immutable `BigDec` in place (`this += other`). */
+  /**
+   * Adds an immutable `BigDec` in place (`this += other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec addAssign(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (scaleVal == other.scale) {
@@ -166,7 +282,13 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Adds another `MutBigDec` in place (`this += other`). */
+  /**
+   * Adds another `MutBigDec` in place (`this += other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec addAssign(MutBigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) {
@@ -176,7 +298,12 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return addAssign(other.toBigDec());
   }
 
-  /** Adds a `long` integer in place (`this += other`). */
+  /**
+   * Adds a `long` integer in place (`this += other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec addAssign(long other) {
     if (other == 0) return this;
     if (scaleVal == 0) {
@@ -186,13 +313,25 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return addAssign(BigDec.of(other));
   }
 
-  /** Subtracts an immutable `BigDec` in place (`this -= other`). */
+  /**
+   * Subtracts an immutable `BigDec` in place (`this -= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec subAssign(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return addAssign(other.negate());
   }
 
-  /** Subtracts another `MutBigDec` in place (`this -= other`). */
+  /**
+   * Subtracts another `MutBigDec` in place (`this -= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec subAssign(MutBigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (other === this) {
@@ -202,7 +341,12 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return addAssign(other.toBigDec().negate());
   }
 
-  /** Subtracts a `long` integer in place (`this -= other`). */
+  /**
+   * Subtracts a `long` integer in place (`this -= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec subAssign(long other) {
     if (other == 0) return this;
     if (scaleVal == 0) {
@@ -212,7 +356,13 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return addAssign(BigDec.of(other).negate());
   }
 
-  /** Multiplies in place by an immutable `BigDec` (`this *= other`). */
+  /**
+   * Multiplies in place by an immutable `BigDec` (`this *= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec mulAssign(BigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     scaleVal = bd_checked_scale((long) scaleVal + (long) other.scale);
@@ -220,7 +370,13 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Multiplies in place by another `MutBigDec` (`this *= other`). */
+  /**
+   * Multiplies in place by another `MutBigDec` (`this *= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public MutBigDec mulAssign(MutBigDec other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     scaleVal = bd_checked_scale((long) scaleVal + (long) other.scaleVal);
@@ -228,29 +384,60 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
     return this;
   }
 
-  /** Multiplies in place by a `long` (`this *= other`). */
+  /**
+   * Multiplies in place by a `long` (`this *= other`).
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec mulAssign(long other) {
     unscaledVal.mulAssign(other);
     return this;
   }
 
-  /** Divides in place by an immutable `BigDec` rounded to `targetScale` using `mode`. */
+  /**
+   * Divides in place by an immutable `BigDec` rounded to `targetScale` using `mode`.
+   *
+   * @param divisor The divisor (`BigDec`).
+   * @param targetScale The target scale (`int`).
+   * @param mode The mode (`RoundingMode`).
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec divAssign(BigDec divisor, int targetScale, RoundingMode mode) {
     return set(toBigDec().div(divisor, targetScale, mode));
   }
 
-  /** Divides in place by another `MutBigDec` rounded to `targetScale` using `mode`. */
+  /**
+   * Divides in place by another `MutBigDec` rounded to `targetScale` using `mode`.
+   *
+   * @param divisor The divisor (`MutBigDec`).
+   * @param targetScale The target scale (`int`).
+   * @param mode The mode (`RoundingMode`).
+   * @return The resulting `MutBigDec` value.
+   * @throws NullPointerException If divisor must not be null.
+   */
   public MutBigDec divAssign(MutBigDec divisor, int targetScale, RoundingMode mode) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
     return set(toBigDec().div(divisor.toBigDec(), targetScale, mode));
   }
 
-  /** Raises this decimal in place to non-negative `exponent`. */
+  /**
+   * Raises this decimal in place to non-negative `exponent`.
+   *
+   * @param exponent The exponent (`int`).
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec powAssign(int exponent) {
     return set(toBigDec().pow(exponent));
   }
 
-  /** Replaces this decimal in place with `sqrt(this)` rounded to `targetScale` using `mode`. */
+  /**
+   * Replaces this decimal in place with `sqrt(this)` rounded to `targetScale` using `mode`.
+   *
+   * @param targetScale The target scale (`int`).
+   * @param mode The mode (`RoundingMode`).
+   * @return The resulting `MutBigDec` value.
+   */
   public MutBigDec sqrtInPlace(int targetScale, RoundingMode mode) {
     return set(toBigDec().sqrt(targetScale, mode));
   }
@@ -264,16 +451,46 @@ public class MutBigDec implements Comparable<MutBigDec>, Cloneable {
   public int signum => unscaledVal.signum;
   public ulong precision => toBigDec().precision;
 
-  /** Materializes an immutable `BigDec` snapshot of the current value. */
+  /**
+   * Materializes an immutable `BigDec` snapshot of the current value.
+   *
+   * @return The resulting `BigDec` value.
+   */
   public BigDec toBigDec() {
     return new BigDec(unscaledVal.toBigInt(), scaleVal);
   }
 
+  /**
+   * Performs `toBigInt`.
+   *
+   * @return The resulting `BigInt` value.
+   */
   public BigInt toBigInt() { return toBigDec().toBigInt(); }
+  /**
+   * Performs `toLong`.
+   *
+   * @return The resulting `long` value.
+   */
   public long toLong() { return toBigDec().toLong(); }
+  /**
+   * Performs `toDouble`.
+   *
+   * @return The resulting `double` value.
+   */
   public double toDouble() { return toBigDec().toDouble(); }
+  /**
+   * Performs `toPlainString`.
+   *
+   * @return The resulting `string` value.
+   */
   public string toPlainString() { return toBigDec().toPlainString(); }
 
+  /**
+   * Performs `strictEquals`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean strictEquals(MutBigDec other) {
     if (other == null) return false;
     return scaleVal == other.scaleVal && unscaledVal.equals(other.unscaledVal);

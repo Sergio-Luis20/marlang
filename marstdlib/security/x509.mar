@@ -315,7 +315,7 @@ private Maybe<ubyte[]> x509_try_parse_ipv6_bytes(string text) {
  *
  * @see TrustStore
  * @see Asn1Reader
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class X509Certificate {
   private int certVersion;
@@ -395,7 +395,12 @@ public class X509Certificate {
     this.rawDerVal = rawDerVal;
   }
 
-  /** Parses a single DER-encoded X.509 certificate. */
+  /**
+   * Parses a single DER-encoded X.509 certificate.
+   *
+   * @param der The der (`Slice<const ubyte>`).
+   * @return The resulting `X509Certificate` value.
+   */
   public static X509Certificate fromDer(Slice<const ubyte> der) {
     ubyte[] rawCopy = new ubyte[der.length];
     if (der.length > 0) {
@@ -533,7 +538,13 @@ public class X509Certificate {
     );
   }
 
-  /** Parses the first `CERTIFICATE` PEM block in `pemText`. */
+  /**
+   * Parses the first `CERTIFICATE` PEM block in `pemText`.
+   *
+   * @param pemText The pem text (`string`).
+   * @return The resulting `X509Certificate` value.
+   * @throws SecurityException If no CERTIFICATE block found in PEM input.
+   */
   public static X509Certificate fromPem(string pemText) {
     PemBlock[] blocks = pem_decode_all(pemText);
     for (ulong i = 0; i < blocks.length; i++) {
@@ -544,7 +555,12 @@ public class X509Certificate {
     throw new SecurityException("No CERTIFICATE block found in PEM input");
   }
 
-  /** Parses all `CERTIFICATE` PEM blocks in `pemBundle` (e.g., certificate chains or CA bundles). */
+  /**
+   * Parses all `CERTIFICATE` PEM blocks in `pemBundle` (e.g., certificate chains or CA bundles).
+   *
+   * @param pemBundle The pem bundle (`string`).
+   * @return The resulting `X509Certificate[]` value.
+   */
   public static X509Certificate[] listFromPem(string pemBundle) {
     PemBlock[] blocks = pem_decode_all(pemBundle);
     ArrayList<X509Certificate> list = new ArrayList<X509Certificate>(blocks.length);
@@ -603,27 +619,49 @@ public class X509Certificate {
   /** Original DER-encoded certificate bytes. */
   public ubyte[] rawDer => rawDerVal;
 
-  /** Computes the 32-byte SHA-256 fingerprint of this certificate's DER encoding. */
+  /**
+   * Computes the 32-byte SHA-256 fingerprint of this certificate's DER encoding.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] fingerprintSha256() {
     return sha256(rawDerVal);
   }
 
-  /** Computes the lowercase 64-char hexadecimal SHA-256 fingerprint. */
+  /**
+   * Computes the lowercase 64-char hexadecimal SHA-256 fingerprint.
+   *
+   * @return The resulting `string` value.
+   */
   public string fingerprintSha256Hex() {
     return bytes.hex_encode(sha256(rawDerVal));
   }
 
-  /** Returns `true` if `utcEpochSeconds` falls within `[notBeforeEpoch, notAfterEpoch]`. */
+  /**
+   * Returns `true` if `utcEpochSeconds` falls within `[notBeforeEpoch, notAfterEpoch]`.
+   *
+   * @param utcEpochSeconds The utc epoch seconds (`long`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean isValidAt(long utcEpochSeconds) {
     return utcEpochSeconds >= notBeforeVal && utcEpochSeconds <= notAfterVal;
   }
 
-  /** Returns `true` if this certificate is valid at the current OS UTC clock. */
+  /**
+   * Returns `true` if this certificate is valid at the current OS UTC clock.
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean isValidNow() {
     return isValidAt(native_security_utc_epoch_seconds());
   }
 
-  /** Returns `true` if this certificate has a matching SAN `iPAddress` entry. */
+  /**
+   * Returns `true` if this certificate has a matching SAN `iPAddress` entry.
+   *
+   * @param ipBytes The ip bytes (`Slice<const ubyte>`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean matchesIpBytes(Slice<const ubyte> ipBytes) {
     for (ulong i = 0; i < sanIpList.length; i++) {
       if (bytes.bytes_equal(sanIpList[i], ipBytes)) {
@@ -639,6 +677,9 @@ public class X509Certificate {
    * - If `host` parses as IPv4 or IPv6, matches against SAN `iPAddress` entries;
    * - Otherwise matches against SAN `dNSName` entries (including leftmost wildcard `*.example.com`);
    * - Falls back to `subjectCommonName` only when no SAN extension is present.
+   *
+   * @param host Hostname or IP address string.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean matchesHostname(string host) {
     if (host.length == 0) {
@@ -667,6 +708,9 @@ public class X509Certificate {
   /**
    * Cryptographically verifies that `this` certificate's `tbsBytes` were signed
    * by `issuer`'s public key.
+   *
+   * @param issuer The issuer (`X509Certificate`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean verifySignedBy(X509Certificate issuer) {
     if (issuer == null) {
@@ -714,7 +758,7 @@ public class X509Certificate {
  * X.509 certificate chains for TLS/HTTPS.
  *
  * @see X509Certificate
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TrustStore {
   private ArrayList<X509Certificate> roots;
@@ -723,12 +767,21 @@ public class TrustStore {
     this.roots = new ArrayList<X509Certificate>(16);
   }
 
-  /** Creates an empty `TrustStore`. */
+  /**
+   * Creates an empty `TrustStore`.
+   *
+   * @return The resulting `TrustStore` value.
+   */
   public static TrustStore empty() {
     return new TrustStore();
   }
 
-  /** Creates a `TrustStore` populated from a PEM bundle of root CA certificates. */
+  /**
+   * Creates a `TrustStore` populated from a PEM bundle of root CA certificates.
+   *
+   * @param pemBundle The pem bundle (`string`).
+   * @return The resulting `TrustStore` value.
+   */
   public static TrustStore fromPem(string pemBundle) {
     TrustStore ts = new TrustStore();
     ts.addPem(pemBundle);
@@ -740,6 +793,8 @@ public class TrustStore {
    * (Windows `ROOT` CryptoAPI store via `crypt32.dll`, or Linux/macOS system CA
    * PEM bundles / `SSL_CERT_FILE`), gracefully skipping certificates with
    * unsupported key algorithms or exotic DER extensions.
+   *
+   * @return The resulting `TrustStore` value.
    */
   public static TrustStore system() {
     TrustStore ts = new TrustStore();
@@ -757,13 +812,22 @@ public class TrustStore {
   /** Number of root certificates loaded in this trust store. */
   public ulong size => roots.size();
 
-  /** Adds a parsed root CA certificate to this trust store. */
+  /**
+   * Adds a parsed root CA certificate to this trust store.
+   *
+   * @param cert The cert (`X509Certificate`).
+   * @throws NullPointerException If cert must not be null.
+   */
   public void addCertificate(X509Certificate cert) {
     if (cert == null) throw new NullPointerException("cert must not be null.");
     roots.add(cert);
   }
 
-  /** Parses and adds all `CERTIFICATE` PEM blocks from `pemBundle`. */
+  /**
+   * Parses and adds all `CERTIFICATE` PEM blocks from `pemBundle`.
+   *
+   * @param pemBundle The pem bundle (`string`).
+   */
   public void addPem(string pemBundle) {
     X509Certificate[] list = X509Certificate.listFromPem(pemBundle);
     for (ulong i = 0; i < list.length; i++) {
@@ -771,7 +835,11 @@ public class TrustStore {
     }
   }
 
-  /** Returns a copy of all trusted root certificates. */
+  /**
+   * Returns a copy of all trusted root certificates.
+   *
+   * @return The resulting `X509Certificate[]` value.
+   */
   public X509Certificate[] certificates() {
     return roots.toArray();
   }
@@ -794,6 +862,9 @@ public class TrustStore {
    *    and cryptographic signature verification up to a trusted root anchor.
    *
    * @throws SecurityException If any validation step fails.
+   * @param chain The chain (`X509Certificate[]`).
+   * @param expectedHost The expected host (`string?`).
+   * @param utcEpochSeconds The utc epoch seconds (`long`).
    */
   public void verifyChain(X509Certificate[] chain, string? expectedHost, long utcEpochSeconds) {
     if (chain.length == 0) {
@@ -864,12 +935,24 @@ public class TrustStore {
     throw new SecurityException("Unable to verify certificate chain against any trusted root CA");
   }
 
-  /** Validates `chain` at the current OS UTC clock. */
+  /**
+   * Validates `chain` at the current OS UTC clock.
+   *
+   * @param chain The chain (`X509Certificate[]`).
+   * @param expectedHost The expected host (`string?`).
+   */
   public void verifyChainNow(X509Certificate[] chain, string? expectedHost) {
     verifyChain(chain, expectedHost, native_security_utc_epoch_seconds());
   }
 
-  /** Non-throwing boolean wrapper around `verifyChain`. */
+  /**
+   * Non-throwing boolean wrapper around `verifyChain`.
+   *
+   * @param chain The chain (`X509Certificate[]`).
+   * @param expectedHost The expected host (`string?`).
+   * @param utcEpochSeconds The utc epoch seconds (`long`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean isChainValid(X509Certificate[] chain, string? expectedHost, long utcEpochSeconds) {
     try {
       verifyChain(chain, expectedHost, utcEpochSeconds);
@@ -880,7 +963,11 @@ public class TrustStore {
   }
 }
 
-/** Returns the current UTC Unix timestamp in seconds from the OS clock. */
+/**
+ * Returns the current UTC Unix timestamp in seconds from the OS clock.
+ *
+ * @return The resulting `long` value.
+ */
 public long current_utc_epoch_seconds() {
   return native_security_utc_epoch_seconds();
 }

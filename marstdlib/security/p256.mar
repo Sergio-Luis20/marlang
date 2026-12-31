@@ -408,7 +408,7 @@ private boolean p256_valid_scalar(const ubyte* scalarBe32) {
  * @see p256_generate_keypair
  * @see p256_shared_secret
  * @see p256_ecdsa_sign
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct P256KeyPair {
   /** 32-byte big-endian private scalar in `[1, n-1]`. */
@@ -416,18 +416,33 @@ public struct P256KeyPair {
   /** 65-byte SEC1 uncompressed public key (`0x04 || X || Y`). */
   public ubyte[] publicKey;
 
+  /**
+   * Constructs a new `P256KeyPair` instance.
+   */
   public P256KeyPair() {
     this.privateKey = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `P256KeyPair` instance.
+   *
+   * @param privateKey The private key (`ubyte[]`).
+   * @param publicKey The public key (`ubyte[]`).
+   */
   public P256KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
     this.privateKey = privateKey;
     this.publicKey = publicKey;
   }
 }
 
-/** Derives the 65-byte SEC1 uncompressed P-256 public key from a 32-byte private scalar. */
+/**
+ * Derives the 65-byte SEC1 uncompressed P-256 public key from a 32-byte private scalar.
+ *
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If invalid P-256 private key scalar.
+ */
 public ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
     throw new IllegalArgumentException("Invalid P-256 private key scalar");
@@ -435,7 +450,11 @@ public ubyte[] p256_public_key(Slice<const ubyte> privateKey32) {
   return p256_encode_uncompressed(p256_scalarmult(p256_generator(), privateKey32.buffer));
 }
 
-/** Generates a fresh random NIST P-256 key pair using rejection sampling over the OS CSPRNG. */
+/**
+ * Generates a fresh random NIST P-256 key pair using rejection sampling over the OS CSPRNG.
+ *
+ * @return The resulting `P256KeyPair` value.
+ */
 public P256KeyPair p256_generate_keypair() {
   while (true) {
     ubyte[] cand = secure_random_bytes(32);
@@ -453,6 +472,10 @@ public P256KeyPair p256_generate_keypair() {
  * (`0x02/0x03 || X`) SEC1 peer public keys, rejecting off-curve points.
  *
  * @throws SecurityException If the peer public key is invalid or off-curve.
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @param peerPublicKey The peer public key (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If invalid P-256 private key scalar.
  */
 public ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
@@ -481,7 +504,7 @@ public ubyte[] p256_shared_secret(Slice<const ubyte> privateKey32, Slice<const u
  *
  * @see p256_ecdsa_sign
  * @see p256_ecdsa_verify
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct EcdsaSignature {
   /** 32-byte big-endian `r` component. */
@@ -489,22 +512,41 @@ public struct EcdsaSignature {
   /** 32-byte big-endian `s` component. */
   public ubyte[] s;
 
+  /**
+   * Constructs a new `EcdsaSignature` instance.
+   */
   public EcdsaSignature() {
     this.r = new ubyte[0];
     this.s = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `EcdsaSignature` instance.
+   *
+   * @param r The r (`ubyte[]`).
+   * @param s Input string.
+   */
   public EcdsaSignature(ubyte[] r, ubyte[] s) {
     this.r = r;
     this.s = s;
   }
 
-  /** Concatenates `r || s` into a 64-byte fixed-width raw signature (IEEE P1363 / JWS). */
+  /**
+   * Concatenates `r || s` into a 64-byte fixed-width raw signature (IEEE P1363 / JWS).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toRaw64() {
     return bytes.bytes_concat(r, s);
   }
 
-  /** Decodes a 64-byte raw signature `r || s`. */
+  /**
+   * Decodes a 64-byte raw signature `r || s`.
+   *
+   * @param raw64 The raw64 (`Slice<const ubyte>`).
+   * @return The resulting `EcdsaSignature` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public static EcdsaSignature fromRaw64(Slice<const ubyte> raw64) {
     if (raw64.length != 64) {
       throw new IllegalArgumentException("Raw P-256 ECDSA signature must be 64 bytes (got \{raw64.length})");
@@ -516,7 +558,11 @@ public struct EcdsaSignature {
     return EcdsaSignature(rb, sb);
   }
 
-  /** Encodes as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` (TLS / X.509 format). */
+  /**
+   * Encodes as ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }` (TLS / X.509 format).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toDer() {
     ubyte[] rDer = BigInt.fromUnsignedBytesBE(r).toSignedBytesBE();
     ubyte[] sDer = BigInt.fromUnsignedBytesBE(s).toSignedBytesBE();
@@ -535,7 +581,12 @@ public struct EcdsaSignature {
     return out;
   }
 
-  /** Decodes an ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`, returning `Maybe.none()` if malformed. */
+  /**
+   * Decodes an ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`, returning `Maybe.none()` if malformed.
+   *
+   * @param der The der (`Slice<const ubyte>`).
+   * @return A `Maybe<EcdsaSignature>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public static Maybe<EcdsaSignature> tryFromDer(Slice<const ubyte> der) {
     if (der.length < 8 || der.buffer[0] != 0x30) {
       return Maybe<EcdsaSignature>.none();
@@ -574,7 +625,13 @@ public struct EcdsaSignature {
     return some(EcdsaSignature(rInt.magnitude().toBytesBE(32), sInt.magnitude().toBytesBE(32)));
   }
 
-  /** Decodes an ASN.1 DER ECDSA signature, throwing `IllegalArgumentException` if malformed. */
+  /**
+   * Decodes an ASN.1 DER ECDSA signature, throwing `IllegalArgumentException` if malformed.
+   *
+   * @param der The der (`Slice<const ubyte>`).
+   * @return The resulting `EcdsaSignature` value.
+   * @throws IllegalArgumentException If malformed DER ECDSA signature.
+   */
   public static EcdsaSignature fromDer(Slice<const ubyte> der) {
     Maybe<EcdsaSignature> parsed = tryFromDer(der);
     if (!parsed.isPresent) {
@@ -643,6 +700,12 @@ private ubyte[] rfc6979_generate_k_p256(Slice<const ubyte> privBe32, Slice<const
 /**
  * Signs a 32-byte digest with a P-256 private scalar using deterministic
  * **RFC 6979** nonce generation (`HMAC-SHA256`).
+ *
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @param digest32 The digest32 (`Slice<const ubyte>`).
+ * @return The resulting `EcdsaSignature` value.
+ * @throws IllegalArgumentException If invalid P-256 private key scalar.
+ * @throws SecurityException If degenerate ECDSA signature component.
  */
 public EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Slice<const ubyte> digest32) {
   if (privateKey32.length != 32 || !p256_valid_scalar(privateKey32.buffer)) {
@@ -676,12 +739,25 @@ public EcdsaSignature p256_ecdsa_sign_digest(Slice<const ubyte> privateKey32, Sl
   return EcdsaSignature(rOut, sOut);
 }
 
-/** Signs `message` using ECDSA P-256 with SHA-256 and RFC 6979 deterministic nonce. */
+/**
+ * Signs `message` using ECDSA P-256 with SHA-256 and RFC 6979 deterministic nonce.
+ *
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @param message Human-readable error message.
+ * @return The resulting `EcdsaSignature` value.
+ */
 public EcdsaSignature p256_ecdsa_sign(Slice<const ubyte> privateKey32, Slice<const ubyte> message) {
   return p256_ecdsa_sign_digest(privateKey32, sha256(message));
 }
 
-/** Verifies an ECDSA P-256 signature over a precomputed 32-byte `digest32`. */
+/**
+ * Verifies an ECDSA P-256 signature over a precomputed 32-byte `digest32`.
+ *
+ * @param publicKey The public key (`Slice<const ubyte>`).
+ * @param digest32 The digest32 (`Slice<const ubyte>`).
+ * @param sig The sig (`EcdsaSignature`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<const ubyte> digest32, EcdsaSignature sig) {
   if (digest32.length != 32 || sig.r.length != 32 || sig.s.length != 32) {
     return false;
@@ -725,12 +801,26 @@ public boolean p256_ecdsa_verify_digest(Slice<const ubyte> publicKey, Slice<cons
   return u256_cmp(vx, r) == 0;
 }
 
-/** Verifies an ECDSA P-256 + SHA-256 signature over `message`. */
+/**
+ * Verifies an ECDSA P-256 + SHA-256 signature over `message`.
+ *
+ * @param publicKey The public key (`Slice<const ubyte>`).
+ * @param message Human-readable error message.
+ * @param sig The sig (`EcdsaSignature`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean p256_ecdsa_verify(Slice<const ubyte> publicKey, Slice<const ubyte> message, EcdsaSignature sig) {
   return p256_ecdsa_verify_digest(publicKey, sha256(message), sig);
 }
 
-/** Verifies an ASN.1 DER-encoded ECDSA P-256 + SHA-256 signature over `message`. */
+/**
+ * Verifies an ASN.1 DER-encoded ECDSA P-256 + SHA-256 signature over `message`.
+ *
+ * @param publicKey The public key (`Slice<const ubyte>`).
+ * @param message Human-readable error message.
+ * @param derSig The der sig (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean p256_ecdsa_verify_der(Slice<const ubyte> publicKey, Slice<const ubyte> message, Slice<const ubyte> derSig) {
   Maybe<EcdsaSignature> parsed = EcdsaSignature.tryFromDer(derSig);
   if (!parsed.isPresent) {

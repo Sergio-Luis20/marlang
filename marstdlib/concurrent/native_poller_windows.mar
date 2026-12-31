@@ -218,13 +218,24 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
         }
       }
       uint rc = WaitForMultipleObjects((uint) hCount, &handles[0], 0, waitMs);
-      if (rc == WIN_POLLER_WAIT_TIMEOUT) {
+      if (rc == WIN_POLLER_WAIT_TIMEOUT || rc == 0xFFFF_FFFFu32) {
         return false;
       }
       if (rc == WIN_POLLER_WAIT_OBJECT_0 + 1u32) {
         return false; // thread interrupt signaled -> caller throws InterruptedException
       }
-      // Loop back to collect waker/socket readiness cleanly
+      if (rc == WIN_POLLER_WAIT_OBJECT_0) {
+        // Waker kernel event fired (even if wakerPending was already consumed by a racing wake/reset):
+        // always reset wakerEvent, re-check wakerPending, scan sockets, and return immediately.
+        wakerPending.store(false);
+        native_event_reset(wakerEvent);
+        if (wakerPending.load()) {
+          native_event_signal(wakerEvent);
+        }
+        win_poller_scan_sockets(entries, outEvents);
+        return true;
+      }
+      // Socket event fired -> loop back to scan socket readiness cleanly
     } else {
       // > 62 sources fallback: wait in 10ms slices on [wakerEvent, threadWakeHandle]
       uint sliceMs = waitMs > 10u32 ? 10u32 : waitMs;
@@ -232,8 +243,17 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
       pair[0] = (void*) wakerEvent;
       pair[1] = (void*) threadWakeHandle;
       uint rc = WaitForMultipleObjects(2u32, &pair[0], 0, sliceMs);
-      if (rc == WIN_POLLER_WAIT_OBJECT_0 + 1u32) {
+      if (rc == WIN_POLLER_WAIT_OBJECT_0 + 1u32 || rc == 0xFFFF_FFFFu32) {
         return false;
+      }
+      if (rc == WIN_POLLER_WAIT_OBJECT_0) {
+        wakerPending.store(false);
+        native_event_reset(wakerEvent);
+        if (wakerPending.load()) {
+          native_event_signal(wakerEvent);
+        }
+        win_poller_scan_sockets(entries, outEvents);
+        return true;
       }
     }
   }

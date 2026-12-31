@@ -6,7 +6,7 @@ import parent collections;
  * @see Set
  * @see LinkedHashMap
  * @see HashSet
- * @since 0.1.7
+ * @since 0.1.6
  */
 class LinkedHashSet<T> implements Set<T>, Cloneable {
   private LinkedHashMap<T, boolean> map;

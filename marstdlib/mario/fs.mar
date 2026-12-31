@@ -48,7 +48,16 @@ public struct FileStat {
     this.ro = false;
   }
 
-  /** Creates a `FileStat` with explicit fields. */
+  /**
+   * Creates a `FileStat` with explicit fields.
+   *
+   * @param fileType The file type (`FileType`).
+   * @param size Requested size.
+   * @param modifiedAt The modified at (`SystemTime`).
+   * @param createdAt The created at (`SystemTime`).
+   * @param accessedAt The accessed at (`SystemTime`).
+   * @param isReadOnly The is read only (`boolean`).
+   */
   public FileStat(
       FileType fileType,
       ulong size,
@@ -107,7 +116,13 @@ public struct DirEntry implements Comparable<DirEntry> {
     this.entryType = FileType.OTHER;
   }
 
-  /** Creates a `DirEntry` from `path`, `name`, and `fileType`. */
+  /**
+   * Creates a `DirEntry` from `path`, `name`, and `fileType`.
+   *
+   * @param path Filesystem path.
+   * @param name Identifier or name.
+   * @param fileType The file type (`FileType`).
+   */
   public DirEntry(Path path, string name, FileType fileType) {
     this.entryPath = path;
     this.entryName = name;
@@ -150,61 +165,122 @@ public struct DirEntry implements Comparable<DirEntry> {
  * @since 0.1.5
  */
 public interface FileSystem {
-  /** Returns `true` if an entry exists at `path`. */
+  /**
+   * Returns `true` if an entry exists at `path`.
+   *
+   * @param path Filesystem path.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   boolean exists(Path path);
 
-  /** Returns metadata for `path`, following symlinks where applicable. */
+  /**
+   * Returns metadata for `path`, following symlinks where applicable.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `FileStat` value.
+   */
   FileStat stat(Path path);
 
-  /** Returns metadata for `path` without following symlinks (defaults to `stat`). */
+  /**
+   * Returns metadata for `path` without following symlinks (defaults to `stat`).
+   *
+   * @param path Filesystem path.
+   * @return The resulting `FileStat` value.
+   */
   default FileStat lstat(Path path) {
     return stat(path);
   }
 
-  /** Lists direct entries inside directory `dir`. */
+  /**
+   * Lists direct entries inside directory `dir`.
+   *
+   * @param dir The dir (`Path`).
+   * @return The resulting `DirEntry[]` value.
+   */
   DirEntry[] list(Path dir);
 
-  /** Opens an `InputStream` reading bytes from the regular file at `path`. */
+  /**
+   * Opens an `InputStream` reading bytes from the regular file at `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `InputStream` value.
+   */
   InputStream openRead(Path path);
 
-  /** Returns `true` if `path` exists and is a regular file. */
+  /**
+   * Returns `true` if `path` exists and is a regular file.
+   *
+   * @param path Filesystem path.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   default boolean isFile(Path path) {
     if (!exists(path)) return false;
     return stat(path).isFile;
   }
 
-  /** Returns `true` if `path` exists and is a directory. */
+  /**
+   * Returns `true` if `path` exists and is a directory.
+   *
+   * @param path Filesystem path.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   default boolean isDir(Path path) {
     if (!exists(path)) return false;
     return stat(path).isDirectory;
   }
 
-  /** Returns `true` if `path` exists and is a symbolic link. */
+  /**
+   * Returns `true` if `path` exists and is a symbolic link.
+   *
+   * @param path Filesystem path.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   default boolean isSymlink(Path path) {
     if (!exists(path)) return false;
     return lstat(path).isSymlink;
   }
 
-  /** Reads all bytes of the regular file at `path`. */
+  /**
+   * Reads all bytes of the regular file at `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `ubyte[]` value.
+   */
   default ubyte[] readAllBytes(Path path) {
     try (InputStream in = openRead(path)) {
       return in.readAllBytes();
     }
   }
 
-  /** Reads all text of the regular file at `path` decoded as UTF-8. */
+  /**
+   * Reads all text of the regular file at `path` decoded as UTF-8.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `string` value.
+   */
   default string readAllText(Path path) {
     return readAllText(path, Charset.UTF_8);
   }
 
-  /** Reads all text of the regular file at `path` decoded with `charset`. */
+  /**
+   * Reads all text of the regular file at `path` decoded with `charset`.
+   *
+   * @param path Filesystem path.
+   * @param charset Character encoding (`Charset`).
+   * @return The resulting `string` value.
+   */
   default string readAllText(Path path, Charset charset) {
     not_null(charset, "charset");
     ubyte[] data = readAllBytes(path);
     return charset.decode(data);
   }
 
-  /** Recursively walks all entries under directory `dir` (depth-first, pre-order). */
+  /**
+   * Recursively walks all entries under directory `dir` (depth-first, pre-order).
+   *
+   * @param dir The dir (`Path`).
+   * @return The resulting `DirEntry[]` value.
+   */
   default DirEntry[] walk(Path dir) {
     ArrayList<DirEntry> acc = new ArrayList<DirEntry>();
     ArrayList<Path> stack = new ArrayList<Path>();
@@ -235,27 +311,62 @@ public interface FileSystem {
  * @since 0.1.5
  */
 public interface WritableFileSystem extends FileSystem {
-  /** Opens an `OutputStream` writing to `path` with the given `FileOpenMode`. */
+  /**
+   * Opens an `OutputStream` writing to `path` with the given `FileOpenMode`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   * @return The resulting `OutputStream` value.
+   */
   OutputStream openWrite(Path path, FileOpenMode mode);
 
-  /** Creates a single directory at `dir` (parent must already exist). */
+  /**
+   * Creates a single directory at `dir` (parent must already exist).
+   *
+   * @param dir The dir (`Path`).
+   */
   void mkdir(Path dir);
 
-  /** Creates `dir` and all missing ancestor directories (no-op if already a directory). */
+  /**
+   * Creates `dir` and all missing ancestor directories (no-op if already a directory).
+   *
+   * @param dir The dir (`Path`).
+   */
   void mkdirAll(Path dir);
 
-  /** Deletes the file or empty directory at `path`. */
+  /**
+   * Deletes the file or empty directory at `path`.
+   *
+   * @param path Filesystem path.
+   */
   void delete(Path path);
 
-  /** Renames or moves `from` to `to`. */
+  /**
+   * Renames or moves `from` to `to`.
+   *
+   * @param from Inclusive start bound.
+   * @param to Exclusive end bound.
+   */
   void rename(Path from, Path to);
 
-  /** Opens an `OutputStream` in `FileOpenMode.TRUNCATE` mode. */
+  /**
+   * Opens an `OutputStream` in `FileOpenMode.TRUNCATE` mode.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `OutputStream` value.
+   */
   default OutputStream openWrite(Path path) {
     return openWrite(path, FileOpenMode.TRUNCATE);
   }
 
-  /** Copies regular file `src` to `dst` (throwing if `dst` exists and `!overwrite`). */
+  /**
+   * Copies regular file `src` to `dst` (throwing if `dst` exists and `!overwrite`).
+   *
+   * @param src Source value or collection.
+   * @param dst Destination buffer or target.
+   * @param overwrite The overwrite (`boolean`).
+   * @throws IOException If an underlying I/O error occurs.
+   */
   default void copy(Path src, Path dst, boolean overwrite) {
     if (!overwrite && exists(dst)) {
       throw new IOException("Destination already exists: \{dst}");
@@ -264,7 +375,11 @@ public interface WritableFileSystem extends FileSystem {
     writeAllBytes(dst, data);
   }
 
-  /** Recursively deletes `path` (file or directory tree); no-op if `path` does not exist. */
+  /**
+   * Recursively deletes `path` (file or directory tree); no-op if `path` does not exist.
+   *
+   * @param path Filesystem path.
+   */
   default void deleteAll(Path path) {
     if (!exists(path)) {
       return;
@@ -279,7 +394,12 @@ public interface WritableFileSystem extends FileSystem {
     delete(path);
   }
 
-  /** Writes `data` to `path`, creating or truncating the file. */
+  /**
+   * Writes `data` to `path`, creating or truncating the file.
+   *
+   * @param path Filesystem path.
+   * @param data Input byte data.
+   */
   default void writeAllBytes(Path path, ubyte[] data) {
     try (OutputStream out = openWrite(path, FileOpenMode.TRUNCATE)) {
       if (data.length > 0ul) {
@@ -288,7 +408,12 @@ public interface WritableFileSystem extends FileSystem {
     }
   }
 
-  /** Writes `data` slice to `path`, creating or truncating the file. */
+  /**
+   * Writes `data` slice to `path`, creating or truncating the file.
+   *
+   * @param path Filesystem path.
+   * @param data Input byte data.
+   */
   default void writeAllBytes(Path path, Slice<ubyte> data) {
     try (OutputStream out = openWrite(path, FileOpenMode.TRUNCATE)) {
       if (data.length > 0ul) {
@@ -297,12 +422,23 @@ public interface WritableFileSystem extends FileSystem {
     }
   }
 
-  /** Writes `text` encoded as UTF-8 to `path`. */
+  /**
+   * Writes `text` encoded as UTF-8 to `path`.
+   *
+   * @param path Filesystem path.
+   * @param text Input text string.
+   */
   default void writeAllText(Path path, string text) {
     writeAllText(path, text, Charset.UTF_8);
   }
 
-  /** Writes `text` encoded with `charset` to `path`. */
+  /**
+   * Writes `text` encoded with `charset` to `path`.
+   *
+   * @param path Filesystem path.
+   * @param text Input text string.
+   * @param charset Character encoding (`Charset`).
+   */
   default void writeAllText(Path path, string text, Charset charset) {
     not_null(charset, "charset");
     ubyte[] encoded = charset.encode(text);
@@ -320,6 +456,9 @@ public interface WritableFileSystem extends FileSystem {
  * @since 0.1.5
  */
 public class OsFileSystem implements WritableFileSystem {
+  /**
+   * Constructs a new `OsFileSystem` instance.
+   */
   public OsFileSystem() {
   }
 

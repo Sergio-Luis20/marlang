@@ -74,7 +74,7 @@ private uint aes_sub_word(uint word) {
  *
  * @see AesGcm
  * @see aes_ctr_xor
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AesCipher {
   public static const ulong BLOCK_SIZE = 16;
@@ -83,7 +83,12 @@ public class AesCipher {
   private ulong nr;
   private uint[] rk;
 
-  /** Creates an `AesCipher` for a 16-byte (AES-128), 24-byte (AES-192), or 32-byte (AES-256) key. */
+  /**
+   * Creates an `AesCipher` for a 16-byte (AES-128), 24-byte (AES-192), or 32-byte (AES-256) key.
+   *
+   * @param key Key to look up or associate.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public AesCipher(Slice<const ubyte> key) {
     if (key.length != 16 && key.length != 24 && key.length != 32) {
       throw new IllegalArgumentException("AES key must be 16, 24, or 32 bytes (got \{key.length})");
@@ -124,7 +129,12 @@ public class AesCipher {
     }
   }
 
-  /** Encrypts a single 16-byte block from `src` into `dst` (in-place allowed). */
+  /**
+   * Encrypts a single 16-byte block from `src` into `dst` (in-place allowed).
+   *
+   * @param src Source value or collection.
+   * @param dst Destination buffer or target.
+   */
   public void encryptBlockRaw(const ubyte* src, ubyte* dst) {
     ubyte[16] s = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
     mem.copy((void*) &s[0], (const void*) src, 16);
@@ -158,7 +168,12 @@ public class AesCipher {
     mem.copy((void*) dst, (const void*) &s[0], 16);
   }
 
-  /** Decrypts a single 16-byte block from `src` into `dst` (in-place allowed). */
+  /**
+   * Decrypts a single 16-byte block from `src` into `dst` (in-place allowed).
+   *
+   * @param src Source value or collection.
+   * @param dst Destination buffer or target.
+   */
   public void decryptBlockRaw(const ubyte* src, ubyte* dst) {
     ubyte[16] s = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
     mem.copy((void*) &s[0], (const void*) src, 16);
@@ -193,7 +208,13 @@ public class AesCipher {
     mem.copy((void*) dst, (const void*) &s[0], 16);
   }
 
-  /** Encrypts a single 16-byte block and returns a freshly allocated 16-byte ciphertext block. */
+  /**
+   * Encrypts a single 16-byte block and returns a freshly allocated 16-byte ciphertext block.
+   *
+   * @param block The block (`Slice<const ubyte>`).
+   * @return The resulting `ubyte[]` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public ubyte[] encryptBlock(Slice<const ubyte> block) {
     if (block.length != 16) {
       throw new IllegalArgumentException("AES block must be exactly 16 bytes (got \{block.length})");
@@ -203,7 +224,13 @@ public class AesCipher {
     return out;
   }
 
-  /** Decrypts a single 16-byte block and returns a freshly allocated 16-byte plaintext block. */
+  /**
+   * Decrypts a single 16-byte block and returns a freshly allocated 16-byte plaintext block.
+   *
+   * @param block The block (`Slice<const ubyte>`).
+   * @return The resulting `ubyte[]` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public ubyte[] decryptBlock(Slice<const ubyte> block) {
     if (block.length != 16) {
       throw new IllegalArgumentException("AES block must be exactly 16 bytes (got \{block.length})");
@@ -223,6 +250,12 @@ public class AesCipher {
 
 /**
  * Encrypts or decrypts `data` using **AES-CTR** with a 16-byte big-endian counter `iv`.
+ *
+ * @param key Key to look up or associate.
+ * @param iv Initialization vector / nonce bytes.
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If an argument is invalid or out of range.
  */
 public ubyte[] aes_ctr_xor(Slice<const ubyte> key, Slice<const ubyte> iv, Slice<const ubyte> data) {
   if (iv.length != 16) {
@@ -310,7 +343,7 @@ private void gcm_inc32(ubyte* cb) {
  *
  * @see aes_gcm_seal
  * @see aes_gcm_open
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AesGcm {
   public static const ulong NONCE_SIZE = 12;
@@ -319,6 +352,11 @@ public class AesGcm {
   private AesCipher aes;
   private ucent hashSubkey;
 
+  /**
+   * Constructs a new `AesGcm` instance.
+   *
+   * @param key Key to look up or associate.
+   */
   public AesGcm(Slice<const ubyte> key) {
     this.aes = new AesCipher(key);
     ubyte[16] zero = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
@@ -359,7 +397,14 @@ public class AesGcm {
     secure_zero(&ks[0], 16);
   }
 
-  /** Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`. */
+  /**
+   * Encrypts `plaintext` with associated data `aad` and returns `AeadSealed(ciphertext, tag)`.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param plaintext Plaintext input bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `AeadSealed` value.
+   */
   public AeadSealed seal(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     ubyte[16] j0 = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0 };
     buildJ0(nonce, &j0[0]);
@@ -385,6 +430,11 @@ public class AesGcm {
    * and returns the plaintext.
    *
    * @throws AuthenticationException If the 16-byte tag does not match.
+   * @param nonce Cryptographic nonce bytes.
+   * @param ciphertext Ciphertext input bytes.
+   * @param tag Authentication tag bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
    */
   public ubyte[] open(
       Slice<const ubyte> nonce,
@@ -419,13 +469,28 @@ public class AesGcm {
     return pt;
   }
 
-  /** Encrypts and returns `ciphertext || tag` as a single contiguous byte array. */
+  /**
+   * Encrypts and returns `ciphertext || tag` as a single contiguous byte array.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param plaintext Plaintext input bytes.
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] encryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> plaintext, Slice<const ubyte> aad) {
     AeadSealed enc = seal(nonce, plaintext, aad);
     return bytes.bytes_concat(enc.ciphertext, enc.tag);
   }
 
-  /** Authenticates and decrypts a combined `ciphertext || tag` payload. */
+  /**
+   * Authenticates and decrypts a combined `ciphertext || tag` payload.
+   *
+   * @param nonce Cryptographic nonce bytes.
+   * @param combined The combined (`Slice<const ubyte>`).
+   * @param aad Additional authenticated data bytes.
+   * @return The resulting `ubyte[]` value.
+   * @throws AuthenticationException If aES-GCM combined payload shorter than 16-byte tag.
+   */
   public ubyte[] decryptCombined(Slice<const ubyte> nonce, Slice<const ubyte> combined, Slice<const ubyte> aad) {
     if (combined.length < TAG_SIZE) {
       throw new AuthenticationException("AES-GCM combined payload shorter than 16-byte tag");
@@ -441,7 +506,15 @@ public class AesGcm {
   }
 }
 
-/** One-shot AES-GCM authenticated encryption returning `AeadSealed(ciphertext, tag)`. */
+/**
+ * One-shot AES-GCM authenticated encryption returning `AeadSealed(ciphertext, tag)`.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param plaintext Plaintext input bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `AeadSealed` value.
+ */
 public AeadSealed aes_gcm_seal(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -454,7 +527,16 @@ public AeadSealed aes_gcm_seal(
   return out;
 }
 
-/** One-shot AES-GCM authenticated decryption. */
+/**
+ * One-shot AES-GCM authenticated decryption.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param ciphertext Ciphertext input bytes.
+ * @param tag Authentication tag bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] aes_gcm_open(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -470,7 +552,15 @@ public ubyte[] aes_gcm_open(
   }
 }
 
-/** One-shot AES-GCM returning `ciphertext || tag`. */
+/**
+ * One-shot AES-GCM returning `ciphertext || tag`.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param plaintext Plaintext input bytes.
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] aes_gcm_encrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,
@@ -483,7 +573,15 @@ public ubyte[] aes_gcm_encrypt_combined(
   return out;
 }
 
-/** One-shot AES-GCM decrypting `ciphertext || tag`. */
+/**
+ * One-shot AES-GCM decrypting `ciphertext || tag`.
+ *
+ * @param key Key to look up or associate.
+ * @param nonce Cryptographic nonce bytes.
+ * @param combined The combined (`Slice<const ubyte>`).
+ * @param aad Additional authenticated data bytes.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] aes_gcm_decrypt_combined(
     Slice<const ubyte> key,
     Slice<const ubyte> nonce,

@@ -17,7 +17,7 @@
             <img src="assets/mar-logo.png" alt="M" width="64" height="64">
             <span>Mar Docs</span>
         </a>
-        <span class="version-pill">v0.1.5-alpha</span>
+        <span class="version-pill">v0.1.6-alpha</span>
     </div>
 
     <div class="search-wrap">
@@ -70,8 +70,8 @@
             <ul>
                 <li><code>Throwable</code> &mdash; root class with message, cause, suppressed exceptions, and stack trace methods.</li>
                 <li><code>Error</code> &mdash; serious unrecoverable runtime conditions, including <code>AssertionError</code>, <code>StackOverflowError</code>, and <code>OutOfMemoryError</code>.</li>
-                <li><code>Exception</code> &mdash; recoverable failures in the implicit <code>core</code> prelude: <code>NullPointerException</code>, <code>CastException</code>, <code>IndexOutOfBoundsException</code>, <code>IllegalArgumentException</code>, <code>IllegalStateException</code>, <code>NoSuchElementException</code>, <code>AllocationException</code>, <code>UnsupportedOperationException</code>, and <code>ArithmeticException</code>.</li>
-                <li><strong>Module-specific exceptions:</strong> <code>IOException</code> in <code>mario</code> and <code>ConcurrentModificationException</code> in <code>collections</code>.</li>
+                <li><code>Exception</code> &mdash; recoverable failures in the implicit <code>core</code> prelude: <code>NullPointerException</code>, <code>CastException</code>, <code>IndexOutOfBoundsException</code>, <code>IllegalArgumentException</code>, <code>IllegalStateException</code>, <code>NoSuchElementException</code>, <code>AllocationException</code>, <code>UnsupportedOperationException</code>, <code>ArithmeticException</code>, and <code>InterruptedException</code>.</li>
+                <li><strong>Module-specific exceptions:</strong> <code>mario.IOException</code>, <code>collections.ConcurrentModificationException</code>, <code>bytes.BufferUnderflowException</code> / <code>BufferOverflowException</code>, <code>compression.CompressionException</code>, <code>net.NetException</code> / <code>UnknownHostException</code> / <code>ConnectException</code> / <code>BindException</code> / <code>SocketTimeoutException</code> / <code>TlsException</code> / <code>ProxyException</code>, <code>security.SecurityException</code> / <code>AuthenticationException</code> / <code>Asn1Exception</code>, <code>concurrent.CancellationException</code> / <code>BrokenBarrierException</code>, and <code>reactive.BufferOverflowException</code>.</li>
             </ul>
 
             <h2 id="try-catch"><code>try</code>, Multi-Catch, <code>finally</code> &amp; <code>throws</code></h2>

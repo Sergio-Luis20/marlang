@@ -1,0 +1,1061 @@
+import parent reactive;
+
+// ==================== Core Pull / Static Publishers ====================
+
+internal class NoopSubscription implements Subscription {
+  internal NoopSubscription() {}
+
+  @Override
+  public void request(ulong n) {}
+
+  @Override
+  public void cancel() {}
+}
+
+internal class EmptyPublisher<T> implements Publisher<T> {
+  internal EmptyPublisher() {}
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    subscriber.onSubscribe(new NoopSubscription());
+    subscriber.onComplete();
+  }
+}
+
+internal class ErrorPublisher<T> implements Publisher<T> {
+  private Throwable err;
+
+  internal ErrorPublisher(Throwable err) {
+    this.err = err;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    subscriber.onSubscribe(new NoopSubscription());
+    subscriber.onError(err);
+  }
+}
+
+internal class JustSubscription<T> implements Subscription {
+  private Subscriber<T> downstream;
+  private T item;
+  private boolean done;
+
+  internal JustSubscription(Subscriber<T> downstream, T item) {
+    this.downstream = downstream;
+    this.item = item;
+    this.done = false;
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean emitNow = false;
+    boolean invalid = false;
+    synchronized (this) {
+      if (done) {
+        return;
+      }
+      if (n == 0ul) {
+        done = true;
+        invalid = true;
+      } else {
+        done = true;
+        emitNow = true;
+      }
+    }
+    if (invalid) {
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    if (emitNow) {
+      downstream.onNext(item);
+      downstream.onComplete();
+    }
+  }
+
+  @Override
+  public synchronized void cancel() {
+    done = true;
+  }
+}
+
+internal class JustPublisher<T> implements Publisher<T> {
+  private T item;
+
+  internal JustPublisher(T item) {
+    this.item = item;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    subscriber.onSubscribe(new JustSubscription<T>(subscriber, item));
+  }
+}
+
+internal class IterableSubscription<T> implements Subscription {
+  private Subscriber<T> downstream;
+  private ReadOnlyIterator<T> iter;
+  private ulong demand;
+  private boolean cancelled;
+  private boolean completed;
+  private boolean draining;
+
+  internal IterableSubscription(Subscriber<T> downstream, ReadOnlyIterator<T> iter) {
+    this.downstream = downstream;
+    this.iter = iter;
+    this.demand = 0ul;
+    this.cancelled = false;
+    this.completed = false;
+    this.draining = false;
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean invalid = false;
+    synchronized (this) {
+      if (cancelled || completed) {
+        return;
+      }
+      if (n == 0ul) {
+        cancelled = true;
+        invalid = true;
+      } else {
+        demand = add_demand(demand, n);
+        if (draining) {
+          return;
+        }
+        draining = true;
+      }
+    }
+    if (invalid) {
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    drain();
+  }
+
+  private void drain() {
+    while (true) {
+      boolean hasMore = false;
+      T nextItem;
+      Throwable iterErr = null;
+      boolean shouldComplete = false;
+      boolean shouldStop = false;
+
+      synchronized (this) {
+        if (cancelled || completed) {
+          draining = false;
+          return;
+        }
+        if (demand == 0ul) {
+          draining = false;
+          return;
+        }
+        try {
+          if (iter.hasNext()) {
+            nextItem = iter.next();
+            hasMore = true;
+            if (demand != UNBOUNDED_DEMAND) {
+              demand--;
+            }
+          } else {
+            completed = true;
+            shouldComplete = true;
+            draining = false;
+          }
+        } catch (Throwable ex) {
+          completed = true;
+          iterErr = ex;
+          draining = false;
+        }
+      }
+
+      if (iterErr != null) {
+        downstream.onError(iterErr);
+        return;
+      }
+      if (shouldComplete) {
+        downstream.onComplete();
+        return;
+      }
+      if (hasMore) {
+        downstream.onNext(nextItem);
+        // Check eagerly whether iterator is now exhausted (completes promptly after last requested item)
+        boolean finishNow = false;
+        Throwable checkErr = null;
+        synchronized (this) {
+          if (!cancelled && !completed) {
+            try {
+              if (!iter.hasNext()) {
+                completed = true;
+                finishNow = true;
+                draining = false;
+              }
+            } catch (Throwable ex) {
+              completed = true;
+              checkErr = ex;
+              draining = false;
+            }
+          } else {
+            draining = false;
+            shouldStop = true;
+          }
+        }
+        if (checkErr != null) {
+          downstream.onError(checkErr);
+          return;
+        }
+        if (finishNow) {
+          downstream.onComplete();
+          return;
+        }
+        if (shouldStop) {
+          return;
+        }
+      }
+    }
+  }
+
+  @Override
+  public synchronized void cancel() {
+    cancelled = true;
+  }
+}
+
+internal class IterablePublisher<T> implements Publisher<T> {
+  private ReadOnlyIterable<T> source;
+
+  internal IterablePublisher(ReadOnlyIterable<T> source) {
+    this.source = source;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    ReadOnlyIterator<T> it;
+    try {
+      it = source.iterator();
+    } catch (Throwable ex) {
+      subscriber.onSubscribe(new NoopSubscription());
+      subscriber.onError(ex);
+      return;
+    }
+    if (!it.hasNext()) {
+      subscriber.onSubscribe(new NoopSubscription());
+      subscriber.onComplete();
+      return;
+    }
+    subscriber.onSubscribe(new IterableSubscription<T>(subscriber, it));
+  }
+}
+
+internal class SliceSubscription<T> implements Subscription {
+  private Subscriber<T> downstream;
+  private Slice<T> data;
+  private ulong index;
+  private ulong demand;
+  private boolean cancelled;
+  private boolean completed;
+  private boolean draining;
+
+  internal SliceSubscription(Subscriber<T> downstream, Slice<T> data) {
+    this.downstream = downstream;
+    this.data = data;
+    this.index = 0ul;
+    this.demand = 0ul;
+    this.cancelled = false;
+    this.completed = false;
+    this.draining = false;
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean invalid = false;
+    synchronized (this) {
+      if (cancelled || completed) {
+        return;
+      }
+      if (n == 0ul) {
+        cancelled = true;
+        invalid = true;
+      } else {
+        demand = add_demand(demand, n);
+        if (draining) {
+          return;
+        }
+        draining = true;
+      }
+    }
+    if (invalid) {
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    while (true) {
+      T val;
+      boolean emit = false;
+      boolean doneNow = false;
+      synchronized (this) {
+        if (cancelled || completed) {
+          draining = false;
+          return;
+        }
+        if (index >= data.length) {
+          completed = true;
+          doneNow = true;
+          draining = false;
+        } else if (demand == 0ul) {
+          draining = false;
+          return;
+        } else {
+          val = data[index];
+          index++;
+          if (demand != UNBOUNDED_DEMAND) {
+            demand--;
+          }
+          emit = true;
+        }
+      }
+      if (doneNow) {
+        downstream.onComplete();
+        return;
+      }
+      if (emit) {
+        downstream.onNext(val);
+        boolean endAfter = false;
+        synchronized (this) {
+          if (!cancelled && !completed && index >= data.length) {
+            completed = true;
+            endAfter = true;
+            draining = false;
+          }
+        }
+        if (endAfter) {
+          downstream.onComplete();
+          return;
+        }
+      }
+    }
+  }
+
+  @Override
+  public synchronized void cancel() {
+    cancelled = true;
+  }
+}
+
+internal class SlicePublisher<T> implements Publisher<T> {
+  private Slice<T> data;
+
+  internal SlicePublisher(Slice<T> data) {
+    this.data = data;
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    if (data.length == 0ul) {
+      subscriber.onSubscribe(new NoopSubscription());
+      subscriber.onComplete();
+      return;
+    }
+    subscriber.onSubscribe(new SliceSubscription<T>(subscriber, data));
+  }
+}
+
+internal class RangeSubscription implements Subscription {
+  private Subscriber<long> downstream;
+  private long cur;
+  private long endExclusive;
+  private long step;
+  private ulong demand;
+  private boolean cancelled;
+  private boolean completed;
+  private boolean draining;
+
+  internal RangeSubscription(Subscriber<long> downstream, long startInclusive, long endExclusive, long step) {
+    this.downstream = downstream;
+    this.cur = startInclusive;
+    this.endExclusive = endExclusive;
+    this.step = step;
+    this.demand = 0ul;
+    this.cancelled = false;
+    this.completed = false;
+    this.draining = false;
+  }
+
+  private boolean hasMoreLocked() {
+    return step > 0l ? cur < endExclusive : cur > endExclusive;
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean invalid = false;
+    synchronized (this) {
+      if (cancelled || completed) {
+        return;
+      }
+      if (n == 0ul) {
+        cancelled = true;
+        invalid = true;
+      } else {
+        demand = add_demand(demand, n);
+        if (draining) {
+          return;
+        }
+        draining = true;
+      }
+    }
+    if (invalid) {
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0"));
+      return;
+    }
+    while (true) {
+      long val = 0l;
+      boolean emit = false;
+      boolean doneNow = false;
+      synchronized (this) {
+        if (cancelled || completed) {
+          draining = false;
+          return;
+        }
+        if (!hasMoreLocked()) {
+          completed = true;
+          doneNow = true;
+          draining = false;
+        } else if (demand == 0ul) {
+          draining = false;
+          return;
+        } else {
+          val = cur;
+          cur += step;
+          if (demand != UNBOUNDED_DEMAND) {
+            demand--;
+          }
+          emit = true;
+        }
+      }
+      if (doneNow) {
+        downstream.onComplete();
+        return;
+      }
+      if (emit) {
+        downstream.onNext(val);
+        boolean endAfter = false;
+        synchronized (this) {
+          if (!cancelled && !completed && !hasMoreLocked()) {
+            completed = true;
+            endAfter = true;
+            draining = false;
+          }
+        }
+        if (endAfter) {
+          downstream.onComplete();
+          return;
+        }
+      }
+    }
+  }
+
+  @Override
+  public synchronized void cancel() {
+    cancelled = true;
+  }
+}
+
+internal class RangePublisher implements Publisher<long> {
+  private long startInclusive;
+  private long endExclusive;
+  private long step;
+
+  internal RangePublisher(long startInclusive, long endExclusive, long step) {
+    this.startInclusive = startInclusive;
+    this.endExclusive = endExclusive;
+    this.step = step;
+  }
+
+  @Override
+  public void subscribe(Subscriber<long> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    boolean empty = step > 0l ? startInclusive >= endExclusive : startInclusive <= endExclusive;
+    if (empty) {
+      subscriber.onSubscribe(new NoopSubscription());
+      subscriber.onComplete();
+      return;
+    }
+    subscriber.onSubscribe(new RangeSubscription(subscriber, startInclusive, endExclusive, step));
+  }
+}
+
+// ==================== Multicast Push SubmissionPublisher<T> ====================
+
+internal class SubmissionSubscription<T> implements Subscription {
+  private SubmissionPublisher<T> owner;
+  private Subscriber<T> downstream;
+  private ulong capacity;
+  private BackpressureStrategy strategy;
+  private Executor executor;
+  private ArrayDeque<T> queue;
+  private ulong demand;
+  private boolean cancelled;
+  private boolean upstreamDone;
+  private Throwable upstreamErr;
+  private boolean terminated;
+  private boolean draining;
+  private WaitEvent spaceEvent;
+
+  internal SubmissionSubscription(
+      SubmissionPublisher<T> owner,
+      Subscriber<T> downstream,
+      ulong capacity,
+      BackpressureStrategy strategy,
+      Executor executor
+  ) {
+    this.owner = owner;
+    this.downstream = downstream;
+    this.capacity = capacity;
+    this.strategy = strategy;
+    this.executor = executor;
+    this.queue = new ArrayDeque<T>(capacity > 64ul ? 64ul : (capacity == 0ul ? 16ul : capacity));
+    this.demand = 0ul;
+    this.cancelled = false;
+    this.upstreamDone = false;
+    this.upstreamErr = null;
+    this.terminated = false;
+    this.draining = false;
+    this.spaceEvent = new WaitEvent();
+  }
+
+  internal boolean isActive() {
+    synchronized (this) {
+      return !cancelled && !terminated;
+    }
+  }
+
+  internal boolean enqueueItem(T item, boolean allowBlock) {
+    while (true) {
+      boolean shouldSchedule = false;
+      boolean needWait = false;
+      boolean dropped = false;
+      synchronized (this) {
+        if (cancelled || terminated || upstreamDone) {
+          return false;
+        }
+        boolean isFull = (strategy != BackpressureStrategy.BUFFER) && (queue.size() >= capacity);
+        if (isFull) {
+          if (strategy == BackpressureStrategy.DROP_LATEST) {
+            owner.recordDrop();
+            return false;
+          } else if (strategy == BackpressureStrategy.DROP_OLDEST) {
+            if (!queue.isEmpty()) {
+              queue.removeFirst();
+              owner.recordDrop();
+            }
+            queue.addLast(item);
+            dropped = true;
+          } else if (strategy == BackpressureStrategy.ERROR) {
+            upstreamErr = new BufferOverflowException("SubmissionPublisher buffer overflow (capacity=\{capacity})");
+            upstreamDone = true;
+            if (!draining) {
+              draining = true;
+              shouldSchedule = true;
+            }
+          } else if (strategy == BackpressureStrategy.BLOCK) {
+            if (!allowBlock) {
+              owner.recordDrop();
+              return false;
+            }
+            spaceEvent.reset();
+            needWait = true;
+          }
+        } else {
+          queue.addLast(item);
+        }
+
+        if (!needWait && !draining && (demand > 0ul || upstreamErr != null)) {
+          draining = true;
+          shouldSchedule = true;
+        }
+      }
+
+      if (needWait) {
+        spaceEvent.wait();
+        continue;
+      }
+      if (shouldSchedule) {
+        scheduleDrain();
+      }
+      return !dropped || strategy == BackpressureStrategy.DROP_OLDEST;
+    }
+  }
+
+  internal void completeFromUpstream() {
+    boolean shouldSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated || upstreamDone) {
+        return;
+      }
+      upstreamDone = true;
+      spaceEvent.signal();
+      if (!draining) {
+        draining = true;
+        shouldSchedule = true;
+      }
+    }
+    if (shouldSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  internal void failFromUpstream(Throwable err) {
+    boolean shouldSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated || upstreamDone) {
+        return;
+      }
+      upstreamErr = err;
+      upstreamDone = true;
+      spaceEvent.signal();
+      if (!draining) {
+        draining = true;
+        shouldSchedule = true;
+      }
+    }
+    if (shouldSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void request(ulong n) {
+    boolean shouldSchedule = false;
+    synchronized (this) {
+      if (cancelled || terminated) {
+        return;
+      }
+      if (n == 0ul) {
+        upstreamErr = new IllegalArgumentException("Reactive Streams Rule 3.9: request(n) requires n > 0");
+        upstreamDone = true;
+      } else {
+        demand = add_demand(demand, n);
+      }
+      if (!draining) {
+        draining = true;
+        shouldSchedule = true;
+      }
+    }
+    if (shouldSchedule) {
+      scheduleDrain();
+    }
+  }
+
+  @Override
+  public void cancel() {
+    boolean removed = false;
+    synchronized (this) {
+      if (!cancelled) {
+        cancelled = true;
+        queue.clear();
+        spaceEvent.signal();
+        removed = true;
+      }
+    }
+    if (removed) {
+      owner.removeSubscription(this);
+    }
+  }
+
+  private void scheduleDrain() {
+    if (executor != null) {
+      SubmissionSubscription<T> self = this;
+      executor.execute(() -> {
+        self.drainLoop();
+      });
+    } else {
+      drainLoop();
+    }
+  }
+
+  internal void drainLoop() {
+    while (true) {
+      T item;
+      boolean hasItem = false;
+      boolean finishOk = false;
+      Throwable finishErr = null;
+      boolean freedSpace = false;
+
+      synchronized (this) {
+        if (cancelled || terminated) {
+          draining = false;
+          return;
+        }
+        if (upstreamErr != null) {
+          finishErr = upstreamErr;
+          terminated = true;
+          queue.clear();
+          draining = false;
+          freedSpace = true;
+        } else if (!queue.isEmpty() && demand > 0ul) {
+          item = queue.removeFirst();
+          hasItem = true;
+          if (demand != UNBOUNDED_DEMAND) {
+            demand--;
+          }
+          freedSpace = true;
+        } else if (upstreamDone && queue.isEmpty()) {
+          finishOk = true;
+          terminated = true;
+          draining = false;
+        } else {
+          draining = false;
+          return;
+        }
+      }
+
+      if (freedSpace) {
+        spaceEvent.signal();
+      }
+      if (finishErr != null) {
+        owner.removeSubscription(this);
+        downstream.onError(finishErr);
+        return;
+      }
+      if (finishOk) {
+        owner.removeSubscription(this);
+        downstream.onComplete();
+        return;
+      }
+      if (hasItem) {
+        downstream.onNext(item);
+      }
+    }
+  }
+}
+
+/**
+ * Multicast push `Publisher<T>` with independent per-subscriber backpressure
+ * queues and configurable overflow strategy (`BackpressureStrategy`).
+ *
+ * Optionally accepts an `Executor` (such as `FiberScheduler` or `ThreadPool`)
+ * to dispatch downstream deliveries asynchronously.
+ *
+ * @see Publisher
+ * @see BackpressureStrategy
+ * @since 0.1.6
+ */
+public class SubmissionPublisher<T> implements Publisher<T>, Closeable {
+  public static const ulong DEFAULT_BUFFER_CAPACITY = 256ul;
+
+  private ulong bufferCapacity;
+  private BackpressureStrategy strategy;
+  private Executor executor;
+  private ArrayList<SubmissionSubscription<T>> subs;
+  private boolean closed;
+  private Throwable closeError;
+  private AtomicULong droppedCounter;
+
+  /**
+   * Constructs a new `SubmissionPublisher` instance.
+   */
+  public SubmissionPublisher() {
+    this(DEFAULT_BUFFER_CAPACITY, BackpressureStrategy.BLOCK, null);
+  }
+
+  /**
+   * Constructs a new `SubmissionPublisher` instance.
+   *
+   * @param bufferCapacity The buffer capacity (`ulong`).
+   * @param strategy The strategy (`BackpressureStrategy`).
+   */
+  public SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy) {
+    this(bufferCapacity, strategy, null);
+  }
+
+  /**
+   * Constructs a new `SubmissionPublisher` instance.
+   *
+   * @param bufferCapacity The buffer capacity (`ulong`).
+   * @param strategy The strategy (`BackpressureStrategy`).
+   * @param executor Target `Executor` instance.
+   * @throws IllegalArgumentException If bufferCapacity must be greater than 0.
+   */
+  public SubmissionPublisher(ulong bufferCapacity, BackpressureStrategy strategy, Executor executor) {
+    if (strategy != BackpressureStrategy.BUFFER && bufferCapacity == 0ul) {
+      throw new IllegalArgumentException("bufferCapacity must be greater than 0.");
+    }
+    this.bufferCapacity = bufferCapacity;
+    this.strategy = strategy;
+    this.executor = executor;
+    this.subs = new ArrayList<SubmissionSubscription<T>>(4);
+    this.closed = false;
+    this.closeError = null;
+    this.droppedCounter = new AtomicULong(0ul);
+  }
+
+  public ulong subscriberCount {
+    get {
+      synchronized (this) {
+        return subs.size();
+      }
+    }
+  }
+
+  public boolean isClosed {
+    get {
+      synchronized (this) {
+        return closed;
+      }
+    }
+  }
+
+  public ulong droppedCount => droppedCounter.load();
+
+  internal void recordDrop() {
+    droppedCounter.incrementAndGet();
+  }
+
+  internal void removeSubscription(SubmissionSubscription<T> sub) {
+    synchronized (this) {
+      subs.remove(sub);
+    }
+  }
+
+  @Override
+  public void subscribe(Subscriber<T> subscriber) {
+    if (subscriber == null) {
+      throw new NullPointerException("subscriber must not be null.");
+    }
+    SubmissionSubscription<T> sub = null;
+    boolean alreadyClosed = false;
+    Throwable err = null;
+    synchronized (this) {
+      if (closed) {
+        alreadyClosed = true;
+        err = closeError;
+      } else {
+        sub = new SubmissionSubscription<T>(this, subscriber, bufferCapacity, strategy, executor);
+        subs.add(sub);
+      }
+    }
+    if (alreadyClosed) {
+      subscriber.onSubscribe(new NoopSubscription());
+      if (err != null) {
+        subscriber.onError(err);
+      } else {
+        subscriber.onComplete();
+      }
+      return;
+    }
+    subscriber.onSubscribe(sub);
+  }
+
+  /**
+   * Publishes `item` to all current subscribers, honoring the configured
+   * `BackpressureStrategy` (including cooperatively blocking when `BLOCK`).
+   *
+   * @param item Element to process.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   * @throws IllegalStateException If submissionPublisher is closed.
+   */
+  public boolean submit(T item) {
+    SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
+    synchronized (this) {
+      if (closed) {
+        throw new IllegalStateException("SubmissionPublisher is closed");
+      }
+      snap = subs.toArray();
+    }
+    boolean anyAccepted = false;
+    for (ulong i = 0ul; i < snap.length; i++) {
+      if (snap[i].enqueueItem(item, true)) {
+        anyAccepted = true;
+      }
+    }
+    return anyAccepted;
+  }
+
+  /**
+   * Non-blocking publish attempt: never parks even when configured with
+   * `BackpressureStrategy.BLOCK`.
+   *
+   * @param item Element to process.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
+  public boolean offer(T item) {
+    SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
+    synchronized (this) {
+      if (closed) {
+        return false;
+      }
+      snap = subs.toArray();
+    }
+    boolean anyAccepted = false;
+    for (ulong i = 0ul; i < snap.length; i++) {
+      if (snap[i].enqueueItem(item, false)) {
+        anyAccepted = true;
+      }
+    }
+    return anyAccepted;
+  }
+
+  /** Signals normal completion (`onComplete`) to all current subscribers once buffered items drain. */
+  @Override
+  public void close() {
+    SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      snap = subs.toArray();
+    }
+    for (ulong i = 0ul; i < snap.length; i++) {
+      snap[i].completeFromUpstream();
+    }
+  }
+
+  /**
+   * Signals terminal error (`onError`) to all current subscribers.
+   *
+   * @param error Error or exception instance.
+   * @throws NullPointerException If error must not be null.
+   */
+  public void closeExceptionally(Throwable error) {
+    if (error == null) {
+      throw new NullPointerException("error must not be null.");
+    }
+    SubmissionSubscription<T>[] snap = new SubmissionSubscription<T>[0];
+    synchronized (this) {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      closeError = error;
+      snap = subs.toArray();
+    }
+    for (ulong i = 0ul; i < snap.length; i++) {
+      snap[i].failFromUpstream(error);
+    }
+  }
+}
+
+// ==================== Concrete Reactive Streams Processor<T, R> ====================
+
+/**
+ * Reusable `Processor<T, R>` transforming incoming `T` items into `R` items via
+ * `mapper` and forwarding downstream demand and cancellation back upstream.
+ *
+ * @see Processor
+ * @since 0.1.6
+ */
+public class TransformProcessor<T, R> implements Processor<T, R> {
+  private Function<T, R> mapper;
+  private SubmissionPublisher<R> inner;
+  private Subscription upstream;
+  private boolean done;
+
+  /**
+   * Constructs a new `TransformProcessor` instance.
+   *
+   * @param mapper Transformation function applied to each element.
+   */
+  public TransformProcessor(Function<T, R> mapper) {
+    this(mapper, SubmissionPublisher<R>.DEFAULT_BUFFER_CAPACITY, BackpressureStrategy.BUFFER);
+  }
+
+  /**
+   * Constructs a new `TransformProcessor` instance.
+   *
+   * @param mapper Transformation function applied to each element.
+   * @param bufferCapacity The buffer capacity (`ulong`).
+   * @param strategy The strategy (`BackpressureStrategy`).
+   * @throws NullPointerException If mapper must not be null.
+   */
+  public TransformProcessor(Function<T, R> mapper, ulong bufferCapacity, BackpressureStrategy strategy) {
+    if (mapper == null) {
+      throw new NullPointerException("mapper must not be null.");
+    }
+    this.mapper = mapper;
+    this.inner = new SubmissionPublisher<R>(bufferCapacity, strategy);
+    this.upstream = null;
+    this.done = false;
+  }
+
+  @Override
+  public void subscribe(Subscriber<R> subscriber) {
+    inner.subscribe(subscriber);
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    if (subscription == null) {
+      throw new NullPointerException("subscription must not be null.");
+    }
+    synchronized (this) {
+      if (upstream != null || done) {
+        subscription.cancel();
+        return;
+      }
+      upstream = subscription;
+    }
+    subscription.request(UNBOUNDED_DEMAND);
+  }
+
+  @Override
+  public void onNext(T item) {
+    synchronized (this) {
+      if (done) return;
+    }
+    try {
+      R out = mapper.apply(item);
+      inner.submit(out);
+    } catch (Throwable ex) {
+      Subscription up = null;
+      synchronized (this) {
+        if (!done) {
+          done = true;
+          up = upstream;
+          upstream = null;
+        }
+      }
+      if (up != null) {
+        up.cancel();
+      }
+      inner.closeExceptionally(ex);
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      upstream = null;
+    }
+    inner.closeExceptionally(error);
+  }
+
+  @Override
+  public void onComplete() {
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      upstream = null;
+    }
+    inner.close();
+  }
+}

@@ -30,11 +30,14 @@ public final class BuiltinTypes {
 
     private static final List<String> CORE_RESOURCE_FILES = List.of(
             "/marstdlib/core/annotations.mar",
+            "/marstdlib/core/target.mar",
             "/marstdlib/core/numeric.mar",
             "/marstdlib/core/protocols.mar",
             "/marstdlib/core/functional.mar",
             "/marstdlib/core/throwable.mar",
             "/marstdlib/core/exceptions.mar",
+            "/marstdlib/core/primitives.mar",
+            "/marstdlib/core/strings.mar",
             "/marstdlib/core/maybe.mar",
             "/marstdlib/core/promises.mar"
     );
@@ -53,6 +56,11 @@ public final class BuiltinTypes {
 
     public static final CompositeSemanticType EXECUTOR;
     public static final FunctionSymbol EXECUTOR_EXECUTE;
+
+    public static final CompositeSemanticType TARGET_PLATFORM;
+    public static final CompositeSemanticType COMPANION_STRING;
+    private static final Map<PrimitiveType, CompositeSemanticType> PRIMITIVE_COMPANIONS;
+    private static final Set<CompositeSemanticType> COMPANION_TYPE_SET;
 
     public static final CompositeSemanticType UNIT;
     public static final CompositeSemanticType WAKER;
@@ -156,6 +164,33 @@ public final class BuiltinTypes {
         for (GenericTypeTemplate tpl : coreModel.localGenericTypes()) {
             tpl.markBuiltin();
         }
+
+        // Validate and bind compile-time TargetPlatform & primitive/string companions BEFORE analyzing core bodies
+        TARGET_PLATFORM = requireType(coreModel, "TargetPlatform", CompositeSemanticType.Kind.STRUCT);
+        COMPANION_STRING = requireType(coreModel, "String", CompositeSemanticType.Kind.STRUCT);
+
+        EnumMap<PrimitiveType, CompositeSemanticType> companionMap = new EnumMap<>(PrimitiveType.class);
+        companionMap.put(PrimitiveType.BYTE, requireType(coreModel, "Byte", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.UBYTE, requireType(coreModel, "UByte", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.SHORT, requireType(coreModel, "Short", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.USHORT, requireType(coreModel, "UShort", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.INT, requireType(coreModel, "Int", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.UINT, requireType(coreModel, "UInt", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.LONG, requireType(coreModel, "Long", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.ULONG, requireType(coreModel, "ULong", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.CENT, requireType(coreModel, "Cent", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.UCENT, requireType(coreModel, "UCent", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.HALF, requireType(coreModel, "Half", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.FLOAT, requireType(coreModel, "Float", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.DOUBLE, requireType(coreModel, "Double", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.DECIMAL, requireType(coreModel, "Decimal", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.CHAR, requireType(coreModel, "Char", CompositeSemanticType.Kind.STRUCT));
+        companionMap.put(PrimitiveType.BOOLEAN, requireType(coreModel, "Boolean", CompositeSemanticType.Kind.STRUCT));
+        PRIMITIVE_COMPANIONS = Collections.unmodifiableMap(companionMap);
+        Set<CompositeSemanticType> compSet = Collections.newSetFromMap(new IdentityHashMap<>());
+        compSet.add(COMPANION_STRING);
+        compSet.addAll(companionMap.values());
+        COMPANION_TYPE_SET = Collections.unmodifiableSet(compSet);
 
         // Validate and bind required core contracts
         CLOSEABLE = requireType(coreModel, "Closeable", CompositeSemanticType.Kind.INTERFACE);
@@ -353,6 +388,28 @@ public final class BuiltinTypes {
 
     public static List<CompositeSemanticType> allBuiltinTypes() {
         return ALL_BUILTIN_TYPES;
+    }
+
+    /**
+     * Returns the compiler-bound Mar companion struct in {@code core} for a built-in
+     * primitive type or {@code string}, or {@code null} for non-companion types.
+     */
+    public static CompositeSemanticType primitiveCompanionOf(SemanticType type) {
+        if (type == null) {
+            return null;
+        }
+        SemanticType u = QualifiedSemanticType.unwrap(type);
+        if (u == StringSemanticType.INSTANCE) {
+            return COMPANION_STRING;
+        }
+        if (u instanceof PrimitiveType pt && !pt.isVoid()) {
+            return PRIMITIVE_COMPANIONS.get(pt);
+        }
+        return null;
+    }
+
+    public static boolean isPrimitiveCompanion(CompositeSemanticType type) {
+        return type != null && COMPANION_TYPE_SET.contains(type);
     }
 
     public static List<GenericTypeTemplate> allBuiltinGenericTypes() {
@@ -609,7 +666,9 @@ public final class BuiltinTypes {
         }
         for (CompositeSemanticType type : ALL_BUILTIN_TYPES) {
             TypeSymbol ts = new TypeSymbol(type);
-            builtinScope.declareType(ts);
+            if (!type.modifiers().contains(TokenType.KW_PRIVATE) && !isPrimitiveCompanion(type)) {
+                builtinScope.declareType(ts);
+            }
             CORE_MODEL.getDocComment(type).ifPresent(doc -> {
                 model.recordDocComment(type, doc);
                 model.recordDocComment(ts, doc);
@@ -625,6 +684,9 @@ public final class BuiltinTypes {
                     model.markFieldHasDefault(field);
                 }
                 CORE_MODEL.getDocComment(field).ifPresent(doc -> model.recordDocComment(field, doc));
+                if (type != TARGET_PLATFORM) {
+                    CORE_MODEL.getConstValue(field).ifPresent(cv -> model.recordConstValue(field, cv));
+                }
             }
             for (CompositeSemanticType.PropertyInfo prop : type.allDeclaredProperties()) {
                 CORE_MODEL.getDocComment(prop).ifPresent(doc -> model.recordDocComment(prop, doc));

@@ -2,7 +2,7 @@
   "name": "mar-lang",
   "displayName": "Mar Language Support",
   "description": "Syntax highlighting and LSP client for the Mar programming language.",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "publisher": "mar-lang",
   "icon": "images/mar-icon.png",
   "engines": {

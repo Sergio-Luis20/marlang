@@ -1,0 +1,289 @@
+import parent reactive;
+
+/**
+ * Demand sentinel representing effectively unbounded demand per Reactive Streams
+ * Specification Rule 3.17 (`ulong.MAX_VALUE`).
+ *
+ * @since 0.1.6
+ */
+public const ulong UNBOUNDED_DEMAND = ulong.MAX_VALUE;
+
+/** Overflow-safe saturating addition for Reactive Streams demand counters. */
+internal ulong add_demand(ulong current, ulong delta) {
+  if (current == UNBOUNDED_DEMAND || delta == UNBOUNDED_DEMAND) {
+    return UNBOUNDED_DEMAND;
+  }
+  if (current >= UNBOUNDED_DEMAND - delta) {
+    return UNBOUNDED_DEMAND;
+  }
+  return current + delta;
+}
+
+/**
+ * Thrown (or delivered to `Subscriber.onError`) when an upstream `Publisher`
+ * overflows a bounded downstream buffer configured with `BackpressureStrategy.ERROR`.
+ *
+ * @see BackpressureStrategy
+ * @since 0.1.6
+ */
+public class BufferOverflowException extends Exception {
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   */
+  public BufferOverflowException() {
+    super("Reactive stream buffer overflow");
+  }
+
+  /**
+   * Constructs a new `BufferOverflowException` instance.
+   *
+   * @param message Human-readable error message.
+   */
+  public BufferOverflowException(string message) {
+    super(message);
+  }
+}
+
+/**
+ * Overflow handling strategy when an upstream producer emits faster than a
+ * downstream subscriber's requested demand.
+ *
+ * @see Flow.buffer
+ * @see SubmissionPublisher
+ * @since 0.1.6
+ */
+public enum BackpressureStrategy {
+  /** Buffers incoming items without an upper bound until downstream requests them. */
+  BUFFER,
+  /** Keeps a bounded buffer and evicts the oldest buffered item on overflow. */
+  DROP_OLDEST,
+  /** Keeps a bounded buffer and discards newly arriving items while full. */
+  DROP_LATEST,
+  /** Keeps a bounded buffer and fails the subscriber with `BufferOverflowException` on overflow. */
+  ERROR,
+  /** Cooperatively parks the emitting Fiber or OS thread while the bounded buffer is full. */
+  BLOCK
+}
+
+/**
+ * One-to-one lifecycle and demand control handle between a `Publisher<T>` and
+ * a `Subscriber<T>` (Reactive Streams Specification).
+ *
+ * @see Publisher
+ * @see Subscriber
+ * @since 0.1.6
+ */
+public interface Subscription {
+  /**
+   * Signals demand for `n` additional items from the upstream `Publisher`.
+   *
+   * Per Reactive Streams Rule 3.9, calling `request(0ul)` is invalid and causes
+   * the publisher to signal `onError(IllegalArgumentException)` and cancel.
+   *
+   * @param n Number of items, bytes, or iterations.
+   */
+  void request(ulong n);
+
+  /**
+   * Requests the `Publisher` to stop sending data and clean up resources.
+   * Calling `cancel()` multiple times is idempotent (Rule 3.7).
+   */
+  void cancel();
+}
+
+/**
+ * Consumer of a Reactive Streams `Publisher<T>`.
+ *
+ * Signals follow the grammar: `onSubscribe onNext* (onError | onComplete)?`.
+ *
+ * @see Publisher
+ * @see Subscription
+ * @since 0.1.6
+ */
+public interface Subscriber<T> {
+  /**
+   * Invoked once upon subscription with the `Subscription` used to request demand or cancel.
+   *
+   * @param subscription Active `Subscription` controlling demand and cancellation.
+   */
+  void onSubscribe(Subscription subscription);
+
+  /**
+   * Invoked for each item emitted in response to prior `Subscription.request(n)` calls.
+   *
+   * @param item Element to process.
+   */
+  void onNext(T item);
+
+  /**
+   * Terminal error signal; no further signals are sent after `onError`.
+   *
+   * @param error Error or exception instance.
+   */
+  void onError(Throwable error);
+
+  /** Terminal normal completion signal; no further signals are sent after `onComplete`. */
+  void onComplete();
+}
+
+/**
+ * Provider of a potentially unbounded sequence of items published according to
+ * downstream demand (Reactive Streams Specification).
+ *
+ * @see Subscriber
+ * @see Subscription
+ * @see Flow
+ * @since 0.1.6
+ */
+public interface Publisher<T> {
+  /**
+   * Attaches `subscriber` to this publisher and invokes `subscriber.onSubscribe(...)`.
+   *
+   * @param subscriber Downstream `Subscriber` receiving stream signals.
+   */
+  void subscribe(Subscriber<T> subscriber);
+}
+
+/**
+ * Reactive Streams processing stage that acts as both a `Subscriber<T>` and a
+ * `Publisher<R>`, obeying both contracts simultaneously.
+ *
+ * @see Publisher
+ * @see Subscriber
+ * @since 0.1.6
+ */
+public interface Processor<T, R> extends Subscriber<T>, Publisher<R> {
+}
+
+/**
+ * Convenience `Subscriber<T>` delegating signals to lambdas with configurable
+ * initial demand (defaults to `UNBOUNDED_DEMAND`).
+ *
+ * @since 0.1.6
+ */
+public class LambdaSubscriber<T> implements Subscriber<T> {
+  private Consumer<T> onNextFn;
+  private Consumer<Throwable> onErrorFn;
+  private Runnable onCompleteFn;
+  private ulong initialRequest;
+  private Subscription activeSub;
+  private AtomicBool cancelledFlag;
+
+  /**
+   * Constructs a new `LambdaSubscriber` instance.
+   *
+   * @param onNextFn The on next fn (`Consumer<T>`).
+   * @param onErrorFn The on error fn (`Consumer<Throwable>`).
+   * @param onCompleteFn The on complete fn (`Runnable`).
+   * @param initialRequest The initial request (`ulong`).
+   */
+  public LambdaSubscriber(
+      Consumer<T> onNextFn,
+      Consumer<Throwable> onErrorFn,
+      Runnable onCompleteFn,
+      ulong initialRequest
+  ) {
+    this.onNextFn = onNextFn;
+    this.onErrorFn = onErrorFn;
+    this.onCompleteFn = onCompleteFn;
+    this.initialRequest = initialRequest;
+    this.activeSub = null;
+    this.cancelledFlag = new AtomicBool(false);
+  }
+
+  /**
+   * Constructs a new `LambdaSubscriber` instance.
+   *
+   * @param onNextFn The on next fn (`Consumer<T>`).
+   */
+  public LambdaSubscriber(Consumer<T> onNextFn) {
+    this(onNextFn, null, null, UNBOUNDED_DEMAND);
+  }
+
+  /**
+   * Performs `requestMore`.
+   *
+   * @param n Number of items, bytes, or iterations.
+   */
+  public void requestMore(ulong n) {
+    Subscription s = null;
+    synchronized (this) {
+      s = activeSub;
+    }
+    if (s != null) {
+      s.request(n);
+    }
+  }
+
+  /**
+   * Performs `cancel`.
+   */
+  public void cancel() {
+    Subscription s = null;
+    synchronized (this) {
+      cancelledFlag.store(true);
+      s = activeSub;
+      activeSub = null;
+    }
+    if (s != null) {
+      s.cancel();
+    }
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    if (subscription == null) {
+      throw new NullPointerException("subscription must not be null.");
+    }
+    boolean alreadyCancelled = false;
+    synchronized (this) {
+      if (cancelledFlag.load() || activeSub != null) {
+        alreadyCancelled = true;
+      } else {
+        activeSub = subscription;
+      }
+    }
+    if (alreadyCancelled) {
+      subscription.cancel();
+      return;
+    }
+    if (initialRequest > 0ul) {
+      subscription.request(initialRequest);
+    }
+  }
+
+  @Override
+  public void onNext(T item) {
+    if (cancelledFlag.load()) {
+      return;
+    }
+    if (onNextFn != null) {
+      try {
+        onNextFn.accept(item);
+      } catch (Throwable ex) {
+        cancel();
+        onError(ex);
+      }
+    }
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    synchronized (this) {
+      activeSub = null;
+    }
+    if (onErrorFn != null) {
+      onErrorFn.accept(error);
+    }
+  }
+
+  @Override
+  public void onComplete() {
+    synchronized (this) {
+      activeSub = null;
+    }
+    if (onCompleteFn != null) {
+      onCompleteFn.run();
+    }
+  }
+}

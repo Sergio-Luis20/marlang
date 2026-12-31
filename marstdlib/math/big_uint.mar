@@ -166,7 +166,7 @@ private int bu_digit_value(ubyte ch) {
  * Quotient and remainder returned by `BigUInt.divRem(BigUInt)`.
  *
  * @see BigUInt
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct BigUIntDivRem {
   /** Integer quotient `floor(a / b)`. */
@@ -174,11 +174,20 @@ public struct BigUIntDivRem {
   /** Non-negative remainder `a % b`. */
   public BigUInt remainder;
 
+  /**
+   * Constructs a new `BigUIntDivRem` instance.
+   */
   public BigUIntDivRem() {
     this.quotient = BigUInt.ZERO;
     this.remainder = BigUInt.ZERO;
   }
 
+  /**
+   * Constructs a new `BigUIntDivRem` instance.
+   *
+   * @param quotient The quotient (`BigUInt`).
+   * @param remainder The remainder (`BigUInt`).
+   */
   public BigUIntDivRem(BigUInt quotient, BigUInt remainder) {
     this.quotient = quotient;
     this.remainder = remainder;
@@ -197,7 +206,7 @@ public struct BigUIntDivRem {
  *
  * @see BigInt
  * @see BigDec
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BigUInt implements Comparable<BigUInt> {
   /** Unsigned `0`. */
@@ -218,7 +227,12 @@ public class BigUInt implements Comparable<BigUInt> {
 
   // ==================== Factories & Parsing ====================
 
-  /** Creates a `BigUInt` from a 64-bit unsigned integer. */
+  /**
+   * Creates a `BigUInt` from a 64-bit unsigned integer.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `BigUInt` value.
+   */
   public static BigUInt of(ulong value) {
     if (value == 0) {
       return new BigUInt(new uint[0]);
@@ -236,7 +250,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(a);
   }
 
-  /** Creates a `BigUInt` from a 128-bit unsigned integer. */
+  /**
+   * Creates a `BigUInt` from a 128-bit unsigned integer.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `BigUInt` value.
+   */
   public static BigUInt ofUCent(ucent value) {
     if (value == 0u128) {
       return new BigUInt(new uint[0]);
@@ -249,7 +268,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(raw, 4));
   }
 
-  /** Decodes an unsigned big-endian byte sequence (`fromBytesBE`). */
+  /**
+   * Decodes an unsigned big-endian byte sequence (`fromBytesBE`).
+   *
+   * @param data Input byte data.
+   * @return The resulting `BigUInt` value.
+   */
   public static BigUInt fromBytesBE(Slice<const ubyte> data) {
     ulong start = 0;
     while (start < data.length && data.buffer[start] == 0) {
@@ -276,7 +300,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, nLimbs));
   }
 
-  /** Decodes an unsigned little-endian byte sequence (`fromBytesLE`). */
+  /**
+   * Decodes an unsigned little-endian byte sequence (`fromBytesLE`).
+   *
+   * @param data Input byte data.
+   * @return The resulting `BigUInt` value.
+   */
   public static BigUInt fromBytesLE(Slice<const ubyte> data) {
     ulong len = data.length;
     while (len > 0 && data.buffer[len - 1] == 0) {
@@ -293,7 +322,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, nLimbs));
   }
 
-  /** Parses an unsigned integer in base `radix` (`2..36`), returning `Maybe.none()` if invalid. */
+  /**
+   * Parses an unsigned integer in base `radix` (`2..36`), returning `Maybe.none()` if invalid.
+   *
+   * @param text Input text string.
+   * @param radix The radix (`uint`).
+   * @return A `Maybe<BigUInt>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public static Maybe<BigUInt> tryParse(string text, uint radix) {
     if (radix < 2u32 || radix > 36u32 || text.length == 0) {
       return Maybe<BigUInt>.none();
@@ -345,7 +380,14 @@ public class BigUInt implements Comparable<BigUInt> {
     return some(new BigUInt(bu_normalize_copy(acc, acc.length)));
   }
 
-  /** Parses an unsigned integer in base `radix` (`2..36`), throwing `IllegalArgumentException` if invalid. */
+  /**
+   * Parses an unsigned integer in base `radix` (`2..36`), throwing `IllegalArgumentException` if invalid.
+   *
+   * @param text Input text string.
+   * @param radix The radix (`uint`).
+   * @return The resulting `BigUInt` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public static BigUInt parse(string text, uint radix) {
     Maybe<BigUInt> parsed = tryParse(text, radix);
     if (!parsed.isPresent) {
@@ -354,17 +396,32 @@ public class BigUInt implements Comparable<BigUInt> {
     return parsed.unwrap();
   }
 
-  /** Parses a base-10 unsigned integer, returning `Maybe.none()` if invalid. */
+  /**
+   * Parses a base-10 unsigned integer, returning `Maybe.none()` if invalid.
+   *
+   * @param text Input text string.
+   * @return A `Maybe<BigUInt>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public static Maybe<BigUInt> tryParse(string text) {
     return tryParse(text, 10u32);
   }
 
-  /** Parses a base-10 unsigned integer, throwing `IllegalArgumentException` if invalid. */
+  /**
+   * Parses a base-10 unsigned integer, throwing `IllegalArgumentException` if invalid.
+   *
+   * @param text Input text string.
+   * @return The resulting `BigUInt` value.
+   */
   public static BigUInt parse(string text) {
     return parse(text, 10u32);
   }
 
-  /** Parses a hexadecimal unsigned integer (accepts optional `0x` / `0X` prefix and `_` separators). */
+  /**
+   * Parses a hexadecimal unsigned integer (accepts optional `0x` / `0X` prefix and `_` separators).
+   *
+   * @param hex The hex (`string`).
+   * @return A `Maybe<BigUInt>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public static Maybe<BigUInt> tryFromHex(string hex) {
     if (hex.length == 0) {
       return Maybe<BigUInt>.none();
@@ -394,7 +451,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return tryParse(string.fromBytes(exact), 16u32);
   }
 
-  /** Parses a hexadecimal unsigned integer, throwing `IllegalArgumentException` if invalid. */
+  /**
+   * Parses a hexadecimal unsigned integer, throwing `IllegalArgumentException` if invalid.
+   *
+   * @param hex The hex (`string`).
+   * @return The resulting `BigUInt` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public static BigUInt fromHex(string hex) {
     Maybe<BigUInt> parsed = tryFromHex(hex);
     if (!parsed.isPresent) {
@@ -446,7 +509,12 @@ public class BigUInt implements Comparable<BigUInt> {
     }
   }
 
-  /** Returns `true` if bit `bitIndex` (`0` = LSB) is set. */
+  /**
+   * Returns `true` if bit `bitIndex` (`0` = LSB) is set.
+   *
+   * @param bitIndex The bit index (`ulong`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean testBit(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     if (word >= limbs.length) {
@@ -456,7 +524,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return ((limbs[word] >> bit) & 1u32) != 0u32;
   }
 
-  /** Returns a new `BigUInt` with bit `bitIndex` set to `1`. */
+  /**
+   * Returns a new `BigUInt` with bit `bitIndex` set to `1`.
+   *
+   * @param bitIndex The bit index (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt setBit(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     uint mask = 1u32 << (uint) (bitIndex & 31);
@@ -470,7 +543,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(out);
   }
 
-  /** Returns a new `BigUInt` with bit `bitIndex` cleared to `0`. */
+  /**
+   * Returns a new `BigUInt` with bit `bitIndex` cleared to `0`.
+   *
+   * @param bitIndex The bit index (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt clearBit(ulong bitIndex) {
     ulong word = bitIndex >> 5;
     uint mask = 1u32 << (uint) (bitIndex & 31);
@@ -483,26 +561,44 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(out, out.length));
   }
 
-  /** Returns a new `BigUInt` with bit `bitIndex` toggled. */
+  /**
+   * Returns a new `BigUInt` with bit `bitIndex` toggled.
+   *
+   * @param bitIndex The bit index (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt flipBit(ulong bitIndex) {
     return testBit(bitIndex) ? clearBit(bitIndex) : setBit(bitIndex);
   }
 
   // ==================== Conversions & Serialization ====================
 
-  /** Returns a mutable copy (`MutBigUInt`) initialized to this value. */
+  /**
+   * Returns a mutable copy (`MutBigUInt`) initialized to this value.
+   *
+   * @return The resulting `MutBigUInt` value.
+   */
   public MutBigUInt toMut() {
     return new MutBigUInt(this);
   }
 
-  /** Returns the low 64 bits of this value (truncating higher bits if any). */
+  /**
+   * Returns the low 64 bits of this value (truncating higher bits if any).
+   *
+   * @return The resulting `ulong` value.
+   */
   public ulong toULong() {
     if (limbs.length == 0) return 0;
     if (limbs.length == 1) return (ulong) limbs[0];
     return (ulong) limbs[0] | (((ulong) limbs[1]) << 32);
   }
 
-  /** Converts to `ulong`, throwing `ArithmeticException` if this value exceeds `ulong.MAX_VALUE`. */
+  /**
+   * Converts to `ulong`, throwing `ArithmeticException` if this value exceeds `ulong.MAX_VALUE`.
+   *
+   * @return The resulting `ulong` value.
+   * @throws ArithmeticException If bigUInt exceeds ulong.MAX_VALUE.
+   */
   public ulong toULongExact() {
     if (limbs.length > 2) {
       throw new ArithmeticException("BigUInt exceeds ulong.MAX_VALUE");
@@ -510,7 +606,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return toULong();
   }
 
-  /** Returns the low 128 bits of this value. */
+  /**
+   * Returns the low 128 bits of this value.
+   *
+   * @return The resulting `ucent` value.
+   */
   public ucent toUCent() {
     ucent res = 0u128;
     ulong n = limbs.length < 4 ? limbs.length : 4;
@@ -520,7 +620,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return res;
   }
 
-  /** Converts to `ucent`, throwing `ArithmeticException` if this value exceeds `ucent.MAX_VALUE`. */
+  /**
+   * Converts to `ucent`, throwing `ArithmeticException` if this value exceeds `ucent.MAX_VALUE`.
+   *
+   * @return The resulting `ucent` value.
+   * @throws ArithmeticException If bigUInt exceeds ucent.MAX_VALUE.
+   */
   public ucent toUCentExact() {
     if (limbs.length > 4) {
       throw new ArithmeticException("BigUInt exceeds ucent.MAX_VALUE");
@@ -528,7 +633,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return toUCent();
   }
 
-  /** Approximates this value as an IEEE 754 `double` (returns `+Infinity` on overflow). */
+  /**
+   * Approximates this value as an IEEE 754 `double` (returns `+Infinity` on overflow).
+   *
+   * @return The resulting `double` value.
+   */
   public double toDouble() {
     if (limbs.length == 0) {
       return 0.0;
@@ -543,7 +652,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return acc;
   }
 
-  /** Encodes as minimal unsigned big-endian bytes (`{ 0 }` for zero). */
+  /**
+   * Encodes as minimal unsigned big-endian bytes (`{ 0 }` for zero).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toBytesBE() {
     if (limbs.length == 0) {
       return (ubyte[]) { 0 };
@@ -563,6 +676,8 @@ public class BigUInt implements Comparable<BigUInt> {
    * (useful for RSA/ECDSA/ASN.1 fixed-size encodings).
    *
    * @throws IllegalArgumentException If this value requires more than `fixedLen` bytes.
+   * @param fixedLen The fixed len (`ulong`).
+   * @return The resulting `ubyte[]` value.
    */
   public ubyte[] toBytesBE(ulong fixedLen) {
     ulong needed = limbs.length == 0 ? 0ul : ((bitLength + 7) / 8);
@@ -581,7 +696,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return out;
   }
 
-  /** Encodes as minimal unsigned little-endian bytes (`{ 0 }` for zero). */
+  /**
+   * Encodes as minimal unsigned little-endian bytes (`{ 0 }` for zero).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toBytesLE() {
     if (limbs.length == 0) {
       return (ubyte[]) { 0 };
@@ -596,7 +715,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return out;
   }
 
-  /** Encodes as fixed-width unsigned little-endian bytes, zero-padded on the right. */
+  /**
+   * Encodes as fixed-width unsigned little-endian bytes, zero-padded on the right.
+   *
+   * @param fixedLen The fixed len (`ulong`).
+   * @return The resulting `ubyte[]` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public ubyte[] toBytesLE(ulong fixedLen) {
     ulong needed = limbs.length == 0 ? 0ul : ((bitLength + 7) / 8);
     if (needed > fixedLen) {
@@ -616,7 +741,13 @@ public class BigUInt implements Comparable<BigUInt> {
 
   // ==================== Arithmetic ====================
 
-  /** Returns `this + other`. */
+  /**
+   * Returns `this + other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt add(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.limbs.length == 0) return other;
@@ -624,7 +755,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_add_limbs(this.limbs, other.limbs));
   }
 
-  /** Returns `this + other`. */
+  /**
+   * Returns `this + other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt add(ulong other) {
     if (other == 0) return this;
     return add(BigUInt.of(other));
@@ -634,6 +770,9 @@ public class BigUInt implements Comparable<BigUInt> {
    * Returns `this - other`.
    *
    * @throws ArithmeticException If `this < other` (unsigned underflow).
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
    */
   public BigUInt sub(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
@@ -650,7 +789,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_sub_limbs_unchecked(this.limbs, other.limbs));
   }
 
-  /** Returns `some(this - other)` if `this >= other`, or `Maybe.none()` on underflow. */
+  /**
+   * Returns `some(this - other)` if `this >= other`, or `Maybe.none()` on underflow.
+   *
+   * @param other Other value to compare or combine with.
+   * @return A `Maybe<BigUInt>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws NullPointerException If other must not be null.
+   */
   public Maybe<BigUInt> checkedSub(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (bu_cmp_limbs(this.limbs, other.limbs) < 0) {
@@ -659,7 +804,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return some(sub(other));
   }
 
-  /** Returns `this - other` if `this >= other`, otherwise `BigUInt.ZERO`. */
+  /**
+   * Returns `this - other` if `this >= other`, otherwise `BigUInt.ZERO`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt saturatingSub(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (bu_cmp_limbs(this.limbs, other.limbs) <= 0) {
@@ -668,7 +819,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return sub(other);
   }
 
-  /** Returns `this * other`. */
+  /**
+   * Returns `this * other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt mul(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (this.limbs.length == 0 || other.limbs.length == 0) return ZERO;
@@ -677,7 +834,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_mul_limbs(this.limbs, other.limbs));
   }
 
-  /** Returns `this * other`. */
+  /**
+   * Returns `this * other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt mul(ulong other) {
     if (other == 0 || this.limbs.length == 0) return ZERO;
     if (other == 1) return this;
@@ -687,7 +849,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return mul(BigUInt.of(other));
   }
 
-  /** Returns `this * this`. */
+  /**
+   * Returns `this * this`.
+   *
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt square() {
     return mul(this);
   }
@@ -697,6 +863,9 @@ public class BigUInt implements Comparable<BigUInt> {
    * using a single-limb fast path and Knuth Algorithm D for multi-limb divisors.
    *
    * @throws ArithmeticException If `divisor` is zero.
+   * @param divisor The divisor (`BigUInt`).
+   * @return The resulting `BigUIntDivRem` value.
+   * @throws NullPointerException If divisor must not be null.
    */
   public BigUIntDivRem divRem(BigUInt divisor) {
     if (divisor == null) throw new NullPointerException("divisor must not be null.");
@@ -834,19 +1003,34 @@ public class BigUInt implements Comparable<BigUInt> {
     );
   }
 
-  /** Returns `floor(this / divisor)`. */
+  /**
+   * Returns `floor(this / divisor)`.
+   *
+   * @param divisor The divisor (`BigUInt`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt div(BigUInt divisor) {
     return divRem(divisor).quotient;
   }
 
-  /** Returns `this % divisor`. */
+  /**
+   * Returns `this % divisor`.
+   *
+   * @param divisor The divisor (`BigUInt`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt rem(BigUInt divisor) {
     return divRem(divisor).remainder;
   }
 
   // ==================== Bitwise & Shifts ====================
 
-  /** Returns `this << bits`. */
+  /**
+   * Returns `this << bits`.
+   *
+   * @param bits The bits (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt shl(ulong bits) {
     if (this.limbs.length == 0 || bits == 0) {
       return this;
@@ -872,7 +1056,12 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, outLen));
   }
 
-  /** Returns `this >> bits`. */
+  /**
+   * Returns `this >> bits`.
+   *
+   * @param bits The bits (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt shr(ulong bits) {
     if (this.limbs.length == 0 || bits == 0) {
       return this;
@@ -899,7 +1088,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, outLen));
   }
 
-  /** Returns bitwise `this & other`. */
+  /**
+   * Returns bitwise `this & other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt and(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     ulong minLen = this.limbs.length < other.limbs.length ? this.limbs.length : other.limbs.length;
@@ -911,7 +1106,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, minLen));
   }
 
-  /** Returns bitwise `this | other`. */
+  /**
+   * Returns bitwise `this | other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt or(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     ulong maxLen = this.limbs.length > other.limbs.length ? this.limbs.length : other.limbs.length;
@@ -925,7 +1126,13 @@ public class BigUInt implements Comparable<BigUInt> {
     return new BigUInt(bu_normalize_copy(res, maxLen));
   }
 
-  /** Returns bitwise `this ^ other`. */
+  /**
+   * Returns bitwise `this ^ other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt xor(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     ulong maxLen = this.limbs.length > other.limbs.length ? this.limbs.length : other.limbs.length;
@@ -941,7 +1148,12 @@ public class BigUInt implements Comparable<BigUInt> {
 
   // ==================== Powers, Roots & Number Theory ====================
 
-  /** Returns `this^exponent` via binary exponentiation (`0^0 == 1`). */
+  /**
+   * Returns `this^exponent` via binary exponentiation (`0^0 == 1`).
+   *
+   * @param exponent The exponent (`ulong`).
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt pow(ulong exponent) {
     if (exponent == 0) return ONE;
     if (this.limbs.length == 0) return ZERO;
@@ -961,7 +1173,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return result;
   }
 
-  /** Returns the integer square root `floor(sqrt(this))` via Newton's method. */
+  /**
+   * Returns the integer square root `floor(sqrt(this))` via Newton's method.
+   *
+   * @return The resulting `BigUInt` value.
+   */
   public BigUInt isqrt() {
     if (this.limbs.length == 0) return ZERO;
     if (this.compareTo(BigUInt.of(4)) < 0) return ONE;
@@ -976,7 +1192,14 @@ public class BigUInt implements Comparable<BigUInt> {
     }
   }
 
-  /** Returns the greatest common divisor `gcd(a, b)`. */
+  /**
+   * Returns the greatest common divisor `gcd(a, b)`.
+   *
+   * @param a First operand.
+   * @param b Second operand.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If gcd arguments must not be null.
+   */
   public static BigUInt gcd(BigUInt a, BigUInt b) {
     if (a == null || b == null) throw new NullPointerException("gcd arguments must not be null.");
     BigUInt x = a;
@@ -989,7 +1212,14 @@ public class BigUInt implements Comparable<BigUInt> {
     return x;
   }
 
-  /** Returns the least common multiple `lcm(a, b)` (`0` if either operand is zero). */
+  /**
+   * Returns the least common multiple `lcm(a, b)` (`0` if either operand is zero).
+   *
+   * @param a First operand.
+   * @param b Second operand.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If lcm arguments must not be null.
+   */
   public static BigUInt lcm(BigUInt a, BigUInt b) {
     if (a == null || b == null) throw new NullPointerException("lcm arguments must not be null.");
     if (a.isZero || b.isZero) return ZERO;
@@ -1000,6 +1230,10 @@ public class BigUInt implements Comparable<BigUInt> {
    * Computes `(this ^ exponent) % modulus` via binary square-and-multiply.
    *
    * @throws ArithmeticException If `modulus` is zero.
+   * @param exponent The exponent (`BigUInt`).
+   * @param modulus The modulus (`BigUInt`).
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If exponent and modulus must not be null.
    */
   public BigUInt modPow(BigUInt exponent, BigUInt modulus) {
     if (exponent == null || modulus == null) {
@@ -1030,6 +1264,9 @@ public class BigUInt implements Comparable<BigUInt> {
    * `(this * x) % modulus == 1`, or `Maybe.none()` if `gcd(this, modulus) != 1`.
    *
    * @throws ArithmeticException If `modulus` is zero.
+   * @param modulus The modulus (`BigUInt`).
+   * @return A `Maybe<BigUInt>` containing the result if present, or `Maybe.none()` otherwise.
+   * @throws NullPointerException If modulus must not be null.
    */
   public Maybe<BigUInt> modInverse(BigUInt modulus) {
     if (modulus == null) throw new NullPointerException("modulus must not be null.");
@@ -1087,6 +1324,9 @@ public class BigUInt implements Comparable<BigUInt> {
   /**
    * Miller–Rabin probabilistic primality test with small-prime trial division
    * and `rounds` deterministic witness bases (error probability $< 4^{-\text{rounds}}$).
+   *
+   * @param rounds The rounds (`uint`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean isProbablePrime(uint rounds) {
     if (this.compareTo(TWO) < 0) return false;
@@ -1138,13 +1378,25 @@ public class BigUInt implements Comparable<BigUInt> {
     return true;
   }
 
-  /** Returns the smaller of `this` and `other`. */
+  /**
+   * Returns the smaller of `this` and `other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt min(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) <= 0 ? this : other;
   }
 
-  /** Returns the larger of `this` and `other`. */
+  /**
+   * Returns the larger of `this` and `other`.
+   *
+   * @param other Other value to compare or combine with.
+   * @return The resulting `BigUInt` value.
+   * @throws NullPointerException If other must not be null.
+   */
   public BigUInt max(BigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     return compareTo(other) >= 0 ? this : other;
@@ -1152,7 +1404,13 @@ public class BigUInt implements Comparable<BigUInt> {
 
   // ==================== Formatting & Standard Contracts ====================
 
-  /** Formats this unsigned integer in base `radix` (`2..36`, lowercase digits). */
+  /**
+   * Formats this unsigned integer in base `radix` (`2..36`, lowercase digits).
+   *
+   * @param radix The radix (`uint`).
+   * @return The resulting `string` value.
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public string toString(uint radix) {
     if (radix < 2u32 || radix > 36u32) {
       throw new IllegalArgumentException("Radix must be in 2..36 (got \{radix})");
@@ -1187,7 +1445,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return string.fromBytes(out);
   }
 
-  /** Formats this unsigned integer in lowercase hexadecimal (without `"0x"` prefix). */
+  /**
+   * Formats this unsigned integer in lowercase hexadecimal (without `"0x"` prefix).
+   *
+   * @return The resulting `string` value.
+   */
   public string toHex() {
     if (this.limbs.length == 0) {
       return "0";
@@ -1204,7 +1466,11 @@ public class BigUInt implements Comparable<BigUInt> {
     return string.fromBytes(out);
   }
 
-  /** Formats this unsigned integer in uppercase hexadecimal (without `"0x"` prefix). */
+  /**
+   * Formats this unsigned integer in uppercase hexadecimal (without `"0x"` prefix).
+   *
+   * @return The resulting `string` value.
+   */
   public string toHexUpper() {
     if (this.limbs.length == 0) {
       return "0";

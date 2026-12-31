@@ -9,7 +9,10 @@ private volatile ubyte ct_zero_sink = 0;
  *
  * Returns `false` immediately only if `a.length != b.length`.
  *
- * @since 0.1.7
+ * @param a First operand.
+ * @param b Second operand.
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ * @since 0.1.6
  */
 public boolean constant_time_equal(Slice<const ubyte> a, Slice<const ubyte> b) {
   if (a.length != b.length) {
@@ -24,7 +27,13 @@ public boolean constant_time_equal(Slice<const ubyte> a, Slice<const ubyte> b) {
   return diff == 0;
 }
 
-/** Constant-time equality comparison for UTF-8 strings. */
+/**
+ * Constant-time equality comparison for UTF-8 strings.
+ *
+ * @param a First operand.
+ * @param b Second operand.
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean constant_time_equal(string a, string b) {
   if (a.length != b.length) {
     return false;
@@ -38,21 +47,42 @@ public boolean constant_time_equal(string a, string b) {
   return diff == 0;
 }
 
-/** Branchless constant-time select: returns `ifTrue` when `cond` is `true`, else `ifFalse`. */
+/**
+ * Branchless constant-time select: returns `ifTrue` when `cond` is `true`, else `ifFalse`.
+ *
+ * @param cond The cond (`boolean`).
+ * @param ifTrue The if true (`ubyte`).
+ * @param ifFalse The if false (`ubyte`).
+ * @return The resulting `ubyte` value.
+ */
 @Inline(InlineMode.ALWAYS)
 public ubyte constant_time_select(boolean cond, ubyte ifTrue, ubyte ifFalse) {
   uint mask = 0u32 - (cond ? 1u32 : 0u32);
   return (ubyte) ((((uint) ifTrue) & mask) | (((uint) ifFalse) & (~mask)));
 }
 
-/** Branchless constant-time select for 32-bit unsigned integers. */
+/**
+ * Branchless constant-time select for 32-bit unsigned integers.
+ *
+ * @param cond The cond (`boolean`).
+ * @param ifTrue The if true (`uint`).
+ * @param ifFalse The if false (`uint`).
+ * @return The resulting `uint` value.
+ */
 @Inline(InlineMode.ALWAYS)
 public uint constant_time_select(boolean cond, uint ifTrue, uint ifFalse) {
   uint mask = 0u32 - (cond ? 1u32 : 0u32);
   return (ifTrue & mask) | (ifFalse & (~mask));
 }
 
-/** Branchless constant-time select for 64-bit unsigned integers. */
+/**
+ * Branchless constant-time select for 64-bit unsigned integers.
+ *
+ * @param cond The cond (`boolean`).
+ * @param ifTrue The if true (`ulong`).
+ * @param ifFalse The if false (`ulong`).
+ * @return The resulting `ulong` value.
+ */
 @Inline(InlineMode.ALWAYS)
 public ulong constant_time_select(boolean cond, ulong ifTrue, ulong ifFalse) {
   ulong mask = 0ul - (cond ? 1ul : 0ul);
@@ -63,7 +93,9 @@ public ulong constant_time_select(boolean cond, ulong ifTrue, ulong ifFalse) {
  * Overwrites `len` bytes at `ptr` with zeros using a volatile memory barrier
  * so dead-store elimination cannot strip wiping of secret keys or buffers.
  *
- * @since 0.1.7
+ * @param ptr The ptr (`ubyte*`).
+ * @param len Number of elements or bytes.
+ * @since 0.1.6
  */
 public void secure_zero(ubyte* ptr, ulong len) {
   if (ptr == null || len == 0) {
@@ -77,7 +109,11 @@ public void secure_zero(ubyte* ptr, ulong len) {
   ct_zero_sink = acc;
 }
 
-/** Overwrites every byte in `buf` with zeros using a volatile barrier. */
+/**
+ * Overwrites every byte in `buf` with zeros using a volatile barrier.
+ *
+ * @param buf Byte or character buffer.
+ */
 public void secure_zero(Slice<ubyte> buf) {
   secure_zero(buf.buffer, buf.length);
 }

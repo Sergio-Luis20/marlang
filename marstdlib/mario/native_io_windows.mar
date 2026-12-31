@@ -6,6 +6,9 @@ import parent mario;
 /**
  * Encodes a UTF-8 `string` into a NUL-terminated UTF-16LE `ushort[]` buffer
  * suitable for passing directly to Windows `*W` APIs (`&buf[0]`).
+ *
+ * @param s Input string.
+ * @return The resulting `ushort[]` value.
  */
 public ushort[] win_utf8_to_utf16z(string s) {
   ulong len = s.length;
@@ -80,6 +83,10 @@ public ushort[] win_utf8_to_utf16z(string s) {
 
 /**
  * Decodes `wlen` UTF-16LE code units starting at `wptr` into a UTF-8 `string`.
+ *
+ * @param wptr The wptr (`const ushort*`).
+ * @param wlen The wlen (`ulong`).
+ * @return The resulting `string` value.
  */
 public string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
   if (wptr == null || wlen == 0ul) {
@@ -114,6 +121,9 @@ public string win_utf16_to_utf8(const ushort* wptr, ulong wlen) {
 
 /**
  * Decodes a NUL-terminated UTF-16LE string into a UTF-8 `string`.
+ *
+ * @param wptr The wptr (`const ushort*`).
+ * @return The resulting `string` value.
  */
 public string win_utf16z_to_utf8(const ushort* wptr) {
   if (wptr == null) {

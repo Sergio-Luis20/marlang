@@ -631,7 +631,7 @@ final class LlvmAsyncCodegen {
         );
 
         boolean hasTry = blockBody != null
-                ? LlvmExceptionCodegen.containsTryStatement(blockBody)
+                ? LlvmExceptionCodegen.containsTryStatement(blockBody, model)
                 : LlvmExceptionCodegen.containsTryExpression(exprBody);
 
         String pollLlvmType = LlvmTypeMapper.map(pollType);
@@ -1473,6 +1473,17 @@ final class LlvmAsyncCodegen {
             }
             case ExpressionStatement e -> collectExprLocals(e.expression(), locals, twrResources);
             case IfStatement i -> {
+                if (i.isConst()) {
+                    Optional<Boolean> dec = model.getConstIfDecision(i);
+                    if (dec.isPresent()) {
+                        if (dec.get()) {
+                            collectBodyLocals(i.thenBranch(), locals, twrResources);
+                        } else {
+                            collectBodyLocals(i.elseBranch(), locals, twrResources);
+                        }
+                        break;
+                    }
+                }
                 collectExprLocals(i.condition(), locals, twrResources);
                 collectBodyLocals(i.thenBranch(), locals, twrResources);
                 collectBodyLocals(i.elseBranch(), locals, twrResources);

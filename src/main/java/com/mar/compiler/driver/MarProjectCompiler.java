@@ -21,6 +21,7 @@ import com.mar.compiler.semantic.pass.DevirtualizationAnalyzer;
 import com.mar.compiler.semantic.pass.FlowValidator;
 import com.mar.compiler.semantic.pass.ImportBinder;
 import com.mar.compiler.semantic.pass.SemanticAnalyzer;
+import com.mar.compiler.semantic.type.CompositeSemanticType;
 import com.mar.compiler.semantic.type.TargetLayout;
 
 import java.io.IOException;
@@ -586,10 +587,56 @@ public final class MarProjectCompiler {
         };
 
         List<AnalyzedModule> analyzedModules = new ArrayList<>(topoOrder.size());
+        analyzeModulesMultiPhase(
+                topoOrder, absRoot, stdlibRoot, rawParsedFiles, parsedMetaByFile,
+                logicalModuleStatements, partFilesByRoot, modelsByPath, resolver,
+                analyzedModules, errors, issuesByFile, true
+        );
+
+        boolean succeeded = errors.isEmpty();
+        return new ProjectAnalysisResult(
+                succeeded,
+                effectiveEntry,
+                analyzedModules,
+                issuesByFile,
+                errors,
+                tracker.toMetadata(absRoot, stdlibRoot)
+        );
+    }
+
+    /**
+     * Runs multi-phase semantic analysis across all discovered modules simultaneously so
+     * intra-project cyclic imports (direct, transitive, single-symbol, wildcard, and cyclic
+     * {@code public import} re-exports) resolve types, hierarchies, layouts, functions, and
+     * globals deterministically while still catching illegal cross-module inheritance cycles
+     * ({@code E2040}) and by-value struct inclusion cycles ({@code E2033}).
+     */
+    private void analyzeModulesMultiPhase(
+            List<Path> moduleOrder,
+            Path absRoot,
+            Path stdlibRoot,
+            Map<Path, List<Statement>> rawParsedFiles,
+            Map<Path, ParsedFileMeta> parsedMetaByFile,
+            Map<Path, List<Statement>> logicalModuleStatements,
+            Map<Path, List<Path>> partFilesByRoot,
+            Map<Path, SemanticModel> modelsByPath,
+            ImportBinder.ModuleResolver resolver,
+            List<AnalyzedModule> analyzedModulesOut,
+            List<String> errors,
+            Map<Path, List<FrontendIssue>> issuesByFile,
+            boolean recordIssuesByFile
+    ) {
         Map<ModuleId, Path> rootFileByModuleId = new HashMap<>();
         Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
         Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
-        for (Path file : topoOrder) {
+        Map<Path, DeclarationCollector> collectorsByPath = new LinkedHashMap<>();
+        Map<ModuleId, DeclarationCollector> collectorsByModule = new HashMap<>();
+        Map<Path, List<Statement>> stmtsByPath = new LinkedHashMap<>();
+        Map<Path, List<Path>> partsByPath = new LinkedHashMap<>();
+        Map<Path, Map<Path, List<Statement>>> perFileByPath = new LinkedHashMap<>();
+
+        // Setup: instantiate SemanticModel & DeclarationCollector for every module in the graph.
+        for (Path file : moduleOrder) {
             Path ownerRoot = ownerRootFor(file, absRoot, stdlibRoot);
             ModuleId moduleId = ModuleId.fromRelativePath(ownerRoot, file);
             List<Statement> stmts = logicalModuleStatements.getOrDefault(file, List.of());
@@ -603,6 +650,9 @@ public final class MarProjectCompiler {
             }
             rootFileByModuleId.put(moduleId, file);
             perFileByModuleId.put(moduleId, perFile);
+            stmtsByPath.put(file, stmts);
+            partsByPath.put(file, parts);
+            perFileByPath.put(file, perFile);
 
             SemanticModel model = new SemanticModel(layout, moduleId);
             if (!parts.isEmpty()) {
@@ -611,41 +661,132 @@ public final class MarProjectCompiler {
                 }
             }
             attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, issuesByFile);
-            new ImportBinder(model, resolver).bind(stmts);
-            new DeclarationCollector(model).collect(stmts);
+            modelsByPath.put(file, model);
+
+            DeclarationCollector collector = new DeclarationCollector(model);
+            collectorsByPath.put(file, collector);
+            collectorsByModule.put(moduleId, collector);
+        }
+
+        // Phase 1: Register all type headers & generic type templates across every module.
+        for (Path file : moduleOrder) {
+            collectorsByPath.get(file).collectPhase1TypeHeaders(stmtsByPath.get(file));
+        }
+
+        // Phase 2: Bind module aliases, imported types, and public type re-exports to a fixed point.
+        int maxRounds = Math.max(2, moduleOrder.size() + 2);
+        for (int round = 0; round < maxRounds; round++) {
+            int before = totalBoundSymbolCount(moduleOrder, modelsByPath);
+            for (Path file : moduleOrder) {
+                new ImportBinder(modelsByPath.get(file), resolver, true, false).bind(stmtsByPath.get(file));
+            }
+            int after = totalBoundSymbolCount(moduleOrder, modelsByPath);
+            if (after == before) {
+                break;
+            }
+        }
+
+        try {
+            // Phase 3a: Resolve extends/implements/permits hierarchies (catching cross-module E2040 cycles).
+            for (Path file : moduleOrder) {
+                collectorsByPath.get(file).collectPhase2Hierarchies();
+            }
+
+            // Phase 3b: Collect fields, properties, constructors, and methods of all composite types.
+            for (Path file : moduleOrder) {
+                collectorsByPath.get(file).collectPhase3TypeBodies();
+            }
+
+            // Phase 3c: Refresh imported type metadata now that cyclic peer types have their members & hierarchies.
+            for (Path file : moduleOrder) {
+                modelsByPath.get(file).refreshImportedTypeMetadata();
+            }
+
+            // Phase 3d: Validate overrides, @Override annotations, and abstract method implementations.
+            for (Path file : moduleOrder) {
+                collectorsByPath.get(file).collectPhase4Contracts();
+            }
+
+            // Phase 3e: Compute composite layouts across the entire module graph (catching cross-module E2033 cycles).
+            Map<CompositeSemanticType, Integer> sharedLayoutState = new IdentityHashMap<>();
+            for (Path file : moduleOrder) {
+                collectorsByPath.get(file).computeLayoutsCrossModule(sharedLayoutState, collectorsByModule);
+            }
+        } finally {
+            for (Path file : moduleOrder) {
+                collectorsByPath.get(file).finishTypeCollectionPhase();
+            }
+        }
+
+        // Phase 4: Collect top-level functions and global variables across every module.
+        for (Path file : moduleOrder) {
+            collectorsByPath.get(file).collectPhase5FunctionsAndGlobals();
+        }
+
+        // Phase 5: Bind all imports (types, functions, globals, single-symbol, wildcard, public re-exports) to a fixed point,
+        // then run one final pass with diagnostics enabled so every import error/warning is reported cleanly once.
+        for (int round = 0; round < maxRounds; round++) {
+            int before = totalBoundSymbolCount(moduleOrder, modelsByPath);
+            for (Path file : moduleOrder) {
+                new ImportBinder(modelsByPath.get(file), resolver, false, false).bind(stmtsByPath.get(file));
+            }
+            int after = totalBoundSymbolCount(moduleOrder, modelsByPath);
+            if (after == before) {
+                break;
+            }
+        }
+        for (Path file : moduleOrder) {
+            new ImportBinder(modelsByPath.get(file), resolver, false, true).bind(stmtsByPath.get(file));
+        }
+        for (Path file : moduleOrder) {
+            modelsByPath.get(file).refreshImportedTypeMetadata();
+        }
+
+        // Phase 6: Analyze function/method/initializer bodies, control flow, and devirtualization.
+        for (Path file : moduleOrder) {
+            SemanticModel model = modelsByPath.get(file);
+            List<Statement> stmts = stmtsByPath.get(file);
             new SemanticAnalyzer(model).analyze(stmts);
             new FlowValidator(model).validate(stmts);
             if (!model.hasErrors()) {
                 new DevirtualizationAnalyzer(model).analyze(stmts);
             }
 
-            modelsByPath.put(file, model);
-            analyzedModules.add(new AnalyzedModule(moduleId, file, parts, perFile, stmts, model));
+            if (analyzedModulesOut != null) {
+                analyzedModulesOut.add(new AnalyzedModule(
+                        model.moduleId(), file, partsByPath.get(file), perFileByPath.get(file), stmts, model
+                ));
+            }
 
             for (SemanticDiagnostic diag : model.diagnostics().errors()) {
                 Path ownerFile = resolveDiagnosticFileForModule(
-                        diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
+                        diag, model.moduleId(), file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
                 );
-                addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), false));
+                if (recordIssuesByFile) {
+                    addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), false));
+                }
                 errors.add(ownerFile.getFileName() + ": " + diag.format());
             }
-            for (SemanticDiagnostic diag : model.diagnostics().warnings()) {
-                Path ownerFile = resolveDiagnosticFileForModule(
-                        diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
-                );
-                addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), true));
+            if (recordIssuesByFile) {
+                for (SemanticDiagnostic diag : model.diagnostics().warnings()) {
+                    Path ownerFile = resolveDiagnosticFileForModule(
+                            diag, model.moduleId(), file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
+                    );
+                    addIssue(issuesByFile, new FrontendIssue(ownerFile, diag.pos(), diag.code(), diag.message(), true));
+                }
             }
         }
+    }
 
-        boolean succeeded = errors.isEmpty();
-        return new ProjectAnalysisResult(
-                succeeded,
-                effectiveEntry,
-                analyzedModules,
-                issuesByFile,
-                errors,
-                tracker.toMetadata(absRoot, stdlibRoot)
-        );
+    private static int totalBoundSymbolCount(List<Path> moduleOrder, Map<Path, SemanticModel> modelsByPath) {
+        int sum = 0;
+        for (Path file : moduleOrder) {
+            SemanticModel m = modelsByPath.get(file);
+            if (m != null) {
+                sum += m.importedAndExportedSymbolCount();
+            }
+        }
+        return sum;
     }
 
     private CompilationResult tryManifestFastPath(
@@ -783,50 +924,11 @@ public final class MarProjectCompiler {
             }
         };
 
-        Map<ModuleId, Path> rootFileByModuleId = new HashMap<>();
-        Map<ModuleId, Map<Path, List<Statement>>> perFileByModuleId = new HashMap<>();
-        Map<ModuleId, PositionIndex> posIndexByModuleId = new HashMap<>();
-        for (Path file : topoOrder) {
-            Path ownerRoot = ownerRootFor(file, absRoot, stdlibRoot);
-            ModuleId moduleId = ModuleId.fromRelativePath(ownerRoot, file);
-            List<Statement> stmts = logicalModuleStatements.get(file);
-            List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
-            Map<Path, List<Statement>> perFile = new LinkedHashMap<>();
-            List<Statement> rootList = rawParsedFiles.get(file);
-            perFile.put(file, rootList != null ? rootList : List.of());
-            for (Path part : parts) {
-                List<Statement> partList = rawParsedFiles.get(part);
-                perFile.put(part, partList != null ? partList : List.of());
-            }
-            rootFileByModuleId.put(moduleId, file);
-            perFileByModuleId.put(moduleId, perFile);
-
-            SemanticModel model = new SemanticModel(layout, moduleId);
-            if (!parts.isEmpty()) {
-                for (var entry : perFile.entrySet()) {
-                    model.registerSourceFileStatements(formatTraceFileName(ownerRoot, entry.getKey()), entry.getValue());
-                }
-            }
-            attachModuleDocsAndReportConflicts(file, parts, parsedMetaByFile, model, ignoredIssues);
-
-            new ImportBinder(model, resolver).bind(stmts);
-            new DeclarationCollector(model).collect(stmts);
-            new SemanticAnalyzer(model).analyze(stmts);
-            new FlowValidator(model).validate(stmts);
-            if (!model.hasErrors()) {
-                new DevirtualizationAnalyzer(model).analyze(stmts);
-            }
-
-            modelsByPath.put(file, model);
-            if (model.hasErrors()) {
-                for (SemanticDiagnostic diag : model.diagnostics().errors()) {
-                    Path ownerFile = resolveDiagnosticFileForModule(
-                            diag, moduleId, file, rootFileByModuleId, perFileByModuleId, posIndexByModuleId
-                    );
-                    errors.add(ownerFile.getFileName() + ": " + diag.format());
-                }
-            }
-        }
+        analyzeModulesMultiPhase(
+                topoOrder, absRoot, stdlibRoot, rawParsedFiles, parsedMetaByFile,
+                logicalModuleStatements, partFilesByRoot, modelsByPath, resolver,
+                null, errors, ignoredIssues, false
+        );
 
         long semNanos = System.nanoTime() - tSemStart;
         if (!errors.isEmpty()) {
@@ -1195,13 +1297,16 @@ public final class MarProjectCompiler {
             String compilerFp,
             String effectiveTriple
     ) {
-        Map<Path, String> keys = new LinkedHashMap<>();
         Map<Path, String> fileHashes = graphMetadata.sourceHashesByFile();
         Map<Path, List<Path>> depsMap = graphMetadata.directDepsByModule();
 
+        // Step 1: Compute each module's own content fingerprint (independent of import order/cycles).
+        Map<Path, String> selfKeys = new LinkedHashMap<>();
+        Map<Path, List<Map.Entry<String, String>>> partHashesByModule = new LinkedHashMap<>();
         for (Path file : topoOrder) {
             String rootHash = fileHashes.get(file);
-            if (rootHash == null) {
+            SemanticModel model = modelsByPath.get(file);
+            if (rootHash == null || model == null) {
                 continue;
             }
             List<Path> parts = partFilesByRoot.getOrDefault(file, List.of());
@@ -1218,29 +1323,62 @@ public final class MarProjectCompiler {
             if (!complete) {
                 continue;
             }
+            partHashesByModule.put(file, partHashes);
+            String selfKey = cache.computeModuleIrKey(
+                    compilerFp,
+                    effectiveTriple,
+                    model.moduleId().qualifiedName(),
+                    rootHash,
+                    partHashes,
+                    List.of()
+            );
+            selfKeys.put(file, selfKey);
+        }
 
-            List<Path> deps = depsMap.getOrDefault(file, List.of());
-            List<String> depKeys = new ArrayList<>(deps.size());
-            for (Path dep : deps) {
-                String dk = keys.get(dep);
-                if (dk == null) {
+        // Step 2: For each module, collect all transitively reachable dependencies via BFS (cycle-safe!)
+        //         and combine their sorted (qualifiedName + selfKey) fingerprints deterministically.
+        Map<Path, String> keys = new LinkedHashMap<>();
+        for (Path file : topoOrder) {
+            if (!selfKeys.containsKey(file)) {
+                continue;
+            }
+            Set<Path> reachable = new LinkedHashSet<>();
+            ArrayDeque<Path> queue = new ArrayDeque<>(depsMap.getOrDefault(file, List.of()));
+            boolean complete = true;
+            while (!queue.isEmpty()) {
+                Path dep = queue.removeFirst();
+                if (dep.equals(file) || !reachable.add(dep)) {
+                    continue;
+                }
+                if (!selfKeys.containsKey(dep)) {
                     complete = false;
                     break;
                 }
-                depKeys.add(dk);
+                for (Path next : depsMap.getOrDefault(dep, List.of())) {
+                    if (!next.equals(file) && !reachable.contains(next)) {
+                        queue.addLast(next);
+                    }
+                }
             }
             if (!complete) {
                 continue;
             }
+
+            List<String> depFingerprints = new ArrayList<>(reachable.size());
+            for (Path dep : reachable) {
+                SemanticModel depModel = modelsByPath.get(dep);
+                depFingerprints.add(depModel.moduleId().qualifiedName() + "=" + selfKeys.get(dep));
+            }
+            Collections.sort(depFingerprints);
 
             SemanticModel model = modelsByPath.get(file);
             String irKey = cache.computeModuleIrKey(
                     compilerFp,
                     effectiveTriple,
                     model.moduleId().qualifiedName(),
-                    rootHash,
-                    partHashes,
-                    depKeys
+                    fileHashes.get(file),
+                    partHashesByModule.get(file),
+                    depFingerprints
             );
             keys.put(file, irKey);
         }
@@ -1350,9 +1488,8 @@ public final class MarProjectCompiler {
             return;
         }
         if (!visiting.add(file)) {
-            String msg = "Circular import detected involving: " + file;
-            errors.add(msg);
-            addIssue(issuesByFile, new FrontendIssue(file, new Position(1, 1), "E2109", msg, false));
+            // Intra-project cyclic import: dependency edge is already recorded by the caller;
+            // unwind DFS cleanly so all participating modules are analyzed jointly in multi-phase mode.
             return;
         }
 

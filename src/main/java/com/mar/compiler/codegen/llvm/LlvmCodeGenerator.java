@@ -16,6 +16,7 @@ import com.mar.compiler.ast.concrete.type.*;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import com.mar.compiler.semantic.model.*;
+import com.mar.compiler.semantic.pass.ConstExpressionEvaluator;
 import com.mar.compiler.semantic.pass.DevirtualizationAnalyzer;
 import com.mar.compiler.semantic.symbol.*;
 import com.mar.compiler.semantic.type.*;
@@ -370,7 +371,47 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return coreCodeGenerator;
     }
 
+    LlvmValue emitConstValue(ConstExpressionEvaluator.ConstValue cv, SemanticType expectedType, FunctionBuilder fn) {
+        SemanticType u = QualifiedSemanticType.unwrap(expectedType);
+        return switch (cv) {
+            case ConstExpressionEvaluator.BoolVal(boolean b) ->
+                    new LlvmValue("i1", b ? "true" : "false", PrimitiveType.BOOLEAN);
+            case ConstExpressionEvaluator.IntVal(java.math.BigInteger n, PrimitiveType pt) -> {
+                PrimitiveType eff = (u instanceof PrimitiveType p && p.isInteger()) ? p : pt;
+                yield new LlvmValue(LlvmTypeMapper.map(eff), n.toString(), eff);
+            }
+            case ConstExpressionEvaluator.CharVal(int cp) ->
+                    new LlvmValue("i32", Integer.toString(cp), PrimitiveType.CHAR);
+            case ConstExpressionEvaluator.FloatVal fv -> {
+                PrimitiveType eff = (u instanceof PrimitiveType p && p.isFloating()) ? p : fv.type();
+                yield new LlvmValue(LlvmTypeMapper.map(eff), fv.toLlvmHex(), eff);
+            }
+            case ConstExpressionEvaluator.StringVal(String s) ->
+                    LlvmRuntimeEmitter.buildConstantStringValue(module.internString(s), fn);
+        };
+    }
+
+    private CompositeSemanticType extractCompositeOrCompanionOwner(SemanticType rawType) {
+        CompositeSemanticType owner = extractCompositeOwner(rawType);
+        if (owner != null) {
+            return owner;
+        }
+        SemanticType u = QualifiedSemanticType.unwrap(rawType);
+        if (u instanceof OptionalSemanticType(SemanticType inner)) {
+            u = QualifiedSemanticType.unwrap(inner);
+        }
+        if (u instanceof PointerSemanticType(SemanticType p)) {
+            u = QualifiedSemanticType.unwrap(p);
+        } else if (u instanceof ManagedRefSemanticType(SemanticType t)) {
+            u = QualifiedSemanticType.unwrap(t);
+        }
+        return BuiltinTypes.primitiveCompanionOf(u);
+    }
+
     void emitCoreBuiltinType(CompositeSemanticType type, Set<String> emittedTypeNames) {
+        if (type == BuiltinTypes.TARGET_PLATFORM) {
+            return;
+        }
         emitTypeDefinitionIfNeeded(type, emittedTypeNames);
         Optional<Statement> astOpt = BuiltinTypes.declarationAstOf(type);
         if (astOpt.isPresent()) {
@@ -497,6 +538,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CompositeSemanticType composite,
             Set<String> emittedTypeNames
     ) {
+        if (!isDefinedInThisModule(composite)) {
+            model.registerImportedComposite(composite);
+        }
         if (composite.isStruct() || composite.isUnion() || composite.isClass() || composite.isDummy()) {
             if (emittedTypeNames.add(composite.llvmTypeName())) {
                 for (FieldSymbol f : composite.instanceFields()) {
@@ -669,7 +713,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             paramArgNames.add(argName);
         }
 
-        boolean hasTry = LlvmExceptionCodegen.containsTryStatement(body);
+        boolean hasTry = LlvmExceptionCodegen.containsTryStatement(body, model);
         FunctionBuilder fn = new FunctionBuilder(
                 buildFunctionHeader(retType, mangled, paramHeader.toString(), internalLinkage, linkonceOdr, sym.inlineMode(), hasTry)
         );
@@ -1199,6 +1243,17 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     @Override
     public LlvmValue visitIfStatement(IfStatement stmt, CodegenContext ctx) {
         ctx.consumePendingLabel();
+        if (stmt.isConst()) {
+            Optional<Boolean> dec = model.getConstIfDecision(stmt);
+            if (dec.isPresent()) {
+                if (dec.get()) {
+                    emitScopedStatement(stmt.thenBranch(), ctx);
+                } else if (stmt.elseBranch() != null) {
+                    emitScopedStatement(stmt.elseBranch(), ctx);
+                }
+                return LlvmValue.VOID;
+            }
+        }
         FunctionBuilder fn = ctx.fn();
         LlvmValue cond = arcGen.evalInTempScope(ctx, () -> eval(stmt.condition(), ctx));
         if (fn.isTerminated()) {
@@ -1644,6 +1699,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 boolean isWeakField = field.modifiers().contains(TokenType.KW_WEAK);
                 boolean isVolField = field.modifiers().contains(TokenType.KW_VOLATILE);
                 if (field.isStatic()) {
+                    if (field.owner() == BuiltinTypes.TARGET_PLATFORM) {
+                        ConstExpressionEvaluator.ConstValue cv =
+                                ConstExpressionEvaluator.resolveTargetPlatformField(field.name(), targetPlatform());
+                        if (cv != null) {
+                            yield emitConstValue(cv, field.type(), ctx.fn());
+                        }
+                    }
+                    if (field.isConst() && BuiltinTypes.isPrimitiveCompanion(field.owner())) {
+                        Optional<ConstExpressionEvaluator.ConstValue> cvOpt = model.findConstValue(field);
+                        if (cvOpt.isPresent()) {
+                            yield emitConstValue(cvOpt.get(), field.type(), ctx.fn());
+                        }
+                    }
                     String sAddr = resolveStaticFieldAddress(field);
                     yield isVolField
                             ? emitVolatileLoadSlot(sAddr, field.type(), field.name(), isWeakField, true, ctx.fn())
@@ -2069,7 +2137,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             if (expr.safe() && !prop.isStatic()) {
                 LlvmValue obj = eval(expr.object(), ctx);
                 SemanticType rawObjType = model.getExpressionType(expr.object()).orElse(ErrorType.INSTANCE);
-                CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+                CompositeSemanticType recvOwner = extractCompositeOrCompanionOwner(rawObjType);
                 return emitSafeNullGuard(obj, exprType(expr), "safe.prop", fn, () -> {
                     LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
                     CompositeSemanticType exactClass = resolveDevirtualizedClass(expr.object(), member.autoDereferenced(), ctx);
@@ -2085,6 +2153,19 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FieldSymbol field = model.getResolvedField(expr).orElseThrow();
             if (!(model.getSymbol(expr.object()).orElse(null) instanceof TypeSymbol)) {
                 eval(expr.object(), ctx);
+            }
+            if (field.owner() == BuiltinTypes.TARGET_PLATFORM) {
+                ConstExpressionEvaluator.ConstValue cv =
+                        ConstExpressionEvaluator.resolveTargetPlatformField(field.name(), targetPlatform());
+                if (cv != null) {
+                    return emitConstValue(cv, field.type(), fn);
+                }
+            }
+            if (field.isConst() && BuiltinTypes.isPrimitiveCompanion(field.owner())) {
+                Optional<ConstExpressionEvaluator.ConstValue> cvOpt = model.findConstValue(field);
+                if (cvOpt.isPresent()) {
+                    return emitConstValue(cvOpt.get(), field.type(), fn);
+                }
             }
             String addr = resolveStaticFieldAddress(field);
             boolean isWeakField = field.modifiers().contains(TokenType.KW_WEAK);
@@ -2214,7 +2295,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 if (member.kind() == MemberKind.USER_METHOD) {
                     FunctionSymbol target = (FunctionSymbol) model.getSymbol(call).orElseThrow();
                     SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
-                    CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+                    CompositeSemanticType recvOwner = extractCompositeOrCompanionOwner(rawObjType);
 
                     // 2a. super.metodo(...) -> despacho direto não-virtual
                     if (model.isSuperCall(call)) {
@@ -3764,6 +3845,10 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 runtime.requireAtomicRuntime();
             } else if (extName.startsWith("__mar_fiber_")) {
                 runtime.requireFiberRuntime();
+            } else if (LlvmRuntimeEmitter.PARSE_IEEE_BITS_FN.equals(extName)) {
+                runtime.requireParseIeeeBits();
+            } else if (LlvmRuntimeEmitter.STR_FROM_ARC_BUF_FN.equals(extName)) {
+                runtime.requireStrFromArcBuf();
             }
         }
         if (!this.currentlyUnsafe
@@ -3806,7 +3891,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         List<LlvmValue> finalArgs = new ArrayList<>();
         appendMarCallArgs(finalArgs, sig, args, callNode, fn);
-        return emitCallInstruction(mangled, sig.returnType(), finalArgs, "call", !target.isExtern(), fn);
+        boolean trackRet = !target.isExtern() || LlvmRuntimeEmitter.STR_FROM_ARC_BUF_FN.equals(target.name());
+        return emitCallInstruction(mangled, sig.returnType(), finalArgs, "call", trackRet, fn);
     }
 
     LlvmValue emitValueMethodCall(
@@ -4449,6 +4535,23 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return null;
         }
         if (!(target instanceof LiteralExpression lit)) {
+            Optional<ConstExpressionEvaluator.ConstValue> foldedOpt =
+                    ConstExpressionEvaluator.tryEvaluateForTargetType(initExpr, pt, model);
+            if (foldedOpt.isPresent()) {
+                return switch (foldedOpt.get()) {
+                    case ConstExpressionEvaluator.IntVal(java.math.BigInteger iv, PrimitiveType _) ->
+                            pt.isInteger() && pt.fitsIn(effNegate ? iv.negate() : iv)
+                                    ? (effNegate ? iv.negate() : iv).toString()
+                                    : null;
+                    case ConstExpressionEvaluator.FloatVal fv ->
+                            pt.isFloating() ? (effNegate ? fv.negated() : fv).toLlvmHex() : null;
+                    case ConstExpressionEvaluator.BoolVal(boolean bv) ->
+                            (!effNegate && pt == PrimitiveType.BOOLEAN) ? (bv ? "true" : "false") : null;
+                    case ConstExpressionEvaluator.CharVal(int cp) ->
+                            (!effNegate && pt.isChar()) ? Integer.toString(cp) : null;
+                    default -> null;
+                };
+            }
             return null;
         }
         Optional<DecodedLiteral> decodedOpt = model.getDecodedLiteral(lit);
@@ -5010,7 +5113,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
         ResolvedMember member = model.getResolvedMember(mem).orElseThrow();
         SemanticType rawObjType = model.getExpressionType(mem.object()).orElse(ErrorType.INSTANCE);
-        CompositeSemanticType recvOwner = extractCompositeOwner(rawObjType);
+        CompositeSemanticType recvOwner = extractCompositeOrCompanionOwner(rawObjType);
         CompositeSemanticType exactClass = resolveDevirtualizedClass(mem.object(), member.autoDereferenced(), ctx);
         if (recvOwner.isInterface()) {
             LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
@@ -5539,14 +5642,25 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     && model.getIndexProtocolPlan(idx).isEmpty();
             case MemberAccessExpression mem -> {
                 Optional<ResolvedMember> rm = model.getResolvedMember(mem);
+                if (rm.isPresent() && rm.get().kind() == MemberKind.ENUM_FIELD) {
+                    yield false;
+                }
                 if (rm.isPresent() && (rm.get().kind() == MemberKind.MODULE_VARIABLE
                         || rm.get().kind() == MemberKind.CLASS_FIELD)) {
                     yield true;
                 }
-                yield model.getResolvedField(mem).isPresent()
-                        && (model.getResolvedField(mem).get().isStatic()
-                        || rm.map(ResolvedMember::autoDereferenced).orElse(false)
-                        || isAddressableForCodegen(mem.object()));
+                Optional<FieldSymbol> rfOpt = model.getResolvedField(mem);
+                if (rfOpt.isPresent()) {
+                    FieldSymbol rf = rfOpt.get();
+                    if (rf.isStatic() && (rf.owner() == BuiltinTypes.TARGET_PLATFORM
+                            || (rf.isConst() && BuiltinTypes.isPrimitiveCompanion(rf.owner())))) {
+                        yield false;
+                    }
+                    yield rf.isStatic()
+                            || rm.map(ResolvedMember::autoDereferenced).orElse(false)
+                            || isAddressableForCodegen(mem.object());
+                }
+                yield false;
             }
             default -> false;
         };

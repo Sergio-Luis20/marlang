@@ -15,6 +15,7 @@ final class LlvmRuntimeEmitter {
     static final String STR_IS_NULL_TERM_FN = "__mar_str_is_null_terminated";
     static final String STR_TO_C_READY_FN = "__mar_str_to_c_ready";
     static final String STR_FROM_BYTES_FN = "__mar_str_from_bytes";
+    static final String STR_FROM_ARC_BUF_FN = "__mar_str_from_arc_buf";
     static final String STR_FROM_C_STRING_FN = "__mar_str_from_c_string";
     static final String STR_TO_BYTES_FN = "__mar_str_to_bytes";
     static final String STR_CONCAT_FN = "__mar_str_concat";
@@ -218,6 +219,7 @@ final class LlvmRuntimeEmitter {
     private boolean needStrIsNullTerm = false;
     private boolean needStrToCReady = false;
     private boolean needStrFromBytes = false;
+    private boolean needStrFromArcBuf = false;
     private boolean needStrFromCString = false;
     private boolean needStrToBytes = false;
     private boolean needStrConcat = false;
@@ -380,6 +382,7 @@ final class LlvmRuntimeEmitter {
     void requireStrIsNullTerm() { needStrIsNullTerm = true; }
     void requireStrToCReady() { needStrToCReady = true; }
     void requireStrFromBytes() { needStrFromBytes = true; }
+    void requireStrFromArcBuf() { needStrFromArcBuf = true; }
     void requireStrFromCString() { needStrFromBytes = true; needStrFromCString = true; }
     void requireStrToBytes() { needStrToBytes = true; }
     void requireStrConcat() { needStrConcat = true; }
@@ -694,6 +697,7 @@ final class LlvmRuntimeEmitter {
         if (needStrIsNullTerm && markOnce("strIsNullTerm")) { stringEmitter.emitStrIsNullTerminatedHelper(); any = true; }
         if (needStrToCReady && markOnce("strToCReady")) { stringEmitter.emitStrToCReadyHelper(); any = true; }
         if (needStrFromBytes && markOnce("strFromBytes")) { stringEmitter.emitStrFromBytesHelper(); any = true; }
+        if (needStrFromArcBuf && markOnce("strFromArcBuf")) { stringEmitter.emitStrFromArcBufHelper(); any = true; }
         if (needStrFromCString && markOnce("strFromCString")) { stringEmitter.emitStrFromCStringHelper(); any = true; }
         if (needStrToBytes && markOnce("strToBytes")) { stringEmitter.emitStrToBytesHelper(); any = true; }
         if (needStrConcat && markOnce("strConcat")) { stringEmitter.emitStrConcatHelper(); any = true; }

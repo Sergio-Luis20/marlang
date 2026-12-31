@@ -12,6 +12,13 @@ public class ProcessOutput {
   private ubyte[] outBytes;
   private ubyte[] errBytes;
 
+  /**
+   * Constructs a new `ProcessOutput` instance.
+   *
+   * @param exitCode The exit code (`int`).
+   * @param stdoutBytes The stdout bytes (`ubyte[]`).
+   * @param stderrBytes The stderr bytes (`ubyte[]`).
+   */
   public ProcessOutput(int exitCode, ubyte[] stdoutBytes, ubyte[] stderrBytes) {
     this.code = exitCode;
     this.outBytes = stdoutBytes;
@@ -23,18 +30,40 @@ public class ProcessOutput {
   public ubyte[] stdoutBytes => outBytes;
   public ubyte[] stderrBytes => errBytes;
 
+  /**
+   * Performs `stdoutText`.
+   *
+   * @return The resulting `string` value.
+   */
   public string stdoutText() {
     return Charset.UTF_8.decode(outBytes);
   }
 
+  /**
+   * Performs `stdoutText`.
+   *
+   * @param charset Character encoding (`Charset`).
+   * @return The resulting `string` value.
+   */
   public string stdoutText(Charset charset) {
     return charset.decode(outBytes);
   }
 
+  /**
+   * Performs `stderrText`.
+   *
+   * @return The resulting `string` value.
+   */
   public string stderrText() {
     return Charset.UTF_8.decode(errBytes);
   }
 
+  /**
+   * Performs `stderrText`.
+   *
+   * @param charset Character encoding (`Charset`).
+   * @return The resulting `string` value.
+   */
   public string stderrText(Charset charset) {
     return charset.decode(errBytes);
   }
@@ -92,6 +121,11 @@ public class Process implements Closeable {
     return fd;
   }
 
+  /**
+   * Attempts to wait without failing on absence.
+   *
+   * @return The resulting `int?` value.
+   */
   public synchronized int? tryWait() {
     if (hasExited) {
       return cachedExitCode;
@@ -107,10 +141,21 @@ public class Process implements Closeable {
     return code;
   }
 
+  /**
+   * Checks whether alive.
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public synchronized boolean isAlive() {
     return tryWait() == null && !closed;
   }
 
+  /**
+   * Performs `waitFor`.
+   *
+   * @return The resulting `int` value.
+   * @throws IllegalStateException If cannot wait on a closed Process handle.
+   */
   public synchronized int waitFor() {
     if (hasExited) {
       return cachedExitCode;
@@ -129,6 +174,11 @@ public class Process implements Closeable {
    * sub-millisecond timeouts round up to `1 ms` instead of polling immediately,
    * and durations exceeding the Win32 single-wait limit (~24.8 days) wait in
    * chunks.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return The resulting `int?` value.
+   * @throws IllegalArgumentException If waitFor timeout cannot be negative.
+   * @throws IllegalStateException If cannot wait on a closed Process handle.
    */
   public synchronized int? waitFor(Duration timeout) {
     if (timeout.isNegative) {
@@ -173,6 +223,9 @@ public class Process implements Closeable {
     }
   }
 
+  /**
+   * Performs `kill`.
+   */
   public synchronized void kill() {
     if (hasExited || closed || osHandle == 0l) {
       return;
@@ -180,7 +233,11 @@ public class Process implements Closeable {
     native_process_kill(osHandle);
   }
 
-  /** Forcefully terminates the child process and reaps its exit code via `waitFor()`. */
+  /**
+   * Forcefully terminates the child process and reaps its exit code via `waitFor()`.
+   *
+   * @return The resulting `int` value.
+   */
   public synchronized int killAndWait() {
     kill();
     return waitFor();

@@ -46,7 +46,7 @@ private class ConcurrentHashSetIterator<T> implements Iterator<T> {
  *
  * @see ConcurrentHashMap
  * @see Set
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ConcurrentHashSet<T> implements Set<T> {
   private ConcurrentHashMap<T, boolean> map;
@@ -54,14 +54,28 @@ public class ConcurrentHashSet<T> implements Set<T> {
   /** Approximate live element count. */
   public ulong length => map.size();
 
+  /**
+   * Constructs a new `ConcurrentHashSet` instance.
+   */
   public ConcurrentHashSet() {
     this.map = new ConcurrentHashMap<T, boolean>();
   }
 
+  /**
+   * Constructs a new `ConcurrentHashSet` instance.
+   *
+   * @param expectedElements The expected elements (`ulong`).
+   */
   public ConcurrentHashSet(ulong expectedElements) {
     this.map = new ConcurrentHashMap<T, boolean>(expectedElements);
   }
 
+  /**
+   * Constructs a new `ConcurrentHashSet` instance.
+   *
+   * @param shardCount The shard count (`ulong`).
+   * @param expectedElements The expected elements (`ulong`).
+   */
   public ConcurrentHashSet(ulong shardCount, ulong expectedElements) {
     this.map = new ConcurrentHashMap<T, boolean>(shardCount, expectedElements);
   }

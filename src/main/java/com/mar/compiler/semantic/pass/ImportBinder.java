@@ -26,11 +26,24 @@ public final class ImportBinder {
 
     private final SemanticModel consumer;
     private final ModuleResolver resolver;
+    private final boolean typesOnly;
+    private final boolean reportDiagnostics;
     private final Map<String, Boolean> seenImports = new HashMap<>();
 
     public ImportBinder(SemanticModel consumer, ModuleResolver resolver) {
+        this(consumer, resolver, false, true);
+    }
+
+    public ImportBinder(
+            SemanticModel consumer,
+            ModuleResolver resolver,
+            boolean typesOnly,
+            boolean reportDiagnostics
+    ) {
         this.consumer = consumer;
         this.resolver = resolver;
+        this.typesOnly = typesOnly;
+        this.reportDiagnostics = reportDiagnostics;
     }
 
     public static boolean isVisibleTo(Symbol symbol, ModuleId ownerModule, ModuleId consumerModule) {
@@ -60,11 +73,13 @@ public final class ImportBinder {
         boolean isPublic = imp.isPublic();
 
         if (!imp.wildcard() && segments.equals(consumer.moduleId().segments())) {
-            consumer.diagnostics().warning(
-                    "W2101",
-                    imp.pos(),
-                    "Redundant self-import '" + imp.qualifiedPath() + "'."
-            );
+            if (reportDiagnostics) {
+                consumer.diagnostics().warning(
+                        "W2101",
+                        imp.pos(),
+                        "Redundant self-import '" + imp.qualifiedPath() + "'."
+                );
+            }
             return;
         }
 
@@ -73,12 +88,14 @@ public final class ImportBinder {
                 + (imp.alias() != null ? " as " + imp.alias().lexeme() : "");
         Boolean prevWasPublic = seenImports.get(dedupKey);
         if (prevWasPublic != null) {
-            consumer.diagnostics().warning(
-                    "W2101",
-                    imp.pos(),
-                    "Redundant import '" + imp.qualifiedPath() + (imp.wildcard() ? ".*" : "")
-                            + "' (already imported in this module)."
-            );
+            if (reportDiagnostics) {
+                consumer.diagnostics().warning(
+                        "W2101",
+                        imp.pos(),
+                        "Redundant import '" + imp.qualifiedPath() + (imp.wildcard() ? ".*" : "")
+                                + "' (already imported in this module)."
+                );
+            }
             if (!isPublic || prevWasPublic) {
                 return;
             }
@@ -88,11 +105,13 @@ public final class ImportBinder {
         if (imp.wildcard()) {
             List<SemanticModel> targets = resolver.resolveWildcardDirectory(segments);
             if (targets.isEmpty()) {
-                consumer.diagnostics().error(
-                        "E2101",
-                        imp.pos(),
-                        "No modules found for wildcard import '" + imp.qualifiedPath() + ".*'."
-                );
+                if (reportDiagnostics) {
+                    consumer.diagnostics().error(
+                            "E2101",
+                            imp.pos(),
+                            "No modules found for wildcard import '" + imp.qualifiedPath() + ".*'."
+                    );
+                }
                 return;
             }
             for (SemanticModel target : targets) {
@@ -116,17 +135,21 @@ public final class ImportBinder {
         if (segments.size() >= 2) {
             parentModule = resolver.resolveModule(segments.subList(0, segments.size() - 1));
             if (parentModule.isPresent()) {
-                parentHasSymbol = moduleDeclaresOrExportsAny(parentModule.get(), symbolName);
+                parentHasSymbol = typesOnly
+                        ? moduleDeclaresOrExportsType(parentModule.get(), symbolName)
+                        : moduleDeclaresOrExportsAny(parentModule.get(), symbolName);
             }
         }
 
         if (exactModule.isPresent() && parentHasSymbol) {
-            consumer.diagnostics().error(
-                    "E2102",
-                    imp.pos(),
-                    "Ambiguous import '" + imp.qualifiedPath() + "': matches both a module file and a symbol in '"
-                            + parentModule.get().moduleId().qualifiedName() + "'."
-            );
+            if (reportDiagnostics) {
+                consumer.diagnostics().error(
+                        "E2102",
+                        imp.pos(),
+                        "Ambiguous import '" + imp.qualifiedPath() + "': matches both a module file and a symbol in '"
+                                + parentModule.get().moduleId().qualifiedName() + "'."
+                );
+            }
             return;
         }
 
@@ -136,24 +159,28 @@ public final class ImportBinder {
                 return;
             }
             if (isPublic && imp.alias() != null) {
-                consumer.diagnostics().error(
-                        "E2115",
-                        imp.pos(),
-                        "'public import' of a whole module cannot use an 'as' alias (use 'public import "
-                                + imp.qualifiedPath() + ";' or re-export individual symbols with 'as')."
-                );
+                if (reportDiagnostics) {
+                    consumer.diagnostics().error(
+                            "E2115",
+                            imp.pos(),
+                            "'public import' of a whole module cannot use an 'as' alias (use 'public import "
+                                    + imp.qualifiedPath() + ";' or re-export individual symbols with 'as')."
+                    );
+                }
                 return;
             }
             String qualifier = imp.qualifierName();
             Optional<SemanticModel> existingAlias = consumer.getImportedModuleAlias(qualifier);
             if (existingAlias.isPresent() && !existingAlias.get().moduleId().equals(target.moduleId())) {
-                consumer.diagnostics().error(
-                        "E2104",
-                        imp.pos(),
-                        "Import alias '" + qualifier + "' conflicts between modules '"
-                                + existingAlias.get().moduleId().qualifiedName() + "' and '"
-                                + target.moduleId().qualifiedName() + "'."
-                );
+                if (reportDiagnostics) {
+                    consumer.diagnostics().error(
+                            "E2104",
+                            imp.pos(),
+                            "Import alias '" + qualifier + "' conflicts between modules '"
+                                    + existingAlias.get().moduleId().qualifiedName() + "' and '"
+                                    + target.moduleId().qualifiedName() + "'."
+                    );
+                }
                 return;
             }
             consumer.registerImportedModuleAlias(qualifier, target);
@@ -173,6 +200,9 @@ public final class ImportBinder {
             return;
         }
 
+        if (!reportDiagnostics) {
+            return;
+        }
         if (parentModule.isPresent()) {
             consumer.diagnostics().error(
                     "E2101",
@@ -193,20 +223,11 @@ public final class ImportBinder {
         consumer.registerReferencedModel(target);
         ModuleId consumerMod = consumer.moduleId();
 
-        for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
-            if (isVisibleTo(ev.symbol(), ev.ownerModule(), consumerMod)) {
-                if (ev.exportedName().equals(ev.symbol().name())) {
-                    consumer.addImportedVariable(ev.symbol(), ev.ownerModule());
-                } else {
-                    consumer.addExplicitImportedVariable(ev.exportedName(), ev.symbol(), ev.ownerModule());
-                }
-                if (reExport) {
-                    consumer.addReExportedVariable(ev.exportedName(), ev.symbol(), ev.ownerModule());
-                }
-            }
-        }
         for (SemanticModel.ExportedType et : target.allExportedTypes()) {
             ModuleId trueOwner = et.symbol().type().ownerModule();
+            if (trueOwner.equals(consumerMod)) {
+                continue;
+            }
             if (isVisibleTo(et.symbol(), trueOwner, consumerMod)) {
                 if (et.exportedName().equals(et.symbol().name())) {
                     consumer.addImportedType(et.symbol(), et.sourceModel());
@@ -218,8 +239,41 @@ public final class ImportBinder {
                 }
             }
         }
+        for (SemanticModel.ExportedGenericType eg : target.allExportedGenericTypes()) {
+            if (eg.template().ownerModule().equals(consumerMod)) {
+                continue;
+            }
+            if (eg.template().isVisibleTo(consumerMod)) {
+                if (eg.exportedName().equals(eg.template().name())) {
+                    consumer.addImportedGenericType(eg.template());
+                } else {
+                    consumer.addExplicitImportedGenericType(eg.exportedName(), eg.template());
+                }
+                if (reExport) {
+                    consumer.addReExportedGenericType(eg.exportedName(), eg.template());
+                }
+            }
+        }
+        if (typesOnly) {
+            return;
+        }
+        for (SemanticModel.ExportedVariable ev : target.allExportedVariables()) {
+            if (ev.ownerModule().equals(consumerMod)) {
+                continue;
+            }
+            if (isVisibleTo(ev.symbol(), ev.ownerModule(), consumerMod)) {
+                if (ev.exportedName().equals(ev.symbol().name())) {
+                    consumer.addImportedVariable(ev.symbol(), ev.ownerModule());
+                } else {
+                    consumer.addExplicitImportedVariable(ev.exportedName(), ev.symbol(), ev.ownerModule());
+                }
+                if (reExport) {
+                    consumer.addReExportedVariable(ev.exportedName(), ev.symbol(), ev.ownerModule());
+                }
+            }
+        }
         for (SemanticModel.ExportedFunction ef : target.allExportedFunctions()) {
-            if ("main".equals(ef.symbol().name())) {
+            if ("main".equals(ef.symbol().name()) || ef.ownerModule().equals(consumerMod)) {
                 continue;
             }
             if (isVisibleTo(ef.symbol(), ef.ownerModule(), consumerMod)) {
@@ -233,19 +287,10 @@ public final class ImportBinder {
                 }
             }
         }
-        for (SemanticModel.ExportedGenericType eg : target.allExportedGenericTypes()) {
-            if (eg.template().isVisibleTo(consumerMod)) {
-                if (eg.exportedName().equals(eg.template().name())) {
-                    consumer.addImportedGenericType(eg.template());
-                } else {
-                    consumer.addExplicitImportedGenericType(eg.exportedName(), eg.template());
-                }
-                if (reExport) {
-                    consumer.addReExportedGenericType(eg.exportedName(), eg.template());
-                }
-            }
-        }
         for (SemanticModel.ExportedGenericFunction egf : target.allExportedGenericFunctions()) {
+            if (egf.template().ownerModule().equals(consumerMod)) {
+                continue;
+            }
             if (egf.template().isVisibleTo(consumerMod)) {
                 if (egf.exportedName().equals(egf.template().name())) {
                     consumer.addImportedGenericFunction(egf.template());
@@ -271,8 +316,8 @@ public final class ImportBinder {
         boolean foundAny = false;
         boolean boundAny = false;
 
-        Optional<SemanticModel.ExportedVariable> varOpt = target.resolveExportedVariable(originalName);
-        if (varOpt.isPresent()) {
+        Optional<SemanticModel.ExportedVariable> varOpt = typesOnly ? Optional.empty() : target.resolveExportedVariable(originalName);
+        if (varOpt.isPresent() && !varOpt.get().ownerModule().equals(consumerMod)) {
             foundAny = true;
             SemanticModel.ExportedVariable ev = varOpt.get();
             if (isVisibleTo(ev.symbol(), ev.ownerModule(), consumerMod)) {
@@ -291,7 +336,7 @@ public final class ImportBinder {
         }
 
         Optional<SemanticModel.ExportedType> typeOpt = target.resolveExportedType(originalName);
-        if (typeOpt.isPresent()) {
+        if (typeOpt.isPresent() && !typeOpt.get().symbol().type().ownerModule().equals(consumerMod)) {
             foundAny = true;
             SemanticModel.ExportedType et = typeOpt.get();
             ModuleId trueOwner = et.symbol().type().ownerModule();
@@ -310,7 +355,11 @@ public final class ImportBinder {
             }
         }
 
-        List<SemanticModel.ExportedFunction> funcs = target.resolveExportedFunctions(originalName);
+        List<SemanticModel.ExportedFunction> funcs = typesOnly
+                ? List.of()
+                : target.resolveExportedFunctions(originalName).stream()
+                        .filter(ef -> !ef.ownerModule().equals(consumerMod))
+                        .toList();
         if (!funcs.isEmpty()) {
             foundAny = true;
             List<SemanticModel.ExportedFunction> visible = new ArrayList<>();
@@ -338,7 +387,7 @@ public final class ImportBinder {
         }
 
         Optional<GenericTypeTemplate> genTypeOpt = target.resolveExportedGenericType(originalName);
-        if (genTypeOpt.isPresent()) {
+        if (genTypeOpt.isPresent() && !genTypeOpt.get().ownerModule().equals(consumerMod)) {
             foundAny = true;
             GenericTypeTemplate tpl = genTypeOpt.get();
             if (tpl.isVisibleTo(consumerMod)) {
@@ -359,7 +408,11 @@ public final class ImportBinder {
             }
         }
 
-        List<GenericFunctionTemplate> genFuncs = target.resolveExportedGenericFunctions(originalName);
+        List<GenericFunctionTemplate> genFuncs = typesOnly
+                ? List.of()
+                : target.resolveExportedGenericFunctions(originalName).stream()
+                        .filter(g -> !g.ownerModule().equals(consumerMod))
+                        .toList();
         if (!genFuncs.isEmpty()) {
             foundAny = true;
             List<GenericFunctionTemplate> visible = genFuncs.stream()
@@ -386,7 +439,7 @@ public final class ImportBinder {
             }
         }
 
-        if (foundAny && !boundAny) {
+        if (foundAny && !boundAny && reportDiagnostics) {
             consumer.diagnostics().error(
                     "E2103",
                     pos,
@@ -407,6 +460,9 @@ public final class ImportBinder {
     }
 
     private void reportExplicitConflict(String localName, ModuleId first, ModuleId second, Position pos) {
+        if (!reportDiagnostics) {
+            return;
+        }
         consumer.diagnostics().error(
                 "E2105",
                 pos,
@@ -414,6 +470,11 @@ public final class ImportBinder {
                         + first.qualifiedName() + "' and '" + second.qualifiedName()
                         + "'; disambiguate using 'as'."
         );
+    }
+
+    private static boolean moduleDeclaresOrExportsType(SemanticModel target, String name) {
+        return target.resolveExportedType(name).isPresent()
+                || target.resolveExportedGenericType(name).isPresent();
     }
 
     private static boolean moduleDeclaresOrExportsAny(SemanticModel target, String name) {

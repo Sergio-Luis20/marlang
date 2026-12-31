@@ -144,12 +144,25 @@ class StackTraceElement {
   /** 1-based source line number (`0` if unavailable). */
   const int line;
 
-  /** Creates a stack trace frame without a physical file name. */
+  /**
+   * Creates a stack trace frame without a physical file name.
+   *
+   * @param functionName The function name (`string`).
+   * @param moduleName The module name (`string`).
+   * @param line The line (`int`).
+   */
   StackTraceElement(string functionName, string moduleName, int line) {
     this(functionName, moduleName, "", line);
   }
 
-  /** Creates a stack trace frame with full source location metadata. */
+  /**
+   * Creates a stack trace frame with full source location metadata.
+   *
+   * @param functionName The function name (`string`).
+   * @param moduleName The module name (`string`).
+   * @param fileName The file name (`string`).
+   * @param line The line (`int`).
+   */
   StackTraceElement(string functionName, string moduleName, string fileName, int line) {
     this.functionName = functionName;
     this.moduleName = moduleName;
@@ -219,18 +232,31 @@ class Throwable {
     this("", null);
   }
 
-  /** Creates a throwable with the given detail `message`. */
+  /**
+   * Creates a throwable with the given detail `message`.
+   *
+   * @param message Human-readable error message.
+   */
   Throwable(string message) {
     this(message, null);
   }
 
-  /** Creates a throwable wrapping `cause`. */
+  /**
+   * Creates a throwable wrapping `cause`.
+   *
+   * @param cause Underlying cause of this error.
+   */
   Throwable(Throwable cause) {
     string msg = cause != null ? cause.getMessage() : "";
     this(msg, cause);
   }
 
-  /** Creates a throwable with the given detail `message` and `cause`. */
+  /**
+   * Creates a throwable with the given detail `message` and `cause`.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   Throwable(string message, Throwable cause) {
     this._message = message;
     this._cause = cause;
@@ -240,12 +266,20 @@ class Throwable {
     fillInStackTrace();
   }
 
-  /** Returns the detail message string (empty string if none was provided). */
+  /**
+   * Returns the detail message string (empty string if none was provided).
+   *
+   * @return The resulting `string` value.
+   */
   string getMessage() {
     return _message;
   }
 
-  /** Returns the underlying cause of this throwable, or `null` if none. */
+  /**
+   * Returns the underlying cause of this throwable, or `null` if none.
+   *
+   * @return The resulting `Throwable` value.
+   */
   Throwable getCause() {
     return _cause;
   }
@@ -253,6 +287,8 @@ class Throwable {
   /**
    * Attaches a suppressed throwable (for example, an exception thrown by
    * `Closeable.close()` while another exception is already unwinding).
+   *
+   * @param suppressed The suppressed (`Throwable`).
    */
   synchronized void addSuppressed(Throwable suppressed) {
     if (suppressed == null || suppressed === this) {
@@ -270,7 +306,11 @@ class Throwable {
     _suppressedCount++;
   }
 
-  /** Returns a freshly allocated array of all suppressed throwables attached to this instance. */
+  /**
+   * Returns a freshly allocated array of all suppressed throwables attached to this instance.
+   *
+   * @return The resulting `Throwable[]` value.
+   */
   synchronized Throwable[] getSuppressed() {
     Throwable[] out = new Throwable[_suppressedCount];
     for (ulong i = 0; i < _suppressedCount; i++) {
@@ -279,13 +319,19 @@ class Throwable {
     return out;
   }
 
-  /** Returns the captured stack trace frames (most recent frame at index `0`). */
+  /**
+   * Returns the captured stack trace frames (most recent frame at index `0`).
+   *
+   * @return The resulting `StackTraceElement[]` value.
+   */
   StackTraceElement[] getStackTrace() {
     return _stackTrace;
   }
 
   /**
    * Captures the current thread's shadow call stack into this throwable and returns `this`.
+   *
+   * @return The resulting `Throwable` value.
    */
   Throwable fillInStackTrace() {
     ulong depth = __mar_trace_depth();
@@ -336,6 +382,8 @@ class Throwable {
   /**
    * Formats this throwable, its captured stack trace, suppressed exceptions, and
    * cause chain into a multi-line human-readable string.
+   *
+   * @return The resulting `string` value.
    */
   string formatStackTrace() {
     TraceBuffer buf = {};

@@ -32,31 +32,62 @@ public void memory_fence() {
 /**
  * Lock-free atomic boolean backed by `seq_cst` hardware operations.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AtomicBool {
   private int val;
 
+  /**
+   * Constructs a new `AtomicBool` instance.
+   *
+   * @param initial Initial value.
+   */
   public AtomicBool(boolean initial) {
     this.val = initial ? 1 : 0;
   }
 
+  /**
+   * Constructs a new `AtomicBool` instance.
+   */
   public AtomicBool() {
     this.val = 0;
   }
 
+  /**
+   * Performs `load`.
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean load() {
     return __mar_atomic_load_i32(&val) != 0;
   }
 
+  /**
+   * Performs `store`.
+   *
+   * @param value Value to process or store.
+   */
   public void store(boolean value) {
     __mar_atomic_store_i32(&val, value ? 1 : 0);
   }
 
+  /**
+   * Performs `exchange`.
+   *
+   * @param value Value to process or store.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean exchange(boolean value) {
     return __mar_atomic_xchg_i32(&val, value ? 1 : 0) != 0;
   }
 
+  /**
+   * Performs `compareAndSet`.
+   *
+   * @param expected The expected (`boolean`).
+   * @param desired The desired (`boolean`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean compareAndSet(boolean expected, boolean desired) {
     return __mar_atomic_cas_i32(&val, expected ? 1 : 0, desired ? 1 : 0) != 0;
   }
@@ -65,91 +96,322 @@ public class AtomicBool {
 /**
  * Lock-free atomic 32-bit signed integer backed by `seq_cst` hardware operations.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AtomicInt {
   private int val;
 
+  /**
+   * Constructs a new `AtomicInt` instance.
+   *
+   * @param initial Initial value.
+   */
   public AtomicInt(int initial) {
     this.val = initial;
   }
 
+  /**
+   * Constructs a new `AtomicInt` instance.
+   */
   public AtomicInt() {
     this.val = 0;
   }
 
+  /**
+   * Performs `load`.
+   *
+   * @return The resulting `int` value.
+   */
   public int load() { return __mar_atomic_load_i32(&val); }
+  /**
+   * Performs `store`.
+   *
+   * @param value Value to process or store.
+   */
   public void store(int value) { __mar_atomic_store_i32(&val, value); }
+  /**
+   * Performs `exchange`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `int` value.
+   */
   public int exchange(int value) { return __mar_atomic_xchg_i32(&val, value); }
+  /**
+   * Performs `compareAndSet`.
+   *
+   * @param expected The expected (`int`).
+   * @param desired The desired (`int`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean compareAndSet(int expected, int desired) { return __mar_atomic_cas_i32(&val, expected, desired) != 0; }
+  /**
+   * Performs `fetchAdd`.
+   *
+   * @param delta The delta (`int`).
+   * @return The resulting `int` value.
+   */
   public int fetchAdd(int delta) { return __mar_atomic_add_i32(&val, delta); }
+  /**
+   * Performs `fetchSub`.
+   *
+   * @param delta The delta (`int`).
+   * @return The resulting `int` value.
+   */
   public int fetchSub(int delta) { return __mar_atomic_sub_i32(&val, delta); }
+  /**
+   * Performs `fetchAnd`.
+   *
+   * @param mask The mask (`int`).
+   * @return The resulting `int` value.
+   */
   public int fetchAnd(int mask) { return __mar_atomic_and_i32(&val, mask); }
+  /**
+   * Performs `fetchOr`.
+   *
+   * @param mask The mask (`int`).
+   * @return The resulting `int` value.
+   */
   public int fetchOr(int mask) { return __mar_atomic_or_i32(&val, mask); }
+  /**
+   * Performs `fetchXor`.
+   *
+   * @param mask The mask (`int`).
+   * @return The resulting `int` value.
+   */
   public int fetchXor(int mask) { return __mar_atomic_xor_i32(&val, mask); }
+  /**
+   * Performs `addAndGet`.
+   *
+   * @param delta The delta (`int`).
+   * @return The resulting `int` value.
+   */
   public int addAndGet(int delta) { return fetchAdd(delta) + delta; }
+  /**
+   * Performs `incrementAndGet`.
+   *
+   * @return The resulting `int` value.
+   */
   public int incrementAndGet() { return fetchAdd(1) + 1; }
+  /**
+   * Performs `decrementAndGet`.
+   *
+   * @return The resulting `int` value.
+   */
   public int decrementAndGet() { return fetchSub(1) - 1; }
 }
 
 /**
  * Lock-free atomic 64-bit signed integer backed by `seq_cst` hardware operations.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AtomicLong {
   private long val;
 
+  /**
+   * Constructs a new `AtomicLong` instance.
+   *
+   * @param initial Initial value.
+   */
   public AtomicLong(long initial) {
     this.val = initial;
   }
 
+  /**
+   * Constructs a new `AtomicLong` instance.
+   */
   public AtomicLong() {
     this.val = 0l;
   }
 
+  /**
+   * Performs `load`.
+   *
+   * @return The resulting `long` value.
+   */
   public long load() { return __mar_atomic_load_i64(&val); }
+  /**
+   * Performs `store`.
+   *
+   * @param value Value to process or store.
+   */
   public void store(long value) { __mar_atomic_store_i64(&val, value); }
+  /**
+   * Performs `exchange`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `long` value.
+   */
   public long exchange(long value) { return __mar_atomic_xchg_i64(&val, value); }
+  /**
+   * Performs `compareAndSet`.
+   *
+   * @param expected The expected (`long`).
+   * @param desired The desired (`long`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean compareAndSet(long expected, long desired) { return __mar_atomic_cas_i64(&val, expected, desired) != 0; }
+  /**
+   * Performs `fetchAdd`.
+   *
+   * @param delta The delta (`long`).
+   * @return The resulting `long` value.
+   */
   public long fetchAdd(long delta) { return __mar_atomic_add_i64(&val, delta); }
+  /**
+   * Performs `fetchSub`.
+   *
+   * @param delta The delta (`long`).
+   * @return The resulting `long` value.
+   */
   public long fetchSub(long delta) { return __mar_atomic_sub_i64(&val, delta); }
+  /**
+   * Performs `fetchAnd`.
+   *
+   * @param mask The mask (`long`).
+   * @return The resulting `long` value.
+   */
   public long fetchAnd(long mask) { return __mar_atomic_and_i64(&val, mask); }
+  /**
+   * Performs `fetchOr`.
+   *
+   * @param mask The mask (`long`).
+   * @return The resulting `long` value.
+   */
   public long fetchOr(long mask) { return __mar_atomic_or_i64(&val, mask); }
+  /**
+   * Performs `fetchXor`.
+   *
+   * @param mask The mask (`long`).
+   * @return The resulting `long` value.
+   */
   public long fetchXor(long mask) { return __mar_atomic_xor_i64(&val, mask); }
+  /**
+   * Performs `addAndGet`.
+   *
+   * @param delta The delta (`long`).
+   * @return The resulting `long` value.
+   */
   public long addAndGet(long delta) { return fetchAdd(delta) + delta; }
+  /**
+   * Performs `incrementAndGet`.
+   *
+   * @return The resulting `long` value.
+   */
   public long incrementAndGet() { return fetchAdd(1l) + 1l; }
+  /**
+   * Performs `decrementAndGet`.
+   *
+   * @return The resulting `long` value.
+   */
   public long decrementAndGet() { return fetchSub(1l) - 1l; }
 }
 
 /**
  * Lock-free atomic 64-bit unsigned integer backed by `seq_cst` hardware operations.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class AtomicULong {
   private long val;
 
+  /**
+   * Constructs a new `AtomicULong` instance.
+   *
+   * @param initial Initial value.
+   */
   public AtomicULong(ulong initial) {
     this.val = (long) initial;
   }
 
+  /**
+   * Constructs a new `AtomicULong` instance.
+   */
   public AtomicULong() {
     this.val = 0l;
   }
 
+  /**
+   * Performs `load`.
+   *
+   * @return The resulting `ulong` value.
+   */
   public ulong load() { return (ulong) __mar_atomic_load_i64(&val); }
+  /**
+   * Performs `store`.
+   *
+   * @param value Value to process or store.
+   */
   public void store(ulong value) { __mar_atomic_store_i64(&val, (long) value); }
+  /**
+   * Performs `exchange`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ulong` value.
+   */
   public ulong exchange(ulong value) { return (ulong) __mar_atomic_xchg_i64(&val, (long) value); }
+  /**
+   * Performs `compareAndSet`.
+   *
+   * @param expected The expected (`ulong`).
+   * @param desired The desired (`ulong`).
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean compareAndSet(ulong expected, ulong desired) {
     return __mar_atomic_cas_i64(&val, (long) expected, (long) desired) != 0;
   }
+  /**
+   * Performs `fetchAdd`.
+   *
+   * @param delta The delta (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong fetchAdd(ulong delta) { return (ulong) __mar_atomic_add_i64(&val, (long) delta); }
+  /**
+   * Performs `fetchSub`.
+   *
+   * @param delta The delta (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong fetchSub(ulong delta) { return (ulong) __mar_atomic_sub_i64(&val, (long) delta); }
+  /**
+   * Performs `fetchAnd`.
+   *
+   * @param mask The mask (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong fetchAnd(ulong mask) { return (ulong) __mar_atomic_and_i64(&val, (long) mask); }
+  /**
+   * Performs `fetchOr`.
+   *
+   * @param mask The mask (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong fetchOr(ulong mask) { return (ulong) __mar_atomic_or_i64(&val, (long) mask); }
+  /**
+   * Performs `fetchXor`.
+   *
+   * @param mask The mask (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong fetchXor(ulong mask) { return (ulong) __mar_atomic_xor_i64(&val, (long) mask); }
+  /**
+   * Performs `addAndGet`.
+   *
+   * @param delta The delta (`ulong`).
+   * @return The resulting `ulong` value.
+   */
   public ulong addAndGet(ulong delta) { return fetchAdd(delta) + delta; }
+  /**
+   * Performs `incrementAndGet`.
+   *
+   * @return The resulting `ulong` value.
+   */
   public ulong incrementAndGet() { return fetchAdd(1ul) + 1ul; }
+  /**
+   * Performs `decrementAndGet`.
+   *
+   * @return The resulting `ulong` value.
+   */
   public ulong decrementAndGet() { return fetchSub(1ul) - 1ul; }
 }

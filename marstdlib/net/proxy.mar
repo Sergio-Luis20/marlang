@@ -4,7 +4,7 @@ import parent net;
  * Supported network proxy tunneling protocols.
  *
  * @see ProxyConfig
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum ProxyType : ubyte {
   /** SOCKS5 proxy (RFC 1928 + RFC 1929 username/password authentication). */
@@ -17,17 +17,26 @@ public enum ProxyType : ubyte {
  * Username and password credentials for SOCKS5 (RFC 1929) or HTTP Proxy Basic auth.
  *
  * @see ProxyConfig
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct ProxyAuth {
   public string username;
   public string password;
 
+  /**
+   * Constructs a new `ProxyAuth` instance.
+   */
   public ProxyAuth() {
     this.username = "";
     this.password = "";
   }
 
+  /**
+   * Constructs a new `ProxyAuth` instance.
+   *
+   * @param username The username (`string`).
+   * @param password The password (`string`).
+   */
   public ProxyAuth(string username, string password) {
     this.username = username;
     this.password = password;
@@ -67,7 +76,13 @@ private string socks5_reply_message(ubyte code) {
  * Domain Name (`0x03`, delegating DNS resolution to the proxy).
  *
  * @throws ProxyException If authentication or target connection fails.
- * @since 0.1.7
+ * @param proxySock The proxy sock (`TcpStream`).
+ * @param targetHost The target host (`string`).
+ * @param targetPort The target port (`ushort`).
+ * @param auth The auth (`ProxyAuth?`).
+ * @throws NullPointerException If proxySock must not be null.
+ * @throws IllegalArgumentException If targetHost cannot be empty.
+ * @since 0.1.6
  */
 public void socks5_handshake(TcpStream proxySock, string targetHost, ushort targetPort, ProxyAuth? auth) {
   if (proxySock == null) throw new NullPointerException("proxySock must not be null.");
@@ -186,7 +201,17 @@ public void socks5_handshake(TcpStream proxySock, string targetHost, ushort targ
   proxy_read_exact(proxySock, drain.buffer, drain.length);
 }
 
-/** Connects to a SOCKS5 proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`. */
+/**
+ * Connects to a SOCKS5 proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`.
+ *
+ * @param proxyHost The proxy host (`string`).
+ * @param proxyPort The proxy port (`ushort`).
+ * @param targetHost The target host (`string`).
+ * @param targetPort The target port (`ushort`).
+ * @param auth The auth (`ProxyAuth?`).
+ * @param timeout Maximum duration to wait before timing out.
+ * @return The resulting `TcpStream` value.
+ */
 public TcpStream socks5_connect(
     string proxyHost,
     ushort proxyPort,
@@ -238,7 +263,13 @@ private int proxy_parse_http_status(string statusLine) {
  * `\r\n\r\n` so subsequent tunneled bytes (such as TLS records) are untouched.
  *
  * @throws ProxyException If the proxy returns a non-2xx HTTP status or malformed response.
- * @since 0.1.7
+ * @param proxySock The proxy sock (`TcpStream`).
+ * @param targetHost The target host (`string`).
+ * @param targetPort The target port (`ushort`).
+ * @param auth The auth (`ProxyAuth?`).
+ * @throws NullPointerException If proxySock must not be null.
+ * @throws IllegalArgumentException If targetHost cannot be empty.
+ * @since 0.1.6
  */
 public void http_proxy_handshake(TcpStream proxySock, string targetHost, ushort targetPort, ProxyAuth? auth) {
   if (proxySock == null) throw new NullPointerException("proxySock must not be null.");
@@ -292,7 +323,17 @@ public void http_proxy_handshake(TcpStream proxySock, string targetHost, ushort 
   }
 }
 
-/** Connects to an HTTP `CONNECT` proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`. */
+/**
+ * Connects to an HTTP `CONNECT` proxy and opens a tunneled `TcpStream` to `targetHost:targetPort`.
+ *
+ * @param proxyHost The proxy host (`string`).
+ * @param proxyPort The proxy port (`ushort`).
+ * @param targetHost The target host (`string`).
+ * @param targetPort The target port (`ushort`).
+ * @param auth The auth (`ProxyAuth?`).
+ * @param timeout Maximum duration to wait before timing out.
+ * @return The resulting `TcpStream` value.
+ */
 public TcpStream http_proxy_connect(
     string proxyHost,
     ushort proxyPort,
@@ -320,7 +361,7 @@ public TcpStream http_proxy_connect(
  * @see ProxyType
  * @see ProxyAuth
  * @see TlsStream
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ProxyConfig {
   private ProxyType typeVal;
@@ -329,6 +370,14 @@ public class ProxyConfig {
   private ProxyAuth? authVal;
   private Duration? timeoutVal;
 
+  /**
+   * Constructs a new `ProxyConfig` instance.
+   *
+   * @param proxyType The proxy type (`ProxyType`).
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @throws IllegalArgumentException If proxy host cannot be empty.
+   */
   public ProxyConfig(ProxyType proxyType, string host, ushort port) {
     if (host.length == 0) throw new IllegalArgumentException("Proxy host cannot be empty");
     this.typeVal = proxyType;
@@ -338,12 +387,24 @@ public class ProxyConfig {
     this.timeoutVal = null;
   }
 
-  /** Creates a SOCKS5 proxy configuration. */
+  /**
+   * Creates a SOCKS5 proxy configuration.
+   *
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @return The resulting `ProxyConfig` value.
+   */
   public static ProxyConfig socks5(string host, ushort port) {
     return new ProxyConfig(ProxyType.SOCKS5, host, port);
   }
 
-  /** Creates an HTTP `CONNECT` proxy configuration. */
+  /**
+   * Creates an HTTP `CONNECT` proxy configuration.
+   *
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @return The resulting `ProxyConfig` value.
+   */
   public static ProxyConfig httpConnect(string host, ushort port) {
     return new ProxyConfig(ProxyType.HTTP_CONNECT, host, port);
   }
@@ -354,17 +415,36 @@ public class ProxyConfig {
   public ProxyAuth? auth => authVal;
   public Duration? connectTimeout => timeoutVal;
 
+  /**
+   * Performs `withAuth`.
+   *
+   * @param username The username (`string`).
+   * @param password The password (`string`).
+   * @return The resulting `ProxyConfig` value.
+   */
   public ProxyConfig withAuth(string username, string password) {
     this.authVal = ProxyAuth(username, password);
     return this;
   }
 
+  /**
+   * Performs `withConnectTimeout`.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return The resulting `ProxyConfig` value.
+   */
   public ProxyConfig withConnectTimeout(Duration timeout) {
     this.timeoutVal = timeout;
     return this;
   }
 
-  /** Opens a tunneled `TcpStream` to `targetHost:targetPort` through this proxy. */
+  /**
+   * Opens a tunneled `TcpStream` to `targetHost:targetPort` through this proxy.
+   *
+   * @param targetHost The target host (`string`).
+   * @param targetPort The target port (`ushort`).
+   * @return The resulting `TcpStream` value.
+   */
   public TcpStream connect(string targetHost, ushort targetPort) {
     if (typeVal == ProxyType.SOCKS5) {
       return socks5_connect(hostVal, portVal, targetHost, targetPort, authVal, timeoutVal);
@@ -372,7 +452,14 @@ public class ProxyConfig {
     return http_proxy_connect(hostVal, portVal, targetHost, targetPort, authVal, timeoutVal);
   }
 
-  /** Opens a tunneled TLS 1.3 `TlsStream` to `targetHost:targetPort` through this proxy. */
+  /**
+   * Opens a tunneled TLS 1.3 `TlsStream` to `targetHost:targetPort` through this proxy.
+   *
+   * @param targetHost The target host (`string`).
+   * @param targetPort The target port (`ushort`).
+   * @param tlsConfig The tls config (`TlsConfig`).
+   * @return The resulting `TlsStream` value.
+   */
   public TlsStream connectTls(string targetHost, ushort targetPort, TlsConfig tlsConfig) {
     TcpStream tunnel = connect(targetHost, targetPort);
     try {
@@ -383,7 +470,13 @@ public class ProxyConfig {
     }
   }
 
-  /** Opens a tunneled TLS 1.3 `TlsStream` with default `TlsConfig`. */
+  /**
+   * Opens a tunneled TLS 1.3 `TlsStream` with default `TlsConfig`.
+   *
+   * @param targetHost The target host (`string`).
+   * @param targetPort The target port (`ushort`).
+   * @return The resulting `TlsStream` value.
+   */
   public TlsStream connectTls(string targetHost, ushort targetPort) {
     return connectTls(targetHost, targetPort, TlsConfig.defaultConfig());
   }

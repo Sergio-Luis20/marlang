@@ -15,14 +15,18 @@ interface Closeable {
 /**
  * Opt-in cloning protocol for types that support creating copies of themselves.
  *
- * Unlike Java, `object` does not declare a `clone()` method; only types that
+ * `object` does not declare a universal `clone()` method; only types that
  * explicitly implement `Cloneable` expose and override `clone()` (typically
  * refining the return type covariantly).
  *
  * @since 0.1.2
  */
 interface Cloneable {
-  /** Returns a copy of this object. */
+  /**
+   * Returns a copy of this object.
+   *
+   * @return The resulting `object` value.
+   */
   object clone();
 }
 
@@ -37,6 +41,7 @@ interface Comparable<T> {
    * Compares this object with `other` for order.
    *
    * @return Negative if `this < other`, `0` if equal, positive if `this > other`.
+   * @param other Other value to compare or combine with.
    */
   int compareTo(T other);
 }
@@ -54,13 +59,16 @@ interface Comparator<T> {
    * Compares `a` and `b` for order.
    *
    * @return Negative if `a < b`, `0` if equal, positive if `a > b`.
+   * @param a First operand.
+   * @param b Second operand.
    */
   int compare(T a, T b);
 
   /**
    * Returns a comparator imposing the reverse ordering of this comparator.
    *
-   * @since 0.1.7
+   * @return The resulting `Comparator<T>` value.
+   * @since 0.1.6
    */
   default Comparator<T> reversed() {
     return (T a, T b) -> this.compare(b, a);
@@ -70,7 +78,9 @@ interface Comparator<T> {
    * Returns a lexicographic-order comparator that breaks ties with `other`.
    *
    * @throws NullPointerException If `other` is `null`.
-   * @since 0.1.7
+   * @param other Other value to compare or combine with.
+   * @return The resulting `Comparator<T>` value.
+   * @since 0.1.6
    */
   default Comparator<T> thenComparing(Comparator<T> other) {
     if (other == null) {
@@ -92,10 +102,19 @@ interface Comparator<T> {
  * @since 0.1.1
  */
 interface Indexable<K, V> {
-  /** Returns the element associated with `index`. */
+  /**
+   * Returns the element associated with `index`.
+   *
+   * @param index Zero-based element index.
+   * @return The resulting `V` value.
+   */
   V get(K index);
 
-  /** Returns the number of elements in this container. */
+  /**
+   * Returns the number of elements in this container.
+   *
+   * @return The resulting `ulong` value.
+   */
   ulong size();
 }
 
@@ -108,7 +127,12 @@ interface Indexable<K, V> {
  * @since 0.1.1
  */
 interface WritableIndexable<K, V> extends Indexable<K, V> {
-  /** Stores `value` at `index`. */
+  /**
+   * Stores `value` at `index`.
+   *
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
+   */
   void set(K index, V value);
 }
 
@@ -120,7 +144,13 @@ interface WritableIndexable<K, V> extends Indexable<K, V> {
  * @since 0.1.1
  */
 interface Sliceable<T> extends Indexable<ulong, T> {
-  /** Returns a sub-sequence covering `[start, end)`. */
+  /**
+   * Returns a sub-sequence covering `[start, end)`.
+   *
+   * @param start Inclusive start index.
+   * @param end Exclusive end index.
+   * @return The resulting `Sliceable<T>` value.
+   */
   Sliceable<T> slice(ulong start, ulong end);
 }
 
@@ -135,7 +165,13 @@ interface Sliceable<T> extends Indexable<ulong, T> {
  * @since 0.1.1
  */
 interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T> {
-  /** Returns a mutable sub-sequence covering `[start, end)`. */
+  /**
+   * Returns a mutable sub-sequence covering `[start, end)`.
+   *
+   * @param start Inclusive start index.
+   * @param end Exclusive end index.
+   * @return The resulting `WritableSliceable<T>` value.
+   */
   @Override
   WritableSliceable<T> slice(ulong start, ulong end);
 }
@@ -150,11 +186,15 @@ interface WritableSliceable<T> extends Sliceable<T>, WritableIndexable<ulong, T>
 interface TextSink {
   /**
    * Prints a string without a trailing newline.
+   *
+   * @param text Input text string.
    */
   void print(string text);
 
   /**
    * Formats and prints any value without a trailing newline.
+   *
+   * @param value Value to process or store.
    */
   default <T> void print(T value) {
     print("\{value}");
@@ -169,6 +209,8 @@ interface TextSink {
 
   /**
    * Prints a string followed by a newline character.
+   *
+   * @param text Input text string.
    */
   default void println(string text) {
     print(text);
@@ -177,6 +219,8 @@ interface TextSink {
 
   /**
    * Formats and prints any value followed by a newline character.
+   *
+   * @param value Value to process or store.
    */
   default <T> void println(T value) {
     println("\{value}");

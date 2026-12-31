@@ -11,7 +11,7 @@ import parent security;
  *
  * @see sha1
  * @see sha1_hex
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Sha1 implements Hasher {
   public static const ulong DIGEST_SIZE = 20;
@@ -22,6 +22,9 @@ public class Sha1 implements Hasher {
   private ulong blockLen;
   private ulong totalBytes;
 
+  /**
+   * Constructs a new `Sha1` instance.
+   */
   public Sha1() {
     reset();
   }
@@ -155,24 +158,44 @@ public class Sha1 implements Hasher {
   }
 }
 
-/** Computes the 20-byte SHA-1 digest of `data`. */
+/**
+ * Computes the 20-byte SHA-1 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha1(Slice<const ubyte> data) {
   Sha1 h = new Sha1();
   h.update(data);
   return h.digest();
 }
 
-/** Computes the 20-byte SHA-1 digest of UTF-8 `text`. */
+/**
+ * Computes the 20-byte SHA-1 digest of UTF-8 `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha1(string text) {
   return sha1(text.toBytes());
 }
 
-/** Computes the lowercase 40-character hexadecimal SHA-1 digest of `data`. */
+/**
+ * Computes the lowercase 40-character hexadecimal SHA-1 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `string` value.
+ */
 public string sha1_hex(Slice<const ubyte> data) {
   return bytes.hex_encode(sha1(data));
 }
 
-/** Computes the lowercase 40-character hexadecimal SHA-1 digest of `text`. */
+/**
+ * Computes the lowercase 40-character hexadecimal SHA-1 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `string` value.
+ */
 public string sha1_hex(string text) {
   return bytes.hex_encode(sha1(text));
 }
@@ -203,7 +226,7 @@ private const uint[64] SHA256_K = {
  *
  * @see sha256
  * @see sha256_hex
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class Sha256 implements Hasher {
   public static const ulong DIGEST_SIZE = 32;
@@ -214,6 +237,9 @@ public class Sha256 implements Hasher {
   private ulong blockLen;
   private ulong totalBytes;
 
+  /**
+   * Constructs a new `Sha256` instance.
+   */
   public Sha256() {
     reset();
   }
@@ -352,24 +378,44 @@ public class Sha256 implements Hasher {
   }
 }
 
-/** Computes the 32-byte SHA-256 digest of `data`. */
+/**
+ * Computes the 32-byte SHA-256 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha256(Slice<const ubyte> data) {
   Sha256 h = new Sha256();
   h.update(data);
   return h.digest();
 }
 
-/** Computes the 32-byte SHA-256 digest of UTF-8 `text`. */
+/**
+ * Computes the 32-byte SHA-256 digest of UTF-8 `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha256(string text) {
   return sha256(text.toBytes());
 }
 
-/** Computes the lowercase 64-character hexadecimal SHA-256 digest of `data`. */
+/**
+ * Computes the lowercase 64-character hexadecimal SHA-256 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `string` value.
+ */
 public string sha256_hex(Slice<const ubyte> data) {
   return bytes.hex_encode(sha256(data));
 }
 
-/** Computes the lowercase 64-character hexadecimal SHA-256 digest of `text`. */
+/**
+ * Computes the lowercase 64-character hexadecimal SHA-256 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `string` value.
+ */
 public string sha256_hex(string text) {
   return bytes.hex_encode(sha256(text));
 }
@@ -562,6 +608,9 @@ public class Sha384 extends Sha512Core {
   public static const ulong DIGEST_SIZE = 48;
   public static const ulong BLOCK_SIZE  = 128;
 
+  /**
+   * Constructs a new `Sha384` instance.
+   */
   public Sha384() {
     super(true);
   }
@@ -572,42 +621,91 @@ public class Sha512 extends Sha512Core {
   public static const ulong DIGEST_SIZE = 64;
   public static const ulong BLOCK_SIZE  = 128;
 
+  /**
+   * Constructs a new `Sha512` instance.
+   */
   public Sha512() {
     super(false);
   }
 }
 
-/** Computes the 48-byte SHA-384 digest of `data`. */
+/**
+ * Computes the 48-byte SHA-384 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha384(Slice<const ubyte> data) {
   Sha384 h = new Sha384();
   h.update(data);
   return h.digest();
 }
 
-/** Computes the 48-byte SHA-384 digest of UTF-8 `text`. */
+/**
+ * Computes the 48-byte SHA-384 digest of UTF-8 `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha384(string text) { return sha384(text.toBytes()); }
-/** Computes the lowercase hexadecimal SHA-384 digest of `data`. */
+/**
+ * Computes the lowercase hexadecimal SHA-384 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `string` value.
+ */
 public string sha384_hex(Slice<const ubyte> data) { return bytes.hex_encode(sha384(data)); }
-/** Computes the lowercase hexadecimal SHA-384 digest of `text`. */
+/**
+ * Computes the lowercase hexadecimal SHA-384 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `string` value.
+ */
 public string sha384_hex(string text) { return bytes.hex_encode(sha384(text)); }
 
-/** Computes the 64-byte SHA-512 digest of `data`. */
+/**
+ * Computes the 64-byte SHA-512 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha512(Slice<const ubyte> data) {
   Sha512 h = new Sha512();
   h.update(data);
   return h.digest();
 }
 
-/** Computes the 64-byte SHA-512 digest of UTF-8 `text`. */
+/**
+ * Computes the 64-byte SHA-512 digest of UTF-8 `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] sha512(string text) { return sha512(text.toBytes()); }
-/** Computes the lowercase hexadecimal SHA-512 digest of `data`. */
+/**
+ * Computes the lowercase hexadecimal SHA-512 digest of `data`.
+ *
+ * @param data Input byte data.
+ * @return The resulting `string` value.
+ */
 public string sha512_hex(Slice<const ubyte> data) { return bytes.hex_encode(sha512(data)); }
-/** Computes the lowercase hexadecimal SHA-512 digest of `text`. */
+/**
+ * Computes the lowercase hexadecimal SHA-512 digest of `text`.
+ *
+ * @param text Input text string.
+ * @return The resulting `string` value.
+ */
 public string sha512_hex(string text) { return bytes.hex_encode(sha512(text)); }
 
 // ==================== Generic Hasher Factory ====================
 
-/** Instantiates a fresh streaming `Hasher` for the requested `HashAlgorithm`. */
+/**
+ * Instantiates a fresh streaming `Hasher` for the requested `HashAlgorithm`.
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @return The resulting `Hasher` value.
+ * @throws IllegalArgumentException If unsupported HashAlgorithm.
+ */
 public Hasher new_hasher(HashAlgorithm alg) {
   switch (alg) {
     case HashAlgorithm.SHA1:        return new Sha1();
@@ -620,14 +718,26 @@ public Hasher new_hasher(HashAlgorithm alg) {
   }
 }
 
-/** One-shot digest computation for any `HashAlgorithm`. */
+/**
+ * One-shot digest computation for any `HashAlgorithm`.
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @param data Input byte data.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] hash_bytes(HashAlgorithm alg, Slice<const ubyte> data) {
   Hasher h = new_hasher(alg);
   h.update(data);
   return h.digest();
 }
 
-/** One-shot lowercase hexadecimal digest for any `HashAlgorithm`. */
+/**
+ * One-shot lowercase hexadecimal digest for any `HashAlgorithm`.
+ *
+ * @param alg The alg (`HashAlgorithm`).
+ * @param data Input byte data.
+ * @return The resulting `string` value.
+ */
 public string hash_hex(HashAlgorithm alg, Slice<const ubyte> data) {
   return bytes.hex_encode(hash_bytes(alg, data));
 }

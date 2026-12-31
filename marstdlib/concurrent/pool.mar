@@ -5,7 +5,7 @@ import parent concurrent;
  * `get()` and `getTimeout(Duration)` plus exception propagation.
  *
  * @see ThreadPool
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class FutureHandle<T> {
   private CountDownLatch latch;
@@ -29,7 +29,11 @@ public class FutureHandle<T> {
     latch.countDown();
   }
 
-  /** Waits (interruptibly) for the task to complete and returns its result. */
+  /**
+   * Waits (interruptibly) for the task to complete and returns its result.
+   *
+   * @return The resulting `T` value.
+   */
   public T get() {
     latch.wait();
     if (errorVal != null) {
@@ -38,7 +42,12 @@ public class FutureHandle<T> {
     return resultVal;
   }
 
-  /** Waits (interruptibly) up to `timeout` for the task to complete. */
+  /**
+   * Waits (interruptibly) up to `timeout` for the task to complete.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<T> getTimeout(Duration timeout) {
     if (!latch.waitTimeout(timeout)) {
       return Maybe<T>.none();
@@ -56,13 +65,19 @@ public class FutureHandle<T> {
  *
  * @see Executor
  * @see FutureHandle
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ThreadPool implements Executor, Closeable {
   private Channel<Runnable> tasks;
   private JoinHandle<boolean>[] workers;
   private boolean shutDown;
 
+  /**
+   * Constructs a new `ThreadPool` instance.
+   *
+   * @param workerCount The worker count (`ulong`).
+   * @throws IllegalArgumentException If threadPool workerCount must be > 0.
+   */
   public ThreadPool(ulong workerCount) {
     if (workerCount == 0ul) {
       throw new IllegalArgumentException("ThreadPool workerCount must be > 0");
@@ -103,7 +118,13 @@ public class ThreadPool implements Executor, Closeable {
     tasks.send(task);
   }
 
-  /** Submits a value-producing task and returns a `FutureHandle<T>`. */
+  /**
+   * Submits a value-producing task and returns a `FutureHandle<T>`.
+   *
+   * @param task Task to schedule or execute.
+   * @return The resulting `FutureHandle<T>` value.
+   * @throws NullPointerException If task must not be null.
+   */
   public <T> FutureHandle<T> submit(Supplier<T> task) {
     if (task == null) throw new NullPointerException("task must not be null.");
     FutureHandle<T> fut = new FutureHandle<T>();
@@ -150,18 +171,27 @@ public class ThreadPool implements Executor, Closeable {
  * Structured concurrency scope guaranteeing that every OS thread spawned within
  * it is joined before leaving `try (ThreadScope scope = new ThreadScope()) { ... }`.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ThreadScope implements Closeable {
   private ArrayList<JoinHandle<boolean>> handles;
   private boolean closed;
 
+  /**
+   * Constructs a new `ThreadScope` instance.
+   */
   public ThreadScope() {
     this.handles = new ArrayList<JoinHandle<boolean>>(8);
     this.closed = false;
   }
 
-  /** Spawns a scoped background task tracked by this `ThreadScope`. */
+  /**
+   * Spawns a scoped background task tracked by this `ThreadScope`.
+   *
+   * @param task Task to schedule or execute.
+   * @return The resulting `JoinHandle<boolean>` value.
+   * @throws IllegalStateException If threadScope is already closed.
+   */
   public JoinHandle<boolean> spawn(Runnable task) {
     if (closed) throw new IllegalStateException("ThreadScope is already closed");
     JoinHandle<boolean> h = spawn_run(task);

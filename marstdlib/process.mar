@@ -22,6 +22,10 @@ import strings;
 /**
  * Convenience helper that executes `program` with `args`, inheriting standard
  * I/O, and returns its exit code.
+ *
+ * @param program The program (`string`).
+ * @param args The args (`string...`).
+ * @return The resulting `int` value.
  */
 public int exec(string program, string... args) {
   Command cmd = new Command(program);
@@ -34,6 +38,10 @@ public int exec(string program, string... args) {
 /**
  * Convenience helper that executes `program` with `args`, capturing both
  * `stdout` and `stderr`, and returns a `ProcessOutput`.
+ *
+ * @param program The program (`string`).
+ * @param args The args (`string...`).
+ * @return The resulting `ProcessOutput` value.
  */
 public ProcessOutput capture(string program, string... args) {
   Command cmd = new Command(program);

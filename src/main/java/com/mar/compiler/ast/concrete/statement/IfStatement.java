@@ -6,7 +6,18 @@ import com.mar.compiler.ast.ASTVisitor;
 import com.mar.compiler.ast.Expression;
 import com.mar.compiler.ast.Statement;
 
-public record IfStatement(Token keyword, Expression condition, Statement thenBranch, Statement elseBranch) implements Statement {
+public record IfStatement(
+        Token keyword,
+        Expression condition,
+        Statement thenBranch,
+        Statement elseBranch,
+        boolean isConst
+) implements Statement {
+
+    public IfStatement(Token keyword, Expression condition, Statement thenBranch, Statement elseBranch) {
+        this(keyword, condition, thenBranch, elseBranch, false);
+    }
+
     @Override
     public Position pos() {
         return keyword.pos().to(elseBranch != null ? elseBranch.pos() : thenBranch.pos());

@@ -496,7 +496,7 @@ interface Map<K, V> extends ReadOnlyMap<K, V>, WritableIndexable<K, V>, Iterable
  *
  * @see NavigableSet
  * @see TreeSet
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface ReadOnlyNavigableSet<T> extends ReadOnlySet<T> {
   /** Returns the smallest element, or throws `NoSuchElementException` if empty. */
@@ -529,7 +529,7 @@ interface ReadOnlyNavigableSet<T> extends ReadOnlySet<T> {
  *
  * @see ReadOnlyNavigableSet
  * @see TreeSet
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface NavigableSet<T> extends ReadOnlyNavigableSet<T>, Set<T> {
   /** Removes and returns the smallest element, or `Maybe.none()` if empty. */
@@ -545,7 +545,7 @@ interface NavigableSet<T> extends ReadOnlyNavigableSet<T>, Set<T> {
  *
  * @see NavigableMap
  * @see TreeMap
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface ReadOnlyNavigableMap<K, V> extends ReadOnlyMap<K, V> {
   /** Returns the smallest key, or throws `NoSuchElementException` if empty. */
@@ -596,7 +596,7 @@ interface ReadOnlyNavigableMap<K, V> extends ReadOnlyMap<K, V> {
  *
  * @see ReadOnlyNavigableMap
  * @see TreeMap
- * @since 0.1.7
+ * @since 0.1.6
  */
 interface NavigableMap<K, V> extends ReadOnlyNavigableMap<K, V>, Map<K, V> {
   /** Removes and returns the entry with the smallest key, or `Maybe.none()` if empty. */

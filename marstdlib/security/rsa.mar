@@ -8,13 +8,20 @@ import parent security;
  * @see RsaPrivateKey
  * @see rsa_pkcs1v15_verify
  * @see rsa_pss_verify
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class RsaPublicKey {
   private BigUInt modN;
   private BigUInt expE;
 
-  /** Creates an `RsaPublicKey` from modulus `n` and public exponent `e`. */
+  /**
+   * Creates an `RsaPublicKey` from modulus `n` and public exponent `e`.
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @param e The e (`BigUInt`).
+   * @throws NullPointerException If rSA modulus and exponent must not be null.
+   * @throws IllegalArgumentException If rSA public exponent must be an odd integer >= 3.
+   */
   public RsaPublicKey(BigUInt n, BigUInt e) {
     if (n == null || e == null) {
       throw new NullPointerException("RSA modulus and exponent must not be null.");
@@ -29,7 +36,13 @@ public class RsaPublicKey {
     this.expE = e;
   }
 
-  /** Creates an `RsaPublicKey` from big-endian unsigned byte arrays. */
+  /**
+   * Creates an `RsaPublicKey` from big-endian unsigned byte arrays.
+   *
+   * @param nBytes The n bytes (`Slice<const ubyte>`).
+   * @param eBytes The e bytes (`Slice<const ubyte>`).
+   * @return The resulting `RsaPublicKey` value.
+   */
   public static RsaPublicKey fromBytesBE(Slice<const ubyte> nBytes, Slice<const ubyte> eBytes) {
     return new RsaPublicKey(BigUInt.fromBytesBE(nBytes), BigUInt.fromBytesBE(eBytes));
   }
@@ -43,7 +56,13 @@ public class RsaPublicKey {
   /** Byte length `k = ceil(bitLength(n) / 8)` of RSA signatures and ciphertexts. */
   public ulong modulusBytes => (modN.bitLength + 7) / 8;
 
-  /** Raw RSA public operation `m^e mod n`. */
+  /**
+   * Raw RSA public operation `m^e mod n`.
+   *
+   * @param m The m (`BigUInt`).
+   * @return The resulting `BigUInt` value.
+   * @throws IllegalArgumentException If rSA message representative out of range.
+   */
   public BigUInt publicOp(BigUInt m) {
     if (m.compareTo(modN) >= 0) {
       throw new IllegalArgumentException("RSA message representative out of range");
@@ -59,7 +78,7 @@ public class RsaPublicKey {
  * @see RsaPublicKey
  * @see rsa_pkcs1v15_sign
  * @see rsa_pss_sign
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class RsaPrivateKey {
   private BigUInt modN;
@@ -72,7 +91,15 @@ public class RsaPrivateKey {
   private BigUInt crtDq;
   private BigUInt crtQInv;
 
-  /** Creates an `RsaPrivateKey` from `(n, e, d)`. */
+  /**
+   * Creates an `RsaPrivateKey` from `(n, e, d)`.
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @param e The e (`BigUInt`).
+   * @param d The d (`BigUInt`).
+   * @throws NullPointerException If rSA key parameters must not be null.
+   * @throws IllegalArgumentException If rSA private exponent out of range.
+   */
   public RsaPrivateKey(BigUInt n, BigUInt e, BigUInt d) {
     if (n == null || e == null || d == null) {
       throw new NullPointerException("RSA key parameters must not be null.");
@@ -94,7 +121,19 @@ public class RsaPrivateKey {
     this.crtQInv = BigUInt.ZERO;
   }
 
-  /** Creates an `RsaPrivateKey` with full CRT parameters `(p, q, dp, dq, qInv)`. */
+  /**
+   * Creates an `RsaPrivateKey` with full CRT parameters `(p, q, dp, dq, qInv)`.
+   *
+   * @param n Number of items, bytes, or iterations.
+   * @param e The e (`BigUInt`).
+   * @param d The d (`BigUInt`).
+   * @param p The p (`BigUInt`).
+   * @param q The q (`BigUInt`).
+   * @param dp The dp (`BigUInt`).
+   * @param dq The dq (`BigUInt`).
+   * @param qInv The q inv (`BigUInt`).
+   * @throws NullPointerException If rSA CRT parameters must not be null.
+   */
   public RsaPrivateKey(
       BigUInt n, BigUInt e, BigUInt d,
       BigUInt p, BigUInt q, BigUInt dp, BigUInt dq, BigUInt qInv
@@ -122,12 +161,22 @@ public class RsaPrivateKey {
   /** Byte length `k = ceil(bitLength(n) / 8)`. */
   public ulong modulusBytes => (modN.bitLength + 7) / 8;
 
-  /** Derives the matching `RsaPublicKey`. */
+  /**
+   * Derives the matching `RsaPublicKey`.
+   *
+   * @return The resulting `RsaPublicKey` value.
+   */
   public RsaPublicKey publicKey() {
     return new RsaPublicKey(modN, expE);
   }
 
-  /** Raw RSA private operation `c^d mod n` (uses CRT when available). */
+  /**
+   * Raw RSA private operation `c^d mod n` (uses CRT when available).
+   *
+   * @param c Character or byte value.
+   * @return The resulting `BigUInt` value.
+   * @throws IllegalArgumentException If rSA representative out of range.
+   */
   public BigUInt privateOp(BigUInt c) {
     if (c.compareTo(modN) >= 0) {
       throw new IllegalArgumentException("RSA representative out of range");
@@ -150,7 +199,11 @@ public class RsaPrivateKey {
 /**
  * Computes `maskLen` bytes using **MGF1** (RFC 8017 Appendix B.2.1) with `alg`.
  *
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param seed Initial seed value.
+ * @param maskLen The mask len (`ulong`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] mgf1(HashAlgorithm alg, Slice<const ubyte> seed, ulong maskLen) {
   if (maskLen == 0) {
@@ -221,7 +274,15 @@ private ubyte[] emsa_pkcs1v15_encode(HashAlgorithm alg, Slice<const ubyte> diges
   return em;
 }
 
-/** Signs `message` using **RSASSA-PKCS1-v1_5** (RFC 8017 §8.2.1). */
+/**
+ * Signs `message` using **RSASSA-PKCS1-v1_5** (RFC 8017 §8.2.1).
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @return The resulting `ubyte[]` value.
+ * @throws NullPointerException If key must not be null.
+ */
 public ubyte[] rsa_pkcs1v15_sign(RsaPrivateKey key, HashAlgorithm alg, Slice<const ubyte> message) {
   if (key == null) throw new NullPointerException("key must not be null.");
   ubyte[] digest = hash_bytes(alg, message);
@@ -231,7 +292,15 @@ public ubyte[] rsa_pkcs1v15_sign(RsaPrivateKey key, HashAlgorithm alg, Slice<con
   return sigInt.toBytesBE(k);
 }
 
-/** Verifies an **RSASSA-PKCS1-v1_5** signature over a precomputed `digest`. */
+/**
+ * Verifies an **RSASSA-PKCS1-v1_5** signature over a precomputed `digest`.
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param digest The digest (`Slice<const ubyte>`).
+ * @param signature The signature (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean rsa_pkcs1v15_verify_digest(
     RsaPublicKey key,
     HashAlgorithm alg,
@@ -252,7 +321,15 @@ public boolean rsa_pkcs1v15_verify_digest(
   return constant_time_equal(expected, actual);
 }
 
-/** Verifies an **RSASSA-PKCS1-v1_5** signature over `message` (RFC 8017 §8.2.2). */
+/**
+ * Verifies an **RSASSA-PKCS1-v1_5** signature over `message` (RFC 8017 §8.2.2).
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @param signature The signature (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean rsa_pkcs1v15_verify(
     RsaPublicKey key,
     HashAlgorithm alg,
@@ -267,6 +344,14 @@ public boolean rsa_pkcs1v15_verify(
 /**
  * Signs `message` using **RSASSA-PSS** with an explicit `salt` (useful for
  * deterministic RFC 8017 / CAVP test vectors).
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @param salt The salt (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @throws NullPointerException If key must not be null.
+ * @throws IllegalArgumentException If rSA modulus too short for PSS encoding.
  */
 public ubyte[] rsa_pss_sign_with_salt(
     RsaPrivateKey key,
@@ -320,14 +405,30 @@ public ubyte[] rsa_pss_sign_with_salt(
   return sigInt.toBytesBE(key.modulusBytes);
 }
 
-/** Signs `message` using **RSASSA-PSS** with a random `saltLen = hashLen` salt (TLS 1.3 standard). */
+/**
+ * Signs `message` using **RSASSA-PSS** with a random `saltLen = hashLen` salt (TLS 1.3 standard).
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] rsa_pss_sign(RsaPrivateKey key, HashAlgorithm alg, Slice<const ubyte> message) {
   ulong hLen = new_hasher(alg).digestSize();
   ubyte[] salt = secure_random_bytes(hLen);
   return rsa_pss_sign_with_salt(key, alg, message, salt);
 }
 
-/** Verifies an **RSASSA-PSS** signature over `message` with explicit expected `saltLen`. */
+/**
+ * Verifies an **RSASSA-PSS** signature over `message` with explicit expected `saltLen`.
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @param signature The signature (`Slice<const ubyte>`).
+ * @param saltLen The salt len (`ulong`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean rsa_pss_verify(
     RsaPublicKey key,
     HashAlgorithm alg,
@@ -403,7 +504,15 @@ public boolean rsa_pss_verify(
   return constant_time_equal(H, expectedH);
 }
 
-/** Verifies an **RSASSA-PSS** signature assuming `saltLen == hashLen` (TLS 1.3 standard). */
+/**
+ * Verifies an **RSASSA-PSS** signature assuming `saltLen == hashLen` (TLS 1.3 standard).
+ *
+ * @param key Key to look up or associate.
+ * @param alg The alg (`HashAlgorithm`).
+ * @param message Human-readable error message.
+ * @param signature The signature (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean rsa_pss_verify(
     RsaPublicKey key,
     HashAlgorithm alg,

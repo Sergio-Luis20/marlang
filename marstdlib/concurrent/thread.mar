@@ -184,12 +184,20 @@ internal ExecutionContext current_execution_ctx() {
   return ts;
 }
 
-/** Returns `true` if the calling code is currently executing inside a Green Thread (Fiber). */
+/**
+ * Returns `true` if the calling code is currently executing inside a Green Thread (Fiber).
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean is_in_fiber() {
   return current_fiber_state() != null;
 }
 
-/** Returns the OS-assigned numeric identifier of the underlying OS thread. */
+/**
+ * Returns the OS-assigned numeric identifier of the underlying OS thread.
+ *
+ * @return The resulting `ulong` value.
+ */
 public ulong current_thread_id() {
   return native_thread_current_id();
 }
@@ -198,6 +206,8 @@ public ulong current_thread_id() {
  * Returns the unique logical task identifier of the calling execution unit
  * (distinct across both OS threads and Fibers, used by `TaskLocal`, `Ambient`,
  * and `ReentrantLock`).
+ *
+ * @return The resulting `ulong` value.
  */
 public ulong current_task_id() {
   ThreadState ts = current_thread_state();
@@ -207,12 +217,20 @@ public ulong current_task_id() {
   return ts.taskId;
 }
 
-/** Returns the name of the calling fiber (if inside a fiber) or OS thread (`"main"` for the initial thread). */
+/**
+ * Returns the name of the calling fiber (if inside a fiber) or OS thread (`"main"` for the initial thread).
+ *
+ * @return The resulting `string` value.
+ */
 public string current_thread_name() {
   return current_execution_ctx().executionName();
 }
 
-/** Returns `true` if the calling fiber or OS thread has a pending interrupt (without clearing it). */
+/**
+ * Returns `true` if the calling fiber or OS thread has a pending interrupt (without clearing it).
+ *
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ */
 public boolean is_interrupted() {
   FiberState f = current_fiber_state();
   if (f != null) {
@@ -252,6 +270,7 @@ public void yield_now() {
  * `InterruptedException`.
  *
  * @throws InterruptedException If the thread is interrupted before or during sleep.
+ * @param duration Duration value.
  */
 public void sleep(Duration duration) {
   FiberState activeF = current_fiber_state();
@@ -280,7 +299,11 @@ public void sleep(Duration duration) {
   }
 }
 
-/** Interruptible sleep for `millis` milliseconds. */
+/**
+ * Interruptible sleep for `millis` milliseconds.
+ *
+ * @param millis Duration in milliseconds.
+ */
 public void sleep_millis(long millis) {
   sleep(Duration.ofMillis(millis));
 }
@@ -292,7 +315,8 @@ public void sleep_millis(long millis) {
  * - On POSIX: the readable file descriptor (`int`) of this thread's wake pipe
  *   (suitable for `poll` / `epoll` / `kqueue`).
  *
- * @since 0.1.7
+ * @return The resulting `long` value.
+ * @since 0.1.6
  */
 public long current_thread_wake_handle() {
   return native_event_wait_handle(current_thread_state().wakeEvent);
@@ -304,7 +328,9 @@ public long current_thread_wake_handle() {
  *
  * Returns `false` if the wait timed out normally without interruption.
  *
- * @since 0.1.7
+ * @param millis Duration in milliseconds.
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
+ * @since 0.1.6
  */
 public boolean wait_interruptible_millis(long millis) {
   ThreadState st = current_thread_state();
@@ -385,7 +411,7 @@ internal void mar_thread_entry(ulong slotId) {
  * @see spawn
  * @see spawn_run
  * @see ThreadScope
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class JoinHandle<T> {
   internal long osHandle;
@@ -424,6 +450,7 @@ public class JoinHandle<T> {
    *
    * @throws InterruptedException If the *calling* thread is interrupted while waiting.
    * @throws Throwable Re-throws any uncaught exception thrown by the child thread.
+   * @return The resulting `T` value.
    */
   public T join() {
     FiberState callerFiber = current_fiber_state();
@@ -468,6 +495,9 @@ public class JoinHandle<T> {
   /**
    * Waits (interruptibly) up to `timeout` for this thread to finish, returning
    * `some(result)` if completed or `Maybe.none()` on timeout.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> joinTimeout(Duration timeout) {
     check_interrupted();
@@ -519,7 +549,14 @@ public class JoinHandle<T> {
   }
 }
 
-/** Spawns a named OS thread executing `task` and returning a typed `JoinHandle<T>`. */
+/**
+ * Spawns a named OS thread executing `task` and returning a typed `JoinHandle<T>`.
+ *
+ * @param name Identifier or name.
+ * @param task Task to schedule or execute.
+ * @return The resulting `JoinHandle<T>` value.
+ * @throws NullPointerException If task must not be null.
+ */
 public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   ExecutionContext parentCtx = current_execution_ctx();
@@ -547,12 +584,23 @@ public <T> JoinHandle<T> spawn_named(string name, Supplier<T> task) {
   return handle;
 }
 
-/** Spawns an OS thread executing `task` and returning a typed `JoinHandle<T>`. */
+/**
+ * Spawns an OS thread executing `task` and returning a typed `JoinHandle<T>`.
+ *
+ * @param task Task to schedule or execute.
+ * @return The resulting `JoinHandle<T>` value.
+ */
 public <T> JoinHandle<T> spawn(Supplier<T> task) {
   return spawn_named("mar-worker", task);
 }
 
-/** Spawns an OS thread executing a void `Runnable` task. */
+/**
+ * Spawns an OS thread executing a void `Runnable` task.
+ *
+ * @param task Task to schedule or execute.
+ * @return The resulting `JoinHandle<boolean>` value.
+ * @throws NullPointerException If task must not be null.
+ */
 public JoinHandle<boolean> spawn_run(Runnable task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   return spawn_named<boolean>("mar-worker", () -> {
@@ -561,7 +609,14 @@ public JoinHandle<boolean> spawn_run(Runnable task) {
   });
 }
 
-/** Spawns a named OS thread executing a void `Runnable` task. */
+/**
+ * Spawns a named OS thread executing a void `Runnable` task.
+ *
+ * @param name Identifier or name.
+ * @param task Task to schedule or execute.
+ * @return The resulting `JoinHandle<boolean>` value.
+ * @throws NullPointerException If task must not be null.
+ */
 public JoinHandle<boolean> spawn_run(string name, Runnable task) {
   if (task == null) throw new NullPointerException("task must not be null.");
   return spawn_named<boolean>(name, () -> {

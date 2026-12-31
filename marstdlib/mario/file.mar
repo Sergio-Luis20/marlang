@@ -67,19 +67,32 @@ public class FileInputStream extends InputStream {
     return fd;
   }
 
-  /** Opens an existing file at `path` for binary reading. */
+  /**
+   * Opens an existing file at `path` for binary reading.
+   *
+   * @param path Filesystem path.
+   */
   public FileInputStream(string path) {
     int opened = openForRead(path);
     this.filePath = path;
     super(opened, true);
   }
 
-  /** Opens an existing file at `path` for binary reading. */
+  /**
+   * Opens an existing file at `path` for binary reading.
+   *
+   * @param path Filesystem path.
+   */
   public FileInputStream(Path path) {
     this(path.raw);
   }
 
-  /** Returns the total size of the file in bytes. */
+  /**
+   * Returns the total size of the file in bytes.
+   *
+   * @return The resulting `ulong` value.
+   * @throws IOException If an underlying I/O error occurs.
+   */
   public synchronized ulong length() {
     ensureOpen();
     long len = native_file_length(fd);
@@ -89,7 +102,14 @@ public class FileInputStream extends InputStream {
     return (ulong) len;
   }
 
-  /** Repositions the read cursor relative to `origin` and returns the new byte offset. */
+  /**
+   * Repositions the read cursor relative to `origin` and returns the new byte offset.
+   *
+   * @param offset Byte or element offset.
+   * @param origin The origin (`SeekOrigin`).
+   * @return The resulting `ulong` value.
+   * @throws IOException If an underlying I/O error occurs.
+   */
   public synchronized ulong seek(long offset, SeekOrigin origin) {
     ensureOpen();
     int nativeOrigin = NATIVE_SEEK_SET;
@@ -105,7 +125,11 @@ public class FileInputStream extends InputStream {
     return (ulong) pos;
   }
 
-  /** Returns the current byte cursor position in the file. */
+  /**
+   * Returns the current byte cursor position in the file.
+   *
+   * @return The resulting `ulong` value.
+   */
   public synchronized ulong position() {
     return seek(0, SeekOrigin.CURRENT);
   }
@@ -142,29 +166,51 @@ public class FileOutputStream extends OutputStream {
     return fd;
   }
 
-  /** Opens or creates a file at `path` for binary writing (truncating any existing contents). */
+  /**
+   * Opens or creates a file at `path` for binary writing (truncating any existing contents).
+   *
+   * @param path Filesystem path.
+   */
   public FileOutputStream(string path) {
     this(path, FileOpenMode.TRUNCATE);
   }
 
-  /** Opens or creates a file at `path` for binary writing using the given `FileOpenMode`. */
+  /**
+   * Opens or creates a file at `path` for binary writing using the given `FileOpenMode`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   */
   public FileOutputStream(string path, FileOpenMode mode) {
     int opened = openForWrite(path, mode);
     this.filePath = path;
     super(opened, true);
   }
 
-  /** Opens or creates a file at `path` for binary writing (truncating any existing contents). */
+  /**
+   * Opens or creates a file at `path` for binary writing (truncating any existing contents).
+   *
+   * @param path Filesystem path.
+   */
   public FileOutputStream(Path path) {
     this(path.raw, FileOpenMode.TRUNCATE);
   }
 
-  /** Opens or creates a file at `path` for binary writing using the given `FileOpenMode`. */
+  /**
+   * Opens or creates a file at `path` for binary writing using the given `FileOpenMode`.
+   *
+   * @param path Filesystem path.
+   * @param mode The mode (`FileOpenMode`).
+   */
   public FileOutputStream(Path path, FileOpenMode mode) {
     this(path.raw, mode);
   }
 
-  /** Flushes OS kernel buffers for this file (`_commit` / `fsync`). */
+  /**
+   * Flushes OS kernel buffers for this file (`_commit` / `fsync`).
+   *
+   * @throws IOException If an underlying I/O error occurs.
+   */
   @Override
   public synchronized void flush() {
     ensureOpen();

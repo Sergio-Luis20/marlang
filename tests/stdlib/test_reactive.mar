@@ -1,0 +1,265 @@
+import collections;
+import concurrent;
+import mario;
+import reactive;
+import testing;
+import time;
+
+class ManualStepSubscriber<T> implements Subscriber<T> {
+  public Subscription sub;
+  public ArrayList<T> received;
+  public Throwable lastError;
+  public boolean completed;
+
+  public ManualStepSubscriber() {
+    this.sub = null;
+    this.received = new ArrayList<T>();
+    this.lastError = null;
+    this.completed = false;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+  }
+
+  @Override
+  public void onNext(T item) {
+    received.add(item);
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    lastError = error;
+  }
+
+  @Override
+  public void onComplete() {
+    completed = true;
+  }
+}
+
+void test_reactive_demand_backpressure_cancel_and_rule_3_9() {
+  // 1. Strict step-by-step demand control (no items emitted until requested!)
+  ManualStepSubscriber<long> sub = new ManualStepSubscriber<long>();
+  flow_range(1l, 6l).subscribe(sub);
+  assert_true(sub.sub != null);
+  assert_equals(0ul, sub.received.size());
+  assert_false(sub.completed);
+
+  sub.sub.request(2ul);
+  assert_equals(2ul, sub.received.size());
+  assert_equals(1l, sub.received[0]);
+  assert_equals(2l, sub.received[1]);
+  assert_false(sub.completed);
+
+  sub.sub.request(1ul);
+  assert_equals(3ul, sub.received.size());
+  assert_equals(3l, sub.received[2]);
+
+  // Cancel stops further delivery even if requested afterwards
+  sub.sub.cancel();
+  sub.sub.request(10ul);
+  assert_equals(3ul, sub.received.size());
+  assert_false(sub.completed);
+
+  // 2. Reactive Streams Rule 3.9: request(0ul) triggers IllegalArgumentException via onError
+  ManualStepSubscriber<int> badSub = new ManualStepSubscriber<int>();
+  flow_just<int>(99).subscribe(badSub);
+  badSub.sub.request(0ul);
+  assert_true(badSub.lastError != null);
+  assert_true(badSub.lastError is IllegalArgumentException);
+}
+
+void test_flow_operators_pipe_and_processor() {
+  // 1. Pipe operator `|>` + filter + map + skip + take + onErrorReturn
+  ArrayList<long> vals = flow_range(1l, 20l)
+    |> flow_filter((long x) -> (x % 2l) == 0l)
+    |> flow_skip(1ul)
+    |> flow_map((long x) -> x * 10l)
+    |> flow_take(3ul)
+    |> flow_collect_list;
+  // Evens: 2, 4, 6, 8, ... -> skip 2 -> 4, 6, 8 -> *10 -> [40, 60, 80]
+  assert_equals(3ul, vals.size());
+  assert_equals(40l, vals[0]);
+  assert_equals(60l, vals[1]);
+  assert_equals(80l, vals[2]);
+
+  // 2. flatMap preserving order & backpressure
+  ArrayList<long> flat = flow_range(1l, 4l)
+    .flatMap<long>((long n) -> flow_range(n * 10l, n * 10l + 2l))
+    .collectList();
+  // [10, 11, 20, 21, 30, 31]
+  assert_equals(6ul, flat.size());
+  assert_equals(10l, flat[0]);
+  assert_equals(21l, flat[3]);
+  assert_equals(31l, flat[5]);
+
+  // 3. Error recovery with onErrorReturn
+  ArrayList<string> recovered = flow_error<string>(new IllegalStateException("boom"))
+    .onErrorReturn((Throwable ex) -> "recovered:" + ex.message)
+    .collectList();
+  assert_equals(1ul, recovered.size());
+  assert_equals("recovered:boom", recovered[0]);
+
+  // 4. Reactive Streams Processor<T, R> (TransformProcessor)
+  TransformProcessor<long, string> proc = new TransformProcessor<long, string>((long v) -> "v\{v}");
+  ManualStepSubscriber<string> outSub = new ManualStepSubscriber<string>();
+  proc.subscribe(outSub);
+  flow_range(1l, 4l).subscribe(proc);
+  outSub.sub.request(UNBOUNDED_DEMAND);
+  assert_true(outSub.completed);
+  assert_equals(3ul, outSub.received.size());
+  assert_equals("v1", outSub.received[0]);
+  assert_equals("v3", outSub.received[2]);
+}
+
+void test_submission_publisher_backpressure_strategies() {
+  // 1. DROP_OLDEST with bounded buffer of 2
+  SubmissionPublisher<int> pubOld = new SubmissionPublisher<int>(2ul, BackpressureStrategy.DROP_OLDEST);
+  ManualStepSubscriber<int> sOld = new ManualStepSubscriber<int>();
+  pubOld.subscribe(sOld);
+  pubOld.submit(1);
+  pubOld.submit(2);
+  pubOld.submit(3);
+  pubOld.submit(4);
+  pubOld.close();
+  assert_equals(2ul, pubOld.droppedCount);
+
+  sOld.sub.request(10ul);
+  assert_true(sOld.completed);
+  assert_equals(2ul, sOld.received.size());
+  assert_equals(3, sOld.received[0]);
+  assert_equals(4, sOld.received[1]);
+
+  // 2. DROP_LATEST with bounded buffer of 2
+  SubmissionPublisher<int> pubNew = new SubmissionPublisher<int>(2ul, BackpressureStrategy.DROP_LATEST);
+  ManualStepSubscriber<int> sNew = new ManualStepSubscriber<int>();
+  pubNew.subscribe(sNew);
+  pubNew.submit(10);
+  pubNew.submit(20);
+  pubNew.submit(30);
+  pubNew.close();
+  assert_equals(1ul, pubNew.droppedCount);
+
+  sNew.sub.request(10ul);
+  assert_true(sNew.completed);
+  assert_equals(2ul, sNew.received.size());
+  assert_equals(10, sNew.received[0]);
+  assert_equals(20, sNew.received[1]);
+
+  // 3. ERROR strategy triggers BufferOverflowException
+  SubmissionPublisher<int> pubErr = new SubmissionPublisher<int>(1ul, BackpressureStrategy.ERROR);
+  ManualStepSubscriber<int> sErr = new ManualStepSubscriber<int>();
+  pubErr.subscribe(sErr);
+  pubErr.submit(1);
+  pubErr.submit(2); // overflows!
+  assert_true(sErr.lastError != null);
+  assert_true(sErr.lastError is BufferOverflowException);
+}
+
+void test_fiber_scheduler_and_block_backpressure() {
+  try (FiberScheduler fibers = new FiberScheduler(2ul)) {
+    // 1. subscribeOn + publishOn executing on FiberScheduler carriers!
+    AtomicBool sawFiberInMap = new AtomicBool(false);
+    AtomicBool sawFiberInDownstream = new AtomicBool(false);
+
+    ArrayList<long> res = flow_range(1l, 11l)
+      .subscribeOn(fibers)
+      .map<long>((long x) -> {
+        if (is_in_fiber()) sawFiberInMap.store(true);
+        return x * 2l;
+      })
+      .publishOn(fibers, 4ul)
+      .peek((long _) -> {
+        if (is_in_fiber()) sawFiberInDownstream.store(true);
+      })
+      .collectList();
+
+    assert_equals(10ul, res.size());
+    assert_equals(2l, res[0]);
+    assert_equals(20l, res[9]);
+    assert_true(sawFiberInMap.load());
+    assert_true(sawFiberInDownstream.load());
+
+    // 2. Cooperative BLOCK backpressure between producer Fiber and slow consumer Fiber
+    SubmissionPublisher<int> pub = new SubmissionPublisher<int>(2ul, BackpressureStrategy.BLOCK, fibers);
+    ArrayList<int> consumed = new ArrayList<int>();
+    WaitEvent doneEv = new WaitEvent();
+    ManualStepSubscriber<int> consumer = new ManualStepSubscriber<int>();
+    pub.subscribe(consumer);
+
+    FiberHandle<boolean> producer = fibers.spawnRun(() -> {
+      for (int i = 1; i <= 8; i++) {
+        pub.submit(i);
+      }
+      pub.close();
+    });
+
+    FiberHandle<boolean> drainer = fibers.spawnRun(() -> {
+      for (int step = 0; step < 8; step++) {
+        sleep_millis(3l);
+        consumer.sub.request(1ul);
+      }
+      while (!consumer.completed) {
+        fiber_yield();
+      }
+      doneEv.signal();
+    });
+
+    producer.join();
+    drainer.join();
+    doneEv.wait();
+    doneEv.close();
+    assert_equals(8ul, consumer.received.size());
+    assert_equals(1, consumer.received[0]);
+    assert_equals(8, consumer.received[7]);
+    assert_equals(0ul, pub.droppedCount);
+  }
+}
+
+async int computeDelayed(int v) {
+  await async_sleep(Duration.ofMillis(10));
+  return v * 3;
+}
+
+void test_async_await_promise_integration() {
+  try (AsyncRuntime rt = new AsyncRuntime(2ul)) {
+    // 1. Flow<T> -> Promise<T> via native `await` (`collectListAsync`, `firstAsync`, `singleAsync`, `foldAsync`)
+    int total = rt.blockOn<int>(async {
+      ArrayList<long> evens = await flow_range(1l, 10l)
+        .filter((long x) -> (x % 2l) == 0l)
+        .collectListAsync();
+      assert_equals(4ul, evens.size());
+
+      Maybe<long> head = await flow_range(100l, 200l).firstAsync();
+      assert_equals(100l, head.unwrap());
+
+      // 2. Promise<T> -> Flow<T> -> Promise<T> roundtrip!
+      int singleVal = await flow_from_promise<int>(rt, computeDelayed(14))
+        .map<int>((int x) -> x + 1)
+        .singleAsync();
+      assert_equals(43, singleVal);
+
+      long sum = await flow_range(1l, 6l).foldAsync<long>(0l, (long a, long b) -> a + b);
+      assert_equals(15l, sum);
+
+      AtomicInt seenCount = new AtomicInt(0);
+      await flow_range(1l, 5l).forEachAsync((long _) -> { seenCount.incrementAndGet(); });
+      assert_equals(4, seenCount.load());
+
+      return singleVal + (int) sum;
+    });
+    assert_equals(58, total);
+  }
+}
+
+int main() {
+  test_reactive_demand_backpressure_cancel_and_rule_3_9();
+  test_flow_operators_pipe_and_processor();
+  test_submission_publisher_backpressure_strategies();
+  test_fiber_scheduler_and_block_backpressure();
+  test_async_await_promise_integration();
+  stdout.println("ALL Reactive Streams (`Publisher`/`Subscriber`/`Subscription`/`Processor` + `Flow<T>` + Fibers + `async`/`await`) tests passed!");
+  return 0;
+}

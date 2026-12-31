@@ -57,7 +57,18 @@ public struct ZipEntry {
     this.isDirectory = false;
   }
 
-  /** Creates a `ZipEntry` with explicit metadata fields. */
+  /**
+   * Creates a `ZipEntry` with explicit metadata fields.
+   *
+   * @param name Identifier or name.
+   * @param method The method (`ZipCompressionMethod`).
+   * @param crc32 The crc32 (`uint`).
+   * @param compressedSize The compressed size (`ulong`).
+   * @param uncompressedSize The uncompressed size (`ulong`).
+   * @param modifiedAt The modified at (`SystemTime`).
+   * @param comment The comment (`string`).
+   * @param isDirectory The is directory (`boolean`).
+   */
   public ZipEntry(
     string name,
     ZipCompressionMethod method,
@@ -251,12 +262,21 @@ public class ZipArchive {
     set => archiveComment = value;
   }
 
-  /** Creates a new empty `ZipArchive`. */
+  /**
+   * Creates a new empty `ZipArchive`.
+   *
+   * @return The resulting `ZipArchive` value.
+   */
   public static ZipArchive create() {
     return new ZipArchive();
   }
 
-  /** Parses a `ZipArchive` from raw ZIP bytes without a total size limit. */
+  /**
+   * Parses a `ZipArchive` from raw ZIP bytes without a total size limit.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ZipArchive` value.
+   */
   public static ZipArchive fromBytes(Slice<const ubyte> data) {
     return fromBytes(data, 0ul);
   }
@@ -269,6 +289,7 @@ public class ZipArchive {
    * @param data Raw ZIP file bytes.
    * @param maxTotalUncompressedBytes Optional limit on the sum of declared uncompressed sizes (`0` = unlimited).
    * @throws CompressionException If the archive is malformed, truncated, or exceeds limits.
+   * @return The resulting `ZipArchive` value.
    */
   public static ZipArchive fromBytes(Slice<const ubyte> data, ulong maxTotalUncompressedBytes) {
     if (data.length < 22ul) {
@@ -419,12 +440,24 @@ public class ZipArchive {
     return archive;
   }
 
-  /** Opens and parses a `ZipArchive` from `path` on the host OS filesystem (`os_fs`). */
+  /**
+   * Opens and parses a `ZipArchive` from `path` on the host OS filesystem (`os_fs`).
+   *
+   * @param path Filesystem path.
+   * @return The resulting `ZipArchive` value.
+   */
   public static ZipArchive open(Path path) {
     return open(path, os_fs);
   }
 
-  /** Opens and parses a `ZipArchive` from `path` on the specified `FileSystem`. */
+  /**
+   * Opens and parses a `ZipArchive` from `path` on the specified `FileSystem`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`FileSystem`).
+   * @return The resulting `ZipArchive` value.
+   * @throws IllegalArgumentException If fileSystem cannot be null.
+   */
   public static ZipArchive open(Path path, FileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("FileSystem cannot be null");
@@ -440,7 +473,11 @@ public class ZipArchive {
     records.put(normName, rec);
   }
 
-  /** Returns metadata for all entries in insertion / archive order. */
+  /**
+   * Returns metadata for all entries in insertion / archive order.
+   *
+   * @return The resulting `ZipEntry[]` value.
+   */
   public ZipEntry[] entries() {
     ulong n = entryOrder.size();
     ZipEntry[] out = new ZipEntry[n];
@@ -450,12 +487,21 @@ public class ZipArchive {
     return out;
   }
 
-  /** Returns the normalized names of all entries in archive order. */
+  /**
+   * Returns the normalized names of all entries in archive order.
+   *
+   * @return The resulting `string[]` value.
+   */
   public string[] entryNames() {
     return entryOrder.toArray();
   }
 
-  /** Returns `true` if an entry with normalized `name` exists in this archive. */
+  /**
+   * Returns `true` if an entry with normalized `name` exists in this archive.
+   *
+   * @param name Identifier or name.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean contains(string name) {
     if (name.length == 0ul) {
       return false;
@@ -468,7 +514,12 @@ public class ZipArchive {
     }
   }
 
-  /** Looks up metadata for `name`, returning `Maybe.none()` if absent. */
+  /**
+   * Looks up metadata for `name`, returning `Maybe.none()` if absent.
+   *
+   * @param name Identifier or name.
+   * @return A `Maybe<ZipEntry>` containing the result if present, or `Maybe.none()` otherwise.
+   */
   public Maybe<ZipEntry> getEntry(string name) {
     string norm = normalize_zip_name(name, false);
     Maybe<ZipRecord> found = records.tryGet(norm);
@@ -481,6 +532,9 @@ public class ZipArchive {
   /**
    * Decompresses and returns all bytes of entry `name`, verifying CRC-32 and
    * uncompressed size against the Central Directory metadata.
+   *
+   * @param name Identifier or name.
+   * @return The resulting `ubyte[]` value.
    */
   public ubyte[] readEntry(string name) {
     return readEntry(name, 0ul);
@@ -491,6 +545,9 @@ public class ZipArchive {
    * `maxOutputBytes` limit (`0` = unlimited).
    *
    * @throws CompressionException If entry is missing, corrupt, fails CRC-32/size, or exceeds limit.
+   * @param name Identifier or name.
+   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @return The resulting `ubyte[]` value.
    */
   public ubyte[] readEntry(string name, ulong maxOutputBytes) {
     string norm = normalize_zip_name(name, false);
@@ -531,22 +588,44 @@ public class ZipArchive {
     return plain;
   }
 
-  /** Decompresses entry `name` and decodes it as UTF-8 text. */
+  /**
+   * Decompresses entry `name` and decodes it as UTF-8 text.
+   *
+   * @param name Identifier or name.
+   * @return The resulting `string` value.
+   */
   public string readEntryText(string name) {
     return Charset.UTF_8.decode(readEntry(name));
   }
 
-  /** Opens an `InputStream` reading the uncompressed bytes of entry `name`. */
+  /**
+   * Opens an `InputStream` reading the uncompressed bytes of entry `name`.
+   *
+   * @param name Identifier or name.
+   * @return The resulting `InputStream` value.
+   */
   public InputStream openEntry(string name) {
     return new ByteArrayInputStream(readEntry(name));
   }
 
-  /** Adds or replaces file entry `name` using `ZipCompressionMethod.DEFLATE` at `CompressionLevel.DEFAULT`. */
+  /**
+   * Adds or replaces file entry `name` using `ZipCompressionMethod.DEFLATE` at `CompressionLevel.DEFAULT`.
+   *
+   * @param name Identifier or name.
+   * @param data Input byte data.
+   */
   public void addEntry(string name, Slice<const ubyte> data) {
     addEntry(name, data, ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
   }
 
-  /** Adds or replaces file entry `name` with explicit `method` and `level`. */
+  /**
+   * Adds or replaces file entry `name` with explicit `method` and `level`.
+   *
+   * @param name Identifier or name.
+   * @param data Input byte data.
+   * @param method The method (`ZipCompressionMethod`).
+   * @param level Compression level.
+   */
   public void addEntry(
     string name,
     Slice<const ubyte> data,
@@ -556,7 +635,17 @@ public class ZipArchive {
     addEntry(name, data, method, level, SystemTime.now(), "");
   }
 
-  /** Adds or replaces file entry `name` with full metadata control. */
+  /**
+   * Adds or replaces file entry `name` with full metadata control.
+   *
+   * @param name Identifier or name.
+   * @param data Input byte data.
+   * @param method The method (`ZipCompressionMethod`).
+   * @param level Compression level.
+   * @param modifiedAt The modified at (`SystemTime`).
+   * @param entryComment The entry comment (`string`).
+   * @throws IllegalArgumentException If an argument is invalid or out of range.
+   */
   public void addEntry(
     string name,
     Slice<const ubyte> data,
@@ -595,17 +684,32 @@ public class ZipArchive {
     putRecord(norm, new ZipRecord(meta, payload));
   }
 
-  /** Adds or replaces file entry `name` with UTF-8 text compressed using DEFLATE. */
+  /**
+   * Adds or replaces file entry `name` with UTF-8 text compressed using DEFLATE.
+   *
+   * @param name Identifier or name.
+   * @param text Input text string.
+   */
   public void addTextEntry(string name, string text) {
     addEntry(name, text.toBytes(), ZipCompressionMethod.DEFLATE, CompressionLevel.DEFAULT, SystemTime.now(), "");
   }
 
-  /** Adds or replaces an explicit directory entry (trailing `/` normalized automatically). */
+  /**
+   * Adds or replaces an explicit directory entry (trailing `/` normalized automatically).
+   *
+   * @param name Identifier or name.
+   */
   public void addDirectory(string name) {
     addDirectory(name, SystemTime.now(), "");
   }
 
-  /** Adds or replaces an explicit directory entry with custom `modifiedAt` and `comment`. */
+  /**
+   * Adds or replaces an explicit directory entry with custom `modifiedAt` and `comment`.
+   *
+   * @param name Identifier or name.
+   * @param modifiedAt The modified at (`SystemTime`).
+   * @param entryComment The entry comment (`string`).
+   */
   public void addDirectory(string name, SystemTime modifiedAt, string entryComment) {
     string norm = normalize_zip_name(name, true);
     ZipEntry meta = ZipEntry(
@@ -621,7 +725,12 @@ public class ZipArchive {
     putRecord(norm, new ZipRecord(meta, new ubyte[0]));
   }
 
-  /** Removes entry `name` from this archive, returning `true` if it existed. */
+  /**
+   * Removes entry `name` from this archive, returning `true` if it existed.
+   *
+   * @param name Identifier or name.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean removeEntry(string name) {
     string norm = normalize_zip_name(name, false);
     if (!records.containsKey(norm)) {
@@ -637,7 +746,12 @@ public class ZipArchive {
     return true;
   }
 
-  /** Serializes this entire `ZipArchive` to a standards-compliant PKWARE ZIP byte array. */
+  /**
+   * Serializes this entire `ZipArchive` to a standards-compliant PKWARE ZIP byte array.
+   *
+   * @return The resulting `ubyte[]` value.
+   * @throws CompressionException If standard ZIP archive supports at most 65534 entries.
+   */
   public ubyte[] toBytes() {
     ulong n = entryOrder.size();
     if (n > 65534ul) {
@@ -745,12 +859,22 @@ public class ZipArchive {
     return out.toByteArray();
   }
 
-  /** Saves this archive to `path` on the host OS filesystem (`os_fs`). */
+  /**
+   * Saves this archive to `path` on the host OS filesystem (`os_fs`).
+   *
+   * @param path Filesystem path.
+   */
   public void save(Path path) {
     save(path, os_fs);
   }
 
-  /** Saves this archive to `path` on the specified `WritableFileSystem`. */
+  /**
+   * Saves this archive to `path` on the specified `WritableFileSystem`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`WritableFileSystem`).
+   * @throws IllegalArgumentException If writableFileSystem cannot be null.
+   */
   public void save(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
@@ -758,7 +882,11 @@ public class ZipArchive {
     fs.writeAllBytes(path, toBytes());
   }
 
-  /** Extracts all entries into `destDir` on the host OS filesystem (`os_fs`). */
+  /**
+   * Extracts all entries into `destDir` on the host OS filesystem (`os_fs`).
+   *
+   * @param destDir The dest dir (`Path`).
+   */
   public void extractTo(Path destDir) {
     extractTo(os_fs, destDir);
   }
@@ -766,6 +894,10 @@ public class ZipArchive {
   /**
    * Safely extracts all entries into `destDir` on `targetFs` (creating parent
    * directories as needed and rejecting path traversal).
+   *
+   * @param targetFs The target fs (`WritableFileSystem`).
+   * @param destDir The dest dir (`Path`).
+   * @throws IllegalArgumentException If target WritableFileSystem cannot be null.
    */
   public void extractTo(WritableFileSystem targetFs, Path destDir) {
     if (targetFs == null) {
@@ -925,31 +1057,57 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     }
   }
 
-  /** Creates a new empty in-memory writable `ZipFileSystem`. */
+  /**
+   * Creates a new empty in-memory writable `ZipFileSystem`.
+   *
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem inMemory() {
     return new ZipFileSystem(false, false, Path(), null);
   }
 
-  /** Mounts existing ZIP bytes in memory as a writable `ZipFileSystem`. */
+  /**
+   * Mounts existing ZIP bytes in memory as a writable `ZipFileSystem`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem fromBytes(Slice<const ubyte> data) {
     ZipFileSystem zfs = new ZipFileSystem(false, false, Path(), null);
     zfs.loadFromArchive(ZipArchive.fromBytes(data));
     return zfs;
   }
 
-  /** Mounts existing ZIP bytes in memory as a read-only `ZipFileSystem`. */
+  /**
+   * Mounts existing ZIP bytes in memory as a read-only `ZipFileSystem`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem fromBytesReadOnly(Slice<const ubyte> data) {
     ZipFileSystem zfs = new ZipFileSystem(true, false, Path(), null);
     zfs.loadFromArchive(ZipArchive.fromBytes(data));
     return zfs;
   }
 
-  /** Opens an existing ZIP file on `os_fs` as a writable `ZipFileSystem`. */
+  /**
+   * Opens an existing ZIP file on `os_fs` as a writable `ZipFileSystem`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem open(Path path) {
     return open(path, os_fs);
   }
 
-  /** Opens an existing ZIP file on `fs` as a writable `ZipFileSystem`. */
+  /**
+   * Opens an existing ZIP file on `fs` as a writable `ZipFileSystem`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`WritableFileSystem`).
+   * @return The resulting `ZipFileSystem` value.
+   * @throws IllegalArgumentException If writableFileSystem cannot be null.
+   */
   public static ZipFileSystem open(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
@@ -959,12 +1117,24 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     return zfs;
   }
 
-  /** Opens an existing ZIP file on `os_fs` as a read-only `ZipFileSystem`. */
+  /**
+   * Opens an existing ZIP file on `os_fs` as a read-only `ZipFileSystem`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem openReadOnly(Path path) {
     return openReadOnly(path, os_fs);
   }
 
-  /** Opens an existing ZIP file on `fs` as a read-only `ZipFileSystem`. */
+  /**
+   * Opens an existing ZIP file on `fs` as a read-only `ZipFileSystem`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`FileSystem`).
+   * @return The resulting `ZipFileSystem` value.
+   * @throws IllegalArgumentException If fileSystem cannot be null.
+   */
   public static ZipFileSystem openReadOnly(Path path, FileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("FileSystem cannot be null");
@@ -974,12 +1144,24 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     return zfs;
   }
 
-  /** Creates a new empty `ZipFileSystem` backed by `path` on `os_fs`. */
+  /**
+   * Creates a new empty `ZipFileSystem` backed by `path` on `os_fs`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `ZipFileSystem` value.
+   */
   public static ZipFileSystem create(Path path) {
     return create(path, os_fs);
   }
 
-  /** Creates a new empty `ZipFileSystem` backed by `path` on `fs`. */
+  /**
+   * Creates a new empty `ZipFileSystem` backed by `path` on `fs`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`WritableFileSystem`).
+   * @return The resulting `ZipFileSystem` value.
+   * @throws IllegalArgumentException If writableFileSystem cannot be null.
+   */
   public static ZipFileSystem create(Path path, WritableFileSystem fs) {
     if (fs == null) {
       throw new IllegalArgumentException("WritableFileSystem cannot be null");
@@ -1329,7 +1511,11 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     dirty = true;
   }
 
-  /** Builds a `ZipArchive` snapshot of the current filesystem state. */
+  /**
+   * Builds a `ZipArchive` snapshot of the current filesystem state.
+   *
+   * @return The resulting `ZipArchive` value.
+   */
   public synchronized ZipArchive toArchive() {
     ensureOpen();
     ZipArchive archive = ZipArchive.create();
@@ -1357,12 +1543,20 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     return archive;
   }
 
-  /** Serializes the current filesystem state into ZIP archive bytes. */
+  /**
+   * Serializes the current filesystem state into ZIP archive bytes.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public synchronized ubyte[] toBytes() {
     return toArchive().toBytes();
   }
 
-  /** Saves the modified ZIP back to its backing path (if opened/created with one). */
+  /**
+   * Saves the modified ZIP back to its backing path (if opened/created with one).
+   *
+   * @throws IOException If in-memory ZipFileSystem has no backing path; use save(Path) or toBytes().
+   */
   public synchronized void save() {
     ensureWritable();
     if (!hasBackingPath || backingFs == null) {
@@ -1372,12 +1566,22 @@ public class ZipFileSystem implements WritableFileSystem, Closeable {
     dirty = false;
   }
 
-  /** Saves the current ZIP state to `path` on `os_fs`. */
+  /**
+   * Saves the current ZIP state to `path` on `os_fs`.
+   *
+   * @param path Filesystem path.
+   */
   public synchronized void save(Path path) {
     save(path, os_fs);
   }
 
-  /** Saves the current ZIP state to `path` on `fs`. */
+  /**
+   * Saves the current ZIP state to `path` on `fs`.
+   *
+   * @param path Filesystem path.
+   * @param fs The fs (`WritableFileSystem`).
+   * @throws IllegalArgumentException If writableFileSystem cannot be null.
+   */
   public synchronized void save(Path path, WritableFileSystem fs) {
     ensureOpen();
     if (fs == null) {

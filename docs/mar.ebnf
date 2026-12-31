@@ -47,8 +47,9 @@ FileAnnotation
     = '@' 'file' ':' 'Platform' [ '(' [ AnnotationArgs ] ')' ]
     ;
 
-(* Supports standard imports, transitive 'public import' re-exports, optional *)
-(* '@Platform(...)' annotations, and contextual multifile module handshakes   *)
+(* Supports standard imports, intra-project cyclic imports (multi-phase),     *)
+(* transitive 'public import' re-exports, optional '@Platform(...)'           *)
+(* annotations, and contextual multifile module handshakes                    *)
 (* ('import child' / 'import parent' — normal identifiers everywhere else).   *)
 ImportDecl
     = { Annotation } [ 'public' ] 'import' QualifiedName [ '.*' | 'as' IDENTIFIER ] ';'
@@ -153,7 +154,7 @@ Modifier
     | 'pack'                       (* 'struct', 'union', 'class', and 'dummy' declarations only *)
     | 'volatile'                   (* seq_cst atomic happens-before semantics on variables/fields; also in 'asm' *)
     | 'synchronized'               (* reentrant monitor on class instance methods or static methods *)
-    | 'async'                      (* [RESERVED] future stackless coroutines; 'await' is also reserved *)
+    | 'async'                      (* stackless async function/method returning Promise<T> (or Promise<Unit> for async void) *)
     ;
 
 AccessModifier
@@ -169,7 +170,7 @@ AccessModifier
 (* 3. DECLARATIONS                                                            *)
 (* ========================================================================== *)
 
-(* Prefix generic syntax (Java-style):                                        *)
+(* Prefix generic syntax:                                        *)
 (*   public <T extends A, U super B> T doSomething(T t, List<U> list) { ... } *)
 FunctionDecl
     = { Annotation } { Modifier } [ TypeParamList ] Type IDENTIFIER
@@ -570,8 +571,11 @@ DeferStmt
     = 'defer' Statement
     ;
 
+(* 'const if' evaluates a compile-time constant boolean expression (folding   *)
+(* TargetPlatform.*, const globals/fields, literals, and sizeof(T)) and       *)
+(* statically discards the dead branch before semantic analysis and codegen.  *)
 IfStmt
-    = 'if' '(' Expression ')' Statement [ 'else' Statement ]
+    = [ 'const' ] 'if' '(' Expression ')' Statement [ 'else' Statement ]
     ;
 
 WhileStmt
@@ -707,11 +711,12 @@ AssignmentExpr
     | PipelineExpr [ AssignOp Expression ]
     ;
 
-(* Java-style lambda expression: non-capturing produces raw 'Ret(P...)';      *)
-(* capturing produces ARC-managed delegate 'Ret(P...)^' (mutated captures     *)
-(* auto-promoted to shared ARC cells); both convert seamlessly to SAM ifaces. *)
+(* Lambda expression: non-capturing produces raw 'Ret(P...)'; capturing       *)
+(* produces ARC-managed delegate 'Ret(P...)^' (mutated captures auto-promoted *)
+(* to shared ARC cells); both convert seamlessly to SAM interfaces.           *)
+(* Prefixing with 'async' produces a lambda returning 'Promise<T>'.           *)
 LambdaExpr
-    = LambdaParams '->' ( BlockStmt | Expression )
+    = [ 'async' ] LambdaParams '->' ( BlockStmt | Expression )
     ;
 
 LambdaParams
@@ -788,9 +793,10 @@ ShiftExpr          = AdditiveExpr       { ( '<<' | '>>' ) AdditiveExpr } ;
 AdditiveExpr       = MultiplicativeExpr { ( '+'  | '-'  ) MultiplicativeExpr } ;
 MultiplicativeExpr = UnaryExpr          { ( '*'  | '/' | '%' ) UnaryExpr } ;
 
-(* Level 15: Cast and unary operators (right-associative) *)
+(* Level 15: Cast, await, and unary operators (right-associative) *)
 UnaryExpr
     = CastExpr
+    | 'await' UnaryExpr            (* suspends stackless async state machine on Promise<T>; Promise<Unit> -> void *)
     | UnaryOp UnaryExpr
     | PostfixExpr
     ;
@@ -837,6 +843,7 @@ ArgumentList
 (* Level 17: Primary expressions *)
 PrimaryExpr
     = '(' Expression ')'
+    | 'async' BlockExpr            (* stackless async block evaluating to Promise<T> / Promise<Unit> *)
     | ( 'unsafe' | 'safe' ) BlockExpr
     | BlockExpr
     | NewExpr

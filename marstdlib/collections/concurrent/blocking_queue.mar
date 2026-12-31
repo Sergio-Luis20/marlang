@@ -9,7 +9,7 @@ import parent collections.concurrent;
  * interrupted.
  *
  * @see ConcurrentQueue
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class BlockingQueue<T> implements Queue<T> {
   private ArrayDeque<T> inner;
@@ -24,12 +24,22 @@ public class BlockingQueue<T> implements Queue<T> {
     this.putWaiters = new ArrayList<WaitEvent>(8);
   }
 
-  /** Creates an unbounded `BlockingQueue<T>`. */
+  /**
+   * Creates an unbounded `BlockingQueue<T>`.
+   *
+   * @return The resulting `BlockingQueue<T>` value.
+   */
   public static BlockingQueue<T> unbounded() {
     return new BlockingQueue<T>(0ul);
   }
 
-  /** Creates a bounded `BlockingQueue<T>` with maximum capacity `capacity`. */
+  /**
+   * Creates a bounded `BlockingQueue<T>` with maximum capacity `capacity`.
+   *
+   * @param capacity Initial or minimum capacity.
+   * @return The resulting `BlockingQueue<T>` value.
+   * @throws IllegalArgumentException If blockingQueue capacity must be > 0.
+   */
   public static BlockingQueue<T> bounded(ulong capacity) {
     if (capacity == 0ul) {
       throw new IllegalArgumentException("BlockingQueue capacity must be > 0");
@@ -63,7 +73,12 @@ public class BlockingQueue<T> implements Queue<T> {
     }
   }
 
-  /** Non-blocking insert: returns `true` if inserted, `false` if bounded and full. */
+  /**
+   * Non-blocking insert: returns `true` if inserted, `false` if bounded and full.
+   *
+   * @param value Value to process or store.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean offer(T value) {
     synchronized (this) {
       if (capLimit > 0ul && inner.size() >= capLimit) {
@@ -78,6 +93,8 @@ public class BlockingQueue<T> implements Queue<T> {
   /**
    * Inserts `value`, blocking if bounded and full until space becomes available.
    * Throws `InterruptedException` immediately if interrupted while waiting.
+   *
+   * @param value Value to process or store.
    */
   public void put(T value) {
     while (true) {
@@ -106,6 +123,10 @@ public class BlockingQueue<T> implements Queue<T> {
   /**
    * Inserts `value`, waiting up to `timeout` if bounded and full.
    * Returns `true` if inserted, `false` on timeout; throws `InterruptedException` if interrupted.
+   *
+   * @param value Value to process or store.
+   * @param timeout Maximum duration to wait before timing out.
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean offerTimeout(T value, Duration timeout) {
     check_interrupted();
@@ -142,6 +163,8 @@ public class BlockingQueue<T> implements Queue<T> {
   /**
    * Removes and returns the head element, blocking until an element arrives.
    * Throws `InterruptedException` immediately if interrupted while waiting.
+   *
+   * @return The resulting `T` value.
    */
   public T take() {
     while (true) {
@@ -170,6 +193,9 @@ public class BlockingQueue<T> implements Queue<T> {
   /**
    * Removes and returns the head element, waiting up to `timeout` if empty.
    * Returns `Maybe.none()` on timeout; throws `InterruptedException` if interrupted.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> pollTimeout(Duration timeout) {
     check_interrupted();
@@ -272,7 +298,13 @@ public class BlockingQueue<T> implements Queue<T> {
     }
   }
 
-  /** Atomically drains all elements into `dest` and wakes waiting producers. */
+  /**
+   * Atomically drains all elements into `dest` and wakes waiting producers.
+   *
+   * @param dest Destination buffer or target.
+   * @return The resulting `ulong` value.
+   * @throws NullPointerException If dest must not be null.
+   */
   public ulong drainTo(ArrayList<T> dest) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {
@@ -288,7 +320,14 @@ public class BlockingQueue<T> implements Queue<T> {
     }
   }
 
-  /** Atomically drains up to `maxElements` into `dest` and wakes waiting producers. */
+  /**
+   * Atomically drains up to `maxElements` into `dest` and wakes waiting producers.
+   *
+   * @param dest Destination buffer or target.
+   * @param maxElements The max elements (`ulong`).
+   * @return The resulting `ulong` value.
+   * @throws NullPointerException If dest must not be null.
+   */
   public ulong drainTo(ArrayList<T> dest, ulong maxElements) {
     if (dest == null) throw new NullPointerException("dest must not be null.");
     synchronized (this) {

@@ -46,6 +46,8 @@ public class StringBuilder implements TextSink {
 
   /**
    * Creates a `StringBuilder` pre-populated with `initial`.
+   *
+   * @param initial Initial value.
    */
   public StringBuilder(string initial) {
     ulong cap = initial.length > DEFAULT_INITIAL_CAPACITY ? initial.length : DEFAULT_INITIAL_CAPACITY;
@@ -65,6 +67,8 @@ public class StringBuilder implements TextSink {
 
   /**
    * Ensures the internal buffer can hold at least `minCapacity` bytes without reallocating.
+   *
+   * @param minCapacity The min capacity (`ulong`).
    */
   public void reserve(ulong minCapacity) {
     if (minCapacity <= buffer.length) {
@@ -90,6 +94,8 @@ public class StringBuilder implements TextSink {
    * Returns the UTF-8 byte at `index`.
    *
    * @throws IndexOutOfBoundsException If `index >= byteLength`.
+   * @param index Zero-based element index.
+   * @return The resulting `ubyte` value.
    */
   public ubyte byteAt(ulong index) {
     if (index >= count) {
@@ -102,6 +108,8 @@ public class StringBuilder implements TextSink {
    * Overwrites the UTF-8 byte at `index`.
    *
    * @throws IndexOutOfBoundsException If `index >= byteLength`.
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
    */
   public void setByte(ulong index, ubyte value) {
     if (index >= count) {
@@ -112,6 +120,8 @@ public class StringBuilder implements TextSink {
 
   /**
    * Returns the number of Unicode scalar values (`char`) currently stored in this builder.
+   *
+   * @return The resulting `ulong` value.
    */
   public ulong charCount() {
     if (count == 0) {
@@ -133,6 +143,10 @@ public class StringBuilder implements TextSink {
    * Appends `length` UTF-8 bytes starting at `ptr + offset`.
    *
    * @throws IllegalArgumentException If `ptr` is `null` and `length > 0`.
+   * @param ptr The ptr (`const ubyte*`).
+   * @param offset Byte or element offset.
+   * @param length Number of elements or bytes.
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder appendBytes(const ubyte* ptr, ulong offset, ulong length) {
     if (length == 0) {
@@ -149,17 +163,32 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Appends all bytes from `bytes`. */
+  /**
+   * Appends all bytes from `bytes`.
+   *
+   * @param bytes Byte sequence.
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder append(ubyte[] bytes) {
     return appendBytes((const ubyte*) bytes.buffer, 0, bytes.length);
   }
 
-  /** Appends all bytes from a slice view without copying. */
+  /**
+   * Appends all bytes from a slice view without copying.
+   *
+   * @param bytes Byte sequence.
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder append(Slice<ubyte> bytes) {
     return appendBytes((const ubyte*) bytes.buffer, 0, bytes.length);
   }
 
-  /** Appends a UTF-8 `string`. */
+  /**
+   * Appends a UTF-8 `string`.
+   *
+   * @param text Input text string.
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder append(string text) {
     if (text.length == 0) {
       return this;
@@ -167,7 +196,12 @@ public class StringBuilder implements TextSink {
     return appendBytes(text.buffer, 0, text.length);
   }
 
-  /** Appends a single Unicode scalar `char` encoded as UTF-8. */
+  /**
+   * Appends a single Unicode scalar `char` encoded as UTF-8.
+   *
+   * @param c Character or byte value.
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder append(char c) {
     ubyte[4] tmp;
     ulong n = utf8_encode(c, &tmp[0]);
@@ -179,28 +213,53 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Formats and appends any value. */
+  /**
+   * Formats and appends any value.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `StringBuilder` value.
+   */
   public <T> StringBuilder append(T value) {
     return append("\{value}");
   }
 
-  /** Appends a newline (`'\n'`). */
+  /**
+   * Appends a newline (`'\n'`).
+   *
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendLine() {
     return append('\n');
   }
 
-  /** Appends a string followed by `'\n'`. */
+  /**
+   * Appends a string followed by `'\n'`.
+   *
+   * @param text Input text string.
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendLine(string text) {
     append(text);
     return append('\n');
   }
 
-  /** Formats and appends any value followed by `'\n'`. */
+  /**
+   * Formats and appends any value followed by `'\n'`.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `StringBuilder` value.
+   */
   public <T> StringBuilder appendLine(T value) {
     return appendLine("\{value}");
   }
 
-  /** Appends `text` repeated `times` times. */
+  /**
+   * Appends `text` repeated `times` times.
+   *
+   * @param text Input text string.
+   * @param times The times (`ulong`).
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendRepeat(string text, ulong times) {
     if (times == 0 || text.length == 0) {
       return this;
@@ -217,7 +276,13 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Appends `c` repeated `times` times. */
+  /**
+   * Appends `c` repeated `times` times.
+   *
+   * @param c Character or byte value.
+   * @param times The times (`ulong`).
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendRepeat(char c, ulong times) {
     if (times == 0) {
       return this;
@@ -234,7 +299,13 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Appends all strings in `parts` separated by `separator`. */
+  /**
+   * Appends all strings in `parts` separated by `separator`.
+   *
+   * @param parts The parts (`string[]`).
+   * @param separator The separator (`string`).
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendJoin(string[] parts, string separator) {
     for (ulong i = 0; i < parts.length; i++) {
       if (i > 0) {
@@ -245,7 +316,13 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Appends all strings in a slice view separated by `separator`. */
+  /**
+   * Appends all strings in a slice view separated by `separator`.
+   *
+   * @param parts The parts (`Slice<string>`).
+   * @param separator The separator (`string`).
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder appendJoin(Slice<string> parts, string separator) {
     for (ulong i = 0; i < parts.length; i++) {
       if (i > 0) {
@@ -260,6 +337,9 @@ public class StringBuilder implements TextSink {
    * Inserts `text` at the given UTF-8 `byteOffset` (`0..byteLength`).
    *
    * @throws IndexOutOfBoundsException If `byteOffset > byteLength`.
+   * @param byteOffset The byte offset (`ulong`).
+   * @param text Input text string.
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder insert(ulong byteOffset, string text) {
     if (byteOffset > count) {
@@ -287,6 +367,9 @@ public class StringBuilder implements TextSink {
    * Inserts a single Unicode scalar `c` at the given UTF-8 `byteOffset` (`0..byteLength`).
    *
    * @throws IndexOutOfBoundsException If `byteOffset > byteLength`.
+   * @param byteOffset The byte offset (`ulong`).
+   * @param c Character or byte value.
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder insert(ulong byteOffset, char c) {
     if (byteOffset > count) {
@@ -311,6 +394,9 @@ public class StringBuilder implements TextSink {
    * Deletes the byte range `[startByte, endByte)`.
    *
    * @throws IndexOutOfBoundsException If `startByte > endByte` or `endByte > byteLength`.
+   * @param startByte The start byte (`ulong`).
+   * @param endByte The end byte (`ulong`).
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder deleteRange(ulong startByte, ulong endByte) {
     if (startByte > endByte || endByte > count) {
@@ -329,6 +415,8 @@ public class StringBuilder implements TextSink {
 
   /**
    * Reverses the contents of this builder in place by Unicode scalar values (`char`).
+   *
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder reverse() {
     if (count <= 1) {
@@ -355,6 +443,8 @@ public class StringBuilder implements TextSink {
    * Shortens this builder to `newByteLength` bytes without reallocating.
    *
    * @throws IndexOutOfBoundsException If `newByteLength > byteLength`.
+   * @param newByteLength The new byte length (`ulong`).
+   * @return The resulting `StringBuilder` value.
    */
   public StringBuilder truncate(ulong newByteLength) {
     if (newByteLength > count) {
@@ -364,18 +454,30 @@ public class StringBuilder implements TextSink {
     return this;
   }
 
-  /** Resets the builder to empty without releasing its buffer capacity. */
+  /**
+   * Resets the builder to empty without releasing its buffer capacity.
+   *
+   * @return The resulting `StringBuilder` value.
+   */
   public StringBuilder clear() {
     count = 0;
     return this;
   }
 
-  /** Returns a zero-copy slice view over the accumulated UTF-8 bytes (`0..byteLength`). */
+  /**
+   * Returns a zero-copy slice view over the accumulated UTF-8 bytes (`0..byteLength`).
+   *
+   * @return The resulting `Slice<ubyte>` value.
+   */
   public Slice<ubyte> toSlice() {
     return buffer[0..count];
   }
 
-  /** Returns a fresh `ubyte[]` copy of the accumulated UTF-8 bytes. */
+  /**
+   * Returns a fresh `ubyte[]` copy of the accumulated UTF-8 bytes.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toByteArray() {
     ubyte[] out = new ubyte[count];
     for (ulong i = 0; i < count; i++) {
@@ -384,7 +486,11 @@ public class StringBuilder implements TextSink {
     return out;
   }
 
-  /** Materializes the accumulated UTF-8 bytes as a new `string`. */
+  /**
+   * Materializes the accumulated UTF-8 bytes as a new `string`.
+   *
+   * @return The resulting `string` value.
+   */
   public string toString() {
     if (count == 0) {
       return "";

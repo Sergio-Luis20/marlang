@@ -49,7 +49,7 @@ private const ubyte[32] TLS_HRR_RANDOM = {
 /**
  * TLS 1.3 AEAD cipher suites defined in RFC 8446 Appendix B.4.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum TlsCipherSuite : ushort {
   /** AES-128-GCM with SHA-256 (`0x1301`). */
@@ -63,7 +63,7 @@ public enum TlsCipherSuite : ushort {
 /**
  * Supported TLS 1.3 ECDHE named key-exchange groups (RFC 8446 §4.2.7).
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 public enum TlsNamedGroup : ushort {
   /** NIST P-256 / secp256r1 (`0x0017`). */
@@ -102,7 +102,14 @@ private Maybe<TlsNamedGroup> tls_group_from_u16(ushort code) {
 /**
  * Computes RFC 8446 §7.1 `HKDF-Expand-Label(Secret, Label, Context, Length)`.
  *
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param secret The secret (`Slice<const ubyte>`).
+ * @param label The label (`string`).
+ * @param context The context (`Slice<const ubyte>`).
+ * @param length Number of elements or bytes.
+ * @return The resulting `ubyte[]` value.
+ * @throws TlsException If tLS 1.3 HKDF label or context exceeds 255 bytes.
+ * @since 0.1.6
  */
 public ubyte[] tls13_hkdf_expand_label(
     HashAlgorithm alg,
@@ -131,7 +138,12 @@ public ubyte[] tls13_hkdf_expand_label(
 /**
  * Computes RFC 8446 §7.1 `Derive-Secret(Secret, Label, TranscriptHash)`.
  *
- * @since 0.1.7
+ * @param alg The alg (`HashAlgorithm`).
+ * @param secret The secret (`Slice<const ubyte>`).
+ * @param label The label (`string`).
+ * @param transcriptHash The transcript hash (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] tls13_derive_secret(
     HashAlgorithm alg,
@@ -379,7 +391,7 @@ private class TlsTrafficState {
  *
  * @see TlsStream
  * @see TrustStore
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TlsConfig {
   internal TrustStore trustStoreVal;
@@ -391,6 +403,9 @@ public class TlsConfig {
   internal TlsNamedGroup[] groupsList;
   internal long? verifyEpochVal;
 
+  /**
+   * Constructs a new `TlsConfig` instance.
+   */
   public TlsConfig() {
     this.trustStoreVal = null;
     this.verifyCertVal = true;
@@ -409,42 +424,77 @@ public class TlsConfig {
     this.verifyEpochVal = null;
   }
 
-  /** Creates a default TLS 1.3 client configuration. */
+  /**
+   * Creates a default TLS 1.3 client configuration.
+   *
+   * @return The resulting `TlsConfig` value.
+   */
   public static TlsConfig defaultConfig() {
     return new TlsConfig();
   }
 
-  /** Sets a custom `TrustStore` (if `null`, `TrustStore.system()` is loaded on connect). */
+  /**
+   * Sets a custom `TrustStore` (if `null`, `TrustStore.system()` is loaded on connect).
+   *
+   * @param store The store (`TrustStore`).
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withTrustStore(TrustStore store) {
     this.trustStoreVal = store;
     return this;
   }
 
-  /** Enables or disables X.509 certificate chain verification (disable only for local testing). */
+  /**
+   * Enables or disables X.509 certificate chain verification (disable only for local testing).
+   *
+   * @param verify The verify (`boolean`).
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withVerifyCertificate(boolean verify) {
     this.verifyCertVal = verify;
     return this;
   }
 
-  /** Enables or disables RFC 6125 server hostname / IP SAN verification. */
+  /**
+   * Enables or disables RFC 6125 server hostname / IP SAN verification.
+   *
+   * @param verify The verify (`boolean`).
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withVerifyHostname(boolean verify) {
     this.verifyHostVal = verify;
     return this;
   }
 
-  /** Configures ALPN protocol preferences (e.g. `{ "h2", "http/1.1" }`). */
+  /**
+   * Configures ALPN protocol preferences (e.g. `{ "h2", "http/1.1" }`).
+   *
+   * @param protocols The protocols (`string[]`).
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withAlpn(string[] protocols) {
     this.alpnList = protocols;
     return this;
   }
 
-  /** Sets a TCP connect timeout for `TlsStream.connect(...)`. */
+  /**
+   * Sets a TCP connect timeout for `TlsStream.connect(...)`.
+   *
+   * @param timeout Maximum duration to wait before timing out.
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withConnectTimeout(Duration timeout) {
     this.timeoutVal = timeout;
     return this;
   }
 
-  /** Restricts or reorders offered TLS 1.3 cipher suites. */
+  /**
+   * Restricts or reorders offered TLS 1.3 cipher suites.
+   *
+   * @param suites The suites (`TlsCipherSuite[]`).
+   * @return The resulting `TlsConfig` value.
+   * @throws IllegalArgumentException If tlsConfig requires at least one cipher suite.
+   */
   public TlsConfig withCipherSuites(TlsCipherSuite[] suites) {
     if (suites.length == 0) {
       throw new IllegalArgumentException("TlsConfig requires at least one cipher suite");
@@ -453,7 +503,13 @@ public class TlsConfig {
     return this;
   }
 
-  /** Restricts or reorders offered key-exchange groups (`X25519`, `SECP256R1`). */
+  /**
+   * Restricts or reorders offered key-exchange groups (`X25519`, `SECP256R1`).
+   *
+   * @param groups The groups (`TlsNamedGroup[]`).
+   * @return The resulting `TlsConfig` value.
+   * @throws IllegalArgumentException If tlsConfig requires at least one named group.
+   */
   public TlsConfig withNamedGroups(TlsNamedGroup[] groups) {
     if (groups.length == 0) {
       throw new IllegalArgumentException("TlsConfig requires at least one named group");
@@ -462,7 +518,12 @@ public class TlsConfig {
     return this;
   }
 
-  /** Overrides the UTC epoch timestamp used for certificate validity checks (useful for deterministic tests). */
+  /**
+   * Overrides the UTC epoch timestamp used for certificate validity checks (useful for deterministic tests).
+   *
+   * @param utcEpochSeconds The utc epoch seconds (`long`).
+   * @return The resulting `TlsConfig` value.
+   */
   public TlsConfig withVerifyTimeEpoch(long utcEpochSeconds) {
     this.verifyEpochVal = utcEpochSeconds;
     return this;
@@ -474,7 +535,7 @@ public class TlsConfig {
  *
  * @see TlsServerConfig
  * @see TlsStream
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TlsServerIdentity {
   internal X509Certificate[] certChain;
@@ -497,7 +558,14 @@ public class TlsServerIdentity {
     this.rsaPriv = rsaPriv;
   }
 
-  /** Creates a TLS 1.3 server identity backed by an Ed25519 32-byte private seed. */
+  /**
+   * Creates a TLS 1.3 server identity backed by an Ed25519 32-byte private seed.
+   *
+   * @param chain The chain (`X509Certificate[]`).
+   * @param seed32 The seed32 (`Slice<const ubyte>`).
+   * @return The resulting `TlsServerIdentity` value.
+   * @throws IllegalArgumentException If ed25519 seed must be 32 bytes.
+   */
   public static TlsServerIdentity fromEd25519(X509Certificate[] chain, Slice<const ubyte> seed32) {
     if (seed32.length != 32) throw new IllegalArgumentException("Ed25519 seed must be 32 bytes");
     ubyte[] copy = new ubyte[32];
@@ -505,7 +573,14 @@ public class TlsServerIdentity {
     return new TlsServerIdentity(chain, X509KeyAlgorithm.ED25519, copy, null);
   }
 
-  /** Creates a TLS 1.3 server identity backed by a NIST P-256 32-byte private scalar. */
+  /**
+   * Creates a TLS 1.3 server identity backed by a NIST P-256 32-byte private scalar.
+   *
+   * @param chain The chain (`X509Certificate[]`).
+   * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+   * @return The resulting `TlsServerIdentity` value.
+   * @throws IllegalArgumentException If p-256 private key must be 32 bytes.
+   */
   public static TlsServerIdentity fromP256(X509Certificate[] chain, Slice<const ubyte> privateKey32) {
     if (privateKey32.length != 32) throw new IllegalArgumentException("P-256 private key must be 32 bytes");
     ubyte[] copy = new ubyte[32];
@@ -513,7 +588,14 @@ public class TlsServerIdentity {
     return new TlsServerIdentity(chain, X509KeyAlgorithm.EC_P256, copy, null);
   }
 
-  /** Creates a TLS 1.3 server identity backed by an `RsaPrivateKey` (uses RSA-PSS in TLS 1.3). */
+  /**
+   * Creates a TLS 1.3 server identity backed by an `RsaPrivateKey` (uses RSA-PSS in TLS 1.3).
+   *
+   * @param chain The chain (`X509Certificate[]`).
+   * @param privateKey The private key (`RsaPrivateKey`).
+   * @return The resulting `TlsServerIdentity` value.
+   * @throws NullPointerException If privateKey must not be null.
+   */
   public static TlsServerIdentity fromRsa(X509Certificate[] chain, RsaPrivateKey privateKey) {
     if (privateKey == null) throw new NullPointerException("privateKey must not be null.");
     return new TlsServerIdentity(chain, X509KeyAlgorithm.RSA, new ubyte[0], privateKey);
@@ -525,13 +607,19 @@ public class TlsServerIdentity {
  *
  * @see TlsServerIdentity
  * @see TlsStream
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TlsServerConfig {
   internal TlsServerIdentity identityVal;
   internal string[] alpnList;
   internal TlsCipherSuite[] suitesList;
 
+  /**
+   * Constructs a new `TlsServerConfig` instance.
+   *
+   * @param identity Initial accumulator / identity value.
+   * @throws NullPointerException If identity must not be null.
+   */
   public TlsServerConfig(TlsServerIdentity identity) {
     if (identity == null) throw new NullPointerException("identity must not be null.");
     this.identityVal = identity;
@@ -543,11 +631,24 @@ public class TlsServerConfig {
     };
   }
 
+  /**
+   * Performs `withAlpn`.
+   *
+   * @param protocols The protocols (`string[]`).
+   * @return The resulting `TlsServerConfig` value.
+   */
   public TlsServerConfig withAlpn(string[] protocols) {
     this.alpnList = protocols;
     return this;
   }
 
+  /**
+   * Performs `withCipherSuites`.
+   *
+   * @param suites The suites (`TlsCipherSuite[]`).
+   * @return The resulting `TlsServerConfig` value.
+   * @throws IllegalArgumentException If tlsServerConfig requires at least one cipher suite.
+   */
   public TlsServerConfig withCipherSuites(TlsCipherSuite[] suites) {
     if (suites.length == 0) throw new IllegalArgumentException("TlsServerConfig requires at least one cipher suite");
     this.suitesList = suites;
@@ -681,7 +782,7 @@ private struct TlsHsMessage {
  * @see TlsConfig
  * @see TlsServerConfig
  * @see TcpStream
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class TlsStream implements Closeable {
   private TcpStream sock;
@@ -752,12 +853,25 @@ public class TlsStream implements Closeable {
 
   // ==================== Public Factories ====================
 
-  /** Connects over TCP to `host:port` and completes a TLS 1.3 handshake using default settings. */
+  /**
+   * Connects over TCP to `host:port` and completes a TLS 1.3 handshake using default settings.
+   *
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @return The resulting `TlsStream` value.
+   */
   public static TlsStream connect(string host, ushort port) {
     return connect(host, port, TlsConfig.defaultConfig());
   }
 
-  /** Connects over TCP to `host:port` and completes a TLS 1.3 handshake using `config`. */
+  /**
+   * Connects over TCP to `host:port` and completes a TLS 1.3 handshake using `config`.
+   *
+   * @param host Hostname or IP address string.
+   * @param port TCP/UDP port number.
+   * @param config The config (`TlsConfig`).
+   * @return The resulting `TlsStream` value.
+   */
   public static TlsStream connect(string host, ushort port, TlsConfig config) {
     TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
     TcpStream tcp = cfg.timeoutVal != null
@@ -771,19 +885,38 @@ public class TlsStream implements Closeable {
     }
   }
 
-  /** Upgrades an already-connected `TcpStream` to TLS 1.3 (e.g. after a proxy `CONNECT` or `STARTTLS`). */
+  /**
+   * Upgrades an already-connected `TcpStream` to TLS 1.3 (e.g. after a proxy `CONNECT` or `STARTTLS`).
+   *
+   * @param socket The socket (`TcpStream`).
+   * @param serverName The server name (`string`).
+   * @return The resulting `TlsStream` value.
+   */
   public static TlsStream wrapClient(TcpStream socket, string serverName) {
     return wrapClient(socket, serverName, TlsConfig.defaultConfig());
   }
 
-  /** Upgrades an already-connected `TcpStream` to TLS 1.3 with custom `TlsConfig`. */
+  /**
+   * Upgrades an already-connected `TcpStream` to TLS 1.3 with custom `TlsConfig`.
+   *
+   * @param socket The socket (`TcpStream`).
+   * @param serverName The server name (`string`).
+   * @param config The config (`TlsConfig`).
+   * @return The resulting `TlsStream` value.
+   */
   public static TlsStream wrapClient(TcpStream socket, string serverName, TlsConfig config) {
     TlsStream tls = createClient(socket, serverName, config);
     tls.handshake();
     return tls;
   }
 
-  /** Accepts a TLS 1.3 handshake on an already-accepted server-side `TcpStream`. */
+  /**
+   * Accepts a TLS 1.3 handshake on an already-accepted server-side `TcpStream`.
+   *
+   * @param socket The socket (`TcpStream`).
+   * @param config The config (`TlsServerConfig`).
+   * @return The resulting `TlsStream` value.
+   */
   public static TlsStream wrapServer(TcpStream socket, TlsServerConfig config) {
     TlsStream tls = createServer(socket, config);
     tls.handshake();
@@ -794,6 +927,11 @@ public class TlsStream implements Closeable {
    * Creates an un-handshaked TLS 1.3 client over `socket` so callers can drive
    * `writeClientHello()` and `readServerFlightAndSendFinished()` separately
    * (useful for single-threaded loopback tests or custom drivers).
+   *
+   * @param socket The socket (`TcpStream`).
+   * @param serverName The server name (`string`).
+   * @param config The config (`TlsConfig`).
+   * @return The resulting `TlsStream` value.
    */
   public static TlsStream createClient(TcpStream socket, string serverName, TlsConfig config) {
     TlsConfig cfg = config != null ? config : TlsConfig.defaultConfig();
@@ -803,6 +941,11 @@ public class TlsStream implements Closeable {
   /**
    * Creates an un-handshaked TLS 1.3 server over `socket` so callers can drive
    * `acceptClientHelloAndSendServerFlight()` and `readClientFinished()` separately.
+   *
+   * @param socket The socket (`TcpStream`).
+   * @param config The config (`TlsServerConfig`).
+   * @return The resulting `TlsStream` value.
+   * @throws NullPointerException If tlsServerConfig cannot be null.
    */
   public static TlsStream createServer(TcpStream socket, TlsServerConfig config) {
     if (config == null) throw new NullPointerException("TlsServerConfig cannot be null.");
@@ -1063,7 +1206,11 @@ public class TlsStream implements Closeable {
     return tls_wrap_handshake(TLS_HS_CLIENT_HELLO, body.toArray());
   }
 
-  /** Step 1 of client handshake: generates ephemeral key shares and sends `ClientHello`. */
+  /**
+   * Step 1 of client handshake: generates ephemeral key shares and sends `ClientHello`.
+   *
+   * @throws TlsException If writeClientHello() is only valid on TLS clients.
+   */
   public void writeClientHello() {
     if (!isClientMode) throw new TlsException("writeClientHello() is only valid on TLS clients");
     clientSessionId = secure_random_bytes(32);
@@ -1109,7 +1256,11 @@ public class TlsStream implements Closeable {
     }
   }
 
-  /** Step 2 of client handshake: processes server flight, verifies chain/signatures, and sends client `Finished`. */
+  /**
+   * Step 2 of client handshake: processes server flight, verifies chain/signatures, and sends client `Finished`.
+   *
+   * @throws TlsException If readServerFlightAndSendFinished() is only valid on TLS clients.
+   */
   public void readServerFlightAndSendFinished() {
     if (!isClientMode) throw new TlsException("readServerFlightAndSendFinished() is only valid on TLS clients");
 
@@ -1432,7 +1583,11 @@ public class TlsStream implements Closeable {
 
   // ==================== Server Handshake ====================
 
-  /** Step 1 of server handshake: reads `ClientHello`, negotiates suite/group/ALPN, and sends full server flight. */
+  /**
+   * Step 1 of server handshake: reads `ClientHello`, negotiates suite/group/ALPN, and sends full server flight.
+   *
+   * @throws TlsException If acceptClientHelloAndSendServerFlight() is only valid on TLS servers.
+   */
   public void acceptClientHelloAndSendServerFlight() {
     if (isClientMode) throw new TlsException("acceptClientHelloAndSendServerFlight() is only valid on TLS servers");
 
@@ -1702,7 +1857,11 @@ public class TlsStream implements Closeable {
     secure_zero(sHsTraffic);
   }
 
-  /** Step 2 of server handshake: verifies client `Finished` and switches to application traffic keys. */
+  /**
+   * Step 2 of server handshake: verifies client `Finished` and switches to application traffic keys.
+   *
+   * @throws TlsException If readClientFinished() is only valid on TLS servers.
+   */
   public void readClientFinished() {
     if (isClientMode) throw new TlsException("readClientFinished() is only valid on TLS servers");
 
@@ -1822,13 +1981,22 @@ public class TlsStream implements Closeable {
     return len;
   }
 
-  /** Reads up to `buffer.length` decrypted application bytes (`0` on `close_notify` EOF). */
+  /**
+   * Reads up to `buffer.length` decrypted application bytes (`0` on `close_notify` EOF).
+   *
+   * @param buffer Target buffer.
+   * @return The resulting `ulong` value.
+   */
   public ulong read(Slice<ubyte> buffer) {
     if (buffer.length == 0) return 0;
     return readRaw(buffer.buffer, buffer.length);
   }
 
-  /** Reads all decrypted application bytes until the peer closes the TLS session (`close_notify`). */
+  /**
+   * Reads all decrypted application bytes until the peer closes the TLS session (`close_notify`).
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] readAllBytes() {
     ArrayList<ubyte> out = new ArrayList<ubyte>(1024);
     ubyte[] chunk = new ubyte[4096];
@@ -1840,13 +2008,23 @@ public class TlsStream implements Closeable {
     return out.toArray();
   }
 
-  /** Encrypts and writes all bytes of `data`, automatically fragmenting into TLS 1.3 records. */
+  /**
+   * Encrypts and writes all bytes of `data`, automatically fragmenting into TLS 1.3 records.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ulong` value.
+   */
   public ulong write(Slice<const ubyte> data) {
     if (data.length == 0) return 0;
     return writeRaw(data.buffer, data.length);
   }
 
-  /** Encrypts and writes UTF-8 `text`. */
+  /**
+   * Encrypts and writes UTF-8 `text`.
+   *
+   * @param text Input text string.
+   * @return The resulting `ulong` value.
+   */
   public ulong write(string text) {
     return write(text.toBytes());
   }

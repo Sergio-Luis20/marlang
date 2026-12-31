@@ -43,25 +43,43 @@ public struct Stdio {
     this.targetPath = targetPath;
   }
 
-  /** Inherits the corresponding standard stream from the parent process. */
+  /**
+   * Inherits the corresponding standard stream from the parent process.
+   *
+   * @return The resulting `Stdio` value.
+   */
   @Inline(InlineMode.ALWAYS)
   public static Stdio inherit() {
     return Stdio(StdioKind.INHERIT, "");
   }
 
-  /** Connects the stream to a pipe accessible via `Process.stdin` / `stdout` / `stderr`. */
+  /**
+   * Connects the stream to a pipe accessible via `Process.stdin` / `stdout` / `stderr`.
+   *
+   * @return The resulting `Stdio` value.
+   */
   @Inline(InlineMode.ALWAYS)
   public static Stdio piped() {
     return Stdio(StdioKind.PIPED, "");
   }
 
-  /** Discards output / supplies immediate EOF (`NUL` on Windows, `/dev/null` on Unix). */
+  /**
+   * Discards output / supplies immediate EOF (`NUL` on Windows, `/dev/null` on Unix).
+   *
+   * @return The resulting `Stdio` value.
+   */
   @Inline(InlineMode.ALWAYS)
   public static Stdio discard() {
     return Stdio(StdioKind.DISCARD, "");
   }
 
-  /** Connects child `stdin` to read from `path`. */
+  /**
+   * Connects child `stdin` to read from `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   * @throws IllegalArgumentException If stdio file path cannot be empty.
+   */
   public static Stdio fromFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
@@ -69,13 +87,24 @@ public struct Stdio {
     return Stdio(StdioKind.FILE_READ, path.raw);
   }
 
-  /** Connects child `stdin` to read from `path`. */
+  /**
+   * Connects child `stdin` to read from `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   */
   @Inline
   public static Stdio fromFile(string path) {
     return fromFile(Path.of(path));
   }
 
-  /** Connects child `stdout`/`stderr` to write to `path` (creating or truncating it). */
+  /**
+   * Connects child `stdout`/`stderr` to write to `path` (creating or truncating it).
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   * @throws IllegalArgumentException If stdio file path cannot be empty.
+   */
   public static Stdio toFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
@@ -83,13 +112,24 @@ public struct Stdio {
     return Stdio(StdioKind.FILE_WRITE, path.raw);
   }
 
-  /** Connects child `stdout`/`stderr` to write to `path` (creating or truncating it). */
+  /**
+   * Connects child `stdout`/`stderr` to write to `path` (creating or truncating it).
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   */
   @Inline
   public static Stdio toFile(string path) {
     return toFile(Path.of(path));
   }
 
-  /** Connects child `stdout`/`stderr` to append to `path`. */
+  /**
+   * Connects child `stdout`/`stderr` to append to `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   * @throws IllegalArgumentException If stdio file path cannot be empty.
+   */
   public static Stdio appendFile(Path path) {
     if (path.isEmpty) {
       throw new IllegalArgumentException("Stdio file path cannot be empty.");
@@ -97,7 +137,12 @@ public struct Stdio {
     return Stdio(StdioKind.FILE_APPEND, path.raw);
   }
 
-  /** Connects child `stdout`/`stderr` to append to `path`. */
+  /**
+   * Connects child `stdout`/`stderr` to append to `path`.
+   *
+   * @param path Filesystem path.
+   * @return The resulting `Stdio` value.
+   */
   @Inline
   public static Stdio appendFile(string path) {
     return appendFile(Path.of(path));

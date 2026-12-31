@@ -287,6 +287,17 @@ public final class DevirtualizationAnalyzer {
                 }
             }
             case IfStatement i -> {
+                if (i.isConst()) {
+                    var dec = model.getConstIfDecision(i);
+                    if (dec.isPresent()) {
+                        if (dec.get()) {
+                            collectFieldWritesInStmt(i.thenBranch(), field, rhsOut, unsafeOut);
+                        } else {
+                            collectFieldWritesInStmt(i.elseBranch(), field, rhsOut, unsafeOut);
+                        }
+                        break;
+                    }
+                }
                 collectFieldWritesInExpr(i.condition(), field, rhsOut, unsafeOut);
                 collectFieldWritesInStmt(i.thenBranch(), field, rhsOut, unsafeOut);
                 collectFieldWritesInStmt(i.elseBranch(), field, rhsOut, unsafeOut);
@@ -560,6 +571,17 @@ public final class DevirtualizationAnalyzer {
                 }
             }
             case IfStatement i -> {
+                if (i.isConst()) {
+                    var dec = model.getConstIfDecision(i);
+                    if (dec.isPresent()) {
+                        if (dec.get()) {
+                            collectLocalsAndMutationsInStmt(i.thenBranch(), localInits, mutated);
+                        } else {
+                            collectLocalsAndMutationsInStmt(i.elseBranch(), localInits, mutated);
+                        }
+                        break;
+                    }
+                }
                 collectLocalsAndMutationsInExpr(i.condition(), localInits, mutated);
                 collectLocalsAndMutationsInStmt(i.thenBranch(), localInits, mutated);
                 collectLocalsAndMutationsInStmt(i.elseBranch(), localInits, mutated);

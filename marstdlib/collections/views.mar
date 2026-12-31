@@ -594,14 +594,14 @@ private class MapBackedSet<T> implements Set<T> {
 /**
  * Returns a `Set<T>` backed by the specified empty `Map<T, boolean>`, inheriting
  * its ordering, concurrency, equality/identity, and weak-reference semantics
- * (analogous to Java's `Collections.newSetFromMap`).
+ * (a set view backed directly by a map's key set).
  *
  * The supplied `map` must be empty when passed and should not be accessed
  * directly after this call to preserve set invariants.
  *
  * @throws NullPointerException If `map` is `null`.
  * @throws IllegalArgumentException If `map` is not empty.
- * @since 0.1.7
+ * @since 0.1.6
  */
 <T> Set<T> new_set_from_map(Map<T, boolean> map) {
   if (map == null) {

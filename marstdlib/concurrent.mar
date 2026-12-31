@@ -21,7 +21,7 @@
  *   automatic cleanup on OS thread or fiber exit) and `Ambient<T>` /
  *   `AmbientBinding<T>` (lexically-scoped immutable values inherited across
  *   OS thread and fiber spawns);
- * - Tokio-style stackless `AsyncRuntime` over `core.Promise<T>` / `Poll<T>` /
+ * - Stackless poll-based `AsyncRuntime` over `core.Promise<T>` / `Poll<T>` /
  *   `Waker` (`TaskHandle<T>`, `SelectResult<T>`, `OneshotChannel<T>`,
  *   `default_async_runtime`, `block_on`, `spawn_async`, `async_ready`,
  *   `async_lazy`, `async_yield`, `async_sleep`, `async_wait_io`, `async_map`,
@@ -37,7 +37,7 @@
  * - `ThreadPool` (implementing `core.Executor` for native `swap (pool) { ... }`
  *   support), `FutureHandle<T>`, and structured `ThreadScope`.
  *
- * @since 0.1.7
+ * @since 0.1.6
  */
 
 import collections;

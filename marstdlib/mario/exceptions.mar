@@ -1,18 +1,41 @@
 import parent mario;
 
+/**
+ * Signals that an input/output operation failed or was interrupted (for example,
+ * missing files, permission errors, broken pipes, or end-of-stream failures).
+ *
+ * @since 0.1.2
+ */
 public class IOException extends Exception {
+  /** Constructs an `IOException` with no detail message. */
   public IOException() {
     super();
   }
 
+  /**
+   * Constructs an `IOException` with the specified detail message.
+   *
+   * @param message Human-readable error message.
+   */
   public IOException(string message) {
     super(message);
   }
 
+  /**
+   * Constructs an `IOException` wrapping the given underlying cause.
+   *
+   * @param cause Underlying cause of this error.
+   */
   public IOException(Throwable cause) {
     super(cause);
   }
 
+  /**
+   * Constructs an `IOException` with the specified detail message and cause.
+   *
+   * @param message Human-readable error message.
+   * @param cause Underlying cause of this error.
+   */
   public IOException(string message, Throwable cause) {
     super(message, cause);
   }

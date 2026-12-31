@@ -4,7 +4,7 @@ private const ulong BYTE_BUFFER_NO_MARK = ulong.MAX_VALUE;
 
 /**
  * Binary byte buffer supporting both fixed-capacity protocol framing (like
- * Java NIO `ByteBuffer`) and auto-growing dynamic serialization (`ByteBuffer.dynamic()`).
+ * fixed-capacity byte buffers) and auto-growing dynamic serialization (`ByteBuffer.dynamic()`).
  *
  * Maintains cursor invariants `0 <= mark <= position <= limit <= capacity`,
  * supports Big-Endian (default) and Little-Endian byte orders across all
@@ -15,7 +15,7 @@ private const ulong BYTE_BUFFER_NO_MARK = ulong.MAX_VALUE;
  * @see ByteOrder
  * @see BufferUnderflowException
  * @see BufferOverflowException
- * @since 0.1.7
+ * @since 0.1.6
  */
 public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   private ubyte[] storage;
@@ -51,12 +51,23 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
 
   // ==================== Static Factories ====================
 
-  /** Allocates a zero-initialized fixed-capacity `ByteBuffer` of `capacity` bytes (Big-Endian). */
+  /**
+   * Allocates a zero-initialized fixed-capacity `ByteBuffer` of `capacity` bytes (Big-Endian).
+   *
+   * @param capacity Initial or minimum capacity.
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer allocate(ulong capacity) {
     return allocate(capacity, ByteOrder.BIG_ENDIAN);
   }
 
-  /** Allocates a zero-initialized fixed-capacity `ByteBuffer` with explicit `order`. */
+  /**
+   * Allocates a zero-initialized fixed-capacity `ByteBuffer` with explicit `order`.
+   *
+   * @param capacity Initial or minimum capacity.
+   * @param order The order (`ByteOrder`).
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer allocate(ulong capacity, ByteOrder order) {
     ubyte[] data = new ubyte[capacity];
     if (capacity > 0ul) {
@@ -65,17 +76,32 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return new ByteBuffer(data, 0ul, capacity, 0ul, capacity, order, false, false);
   }
 
-  /** Creates an auto-growing dynamic `ByteBuffer` with default initial capacity (64 bytes). */
+  /**
+   * Creates an auto-growing dynamic `ByteBuffer` with default initial capacity (64 bytes).
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer dynamic() {
     return dynamic(64ul, ByteOrder.BIG_ENDIAN);
   }
 
-  /** Creates an auto-growing dynamic `ByteBuffer` with the specified `initialCapacity`. */
+  /**
+   * Creates an auto-growing dynamic `ByteBuffer` with the specified `initialCapacity`.
+   *
+   * @param initialCapacity Initial backing capacity.
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer dynamic(ulong initialCapacity) {
     return dynamic(initialCapacity, ByteOrder.BIG_ENDIAN);
   }
 
-  /** Creates an auto-growing dynamic `ByteBuffer` with explicit `initialCapacity` and `order`. */
+  /**
+   * Creates an auto-growing dynamic `ByteBuffer` with explicit `initialCapacity` and `order`.
+   *
+   * @param initialCapacity Initial backing capacity.
+   * @param order The order (`ByteOrder`).
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer dynamic(ulong initialCapacity, ByteOrder order) {
     ulong c = initialCapacity < 16ul ? 16ul : initialCapacity;
     ubyte[] data = new ubyte[c];
@@ -85,6 +111,9 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /**
    * Wraps an existing `ubyte[]` array without copying. Changes to the buffer
    * mutate `data` directly and vice-versa.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ByteBuffer` value.
    */
   public static ByteBuffer wrap(ubyte[] data) {
     return new ByteBuffer(data, 0ul, data.length, 0ul, data.length, ByteOrder.BIG_ENDIAN, false, false);
@@ -93,6 +122,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /**
    * Wraps a sub-range `[offset, offset + length)` of `data` without copying,
    * setting `position = 0` and `limit = capacity = length` relative to the view.
+   *
+   * @param data Input byte data.
+   * @param offset Byte or element offset.
+   * @param length Number of elements or bytes.
+   * @return The resulting `ByteBuffer` value.
+   * @throws IndexOutOfBoundsException If an index or range is out of bounds.
    */
   public static ByteBuffer wrap(ubyte[] data, ulong offset, ulong length) {
     if (offset > data.length || length > data.length - offset) {
@@ -103,7 +138,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return new ByteBuffer(data, offset, length, 0ul, length, ByteOrder.BIG_ENDIAN, false, false);
   }
 
-  /** Creates a read-only `ByteBuffer` populated from a copy of `data`. */
+  /**
+   * Creates a read-only `ByteBuffer` populated from a copy of `data`.
+   *
+   * @param data Input byte data.
+   * @return The resulting `ByteBuffer` value.
+   */
   public static ByteBuffer wrapReadOnly(Slice<const ubyte> data) {
     ubyte[] copyBuf = new ubyte[data.length];
     if (data.length > 0ul) {
@@ -169,7 +209,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /** Starting byte offset within the underlying backing array (non-zero for sliced views). */
   public ulong arrayOffset => baseOff;
 
-  /** Fluent helper setting `order` and returning `this`. */
+  /**
+   * Fluent helper setting `order` and returning `this`.
+   *
+   * @param newOrder The new order (`ByteOrder`).
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer withOrder(ByteOrder newOrder) {
     this.byteOrder = newOrder;
     return this;
@@ -177,7 +222,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
 
   // ==================== Lifecycle & Positioning ====================
 
-  /** Records the current `position` so `reset()` can return to it later. */
+  /**
+   * Records the current `position` so `reset()` can return to it later.
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer mark() {
     this.markPos = this.pos;
     return this;
@@ -187,6 +236,7 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * Restores `position` to the previously marked position.
    *
    * @throws IllegalStateException If no mark is currently set.
+   * @return The resulting `ByteBuffer` value.
    */
   public ByteBuffer reset() {
     if (this.markPos == BYTE_BUFFER_NO_MARK) {
@@ -196,7 +246,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Resets `position = 0`, `limit = capacity`, and discards any mark (prepares for writing). */
+  /**
+   * Resets `position = 0`, `limit = capacity`, and discards any mark (prepares for writing).
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer clear() {
     this.pos = 0ul;
     this.lim = this.cap;
@@ -204,7 +258,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Sets `limit = position`, `position = 0`, and discards any mark (switches from writing to reading). */
+  /**
+   * Sets `limit = position`, `position = 0`, and discards any mark (switches from writing to reading).
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer flip() {
     this.lim = this.pos;
     this.pos = 0ul;
@@ -212,7 +270,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Resets `position = 0` and discards any mark while keeping `limit` unchanged (re-reads data). */
+  /**
+   * Resets `position = 0` and discards any mark while keeping `limit` unchanged (re-reads data).
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer rewind() {
     this.pos = 0ul;
     this.markPos = BYTE_BUFFER_NO_MARK;
@@ -224,6 +286,7 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * `position = remaining`, `limit = capacity`, and discards any mark.
    *
    * @throws UnsupportedOperationException If this buffer is read-only.
+   * @return The resulting `ByteBuffer` value.
    */
   public ByteBuffer compact() {
     ensureWritableState();
@@ -237,7 +300,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Advances `position` by `count` bytes without reading them. */
+  /**
+   * Advances `position` by `count` bytes without reading them.
+   *
+   * @param count Number of items or bytes.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer skip(ulong count) {
     ensureReadable(count);
     this.pos += count;
@@ -249,6 +317,8 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /**
    * Returns a zero-copy sub-buffer sharing this buffer's storage over
    * `[position, limit)` with its own independent `position = 0` and `limit = remaining`.
+   *
+   * @return The resulting `ByteBuffer` value.
    */
   public ByteBuffer slice() {
     ulong rem = remaining;
@@ -259,6 +329,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * Returns a zero-copy sub-buffer covering `[start, end)` relative to this buffer.
    *
    * Satisfies `WritableSliceable<ubyte>` (`buf[start..end]`).
+   *
+   * @param start Inclusive start index.
+   * @param end Exclusive end index.
+   * @return The resulting `ByteBuffer` value.
+   * @throws IndexOutOfBoundsException If an index or range is out of bounds.
    */
   @Override
   public ByteBuffer slice(ulong start, ulong end) {
@@ -272,6 +347,8 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
   /**
    * Returns a new `ByteBuffer` sharing this buffer's storage with independent
    * `position`, `limit`, `mark`, and `order`.
+   *
+   * @return The resulting `ByteBuffer` value.
    */
   public ByteBuffer duplicate() {
     ByteBuffer dup = new ByteBuffer(storage, baseOff, cap, pos, lim, byteOrder, ro, false);
@@ -279,14 +356,22 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return dup;
   }
 
-  /** Returns a read-only `ByteBuffer` sharing this buffer's storage. */
+  /**
+   * Returns a read-only `ByteBuffer` sharing this buffer's storage.
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer asReadOnly() {
     ByteBuffer view = new ByteBuffer(storage, baseOff, cap, pos, lim, byteOrder, true, false);
     view.markPos = this.markPos;
     return view;
   }
 
-  /** Creates an independent deep copy of this buffer's `[0, capacity)` content and state. */
+  /**
+   * Creates an independent deep copy of this buffer's `[0, capacity)` content and state.
+   *
+   * @return The resulting `ByteBuffer` value.
+   */
   @Override
   public ByteBuffer clone() {
     ubyte[] copyBuf = new ubyte[cap];
@@ -298,7 +383,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return c;
   }
 
-  /** Copies the active readable range `[position, limit)` into a fresh `ubyte[]`. */
+  /**
+   * Copies the active readable range `[position, limit)` into a fresh `ubyte[]`.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toByteArray() {
     ulong rem = remaining;
     ubyte[] out = new ubyte[rem];
@@ -308,7 +397,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return out;
   }
 
-  /** Copies all bytes written so far `[0, position)` into a fresh `ubyte[]`. */
+  /**
+   * Copies all bytes written so far `[0, position)` into a fresh `ubyte[]`.
+   *
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] toWrittenBytes() {
     ubyte[] out = new ubyte[pos];
     if (pos > 0ul) {
@@ -321,26 +414,41 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * Returns a zero-copy `Slice<ubyte>` covering `[position, limit)`.
    *
    * @throws UnsupportedOperationException If this buffer is read-only.
+   * @return The resulting `Slice<ubyte>` value.
    */
   public Slice<ubyte> toSlice() {
     ensureWritableState();
     return storage[(baseOff + pos)..(baseOff + lim)];
   }
 
-  /** Returns a zero-copy read-only `Slice<const ubyte>` covering `[position, limit)`. */
+  /**
+   * Returns a zero-copy read-only `Slice<const ubyte>` covering `[position, limit)`.
+   *
+   * @return The resulting `Slice<const ubyte>` value.
+   */
   public Slice<const ubyte> toReadOnlySlice() {
     return storage[(baseOff + pos)..(baseOff + lim)];
   }
 
   // ==================== WritableSliceable<ubyte> & Absolute Access ====================
 
-  /** Returns the active `limit` of this buffer (for `Indexable<ulong, ubyte>`). */
+  /**
+   * Returns the active `limit` of this buffer (for `Indexable<ulong, ubyte>`).
+   *
+   * @return The resulting `ulong` value.
+   */
   @Override
   public ulong size() {
     return lim;
   }
 
-  /** Reads the byte at absolute `index` (`0 <= index < limit`) without advancing `position`. */
+  /**
+   * Reads the byte at absolute `index` (`0 <= index < limit`) without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @return The resulting `ubyte` value.
+   * @throws IndexOutOfBoundsException If an index or range is out of bounds.
+   */
   @Override
   public ubyte get(ulong index) {
     if (index >= lim) {
@@ -349,7 +457,13 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return storage[baseOff + index];
   }
 
-  /** Writes `value` at absolute `index` (`0 <= index < limit`) without advancing `position`. */
+  /**
+   * Writes `value` at absolute `index` (`0 <= index < limit`) without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
+   * @throws IndexOutOfBoundsException If an index or range is out of bounds.
+   */
   @Override
   public void set(ulong index, ubyte value) {
     ensureWritableState();
@@ -359,28 +473,49 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     storage[baseOff + index] = value;
   }
 
-  /** Reads a `ushort` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Reads a `ushort` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @return The resulting `ushort` value.
+   */
   public ushort getUShortAt(ulong index) {
     checkAbsRange(index, 2ul);
     const ubyte* p = storage.buffer + baseOff + index;
     return byteOrder == ByteOrder.BIG_ENDIAN ? read_u16_be(p) : read_u16_le(p);
   }
 
-  /** Reads a `uint` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Reads a `uint` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @return The resulting `uint` value.
+   */
   public uint getUIntAt(ulong index) {
     checkAbsRange(index, 4ul);
     const ubyte* p = storage.buffer + baseOff + index;
     return byteOrder == ByteOrder.BIG_ENDIAN ? read_u32_be(p) : read_u32_le(p);
   }
 
-  /** Reads a `ulong` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Reads a `ulong` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @return The resulting `ulong` value.
+   */
   public ulong getULongAt(ulong index) {
     checkAbsRange(index, 8ul);
     const ubyte* p = storage.buffer + baseOff + index;
     return byteOrder == ByteOrder.BIG_ENDIAN ? read_u64_be(p) : read_u64_le(p);
   }
 
-  /** Writes a `ushort` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Writes a `ushort` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUShortAt(ulong index, ushort value) {
     ensureWritableState();
     checkAbsRange(index, 2ul);
@@ -390,7 +525,13 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a `uint` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Writes a `uint` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUIntAt(ulong index, uint value) {
     ensureWritableState();
     checkAbsRange(index, 4ul);
@@ -400,7 +541,13 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a `ulong` at absolute `index` using `order` without advancing `position`. */
+  /**
+   * Writes a `ulong` at absolute `index` using `order` without advancing `position`.
+   *
+   * @param index Zero-based element index.
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putULongAt(ulong index, ulong value) {
     ensureWritableState();
     checkAbsRange(index, 8ul);
@@ -438,6 +585,10 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * Ensures at least `additional` bytes can be written from `position`.
    * If `isDynamic` is `true`, automatically grows the backing array and updates
    * `capacity` and `limit`; otherwise throws `BufferOverflowException`.
+   *
+   * @param additional The additional (`ulong`).
+   * @throws BufferOverflowException If the operation fails with `BufferOverflowException`.
+   * @throws AllocationException If dynamic ByteBuffer size overflow.
    */
   public void ensureWritable(ulong additional) {
     ensureWritableState();
@@ -477,7 +628,11 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
 
   // ==================== Relative Reads (Advance Position) ====================
 
-  /** Reads a single unsigned byte and advances `position` by 1. */
+  /**
+   * Reads a single unsigned byte and advances `position` by 1.
+   *
+   * @return The resulting `ubyte` value.
+   */
   public ubyte getUByte() {
     ensureReadable(1ul);
     ubyte v = storage[baseOff + pos];
@@ -485,17 +640,29 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return v;
   }
 
-  /** Reads a single signed byte and advances `position` by 1. */
+  /**
+   * Reads a single signed byte and advances `position` by 1.
+   *
+   * @return The resulting `byte` value.
+   */
   public byte getByte() {
     return (byte) getUByte();
   }
 
-  /** Reads a boolean (`0` = `false`, non-zero = `true`) and advances `position` by 1. */
+  /**
+   * Reads a boolean (`0` = `false`, non-zero = `true`) and advances `position` by 1.
+   *
+   * @return `true` if the operation succeeded or matched, `false` otherwise.
+   */
   public boolean getBool() {
     return getUByte() != 0u8;
   }
 
-  /** Reads a 16-bit unsigned integer using `order` and advances `position` by 2. */
+  /**
+   * Reads a 16-bit unsigned integer using `order` and advances `position` by 2.
+   *
+   * @return The resulting `ushort` value.
+   */
   public ushort getUShort() {
     ensureReadable(2ul);
     const ubyte* p = storage.buffer + baseOff + pos;
@@ -504,10 +671,18 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return v;
   }
 
-  /** Reads a 16-bit signed integer using `order` and advances `position` by 2. */
+  /**
+   * Reads a 16-bit signed integer using `order` and advances `position` by 2.
+   *
+   * @return The resulting `short` value.
+   */
   public short getShort() { return (short) getUShort(); }
 
-  /** Reads a 32-bit unsigned integer using `order` and advances `position` by 4. */
+  /**
+   * Reads a 32-bit unsigned integer using `order` and advances `position` by 4.
+   *
+   * @return The resulting `uint` value.
+   */
   public uint getUInt() {
     ensureReadable(4ul);
     const ubyte* p = storage.buffer + baseOff + pos;
@@ -516,10 +691,18 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return v;
   }
 
-  /** Reads a 32-bit signed integer using `order` and advances `position` by 4. */
+  /**
+   * Reads a 32-bit signed integer using `order` and advances `position` by 4.
+   *
+   * @return The resulting `int` value.
+   */
   public int getInt() { return (int) getUInt(); }
 
-  /** Reads a 64-bit unsigned integer using `order` and advances `position` by 8. */
+  /**
+   * Reads a 64-bit unsigned integer using `order` and advances `position` by 8.
+   *
+   * @return The resulting `ulong` value.
+   */
   public ulong getULong() {
     ensureReadable(8ul);
     const ubyte* p = storage.buffer + baseOff + pos;
@@ -528,10 +711,18 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return v;
   }
 
-  /** Reads a 64-bit signed integer using `order` and advances `position` by 8. */
+  /**
+   * Reads a 64-bit signed integer using `order` and advances `position` by 8.
+   *
+   * @return The resulting `long` value.
+   */
   public long getLong() { return (long) getULong(); }
 
-  /** Reads a 128-bit unsigned integer using `order` and advances `position` by 16. */
+  /**
+   * Reads a 128-bit unsigned integer using `order` and advances `position` by 16.
+   *
+   * @return The resulting `ucent` value.
+   */
   public ucent getUCent() {
     ensureReadable(16ul);
     const ubyte* p = storage.buffer + baseOff + pos;
@@ -540,22 +731,47 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return v;
   }
 
-  /** Reads a 128-bit signed integer using `order` and advances `position` by 16. */
+  /**
+   * Reads a 128-bit signed integer using `order` and advances `position` by 16.
+   *
+   * @return The resulting `cent` value.
+   */
   public cent getCent() { return (cent) getUCent(); }
 
-  /** Reads an IEEE 754 `half` using `order` and advances `position` by 2. */
+  /**
+   * Reads an IEEE 754 `half` using `order` and advances `position` by 2.
+   *
+   * @return The resulting `half` value.
+   */
   public half getHalf() { return from_bits_half(getUShort()); }
 
-  /** Reads an IEEE 754 `float` using `order` and advances `position` by 4. */
+  /**
+   * Reads an IEEE 754 `float` using `order` and advances `position` by 4.
+   *
+   * @return The resulting `float` value.
+   */
   public float getFloat() { return from_bits_float(getUInt()); }
 
-  /** Reads an IEEE 754 `double` using `order` and advances `position` by 8. */
+  /**
+   * Reads an IEEE 754 `double` using `order` and advances `position` by 8.
+   *
+   * @return The resulting `double` value.
+   */
   public double getDouble() { return from_bits_double(getULong()); }
 
-  /** Reads an IEEE 754 `decimal` using `order` and advances `position` by 16. */
+  /**
+   * Reads an IEEE 754 `decimal` using `order` and advances `position` by 16.
+   *
+   * @return The resulting `decimal` value.
+   */
   public decimal getDecimal() { return from_bits_decimal(getUCent()); }
 
-  /** Reads `count` bytes into a new `ubyte[]` and advances `position` by `count`. */
+  /**
+   * Reads `count` bytes into a new `ubyte[]` and advances `position` by `count`.
+   *
+   * @param count Number of items or bytes.
+   * @return The resulting `ubyte[]` value.
+   */
   public ubyte[] getBytes(ulong count) {
     ensureReadable(count);
     ubyte[] out = new ubyte[count];
@@ -566,7 +782,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return out;
   }
 
-  /** Reads `dst.length` bytes into `dst` and advances `position` by `dst.length`. */
+  /**
+   * Reads `dst.length` bytes into `dst` and advances `position` by `dst.length`.
+   *
+   * @param dst Destination buffer or target.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer getBytes(Slice<ubyte> dst) {
     ensureReadable(dst.length);
     if (dst.length > 0ul) {
@@ -576,7 +797,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Reads `byteLen` UTF-8 bytes as a `string` and advances `position` by `byteLen`. */
+  /**
+   * Reads `byteLen` UTF-8 bytes as a `string` and advances `position` by `byteLen`.
+   *
+   * @param byteLen The byte len (`ulong`).
+   * @return The resulting `string` value.
+   */
   public string getString(ulong byteLen) {
     if (byteLen == 0ul) {
       return "";
@@ -588,6 +814,7 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
    * Reads a NUL-terminated (`0x00`) UTF-8 C-string and advances `position` past the NUL byte.
    *
    * @throws BufferUnderflowException If no `0x00` terminator is found before `limit`.
+   * @return The resulting `string` value.
    */
   public string getCString() {
     const ubyte* ptr = storage.buffer + baseOff;
@@ -606,7 +833,12 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
 
   // ==================== Relative Writes (Advance Position, Fluent) ====================
 
-  /** Writes a single unsigned byte and advances `position` by 1. */
+  /**
+   * Writes a single unsigned byte and advances `position` by 1.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUByte(ubyte value) {
     ensureWritable(1ul);
     storage[baseOff + pos] = value;
@@ -614,17 +846,32 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a single signed byte and advances `position` by 1. */
+  /**
+   * Writes a single signed byte and advances `position` by 1.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putByte(byte value) {
     return putUByte((ubyte) value);
   }
 
-  /** Writes a boolean (`1` for `true`, `0` for `false`) and advances `position` by 1. */
+  /**
+   * Writes a boolean (`1` for `true`, `0` for `false`) and advances `position` by 1.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putBool(boolean value) {
     return putUByte(value ? 1u8 : 0u8);
   }
 
-  /** Writes a 16-bit unsigned integer using `order` and advances `position` by 2. */
+  /**
+   * Writes a 16-bit unsigned integer using `order` and advances `position` by 2.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUShort(ushort value) {
     ensureWritable(2ul);
     ubyte* p = storage.buffer + baseOff + pos;
@@ -634,10 +881,20 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a 16-bit signed integer using `order` and advances `position` by 2. */
+  /**
+   * Writes a 16-bit signed integer using `order` and advances `position` by 2.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putShort(short value) { return putUShort((ushort) value); }
 
-  /** Writes a 32-bit unsigned integer using `order` and advances `position` by 4. */
+  /**
+   * Writes a 32-bit unsigned integer using `order` and advances `position` by 4.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUInt(uint value) {
     ensureWritable(4ul);
     ubyte* p = storage.buffer + baseOff + pos;
@@ -647,10 +904,20 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a 32-bit signed integer using `order` and advances `position` by 4. */
+  /**
+   * Writes a 32-bit signed integer using `order` and advances `position` by 4.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putInt(int value) { return putUInt((uint) value); }
 
-  /** Writes a 64-bit unsigned integer using `order` and advances `position` by 8. */
+  /**
+   * Writes a 64-bit unsigned integer using `order` and advances `position` by 8.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putULong(ulong value) {
     ensureWritable(8ul);
     ubyte* p = storage.buffer + baseOff + pos;
@@ -660,10 +927,20 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a 64-bit signed integer using `order` and advances `position` by 8. */
+  /**
+   * Writes a 64-bit signed integer using `order` and advances `position` by 8.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putLong(long value) { return putULong((ulong) value); }
 
-  /** Writes a 128-bit unsigned integer using `order` and advances `position` by 16. */
+  /**
+   * Writes a 128-bit unsigned integer using `order` and advances `position` by 16.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putUCent(ucent value) {
     ensureWritable(16ul);
     ubyte* p = storage.buffer + baseOff + pos;
@@ -673,22 +950,54 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes a 128-bit signed integer using `order` and advances `position` by 16. */
+  /**
+   * Writes a 128-bit signed integer using `order` and advances `position` by 16.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putCent(cent value) { return putUCent((ucent) value); }
 
-  /** Writes an IEEE 754 `half` using `order` and advances `position` by 2. */
+  /**
+   * Writes an IEEE 754 `half` using `order` and advances `position` by 2.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putHalf(half value) { return putUShort(to_bits(value)); }
 
-  /** Writes an IEEE 754 `float` using `order` and advances `position` by 4. */
+  /**
+   * Writes an IEEE 754 `float` using `order` and advances `position` by 4.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putFloat(float value) { return putUInt(to_bits(value)); }
 
-  /** Writes an IEEE 754 `double` using `order` and advances `position` by 8. */
+  /**
+   * Writes an IEEE 754 `double` using `order` and advances `position` by 8.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putDouble(double value) { return putULong(to_bits(value)); }
 
-  /** Writes an IEEE 754 `decimal` using `order` and advances `position` by 16. */
+  /**
+   * Writes an IEEE 754 `decimal` using `order` and advances `position` by 16.
+   *
+   * @param value Value to process or store.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putDecimal(decimal value) { return putUCent(to_bits(value)); }
 
-  /** Writes `len` raw bytes from `ptr` and advances `position` by `len`. */
+  /**
+   * Writes `len` raw bytes from `ptr` and advances `position` by `len`.
+   *
+   * @param ptr The ptr (`const ubyte*`).
+   * @param len Number of elements or bytes.
+   * @return The resulting `ByteBuffer` value.
+   * @throws IllegalArgumentException If source pointer cannot be null.
+   */
   public ByteBuffer putBytes(const ubyte* ptr, ulong len) {
     if (len == 0ul) {
       ensureWritableState();
@@ -703,12 +1012,23 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes all bytes from `src` and advances `position` by `src.length`. */
+  /**
+   * Writes all bytes from `src` and advances `position` by `src.length`.
+   *
+   * @param src Source value or collection.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putBytes(Slice<const ubyte> src) {
     return putBytes(src.buffer, src.length);
   }
 
-  /** Transfers all remaining bytes from `src` into `this`, advancing both buffers' positions. */
+  /**
+   * Transfers all remaining bytes from `src` into `this`, advancing both buffers' positions.
+   *
+   * @param src Source value or collection.
+   * @return The resulting `ByteBuffer` value.
+   * @throws IllegalArgumentException If source ByteBuffer cannot be null.
+   */
   public ByteBuffer putBuffer(ByteBuffer src) {
     if (src == null) {
       throw new IllegalArgumentException("Source ByteBuffer cannot be null");
@@ -728,12 +1048,22 @@ public class ByteBuffer implements WritableSliceable<ubyte>, Cloneable {
     return this;
   }
 
-  /** Writes the raw UTF-8 bytes of `text` (without NUL terminator). */
+  /**
+   * Writes the raw UTF-8 bytes of `text` (without NUL terminator).
+   *
+   * @param text Input text string.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putString(string text) {
     return putBytes(text.buffer, text.length);
   }
 
-  /** Writes the UTF-8 bytes of `text` followed by a `0x00` NUL terminator. */
+  /**
+   * Writes the UTF-8 bytes of `text` followed by a `0x00` NUL terminator.
+   *
+   * @param text Input text string.
+   * @return The resulting `ByteBuffer` value.
+   */
   public ByteBuffer putCString(string text) {
     ensureWritable(text.length + 1ul);
     if (text.length > 0ul) {

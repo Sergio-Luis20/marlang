@@ -140,6 +140,20 @@ final class LlvmStringRuntimeEmitter {
     }
 
 
+    void emitStrFromArcBufHelper() {
+        runtime.requireArcRuntime();
+        FunctionBuilder fn = new FunctionBuilder(
+                "define internal " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + STR_FROM_ARC_BUF_FN
+                        + "(" + LlvmTypeMapper.SLICE_LLVM_TYPE + " %buf, i64 %len) inlinehint"
+        );
+        String ptr = fn.nextTemp("p");
+        fn.emit(ptr + " = extractvalue " + LlvmTypeMapper.SLICE_LLVM_TYPE + " %buf, 0");
+        fn.emit("call void @" + ARC_RETAIN_FN + "(ptr " + ptr + ")");
+        String packed = packSlice(fn, ptr, "%len", "str");
+        fn.emitTerminator("ret " + LlvmTypeMapper.SLICE_LLVM_TYPE + " " + packed);
+        module.addFunction(fn);
+    }
+
     void emitStrFromBytesHelper() {
         runtime.requireArcRuntime();
         runtime.declareMemcpy();

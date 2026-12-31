@@ -82,7 +82,20 @@ public class StatementParser {
                 Token kw = tokens.advance();
                 yield new SafetyBlockStatement(kw, false, (BlockStatement) parseBlock());
             }
-            case KW_IF -> parseIf();
+            case KW_IF -> parseIf(false, null);
+            case KW_CONST -> {
+                if (tokens.peek(1).type() == TokenType.KW_IF) {
+                    Token constTok = tokens.advance(); // consume 'const'
+                    yield parseIf(true, constTok);
+                }
+                if (isTypeDeclarationStart()) {
+                    yield parseTypeDeclaration(List.of());
+                }
+                if (isDeclarationStart()) {
+                    yield parseVariableOrFunctionDeclaration(List.of());
+                }
+                yield parseExpressionStatement();
+            }
             case KW_WHILE -> parseWhile();
             case KW_DO -> parseDoWhile();
             case KW_FOR -> parseFor();
@@ -1182,12 +1195,13 @@ public class StatementParser {
         return new SwitchStatement(keyword, condition, cases);
     }
 
-    private Statement parseIf() throws SyntaxException {
+    private Statement parseIf(boolean isConst, Token constKeyword) throws SyntaxException {
         TokenStream tokens = parser.getTokens();
-        Token keyword = tokens.advance(); // consume 'if'
-        tokens.consume(TokenType.OPEN_PAREN, "Expected '(' after 'if'.");
+        Token ifKeyword = tokens.advance(); // consume 'if'
+        Token anchor = isConst && constKeyword != null ? constKeyword : ifKeyword;
+        tokens.consume(TokenType.OPEN_PAREN, isConst ? "Expected '(' after 'const if'." : "Expected '(' after 'if'.");
         Expression condition = parser.parseExpression();
-        tokens.consume(TokenType.CLOSE_PAREN, "Expected ')' after if condition.");
+        tokens.consume(TokenType.CLOSE_PAREN, isConst ? "Expected ')' after const if condition." : "Expected ')' after if condition.");
 
         Statement thenBranch = parseStatement();
         Statement elseBranch = null;
@@ -1196,7 +1210,7 @@ public class StatementParser {
             elseBranch = parseStatement();
         }
 
-        return new IfStatement(keyword, condition, thenBranch, elseBranch);
+        return new IfStatement(anchor, condition, thenBranch, elseBranch, isConst);
     }
 
     private Statement parseWhile() throws SyntaxException {

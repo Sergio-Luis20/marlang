@@ -1,0 +1,252 @@
+import parent core;
+
+// ==================== Internal String / C-ABI Hooks ====================
+
+internal extern string __mar_str_from_arc_buf(ubyte[] buf, ulong length);
+private extern void* memcpy(void* dst, const void* src, ulong n);
+private extern ulong strlen(const byte* s);
+
+/**
+ * Compiler-bound companion type backing static factories and instance methods
+ * on Mar's built-in UTF-8 `string` type.
+ *
+ * Static members declared here are resolved through `string.<member>`, and
+ * public instance methods/properties are resolved directly on any `string`
+ * value (`s.<member>`).
+ *
+ * @since 0.1.0
+ */
+private struct String {
+  private string _value;
+
+  // -------------------- Static Factories --------------------
+
+  /**
+   * Constructs a new ARC-managed, null-terminated UTF-8 `string` by copying
+   * `length` bytes from raw pointer `src`.
+   *
+   * @param src Pointer to the source UTF-8 bytes (may be `null` only when `length == 0ul`).
+   * @param length Number of bytes to copy.
+   * @return A newly allocated, null-terminated `string` containing the copied bytes.
+   * @throws IllegalArgumentException If `src == null` and `length > 0ul`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(const ubyte* src, ulong length) {
+    if (length == 0ul) {
+      return "";
+    }
+    if (src == null) {
+      throw new IllegalArgumentException("Source byte pointer cannot be null");
+    }
+    ubyte[] buf = new ubyte[length + 1ul];
+    memcpy((void*) buf.buffer, (const void*) src, length);
+    buf[length] = 0u8;
+    return __mar_str_from_arc_buf(buf, length);
+  }
+
+  /**
+   * Constructs a new ARC-managed, null-terminated UTF-8 `string` by copying
+   * `length` bytes from signed byte pointer `src`.
+   *
+   * @param src Pointer to the source UTF-8 bytes (may be `null` only when `length == 0ul`).
+   * @param length Number of bytes to copy.
+   * @return A newly allocated, null-terminated `string` containing the copied bytes.
+   * @throws IllegalArgumentException If `src == null` and `length > 0ul`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(const byte* src, ulong length) {
+    return fromBytes((const ubyte*) src, length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes of `bytes`.
+   *
+   * @param bytes Owned `ubyte[]` array containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(ubyte[] bytes) {
+    return fromBytes((const ubyte*) bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes of `bytes`.
+   *
+   * @param bytes Owned `byte[]` array containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(byte[] bytes) {
+    return fromBytes((const ubyte*) bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes in `bytes`.
+   *
+   * @param bytes Borrowed `Slice<ubyte>` view containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(Slice<ubyte> bytes) {
+    return fromBytes((const ubyte*) bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes in `bytes`.
+   *
+   * @param bytes Read-only `Slice<const ubyte>` view containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(Slice<const ubyte> bytes) {
+    return fromBytes(bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes in `bytes`.
+   *
+   * @param bytes Borrowed `Slice<byte>` view containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(Slice<byte> bytes) {
+    return fromBytes((const ubyte*) bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Constructs a new null-terminated UTF-8 `string` by copying all bytes in `bytes`.
+   *
+   * @param bytes Read-only `Slice<const byte>` view containing UTF-8 bytes.
+   * @return A newly allocated, null-terminated `string`.
+   * @since 0.1.0
+   */
+  public static string fromBytes(Slice<const byte> bytes) {
+    return fromBytes((const ubyte*) bytes.buffer, bytes.length);
+  }
+
+  /**
+   * Copies a null-terminated C string into an ARC-managed Mar `string`.
+   * Returns `""` if `cstr` is `null`.
+   *
+   * @param cstr Null-terminated C string pointer, or `null`.
+   * @return A newly allocated `string`, or `""` if `cstr == null`.
+   * @since 0.1.0
+   */
+  public static string fromCString(const byte* cstr) {
+    if (cstr == null) {
+      return "";
+    }
+    ulong len = strlen(cstr);
+    return fromBytes((const ubyte*) cstr, len);
+  }
+
+  // -------------------- Instance Methods --------------------
+
+  /**
+   * Returns a C-compatible pointer (`byte*`) to this string's
+   * underlying buffer, or a pointer to an empty `""` literal if the string is
+   * default-initialized (`null` buffer).
+   *
+   * Note: Subslices created via `s[a..b]` may not be followed by a `'\0'`
+   * byte; call `toCReady()` first when passing slices to C FFI functions.
+   *
+   * @return Pointer to the string's raw UTF-8 bytes.
+   * @see toCReady
+   * @see isNullTerminated
+   * @since 0.1.0
+   */
+  @Inline(InlineMode.ALWAYS)
+  public byte* cString() {
+    const ubyte* p = _value.buffer;
+    if (p == null) {
+      return c"";
+    }
+    return (byte*) p;
+  }
+
+  /**
+   * Checks whether this string has a trailing `'\0'` byte immediately after
+   * its `length` UTF-8 bytes, making `cString()` directly safe for C APIs.
+   *
+   * @return `true` if `buffer != null` and `buffer[length] == 0`.
+   * @see toCReady
+   * @see cString
+   * @since 0.1.0
+   */
+  public boolean isNullTerminated() {
+    const ubyte* p = _value.buffer;
+    if (p == null) {
+      return false;
+    }
+    return p[_value.length] == 0u8;
+  }
+
+  /**
+   * Returns a guaranteed null-terminated `string` with the same contents.
+   * Avoids allocation when the string is already null-terminated (or empty).
+   *
+   * @return This string if already null-terminated, otherwise a newly allocated null-terminated copy.
+   * @see cString
+   * @see isNullTerminated
+   * @since 0.1.0
+   */
+  public string toCReady() {
+    const ubyte* p = _value.buffer;
+    if (p == null) {
+      return "";
+    }
+    if (p[_value.length] == 0u8) {
+      return _value;
+    }
+    return fromBytes(p, _value.length);
+  }
+
+  /**
+   * Copies this string's UTF-8 bytes into a newly allocated owned `ubyte[]` array.
+   *
+   * @return A newly allocated `ubyte[]` containing the string's UTF-8 bytes (without a trailing `'\0'`).
+   * @since 0.1.0
+   */
+  public ubyte[] toBytes() {
+    ulong len = _value.length;
+    const ubyte* p = _value.buffer;
+    if (len == 0ul || p == null) {
+      return new ubyte[0];
+    }
+    ubyte[] out = new ubyte[len];
+    memcpy((void*) out.buffer, (const void*) p, len);
+    return out;
+  }
+
+  /**
+   * Returns this string's byte length narrowed to a signed 32-bit `int`.
+   *
+   * @return The byte length as `int`.
+   * @throws ArithmeticException If `length > int.MAX_VALUE`.
+   * @since 0.1.0
+   */
+  @Inline(InlineMode.HINT)
+  public int intLength() {
+    ulong n = _value.length;
+    if (n > (ulong) Int.MAX_VALUE) {
+      throw new ArithmeticException("Length exceeds target integer range");
+    }
+    return (int) n;
+  }
+
+  /**
+   * Returns this string's byte length narrowed to an unsigned 32-bit `uint`.
+   *
+   * @return The byte length as `uint`.
+   * @throws ArithmeticException If `length > uint.MAX_VALUE`.
+   * @since 0.1.0
+   */
+  @Inline(InlineMode.HINT)
+  public uint uintLength() {
+    ulong n = _value.length;
+    if (n > (ulong) UInt.MAX_VALUE) {
+      throw new ArithmeticException("Length exceeds target integer range");
+    }
+    return (uint) n;
+  }
+}

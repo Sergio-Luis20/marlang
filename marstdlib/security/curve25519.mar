@@ -8,7 +8,9 @@ private const SecureRandom CURVE_RNG = new SecureRandom();
 /**
  * Generates `count` cryptographically secure random bytes backed by the OS CSPRNG.
  *
- * @since 0.1.7
+ * @param count Number of items or bytes.
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] secure_random_bytes(ulong count) {
   return CURVE_RNG.randBytes(count);
@@ -190,7 +192,7 @@ private void fe_cswap(Fe25519* a, Fe25519* b, ulong cond) {
  *
  * @see x25519_generate_keypair
  * @see x25519_shared_secret
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct X25519KeyPair {
   /** 32-byte private scalar. */
@@ -198,11 +200,20 @@ public struct X25519KeyPair {
   /** 32-byte public u-coordinate. */
   public ubyte[] publicKey;
 
+  /**
+   * Constructs a new `X25519KeyPair` instance.
+   */
   public X25519KeyPair() {
     this.privateKey = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `X25519KeyPair` instance.
+   *
+   * @param privateKey The private key (`ubyte[]`).
+   * @param publicKey The public key (`ubyte[]`).
+   */
   public X25519KeyPair(ubyte[] privateKey, ubyte[] publicKey) {
     this.privateKey = privateKey;
     this.publicKey = publicKey;
@@ -214,7 +225,10 @@ public struct X25519KeyPair {
  * constant-time Montgomery ladder over $GF(2^{255}-19)$.
  *
  * @throws IllegalArgumentException If either slice is not 32 bytes.
- * @since 0.1.7
+ * @param scalar32 The scalar32 (`Slice<const ubyte>`).
+ * @param uCoord32 The u coord32 (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @since 0.1.6
  */
 public ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) {
   if (scalar32.length != 32) {
@@ -273,7 +287,12 @@ public ubyte[] x25519(Slice<const ubyte> scalar32, Slice<const ubyte> uCoord32) 
   return out;
 }
 
-/** Derives the 32-byte X25519 public key from a 32-byte private key. */
+/**
+ * Derives the 32-byte X25519 public key from a 32-byte private key.
+ *
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ */
 public ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
   ubyte[32] basepoint = {
     9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -282,7 +301,11 @@ public ubyte[] x25519_public_key(Slice<const ubyte> privateKey32) {
   return x25519(privateKey32, basepoint);
 }
 
-/** Generates a fresh random X25519 key pair using the OS CSPRNG. */
+/**
+ * Generates a fresh random X25519 key pair using the OS CSPRNG.
+ *
+ * @return The resulting `X25519KeyPair` value.
+ */
 public X25519KeyPair x25519_generate_keypair() {
   ubyte[] priv = secure_random_bytes(32);
   ubyte[] pub = x25519_public_key(priv);
@@ -294,6 +317,9 @@ public X25519KeyPair x25519_generate_keypair() {
  * outputs as required by RFC 7748 §6.1.
  *
  * @throws SecurityException If the derived shared secret is all zeros (low-order peer key).
+ * @param privateKey32 The private key32 (`Slice<const ubyte>`).
+ * @param peerPublicKey32 The peer public key32 (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
  */
 public ubyte[] x25519_shared_secret(Slice<const ubyte> privateKey32, Slice<const ubyte> peerPublicKey32) {
   ubyte[] secret = x25519(privateKey32, peerPublicKey32);
@@ -480,7 +506,7 @@ private BigUInt ed_group_order_l() {
  * @see ed25519_generate_keypair
  * @see ed25519_sign
  * @see ed25519_verify
- * @since 0.1.7
+ * @since 0.1.6
  */
 public struct Ed25519KeyPair {
   /** 32-byte private seed (RFC 8032). */
@@ -488,18 +514,33 @@ public struct Ed25519KeyPair {
   /** 32-byte compressed Edwards25519 public key. */
   public ubyte[] publicKey;
 
+  /**
+   * Constructs a new `Ed25519KeyPair` instance.
+   */
   public Ed25519KeyPair() {
     this.seed = new ubyte[0];
     this.publicKey = new ubyte[0];
   }
 
+  /**
+   * Constructs a new `Ed25519KeyPair` instance.
+   *
+   * @param seed Initial seed value.
+   * @param publicKey The public key (`ubyte[]`).
+   */
   public Ed25519KeyPair(ubyte[] seed, ubyte[] publicKey) {
     this.seed = seed;
     this.publicKey = publicKey;
   }
 }
 
-/** Derives the 32-byte Ed25519 public key from a 32-byte private seed. */
+/**
+ * Derives the 32-byte Ed25519 public key from a 32-byte private seed.
+ *
+ * @param seed32 The seed32 (`Slice<const ubyte>`).
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If an argument is invalid or out of range.
+ */
 public ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
   if (seed32.length != 32) {
     throw new IllegalArgumentException("Ed25519 seed must be 32 bytes (got \{seed32.length})");
@@ -519,7 +560,11 @@ public ubyte[] ed25519_public_key(Slice<const ubyte> seed32) {
   return pub;
 }
 
-/** Generates a fresh random Ed25519 key pair using the OS CSPRNG. */
+/**
+ * Generates a fresh random Ed25519 key pair using the OS CSPRNG.
+ *
+ * @return The resulting `Ed25519KeyPair` value.
+ */
 public Ed25519KeyPair ed25519_generate_keypair() {
   ubyte[] seed = secure_random_bytes(32);
   ubyte[] pub = ed25519_public_key(seed);
@@ -529,6 +574,11 @@ public Ed25519KeyPair ed25519_generate_keypair() {
 /**
  * Signs `message` with a 32-byte Ed25519 `seed32` (RFC 8032 §5.1.6), returning
  * a deterministic 64-byte signature `R || S`.
+ *
+ * @param seed32 The seed32 (`Slice<const ubyte>`).
+ * @param message Human-readable error message.
+ * @return The resulting `ubyte[]` value.
+ * @throws IllegalArgumentException If an argument is invalid or out of range.
  */
 public ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> message) {
   if (seed32.length != 32) {
@@ -580,6 +630,11 @@ public ubyte[] ed25519_sign(Slice<const ubyte> seed32, Slice<const ubyte> messag
 /**
  * Verifies a 64-byte Ed25519 signature against `publicKey32` and `message`
  * per RFC 8032 §5.1.7 (enforces canonical $S < L$ and canonical point encodings).
+ *
+ * @param publicKey32 The public key32 (`Slice<const ubyte>`).
+ * @param message Human-readable error message.
+ * @param signature64 The signature64 (`Slice<const ubyte>`).
+ * @return `true` if the operation succeeded or matched, `false` otherwise.
  */
 public boolean ed25519_verify(Slice<const ubyte> publicKey32, Slice<const ubyte> message, Slice<const ubyte> signature64) {
   if (publicKey32.length != 32 || signature64.length != 64) {

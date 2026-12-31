@@ -1,0 +1,30 @@
+/**module
+ * Reactive Streams specification (`Publisher<T>`, `Subscriber<T>`, `Subscription`,
+ * `Processor<T, R>`) and backpressured `Flow<T>` stream processing for Mar.
+ *
+ * Built to complement Mar's native stackless `Promise<T>` (`async`/`await` for
+ * single asynchronous values) with 0..N asynchronous streams featuring strict
+ * demand-driven backpressure:
+ * - Core Reactive Streams contracts: `Publisher<T>`, `Subscriber<T>`,
+ *   `Subscription`, `Processor<T, R>`, `BackpressureStrategy`,
+ *   `BufferOverflowException`, `UNBOUNDED_DEMAND`, `LambdaSubscriber<T>`;
+ * - Push & pull publishers: `SubmissionPublisher<T>` (multicast with per-subscriber
+ *   backpressure buffers), `SimpleProcessor<T, R>`, and lazy sources (`flow`,
+ *   `flow_just`, `flow_from`, `flow_slice`, `flow_range`, `flow_empty`,
+ *   `flow_error`, `flow_from_promise`);
+ * - Composable `Flow<T>` operators integrated with `|>`: `map`, `filter`,
+ *   `flatMap`, `take`, `skip`, `peek`, `onErrorReturn`, `buffer`, `subscribeOn`,
+ *   and `publishOn`;
+ * - Seamless integration with `FiberScheduler` / `Executor` (Phase 2) and
+ *   stackless `Promise<T>` / `AsyncRuntime` (Phase 3) via `collectListAsync()`,
+ *   `firstAsync()`, `singleAsync()`, `foldAsync()`, `reduceAsync()`,
+ *   `forEachAsync()`, and `flow_from_promise(...)`.
+ *
+ * @since 0.1.6
+ */
+
+import collections;
+import concurrent;
+import time;
+
+import child reactive.*;
