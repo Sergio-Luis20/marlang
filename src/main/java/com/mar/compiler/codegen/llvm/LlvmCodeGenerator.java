@@ -156,6 +156,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     final LlvmArcCodegen arcGen;
     final LlvmAsmCodegen asmGen;
     final LlvmAsyncCodegen asyncGen;
+    final LlvmIntrinsicCodegen intrinsicGen;
 
     TargetPlatform targetPlatform() {
         return targetPlatform;
@@ -336,6 +337,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.arcGen = new LlvmArcCodegen(this);
         this.asmGen = new LlvmAsmCodegen(this);
         this.asyncGen = new LlvmAsyncCodegen(this);
+        this.intrinsicGen = new LlvmIntrinsicCodegen(this);
     }
 
     private LlvmCodeGenerator(SemanticModel coreModel, LlvmCodeGenerator parent) {
@@ -359,6 +361,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.excGen = new LlvmExceptionCodegen(this);
         this.asmGen = new LlvmAsmCodegen(this);
         this.asyncGen = new LlvmAsyncCodegen(this);
+        this.intrinsicGen = new LlvmIntrinsicCodegen(this);
     }
 
     private LlvmCodeGenerator getOrCreateCoreCodeGenerator() {
@@ -619,7 +622,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         if (decl.body() != null) {
             return;
         }
-        declareFunctionSignature(getFunctionSymbol(decl));
+        FunctionSymbol sym = getFunctionSymbol(decl);
+        if (sym.isIntrinsic()) {
+            return;
+        }
+        declareFunctionSignature(sym);
     }
 
     private void emitFunctionDefinition(FunctionDeclarationStatement decl) {
@@ -827,7 +834,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             Optional<FunctionSymbol> targetCtorOpt = model.getResolvedConstructor(explicitCall);
                             if (targetCtorOpt.isPresent()) {
                                 arcGen.runInTempScope(ctx, () -> {
-                                    List<LlvmValue> thisArgs = evalArgs(explicitCall.arguments(), ctx);
+                                    List<LlvmValue> thisArgs = evalArgsForSignature(explicitCall.arguments(), targetCtorOpt.get().signature(), ctx);
                                     emitInstanceMethodCall(owner, targetCtorOpt.get(), "%this", thisArgs, explicitCall, fn);
                                 });
                             }
@@ -837,7 +844,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             Optional<FunctionSymbol> superCtorOpt = model.getResolvedConstructor(explicitCall);
                             if (superCtorOpt.isPresent()) {
                                 arcGen.runInTempScope(ctx, () -> {
-                                    List<LlvmValue> superArgs = evalArgs(explicitCall.arguments(), ctx);
+                                    List<LlvmValue> superArgs = evalArgsForSignature(explicitCall.arguments(), superCtorOpt.get().signature(), ctx);
                                     emitInstanceMethodCall(superCls, superCtorOpt.get(), "%this", superArgs, explicitCall, fn);
                                 });
                             } else {
@@ -2300,7 +2307,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     // 2a. super.metodo(...) -> despacho direto não-virtual
                     if (model.isSuperCall(call)) {
                         CompositeSemanticType declOwner = model.getMemberOwner(target).orElse(recvOwner);
-                        List<LlvmValue> args = evalArgs(call.arguments(), ctx);
+                        List<LlvmValue> args = evalArgsForSignature(call.arguments(), target.signature(), ctx);
                         if (declOwner.isInterface()) {
                             return emitInterfaceDefaultDirectCall(ctx.currentType, declOwner, target, ctx.thisPtr, args, call, fn);
                         }
@@ -2316,13 +2323,13 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                                 LlvmValue ifaceVal = member.autoDereferenced()
                                         ? loadSlot(obj.operand(), recvOwner, "iface.deref", fn)
                                         : obj;
-                                return emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, ifaceVal, evalArgs(call.arguments(), ctx), call, fn);
+                                return emitInterfaceOrDevirtualizedCall(recvOwner, exactClass, target, ifaceVal, evalArgsForSignature(call.arguments(), target.signature(), ctx), call, fn);
                             });
                         }
                         LlvmValue ifaceVal = emitInterfaceReceiver(mem.object(), member.autoDereferenced(), recvOwner, ctx);
                         LlvmAsyncCodegen.SpillSlot ifaceSpill = (ctx.isAsyncPoll() && call.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait))
                                 ? asyncGen.spillValue(ifaceVal, ctx) : null;
-                        List<LlvmValue> args = evalArgs(call.arguments(), ctx);
+                        List<LlvmValue> args = evalArgsForSignature(call.arguments(), target.signature(), ctx);
                         if (ifaceSpill != null) {
                             ifaceVal = asyncGen.reloadSpilled(ifaceSpill, ctx);
                         }
@@ -2359,7 +2366,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                         return emitSafeNullGuard(obj, exprType(call), "safe.call", fn, () -> {
                             LlvmValue uObj = unwrapOptionalIfPresent(obj, fn);
                             String baseP = "ptr".equals(uObj.llvmType()) ? uObj.operand() : spillToTempSlot(uObj, fn);
-                            List<LlvmValue> args = evalArgs(call.arguments(), ctx);
+                            List<LlvmValue> args = evalArgsForSignature(call.arguments(), target.signature(), ctx);
                             return emitValueMethodCall(recvOwner, target, baseP, args, call, fn);
                         });
                     }
@@ -2368,7 +2375,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                             : emitCompositeAddress(mem.object(), member.autoDereferenced(), ctx);
                     int recvSpill = (ctx.isAsyncPoll() && call.arguments().stream().anyMatch(LlvmAsyncCodegen::containsAwait))
                             ? asyncGen.spillRawPtr(recvPtr, ctx) : -1;
-                    List<LlvmValue> valArgs = evalArgs(call.arguments(), ctx);
+                    List<LlvmValue> valArgs = evalArgsForSignature(call.arguments(), target.signature(), ctx);
                     if (recvSpill >= 0) {
                         recvPtr = asyncGen.reloadRawPtr(recvSpill, ctx);
                     }
@@ -2420,15 +2427,25 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return emitDirectFunctionCall(target, args, call, fn);
         }
 
-        List<LlvmValue> args = evalArgs(call.arguments(), ctx);
-
         // 3.5. Chamada de campo funcional em dummy dinâmico (ex.: d.sum(1, 2))
         Optional<FunctionSemanticType> dynCallOpt = model.getDynamicDummyCall(call);
         if (dynCallOpt.isPresent()) {
+            List<LlvmValue> args = evalArgsForSignature(call.arguments(), dynCallOpt.get(), ctx);
             return dummyGen.emitDynamicDummyFieldCall(eval(call.callee(), ctx), dynCallOpt.get(), args, fn);
         }
 
-        // 4. Chamada indireta via ponteiro de função
+        // 4. Chamada indireta via ponteiro de função / delegate
+        SemanticType rawCalleeType = QualifiedSemanticType.unwrap(exprType(call.callee()));
+        FunctionSemanticType indirectSig = null;
+        if (rawCalleeType instanceof FunctionSemanticType fs) {
+            indirectSig = fs;
+        } else if (rawCalleeType instanceof ManagedRefSemanticType(SemanticType inner)
+                && QualifiedSemanticType.unwrap(inner) instanceof FunctionSemanticType fs) {
+            indirectSig = fs;
+        }
+        List<LlvmValue> args = indirectSig != null
+                ? evalArgsForSignature(call.arguments(), indirectSig, ctx)
+                : evalArgs(call.arguments(), ctx);
         return emitIndirectFunctionCall(eval(call.callee(), ctx), args, fn);
     }
 
@@ -2983,7 +3000,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
             Optional<FunctionSymbol> ctorOpt = model.getResolvedConstructor(expr);
             if (ctorOpt.isPresent()) {
-                List<LlvmValue> args = evalArgs(expr.arguments(), ctx);
+                List<LlvmValue> args = evalArgsForSignature(expr.arguments(), ctorOpt.get().signature(), ctx);
                 emitInstanceMethodCall(cls, ctorOpt.get(), ptr, args, null, fn);
             } else {
                 emitImplicitSuperChainInit(cls, ptr, fn);
@@ -3831,6 +3848,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             CallExpression callNode,
             FunctionBuilder fn
     ) {
+        if (target.isIntrinsic()) {
+            return intrinsicGen.emitIntrinsicCall(target, args, fn);
+        }
         if (target.isExtern()) {
             String extName = target.name();
             if (extName.startsWith("__mar_arc_")) {
@@ -4548,7 +4568,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                     case ConstExpressionEvaluator.BoolVal(boolean bv) ->
                             (!effNegate && pt == PrimitiveType.BOOLEAN) ? (bv ? "true" : "false") : null;
                     case ConstExpressionEvaluator.CharVal(int cp) ->
-                            (!effNegate && pt.isChar()) ? Integer.toString(cp) : null;
+                            (!effNegate && (pt.isChar() || (pt.isInteger() && pt.fitsIn(BigInteger.valueOf(cp)))))
+                                    ? Integer.toString(cp) : null;
                     default -> null;
                 };
             }
@@ -4578,8 +4599,11 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 yield val ? "true" : "false";
             }
             case DecodedLiteral.CharLiteral(int cp) -> {
-                if (effNegate || !pt.isChar()) yield null;
-                yield Integer.toString(cp);
+                if (effNegate) yield null;
+                if (pt.isChar() || (pt.isInteger() && pt.fitsIn(BigInteger.valueOf(cp)))) {
+                    yield Integer.toString(cp);
+                }
+                yield null;
             }
             default -> null;
         };
@@ -5530,7 +5554,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         Optional<FunctionSymbol> ctorOpt = model.getResolvedConstructor(node);
         if (ctorOpt.isPresent()) {
-            List<LlvmValue> args = evalArgs(rawArgs, ctx);
+            List<LlvmValue> args = evalArgsForSignature(rawArgs, ctorOpt.get().signature(), ctx);
             CallExpression callNode = (node instanceof CallExpression c) ? c : null;
             emitInstanceMethodCall(owner, ctorOpt.get(), targetPtr, args, callNode, ctx.fn());
         }
@@ -6145,6 +6169,12 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             return common.get();
         }
         if (left instanceof PrimitiveType lp && right instanceof PrimitiveType rp) {
+            if (lp.isChar() && rp.isUnsignedInteger()) {
+                return rp.rank() >= PrimitiveType.UINT.rank() ? rp : PrimitiveType.UINT;
+            }
+            if (rp.isChar() && lp.isUnsignedInteger()) {
+                return lp.rank() >= PrimitiveType.UINT.rank() ? lp : PrimitiveType.UINT;
+            }
             if (lp.isUnsignedInteger() && rp.isSignedInteger()) {
                 return lp.rank() >= rp.rank() ? lp : rp;
             }
@@ -6349,7 +6379,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
     }
 
     void ensureFunctionDeclared(FunctionSymbol target) {
-        if (locallyEmittedSpecializedFunctions.contains(target)) {
+        if (target.isIntrinsic() || locallyEmittedSpecializedFunctions.contains(target)) {
             return;
         }
         Optional<CompositeSemanticType> ownerOpt = model.getMemberOwner(target);

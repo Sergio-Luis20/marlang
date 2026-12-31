@@ -17,7 +17,8 @@ public record FunctionSymbol(
         boolean hasBody,
         List<CompositeSemanticType> thrownTypes,
         boolean unsafeCall,
-        InlineMode inlineMode
+        InlineMode inlineMode,
+        String intrinsicName
 ) implements Symbol {
 
     public enum InlineMode {
@@ -44,7 +45,7 @@ public record FunctionSymbol(
             Position declarationPos,
             boolean hasBody
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of(), false, InlineMode.NONE);
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, List.of(), false, InlineMode.NONE, null);
     }
 
     public FunctionSymbol(
@@ -56,7 +57,7 @@ public record FunctionSymbol(
             boolean hasBody,
             List<CompositeSemanticType> thrownTypes
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, false, InlineMode.NONE);
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, false, InlineMode.NONE, null);
     }
 
     public FunctionSymbol(
@@ -69,7 +70,25 @@ public record FunctionSymbol(
             List<CompositeSemanticType> thrownTypes,
             boolean unsafeCall
     ) {
-        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, unsafeCall, InlineMode.NONE);
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, unsafeCall, InlineMode.NONE, null);
+    }
+
+    public FunctionSymbol(
+            String name,
+            FunctionSemanticType signature,
+            List<String> parameterNames,
+            Set<TokenType> modifiers,
+            Position declarationPos,
+            boolean hasBody,
+            List<CompositeSemanticType> thrownTypes,
+            boolean unsafeCall,
+            InlineMode inlineMode
+    ) {
+        this(name, signature, parameterNames, modifiers, declarationPos, hasBody, thrownTypes, unsafeCall, inlineMode, null);
+    }
+
+    public boolean isIntrinsic() {
+        return intrinsicName != null && !intrinsicName.isEmpty();
     }
 
     public boolean isUnsafeCall() {

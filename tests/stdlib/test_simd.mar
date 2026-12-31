@@ -1,0 +1,248 @@
+import mario;
+import simd;
+import testing;
+
+void test_cpu_features_and_mask() {
+  CpuFeatures cpu = cpu_features();
+  assert_true(cpu.preferredVectorBytes == 16ul || cpu.preferredVectorBytes == 32ul);
+  const if (TargetPlatform.IS_X86_64) {
+    assert_true(cpu.sse);
+    assert_true(cpu.sse2);
+  } else const if (TargetPlatform.IS_AARCH64) {
+    assert_true(cpu.neon);
+  }
+
+  SimdMask m = SimdMask(0b1010_0100u32, 8u32);
+  assert_true(m.any);
+  assert_false(m.none);
+  assert_false(m.all);
+  assert_equals(3u32, m.count());
+  assert_equals(2ul, m.firstSet()!);
+  assert_equals(7ul, m.lastSet()!);
+  assert_true(m.test(2ul));
+  assert_false(m.test(3ul));
+  assert_false(m.test(8ul));
+
+  SimdMask m2 = m.clearLowest();
+  assert_equals(2u32, m2.count());
+  assert_equals(5ul, m2.firstSet()!);
+
+  SimdMask empty = SimdMask(0u32, 16u32);
+  assert_true(empty.none);
+  assert_false(empty.any);
+  assert_true(empty.firstSet() == null);
+  assert_true(empty.lastSet() == null);
+
+  SimdMask full = empty.not();
+  assert_true(full.all);
+  assert_equals(16u32, full.count());
+  assert_equals(0xFFFFu32, full.bits);
+}
+
+void test_vectors_128_integer_and_float() {
+  // U8x16 load / store / saturating arithmetic / bitwise / compare / select / reverse
+  ubyte[16] rawA = {
+    10u8, 20u8, 30u8, 40u8, 50u8, 60u8, 70u8, 80u8,
+    200u8, 210u8, 220u8, 230u8, 240u8, 250u8, 255u8, 0u8
+  };
+  ubyte[16] rawB = {
+    5u8, 20u8, 35u8, 40u8, 10u8, 60u8, 90u8, 80u8,
+    100u8, 100u8, 100u8, 100u8, 100u8, 100u8, 10u8, 5u8
+  };
+  U8x16 va = U8x16.load(rawA);
+  U8x16 vb = U8x16.load(rawB);
+
+  U8x16 satAdd = va.addSat(vb);
+  assert_equals(15u8, satAdd.get(0ul));
+  assert_equals(255u8, satAdd.get(8ul));
+  assert_equals(255u8, satAdd.get(14ul));
+
+  U8x16 satSub = va.subSat(vb);
+  assert_equals(5u8, satSub.get(0ul));
+  assert_equals(0u8, satSub.get(2ul));
+  assert_equals(0u8, satSub.get(15ul));
+
+  SimdMask eqMask = va.eq(vb);
+  assert_equals(4u32, eqMask.count());
+  assert_true(eqMask.test(1ul));
+  assert_true(eqMask.test(3ul));
+  assert_true(eqMask.test(5ul));
+  assert_true(eqMask.test(7ul));
+
+  U8x16 selected = va.select(va.gt(vb), vb);
+  U8x16 vmax = va.max(vb);
+  for (ulong i = 0ul; i < 16ul; i++) {
+    assert_equals(vmax.get(i), selected.get(i));
+  }
+
+  U8x16 rev = va.reverse();
+  assert_equals(rawA[15], rev.get(0ul));
+  assert_equals(rawA[0], rev.get(15ul));
+
+  ubyte[16] stored;
+  satAdd.store(stored);
+  assert_equals(15u8, stored[0]);
+  assert_equals(255u8, stored[14]);
+
+  // I32x4 signed arithmetic, neg, abs, shifts, reductions
+  int[4] iArr = { -10, 20, -30, 40 };
+  I32x4 vi = I32x4.load(iArr);
+  assert_equals(20, vi.reduceAdd());
+  assert_equals(-30, vi.reduceMin());
+  assert_equals(40, vi.reduceMax());
+
+  I32x4 vabs = vi.abs();
+  assert_equals(10, vabs.get(0ul));
+  assert_equals(30, vabs.get(2ul));
+  assert_equals(100, vabs.reduceAdd());
+
+  I32x4 vneg = vi.neg();
+  assert_equals(10, vneg.get(0ul));
+  assert_equals(-40, vneg.get(3ul));
+
+  I32x4 vsh = I32x4.splat(4).shl(2u32);
+  assert_equals(16, vsh.get(0ul));
+  assert_equals(-8, I32x4.splat(-16).shr(1u32).get(0ul));
+
+  // F32x4 arithmetic, fma, sqrt, min/max, reductions
+  float[4] fA = { 4.0f, 9.0f, 16.0f, 25.0f };
+  float[4] fB = { 2.0f, 3.0f, 4.0f, 5.0f };
+  F32x4 vfA = F32x4.load(fA);
+  F32x4 vfB = F32x4.load(fB);
+
+  F32x4 vroot = vfA.sqrt();
+  for (ulong i = 0ul; i < 4ul; i++) {
+    assert_approx((double) fB[i], (double) vroot.get(i), 1e-5);
+  }
+  F32x4 vfma = vfA.fma(vfB, F32x4.splat(1.0f));
+  assert_approx(9.0, (double) vfma.get(0ul), 1e-5);
+  assert_approx(126.0, (double) vfma.get(3ul), 1e-5);
+  assert_approx(54.0, (double) vfA.reduceAdd(), 1e-5);
+  assert_approx(4.0, (double) vfA.reduceMin(), 1e-5);
+  assert_approx(25.0, (double) vfA.reduceMax(), 1e-5);
+
+  // F64x2
+  double[2] dA = { 1.5, -2.5 };
+  F64x2 vd = F64x2.load(dA);
+  assert_approx(4.0, vd.abs().reduceAdd(), 1e-12);
+}
+
+void test_vectors_256_wide() {
+  int[8] arr = { 1, 2, 3, 4, 5, 6, 7, 8 };
+  I32x8 v = I32x8.load(arr);
+  assert_equals(36, v.reduceAdd());
+  assert_equals(1, v.reduceMin());
+  assert_equals(8, v.reduceMax());
+
+  I32x8 doubled = v.mul(I32x8.splat(2));
+  assert_equals(72, doubled.reduceAdd());
+  assert_equals(4u32, v.gt(I32x8.splat(4)).count());
+
+  float[8] fa = { 1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f };
+  F32x8 vf = F32x8.load(fa);
+  assert_approx(36.0, (double) vf.reduceAdd(), 1e-5);
+  assert_approx(204.0, (double) vf.mul(vf).reduceAdd(), 1e-4);
+
+  // U8x32 full 32-bit mask
+  ubyte[32] b32;
+  for (ulong i = 0ul; i < 32ul; i++) {
+    b32[i] = (ubyte) i;
+  }
+  U8x32 vu = U8x32.load(b32);
+  SimdMask m = vu.eq(U8x32.splat(31u8));
+  assert_true(m.any);
+  assert_equals(1u32, m.count());
+  assert_equals(31ul, m.firstSet()!);
+  assert_equals(31ul, m.lastSet()!);
+}
+
+void test_vectorized_bulk_ops() {
+  // 1. simd_find_byte / find_any_byte2 / find_any_byte3 / count_byte across 32-byte, 16-byte, and scalar tails
+  ubyte[] hay = new ubyte[100];
+  for (ulong i = 0ul; i < 100ul; i++) {
+    hay[i] = (ubyte) 'a';
+  }
+  hay[37] = (ubyte) 'X';
+  hay[71] = (ubyte) 'Y';
+  hay[99] = (ubyte) 'Z';
+
+  assert_equals(37ul, simd_find_byte(hay, (ubyte) 'X')!);
+  assert_equals(71ul, simd_find_byte(hay, (ubyte) 'Y')!);
+  assert_equals(99ul, simd_find_byte(hay, (ubyte) 'Z')!);
+  assert_true(simd_find_byte(hay, (ubyte) 'Q') == null);
+
+  assert_equals(37ul, simd_find_any_byte2(hay, (ubyte) 'Y', (ubyte) 'X')!);
+  assert_equals(37ul, simd_find_any_byte3(hay, (ubyte) 'Z', (ubyte) 'Y', (ubyte) 'X')!);
+  assert_equals(97ul, simd_count_byte(hay, (ubyte) 'a'));
+  assert_equals(1ul, simd_count_byte(hay, (ubyte) 'Z'));
+
+  // 2. simd_equal_bytes
+  ubyte[] hayCopy = new ubyte[100];
+  for (ulong i = 0ul; i < 100ul; i++) hayCopy[i] = hay[i];
+  assert_true(simd_equal_bytes(hay, hayCopy));
+  hayCopy[99] = (ubyte) '!';
+  assert_false(simd_equal_bytes(hay, hayCopy));
+
+  // 3. simd_is_ascii
+  assert_true(simd_is_ascii(hay));
+  assert_true(simd_is_ascii("Hello SIMD world 012345678901234567890123456789!"));
+  assert_false(simd_is_ascii("Hello café 012345678901234567890123456789!"));
+  hay[67] = 0x80u8;
+  assert_false(simd_is_ascii(hay));
+
+  // 4. simd_xor_bytes
+  ubyte[] xA = new ubyte[73];
+  ubyte[] xB = new ubyte[73];
+  ubyte[] xOut = new ubyte[73];
+  for (ulong i = 0ul; i < 73ul; i++) {
+    xA[i] = (ubyte) (i * 3ul);
+    xB[i] = (ubyte) (0xA5ul ^ i);
+  }
+  simd_xor_bytes(xOut, xA, xB);
+  for (ulong i = 0ul; i < 73ul; i++) {
+    assert_equals((ubyte) (xA[i] ^ xB[i]), xOut[i]);
+  }
+
+  // 5. simd_sum_i32 / simd_sum_f32 / simd_sum_f64 / simd_dot_f32 / simd_dot_f64
+  int[] nums = new int[53];
+  int expI = 0;
+  for (ulong i = 0ul; i < 53ul; i++) {
+    nums[i] = (int) i - 20;
+    expI += nums[i];
+  }
+  assert_equals(expI, simd_sum_i32(nums));
+
+  float[] fa = new float[37];
+  float[] fb = new float[37];
+  double[] da = new double[23];
+  double[] db = new double[23];
+  double expF = 0.0;
+  double expDotF = 0.0;
+  for (ulong i = 0ul; i < 37ul; i++) {
+    fa[i] = (float) (i + 1ul) * 0.5f;
+    fb[i] = (float) (37ul - i);
+    expF += (double) fa[i];
+    expDotF += (double) fa[i] * (double) fb[i];
+  }
+  double expD = 0.0;
+  double expDotD = 0.0;
+  for (ulong i = 0ul; i < 23ul; i++) {
+    da[i] = (double) (i + 1ul) * 0.25;
+    db[i] = (double) (i + 2ul) * 1.5;
+    expD += da[i];
+    expDotD += da[i] * db[i];
+  }
+  assert_approx(expF, (double) simd_sum_f32(fa), 1e-3);
+  assert_approx(expDotF, (double) simd_dot_f32(fa, fb), 1e-2);
+  assert_approx(expD, simd_sum_f64(da), 1e-10);
+  assert_approx(expDotD, simd_dot_f64(da, db), 1e-9);
+}
+
+int main() {
+  test_cpu_features_and_mask();
+  test_vectors_128_integer_and_float();
+  test_vectors_256_wide();
+  test_vectorized_bulk_ops();
+  stdout.println("ALL SIMD tests passed!");
+  return 0;
+}

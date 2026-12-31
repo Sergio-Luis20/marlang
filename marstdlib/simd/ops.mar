@@ -1,0 +1,479 @@
+import parent simd;
+
+// ==================== Vectorized Byte & Numeric Bulk Operations ====================
+
+/**
+ * Vectorized scan for the first occurrence of `needle` in `ptr[0..len)`.
+ * Returns the 0-based index, or `null` if not found.
+ *
+ * @since 0.1.7
+ */
+ulong? simd_find_byte(const ubyte* ptr, ulong len, ubyte needle) {
+  if (ptr == null || len == 0ul) {
+    return null;
+  }
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 32ul) {
+      U8x32 vn32 = U8x32.splat(needle);
+      while (i + 32ul <= len) {
+        SimdMask m = U8x32.load(ptr + i).eq(vn32);
+        if (m.any) {
+          return i + m.firstSet()!;
+        }
+        i += 32ul;
+      }
+    }
+    if (i + 16ul <= len) {
+      U8x16 vn16 = U8x16.splat(needle);
+      while (i + 16ul <= len) {
+        SimdMask m = U8x16.load(ptr + i).eq(vn16);
+        if (m.any) {
+          return i + m.firstSet()!;
+        }
+        i += 16ul;
+      }
+    }
+    while (i < len) {
+      if (ptr[i] == needle) {
+        return i;
+      }
+      i++;
+    }
+  }
+  return null;
+}
+
+/** Vectorized scan for the first occurrence of `needle` in `data`, or `null`. */
+ulong? simd_find_byte(Slice<const ubyte> data, ubyte needle) {
+  return simd_find_byte(data.buffer, data.length, needle);
+}
+
+/**
+ * Vectorized scan for the first occurrence of either `a` or `b` in `data`, or `null`.
+ *
+ * @since 0.1.7
+ */
+ulong? simd_find_any_byte2(Slice<const ubyte> data, ubyte a, ubyte b) {
+  const ubyte* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return null;
+  }
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 16ul) {
+      U8x16 va = U8x16.splat(a);
+      U8x16 vb = U8x16.splat(b);
+      while (i + 16ul <= len) {
+        U8x16 chunk = U8x16.load(ptr + i);
+        SimdMask m = chunk.eq(va).or(chunk.eq(vb));
+        if (m.any) {
+          return i + m.firstSet()!;
+        }
+        i += 16ul;
+      }
+    }
+    while (i < len) {
+      ubyte c = ptr[i];
+      if (c == a || c == b) {
+        return i;
+      }
+      i++;
+    }
+  }
+  return null;
+}
+
+/**
+ * Vectorized scan for the first occurrence of `a`, `b`, or `c` in `data`, or `null`.
+ *
+ * @since 0.1.7
+ */
+ulong? simd_find_any_byte3(Slice<const ubyte> data, ubyte a, ubyte b, ubyte c) {
+  const ubyte* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return null;
+  }
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 16ul) {
+      U8x16 va = U8x16.splat(a);
+      U8x16 vb = U8x16.splat(b);
+      U8x16 vc = U8x16.splat(c);
+      while (i + 16ul <= len) {
+        U8x16 chunk = U8x16.load(ptr + i);
+        SimdMask m = chunk.eq(va).or(chunk.eq(vb)).or(chunk.eq(vc));
+        if (m.any) {
+          return i + m.firstSet()!;
+        }
+        i += 16ul;
+      }
+    }
+    while (i < len) {
+      ubyte v = ptr[i];
+      if (v == a || v == b || v == c) {
+        return i;
+      }
+      i++;
+    }
+  }
+  return null;
+}
+
+/**
+ * Counts the total number of occurrences of `needle` in `data` using SIMD lanes.
+ *
+ * @since 0.1.7
+ */
+ulong simd_count_byte(Slice<const ubyte> data, ubyte needle) {
+  const ubyte* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return 0ul;
+  }
+  ulong total = 0ul;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 32ul) {
+      U8x32 vn32 = U8x32.splat(needle);
+      while (i + 32ul <= len) {
+        total += (ulong) U8x32.load(ptr + i).eq(vn32).count();
+        i += 32ul;
+      }
+    }
+    if (i + 16ul <= len) {
+      U8x16 vn16 = U8x16.splat(needle);
+      while (i + 16ul <= len) {
+        total += (ulong) U8x16.load(ptr + i).eq(vn16).count();
+        i += 16ul;
+      }
+    }
+    while (i < len) {
+      if (ptr[i] == needle) {
+        total++;
+      }
+      i++;
+    }
+  }
+  return total;
+}
+
+/**
+ * Vectorized equality comparison of two raw byte buffers of equal length `len`.
+ *
+ * @since 0.1.7
+ */
+boolean simd_equal_bytes(const ubyte* a, const ubyte* b, ulong len) {
+  if (len == 0ul || a == b) {
+    return true;
+  }
+  if (a == null || b == null) {
+    return false;
+  }
+  unsafe {
+    ulong i = 0ul;
+    while (i + 32ul <= len) {
+      if (!U8x32.load(a + i).eq(U8x32.load(b + i)).all) {
+        return false;
+      }
+      i += 32ul;
+    }
+    while (i + 16ul <= len) {
+      if (!U8x16.load(a + i).eq(U8x16.load(b + i)).all) {
+        return false;
+      }
+      i += 16ul;
+    }
+    while (i < len) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+      i++;
+    }
+  }
+  return true;
+}
+
+/** Vectorized equality comparison of two byte slices. */
+boolean simd_equal_bytes(Slice<const ubyte> a, Slice<const ubyte> b) {
+  if (a.length != b.length) {
+    return false;
+  }
+  return simd_equal_bytes(a.buffer, b.buffer, a.length);
+}
+
+/**
+ * Returns `true` if every byte in `data` is 7-bit ASCII (`< 0x80`).
+ *
+ * @since 0.1.7
+ */
+boolean simd_is_ascii(Slice<const ubyte> data) {
+  const ubyte* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return true;
+  }
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 32ul) {
+      U8x32 high32 = U8x32.splat(0x80u8);
+      U8x32 zero32 = U8x32.zero();
+      while (i + 32ul <= len) {
+        if (U8x32.load(ptr + i).and(high32).ne(zero32).any) {
+          return false;
+        }
+        i += 32ul;
+      }
+    }
+    if (i + 16ul <= len) {
+      U8x16 high16 = U8x16.splat(0x80u8);
+      U8x16 zero16 = U8x16.zero();
+      while (i + 16ul <= len) {
+        if (U8x16.load(ptr + i).and(high16).ne(zero16).any) {
+          return false;
+        }
+        i += 16ul;
+      }
+    }
+    while (i < len) {
+      if ((ptr[i] & 0x80u8) != 0u8) {
+        return false;
+      }
+      i++;
+    }
+  }
+  return true;
+}
+
+/** Returns `true` if every UTF-8 byte in `text` is 7-bit ASCII (`< 0x80`). */
+boolean simd_is_ascii(string text) {
+  return simd_is_ascii(text.toBytes());
+}
+
+/**
+ * Computes `dst[i] = a[i] ^ b[i]` across `a.length` bytes using SIMD vectors.
+ *
+ * @throws IllegalArgumentException If slice lengths do not match.
+ * @since 0.1.7
+ */
+void simd_xor_bytes(Slice<ubyte> dst, Slice<const ubyte> a, Slice<const ubyte> b) {
+  if (a.length != b.length || dst.length < a.length) {
+    throw new IllegalArgumentException("simd_xor_bytes requires matching source lengths and sufficient destination length");
+  }
+  ulong len = a.length;
+  if (len == 0ul) {
+    return;
+  }
+  ubyte* dp = dst.buffer;
+  const ubyte* ap = a.buffer;
+  const ubyte* bp = b.buffer;
+  unsafe {
+    ulong i = 0ul;
+    while (i + 32ul <= len) {
+      U8x32.load(ap + i).xor(U8x32.load(bp + i)).store(dp + i);
+      i += 32ul;
+    }
+    while (i + 16ul <= len) {
+      U8x16.load(ap + i).xor(U8x16.load(bp + i)).store(dp + i);
+      i += 16ul;
+    }
+    while (i < len) {
+      dp[i] = ap[i] ^ bp[i];
+      i++;
+    }
+  }
+}
+
+/**
+ * Computes the wrapping 32-bit sum of all elements in `data` using SIMD lanes.
+ *
+ * @since 0.1.7
+ */
+int simd_sum_i32(Slice<const int> data) {
+  const int* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return 0;
+  }
+  int total = 0;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 8ul) {
+      I32x8 acc8 = I32x8.zero();
+      while (i + 8ul <= len) {
+        acc8 = acc8.add(I32x8.load(ptr + i));
+        i += 8ul;
+      }
+      total += acc8.reduceAdd();
+    }
+    if (i + 4ul <= len) {
+      I32x4 acc4 = I32x4.zero();
+      while (i + 4ul <= len) {
+        acc4 = acc4.add(I32x4.load(ptr + i));
+        i += 4ul;
+      }
+      total += acc4.reduceAdd();
+    }
+    while (i < len) {
+      total += ptr[i];
+      i++;
+    }
+  }
+  return total;
+}
+
+/** Computes the sum of all `float` elements in `data` using SIMD lanes. */
+float simd_sum_f32(Slice<const float> data) {
+  const float* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return 0.0f;
+  }
+  float total = 0.0f;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 8ul) {
+      F32x8 acc8 = F32x8.zero();
+      while (i + 8ul <= len) {
+        acc8 = acc8.add(F32x8.load(ptr + i));
+        i += 8ul;
+      }
+      total += acc8.reduceAdd();
+    }
+    if (i + 4ul <= len) {
+      F32x4 acc4 = F32x4.zero();
+      while (i + 4ul <= len) {
+        acc4 = acc4.add(F32x4.load(ptr + i));
+        i += 4ul;
+      }
+      total += acc4.reduceAdd();
+    }
+    while (i < len) {
+      total += ptr[i];
+      i++;
+    }
+  }
+  return total;
+}
+
+/** Computes the sum of all `double` elements in `data` using SIMD lanes. */
+double simd_sum_f64(Slice<const double> data) {
+  const double* ptr = data.buffer;
+  ulong len = data.length;
+  if (ptr == null || len == 0ul) {
+    return 0.0;
+  }
+  double total = 0.0;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 4ul) {
+      F64x4 acc4 = F64x4.zero();
+      while (i + 4ul <= len) {
+        acc4 = acc4.add(F64x4.load(ptr + i));
+        i += 4ul;
+      }
+      total += acc4.reduceAdd();
+    }
+    if (i + 2ul <= len) {
+      F64x2 acc2 = F64x2.zero();
+      while (i + 2ul <= len) {
+        acc2 = acc2.add(F64x2.load(ptr + i));
+        i += 2ul;
+      }
+      total += acc2.reduceAdd();
+    }
+    while (i < len) {
+      total += ptr[i];
+      i++;
+    }
+  }
+  return total;
+}
+
+/**
+ * Computes the dot product `sum(a[i] * b[i])` over `float` slices using SIMD FMA.
+ *
+ * @throws IllegalArgumentException If `a.length != b.length`.
+ * @since 0.1.7
+ */
+float simd_dot_f32(Slice<const float> a, Slice<const float> b) {
+  if (a.length != b.length) {
+    throw new IllegalArgumentException("simd_dot_f32 requires slices of equal length");
+  }
+  ulong len = a.length;
+  if (len == 0ul) {
+    return 0.0f;
+  }
+  const float* ap = a.buffer;
+  const float* bp = b.buffer;
+  float total = 0.0f;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 8ul) {
+      F32x8 acc8 = F32x8.zero();
+      while (i + 8ul <= len) {
+        acc8 = F32x8.load(ap + i).fma(F32x8.load(bp + i), acc8);
+        i += 8ul;
+      }
+      total += acc8.reduceAdd();
+    }
+    if (i + 4ul <= len) {
+      F32x4 acc4 = F32x4.zero();
+      while (i + 4ul <= len) {
+        acc4 = F32x4.load(ap + i).fma(F32x4.load(bp + i), acc4);
+        i += 4ul;
+      }
+      total += acc4.reduceAdd();
+    }
+    while (i < len) {
+      total += ap[i] * bp[i];
+      i++;
+    }
+  }
+  return total;
+}
+
+/**
+ * Computes the dot product `sum(a[i] * b[i])` over `double` slices using SIMD FMA.
+ *
+ * @throws IllegalArgumentException If `a.length != b.length`.
+ * @since 0.1.7
+ */
+double simd_dot_f64(Slice<const double> a, Slice<const double> b) {
+  if (a.length != b.length) {
+    throw new IllegalArgumentException("simd_dot_f64 requires slices of equal length");
+  }
+  ulong len = a.length;
+  if (len == 0ul) {
+    return 0.0;
+  }
+  const double* ap = a.buffer;
+  const double* bp = b.buffer;
+  double total = 0.0;
+  unsafe {
+    ulong i = 0ul;
+    if (len >= 4ul) {
+      F64x4 acc4 = F64x4.zero();
+      while (i + 4ul <= len) {
+        acc4 = F64x4.load(ap + i).fma(F64x4.load(bp + i), acc4);
+        i += 4ul;
+      }
+      total += acc4.reduceAdd();
+    }
+    if (i + 2ul <= len) {
+      F64x2 acc2 = F64x2.zero();
+      while (i + 2ul <= len) {
+        acc2 = F64x2.load(ap + i).fma(F64x2.load(bp + i), acc2);
+        i += 2ul;
+      }
+      total += acc2.reduceAdd();
+    }
+    while (i < len) {
+      total += ap[i] * bp[i];
+      i++;
+    }
+  }
+  return total;
+}

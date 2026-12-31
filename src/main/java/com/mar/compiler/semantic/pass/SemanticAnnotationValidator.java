@@ -191,6 +191,18 @@ final class SemanticAnnotationValidator {
                 }
                 return true;
             }
+            case "Intrinsic" -> {
+                if (target != AnnotationTarget.FUNCTION) {
+                    model.diagnostics().error(
+                            "E2074",
+                            use.pos(),
+                            "'@Intrinsic' can only be applied to top-level functions."
+                    );
+                    return true;
+                }
+                validateIntrinsicStringAnnotation(use, Set.of("value"), false, context);
+                return true;
+            }
             default -> {
                 return false;
             }

@@ -404,6 +404,57 @@ private class HuffmanDecoder {
     }
     throw new CompressionException("Invalid Huffman code in DEFLATE stream");
   }
+
+  public int decodeStream(StreamBitReader br) {
+    if (this.isEmpty) {
+      throw new CompressionException("Attempted to decode symbol from empty Huffman table");
+    }
+    br.refillFromBuf();
+    // Prefix-free fast path: if already buffered bits complete a 1..9-bit code,
+    // return immediately without reading additional bytes from the underlying stream.
+    if (br.bitCount > 0) {
+      uint fast0 = this.fastTable[br.bitBuf & DEFLATE_FAST_MASK];
+      if (fast0 != 0u32) {
+        int bits0 = (int) (fast0 & 0xFu32);
+        if (bits0 <= br.bitCount) {
+          br.bitBuf >>= (ulong) bits0;
+          br.bitCount -= bits0;
+          return (int) (fast0 >> 4u32);
+        }
+      }
+    }
+
+    // Ensure up to DEFLATE_FAST_BITS (or EOF) are available
+    br.ensureBits((int) DEFLATE_FAST_BITS);
+    if (br.bitCount == 0) {
+      throw new CompressionException("Unexpected end of DEFLATE stream");
+    }
+    uint fast = this.fastTable[br.bitBuf & DEFLATE_FAST_MASK];
+    if (fast != 0u32) {
+      int bits = (int) (fast & 0xFu32);
+      if (bits > br.bitCount) {
+        throw new CompressionException("Unexpected end of DEFLATE stream");
+      }
+      br.bitBuf >>= (ulong) bits;
+      br.bitCount -= bits;
+      return (int) (fast >> 4u32);
+    }
+
+    // Canonical slow path for codes of length 10..15
+    int code = 0;
+    int first = 0;
+    int index = 0;
+    for (int len = 1; len <= this.maxBits; len++) {
+      code = (code << 1) | (int) br.readBit();
+      int count = this.counts[(ulong) len];
+      if (code - count < first) {
+        return (int) this.symbols[(ulong) (index + (code - first))];
+      }
+      index += count;
+      first = (first + count) << 1;
+    }
+    throw new CompressionException("Invalid Huffman code in DEFLATE stream");
+  }
 }
 
 // ==================== RFC 1951 Inflate Implementation ====================
@@ -1223,6 +1274,727 @@ internal ubyte[] deflate_raw(const ubyte* data, ulong len, CompressionLevel leve
   }
   bw.alignByte();
   return bw.out.toByteArray();
+}
+
+
+// ==================== Incremental Streaming Inflater & Deflater (O(1) Memory) ====================
+
+private const ulong STREAM_BIT_PREFIX = 8ul;
+private const ulong STREAM_BIT_CHUNK  = 8192ul;
+
+internal class StreamBitReader {
+  private InputStream src;
+  private ubyte[] inBuf;
+  private ulong pos;
+  private ulong len;
+  private boolean eofFlag;
+  public ulong bitBuf;
+  public int bitCount;
+
+  internal StreamBitReader(InputStream src) {
+    this.src = src;
+    this.inBuf = new ubyte[STREAM_BIT_PREFIX + STREAM_BIT_CHUNK];
+    this.pos = STREAM_BIT_PREFIX;
+    this.len = STREAM_BIT_PREFIX;
+    this.eofFlag = false;
+    this.bitBuf = 0ul;
+    this.bitCount = 0;
+  }
+
+  internal boolean fillBuf() {
+    if (this.pos < this.len) {
+      return true;
+    }
+    if (this.eofFlag) {
+      return false;
+    }
+    ulong n = this.src.read((byte*) (this.inBuf.buffer + STREAM_BIT_PREFIX), 0ul, STREAM_BIT_CHUNK);
+    if (n == 0ul) {
+      this.eofFlag = true;
+      this.pos = STREAM_BIT_PREFIX;
+      this.len = STREAM_BIT_PREFIX;
+      return false;
+    }
+    this.pos = STREAM_BIT_PREFIX;
+    this.len = STREAM_BIT_PREFIX + n;
+    return true;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  internal void refillFromBuf() {
+    while (this.bitCount <= 56 && this.pos < this.len) {
+      this.bitBuf |= ((ulong) this.inBuf[this.pos]) << (ulong) this.bitCount;
+      this.pos++;
+      this.bitCount += 8;
+    }
+  }
+
+  internal boolean ensureBits(int needed) {
+    refillFromBuf();
+    while (this.bitCount < needed) {
+      if (!fillBuf()) {
+        return false;
+      }
+      refillFromBuf();
+    }
+    return true;
+  }
+
+  internal uint readBits(int n) {
+    if (n == 0) {
+      return 0u32;
+    }
+    if (this.bitCount < n && !ensureBits(n)) {
+      throw new CompressionException("Unexpected end of DEFLATE stream");
+    }
+    ulong mask = (1ul << (ulong) n) - 1ul;
+    uint val = (uint) (this.bitBuf & mask);
+    this.bitBuf >>= (ulong) n;
+    this.bitCount -= n;
+    return val;
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  internal uint readBit() {
+    if (this.bitCount == 0 && !ensureBits(1)) {
+      throw new CompressionException("Unexpected end of DEFLATE stream");
+    }
+    uint b = (uint) (this.bitBuf & 1ul);
+    this.bitBuf >>= 1ul;
+    this.bitCount--;
+    return b;
+  }
+
+  /** Discards remaining bits in the current byte and pushes prefetched whole bytes back into `inBuf`. */
+  internal void alignToByteAndRewind() {
+    int drop = this.bitCount & 7;
+    if (drop > 0) {
+      this.bitBuf >>= (ulong) drop;
+      this.bitCount -= drop;
+    }
+    ulong whole = (ulong) (this.bitCount >> 3);
+    if (whole > 0ul) {
+      ulong start = this.pos - whole;
+      for (ulong i = 0ul; i < whole; i++) {
+        this.inBuf[start + i] = (ubyte) ((this.bitBuf >> (i * 8ul)) & 0xFFul);
+      }
+      this.pos = start;
+    }
+    this.bitBuf = 0ul;
+    this.bitCount = 0;
+  }
+
+  internal int tryReadAlignedByte() {
+    if (this.pos >= this.len && !fillBuf()) {
+      return -1;
+    }
+    ubyte b = this.inBuf[this.pos];
+    this.pos++;
+    return (int) b;
+  }
+
+  internal ubyte readAlignedByte(string errMsg) {
+    int b = tryReadAlignedByte();
+    if (b < 0) {
+      throw new CompressionException(errMsg);
+    }
+    return (ubyte) b;
+  }
+
+  internal ushort readAlignedU16LE(string errMsg) {
+    ushort lo = (ushort) readAlignedByte(errMsg);
+    ushort hi = (ushort) readAlignedByte(errMsg);
+    return lo | (hi << 8u16);
+  }
+
+  internal uint readAlignedU32LE(string errMsg) {
+    uint b0 = (uint) readAlignedByte(errMsg);
+    uint b1 = (uint) readAlignedByte(errMsg);
+    uint b2 = (uint) readAlignedByte(errMsg);
+    uint b3 = (uint) readAlignedByte(errMsg);
+    return b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32);
+  }
+
+  internal uint readAlignedU32BE(string errMsg) {
+    uint b0 = (uint) readAlignedByte(errMsg);
+    uint b1 = (uint) readAlignedByte(errMsg);
+    uint b2 = (uint) readAlignedByte(errMsg);
+    uint b3 = (uint) readAlignedByte(errMsg);
+    return (b0 << 24u32) | (b1 << 16u32) | (b2 << 8u32) | b3;
+  }
+
+  internal ulong readAlignedSome(ubyte* dst, ulong maxCount) {
+    if (maxCount == 0ul) {
+      return 0ul;
+    }
+    if (this.pos >= this.len && !fillBuf()) {
+      return 0ul;
+    }
+    ulong avail = this.len - this.pos;
+    ulong take = maxCount < avail ? maxCount : avail;
+    copy((void*) dst, (const void*) (this.inBuf.buffer + this.pos), take);
+    this.pos += take;
+    return take;
+  }
+
+  internal void readAlignedExact(ubyte* dst, ulong count, string errMsg) {
+    ulong gotTotal = 0ul;
+    while (gotTotal < count) {
+      ulong n = readAlignedSome(dst + gotTotal, count - gotTotal);
+      if (n == 0ul) {
+        throw new CompressionException(errMsg);
+      }
+      gotTotal += n;
+    }
+  }
+}
+
+private const int INFLATE_STATE_BLOCK_HEADER = 0;
+private const int INFLATE_STATE_STORED_DATA  = 1;
+private const int INFLATE_STATE_HUFFMAN      = 2;
+private const int INFLATE_STATE_COPY_MATCH   = 3;
+private const int INFLATE_STATE_DONE         = 4;
+
+internal class StreamingInflater {
+  internal StreamBitReader br;
+  private ubyte[] window;
+  private ulong winPos;
+  private ulong totalOut;
+  private ulong maxOutputBytes;
+  private int state;
+  private boolean isFinalBlock;
+  private ulong storedRemaining;
+  private ulong matchDist;
+  private ulong matchRemaining;
+  private HuffmanDecoder litDec;
+  private HuffmanDecoder distDec;
+  private HuffmanDecoder clDec;
+  private boolean fixedBuilt;
+  private ubyte[] fixedLitLens;
+  private ubyte[] fixedDistLens;
+  private ubyte[] clLens;
+  private ubyte[] dynLens;
+
+  internal StreamingInflater(StreamBitReader br, ulong maxOutputBytes) {
+    this.br = br;
+    this.window = new ubyte[DEFLATE_WIN_SIZE];
+    this.winPos = 0ul;
+    this.totalOut = 0ul;
+    this.maxOutputBytes = maxOutputBytes;
+    this.state = INFLATE_STATE_BLOCK_HEADER;
+    this.isFinalBlock = false;
+    this.storedRemaining = 0ul;
+    this.matchDist = 0ul;
+    this.matchRemaining = 0ul;
+    this.litDec = new HuffmanDecoder();
+    this.distDec = new HuffmanDecoder();
+    this.clDec = new HuffmanDecoder();
+    this.fixedBuilt = false;
+    this.fixedLitLens = new ubyte[288];
+    this.fixedDistLens = new ubyte[32];
+    this.clLens = new ubyte[19];
+    this.dynLens = new ubyte[320];
+  }
+
+  internal boolean isDone => this.state == INFLATE_STATE_DONE;
+  internal ulong totalOutput => this.totalOut;
+
+  internal void resetForNextMember(ulong newMaxOutputBytes) {
+    this.winPos = 0ul;
+    this.totalOut = 0ul;
+    this.maxOutputBytes = newMaxOutputBytes;
+    this.state = INFLATE_STATE_BLOCK_HEADER;
+    this.isFinalBlock = false;
+    this.storedRemaining = 0ul;
+    this.matchDist = 0ul;
+    this.matchRemaining = 0ul;
+  }
+
+  private void recordToWindow(const ubyte* src, ulong count) {
+    if (count == 0ul) {
+      return;
+    }
+    if (count >= DEFLATE_WIN_SIZE) {
+      copy((void*) this.window.buffer, (const void*) (src + (count - DEFLATE_WIN_SIZE)), DEFLATE_WIN_SIZE);
+      this.winPos = 0ul;
+      return;
+    }
+    ulong firstPart = DEFLATE_WIN_SIZE - this.winPos;
+    if (count <= firstPart) {
+      copy((void*) (this.window.buffer + this.winPos), (const void*) src, count);
+      this.winPos = (this.winPos + count) & DEFLATE_WIN_MASK;
+    } else {
+      copy((void*) (this.window.buffer + this.winPos), (const void*) src, firstPart);
+      ulong secondPart = count - firstPart;
+      copy((void*) this.window.buffer, (const void*) (src + firstPart), secondPart);
+      this.winPos = secondPart;
+    }
+  }
+
+  private void readBlockHeader() {
+    if (this.isFinalBlock) {
+      this.br.alignToByteAndRewind();
+      this.state = INFLATE_STATE_DONE;
+      return;
+    }
+    this.isFinalBlock = this.br.readBits(1) != 0u32;
+    uint btype = this.br.readBits(2);
+
+    if (btype == 0u32) {
+      this.br.alignToByteAndRewind();
+      ushort blen = this.br.readAlignedU16LE("Unexpected end of DEFLATE stored block header");
+      ushort nlen = this.br.readAlignedU16LE("Unexpected end of DEFLATE stored block header");
+      if ((ushort) (blen ^ nlen) != 0xFFFFu16) {
+        throw new CompressionException("Corrupt DEFLATE stored block length complement");
+      }
+      this.storedRemaining = (ulong) blen;
+      if (this.storedRemaining > 0ul) {
+        this.state = INFLATE_STATE_STORED_DATA;
+      } else {
+        this.state = INFLATE_STATE_BLOCK_HEADER;
+      }
+    } else if (btype == 1u32) {
+      if (!this.fixedBuilt) {
+        build_fixed_lit_lengths(this.fixedLitLens.buffer);
+        build_fixed_dist_lengths(this.fixedDistLens.buffer);
+        this.fixedBuilt = true;
+      }
+      this.litDec.build(this.fixedLitLens.buffer, 288ul);
+      this.distDec.build(this.fixedDistLens.buffer, 32ul);
+      this.state = INFLATE_STATE_HUFFMAN;
+    } else if (btype == 2u32) {
+      ulong hlit = (ulong) this.br.readBits(5) + 257ul;
+      ulong hdist = (ulong) this.br.readBits(5) + 1ul;
+      ulong hclen = (ulong) this.br.readBits(4) + 4ul;
+      if (hlit > 286ul || hdist > 30ul) {
+        throw new CompressionException("Invalid dynamic Huffman header counts (HLIT/HDIST)");
+      }
+      for (ulong i = 0ul; i < 19ul; i++) {
+        this.clLens[i] = 0u8;
+      }
+      for (ulong i = 0ul; i < hclen; i++) {
+        this.clLens[(ulong) DEFLATE_CL_ORDER[i]] = (ubyte) this.br.readBits(3);
+      }
+      this.clDec.build(this.clLens.buffer, 19ul);
+
+      ulong totalLens = hlit + hdist;
+      ulong idx = 0ul;
+      while (idx < totalLens) {
+        int sym = this.clDec.decodeStream(this.br);
+        if (sym < 16) {
+          this.dynLens[idx] = (ubyte) sym;
+          idx++;
+        } else if (sym == 16) {
+          if (idx == 0ul) {
+            throw new CompressionException("Invalid code-length repeat (symbol 16) at start of table");
+          }
+          ulong rep = (ulong) this.br.readBits(2) + 3ul;
+          if (idx + rep > totalLens) {
+            throw new CompressionException("Dynamic Huffman code-length repeat overflows table");
+          }
+          ubyte prevLen = this.dynLens[idx - 1ul];
+          for (ulong k = 0ul; k < rep; k++) {
+            this.dynLens[idx] = prevLen;
+            idx++;
+          }
+        } else if (sym == 17) {
+          ulong rep = (ulong) this.br.readBits(3) + 3ul;
+          if (idx + rep > totalLens) {
+            throw new CompressionException("Dynamic Huffman zero-run (17) overflows table");
+          }
+          for (ulong k = 0ul; k < rep; k++) {
+            this.dynLens[idx] = 0u8;
+            idx++;
+          }
+        } else if (sym == 18) {
+          ulong rep = (ulong) this.br.readBits(7) + 11ul;
+          if (idx + rep > totalLens) {
+            throw new CompressionException("Dynamic Huffman zero-run (18) overflows table");
+          }
+          for (ulong k = 0ul; k < rep; k++) {
+            this.dynLens[idx] = 0u8;
+            idx++;
+          }
+        } else {
+          throw new CompressionException("Invalid code-length alphabet symbol");
+        }
+      }
+      if (this.dynLens[256] == 0u8) {
+        throw new CompressionException("Dynamic Huffman table missing end-of-block symbol 256");
+      }
+      this.litDec.build(this.dynLens.buffer, hlit);
+      this.distDec.build(this.dynLens.buffer + hlit, hdist);
+      this.state = INFLATE_STATE_HUFFMAN;
+    } else {
+      throw new CompressionException("Invalid DEFLATE block type (BTYPE=3)");
+    }
+  }
+
+  /**
+   * Incrementally inflates up to `maxLen` uncompressed bytes into `dst`, reading
+   * from the underlying `StreamBitReader` only as needed. Returns `0` on EOF.
+   */
+  internal ulong readInto(ubyte* dst, ulong maxLen) {
+    if (maxLen == 0ul || this.state == INFLATE_STATE_DONE) {
+      return 0ul;
+    }
+    ulong written = 0ul;
+
+    while (written < maxLen && this.state != INFLATE_STATE_DONE) {
+      if (this.state == INFLATE_STATE_BLOCK_HEADER) {
+        readBlockHeader();
+      } else if (this.state == INFLATE_STATE_STORED_DATA) {
+        ulong remSpace = maxLen - written;
+        ulong want = this.storedRemaining < remSpace ? this.storedRemaining : remSpace;
+        ulong got = this.br.readAlignedSome(dst + written, want);
+        if (got == 0ul) {
+          throw new CompressionException("Truncated DEFLATE stored block");
+        }
+        check_output_limit(this.totalOut + got, this.maxOutputBytes);
+        recordToWindow(dst + written, got);
+        written += got;
+        this.totalOut += got;
+        this.storedRemaining -= got;
+        if (this.storedRemaining == 0ul) {
+          this.state = INFLATE_STATE_BLOCK_HEADER;
+        }
+      } else if (this.state == INFLATE_STATE_COPY_MATCH) {
+        ulong remSpace = maxLen - written;
+        ulong toEmit = this.matchRemaining < remSpace ? this.matchRemaining : remSpace;
+        ulong wPos = this.winPos;
+        ulong dist = this.matchDist;
+        for (ulong k = 0ul; k < toEmit; k++) {
+          ubyte b = this.window[(wPos - dist) & DEFLATE_WIN_MASK];
+          dst[written] = b;
+          written++;
+          this.window[wPos] = b;
+          wPos = (wPos + 1ul) & DEFLATE_WIN_MASK;
+        }
+        this.winPos = wPos;
+        this.totalOut += toEmit;
+        this.matchRemaining -= toEmit;
+        if (this.matchRemaining == 0ul) {
+          this.state = INFLATE_STATE_HUFFMAN;
+        }
+      } else if (this.state == INFLATE_STATE_HUFFMAN) {
+        while (written < maxLen) {
+          int sym = this.litDec.decodeStream(this.br);
+          if (sym < 256) {
+            check_output_limit(this.totalOut + 1ul, this.maxOutputBytes);
+            ubyte b = (ubyte) sym;
+            dst[written] = b;
+            written++;
+            this.window[this.winPos] = b;
+            this.winPos = (this.winPos + 1ul) & DEFLATE_WIN_MASK;
+            this.totalOut++;
+          } else if (sym == 256) {
+            this.state = INFLATE_STATE_BLOCK_HEADER;
+            break;
+          } else if (sym <= 285) {
+            ulong lenIdx = (ulong) (sym - 257);
+            ulong matchLen = (ulong) DEFLATE_LEN_BASE[lenIdx];
+            int extraLenBits = (int) DEFLATE_LEN_EXTRA[lenIdx];
+            if (extraLenBits > 0) {
+              matchLen += (ulong) this.br.readBits(extraLenBits);
+            }
+            int distSym = this.distDec.decodeStream(this.br);
+            if (distSym < 0 || distSym >= 30) {
+              throw new CompressionException("Invalid distance code in DEFLATE stream");
+            }
+            ulong dist = (ulong) DEFLATE_DIST_BASE[(ulong) distSym];
+            int extraDistBits = (int) DEFLATE_DIST_EXTRA[(ulong) distSym];
+            if (extraDistBits > 0) {
+              dist += (ulong) this.br.readBits(extraDistBits);
+            }
+            if (dist == 0ul || dist > this.totalOut || dist > DEFLATE_WIN_SIZE) {
+              throw new CompressionException("DEFLATE back-reference distance exceeds output history");
+            }
+            check_output_limit(this.totalOut + matchLen, this.maxOutputBytes);
+            this.matchDist = dist;
+            this.matchRemaining = matchLen;
+            this.state = INFLATE_STATE_COPY_MATCH;
+            break;
+          } else {
+            throw new CompressionException("Invalid literal/length code (286/287) in DEFLATE stream");
+          }
+        }
+      }
+    }
+
+    return written;
+  }
+}
+
+private const ulong STREAM_DEF_WIN_CAP   = 65536ul;
+private const ulong STREAM_DEF_LOOKAHEAD = 262ul;
+
+internal class StreamingDeflater {
+  private OutputStream target;
+  private CompressionLevel level;
+  private int maxChain;
+  private boolean useLazy;
+  private BitWriter bw;
+  private ubyte[] win;
+  private ulong winLen;
+  private ulong blockStart;
+  private ulong pos;
+  private int[] head;
+  private int[] prev;
+  private ushort[] tokVal;
+  private ushort[] tokDist;
+  private ulong tokCount;
+  private boolean finishedFlag;
+
+  internal StreamingDeflater(OutputStream target, CompressionLevel level) {
+    this.target = target;
+    this.level = level;
+    int lv = level.value();
+    this.maxChain = lv <= 1 ? 4 : (lv <= 3 ? 16 : (lv <= 6 ? 64 : 256));
+    this.useLazy = lv >= 6;
+    this.bw = new BitWriter(4096ul);
+    this.win = new ubyte[STREAM_DEF_WIN_CAP];
+    this.winLen = 0ul;
+    this.blockStart = 0ul;
+    this.pos = 0ul;
+    this.tokCount = 0ul;
+    this.finishedFlag = false;
+
+    if (level != CompressionLevel.NONE) {
+      this.head = new int[DEFLATE_HASH_SIZE];
+      this.prev = new int[DEFLATE_WIN_SIZE];
+      for (ulong i = 0ul; i < DEFLATE_HASH_SIZE; i++) this.head[i] = -1;
+      for (ulong i = 0ul; i < DEFLATE_WIN_SIZE; i++) this.prev[i] = -1;
+      this.tokVal = new ushort[DEFLATE_MAX_TOKENS];
+      this.tokDist = new ushort[DEFLATE_MAX_TOKENS];
+    } else {
+      this.head = new int[0];
+      this.prev = new int[0];
+      this.tokVal = new ushort[0];
+      this.tokDist = new ushort[0];
+    }
+  }
+
+  private void flushBitWriterOut() {
+    if (this.bw.out.length > 0ul) {
+      this.target.write((const byte*) this.bw.out.data.buffer, 0ul, this.bw.out.length);
+      this.bw.out.length = 0ul;
+    }
+  }
+
+  private void emitStoredBlock(const ubyte* src, ulong len, boolean isFinal) {
+    this.bw.writeBits(isFinal ? 1u32 : 0u32, 3);
+    this.bw.alignByte();
+    ushort len16 = (ushort) len;
+    this.bw.out.pushU16LE(len16);
+    this.bw.out.pushU16LE((ushort) (~len16));
+    if (len > 0ul) {
+      this.bw.out.pushBytes(src, len);
+    }
+    flushBitWriterOut();
+  }
+
+  private void emitActiveBlock(boolean isFinal) {
+    emit_deflate_block(
+      this.bw,
+      this.win.buffer,
+      this.blockStart,
+      this.pos,
+      this.tokVal.buffer,
+      this.tokDist.buffer,
+      this.tokCount,
+      isFinal
+    );
+    this.tokCount = 0ul;
+    this.blockStart = this.pos;
+    flushBitWriterOut();
+  }
+
+  private void slideWindow() {
+    if (this.blockStart < DEFLATE_WIN_SIZE) {
+      if (this.tokCount > 0ul || this.pos > this.blockStart) {
+        emitActiveBlock(false);
+      }
+    }
+    ulong rem = this.winLen - DEFLATE_WIN_SIZE;
+    if (rem > 0ul) {
+      move((void*) this.win.buffer, (const void*) (this.win.buffer + DEFLATE_WIN_SIZE), rem);
+    }
+    this.winLen = rem;
+    this.pos -= DEFLATE_WIN_SIZE;
+    this.blockStart -= DEFLATE_WIN_SIZE;
+
+    int slideI = (int) DEFLATE_WIN_SIZE;
+    for (ulong i = 0ul; i < DEFLATE_HASH_SIZE; i++) {
+      int h = this.head[i];
+      this.head[i] = h >= slideI ? (h - slideI) : -1;
+    }
+    for (ulong i = 0ul; i < DEFLATE_WIN_SIZE; i++) {
+      int p = this.prev[i];
+      this.prev[i] = p >= slideI ? (p - slideI) : -1;
+    }
+  }
+
+  private void compressAvailable(boolean finalDrain) {
+    ulong limit = finalDrain
+      ? this.winLen
+      : (this.winLen > STREAM_DEF_LOOKAHEAD ? (this.winLen - STREAM_DEF_LOOKAHEAD) : 0ul);
+
+    while (this.pos < limit) {
+      uint mdist = 0u32;
+      ulong mlen = find_best_match(
+        this.win.buffer,
+        this.winLen,
+        this.pos,
+        this.head.buffer,
+        this.prev.buffer,
+        this.maxChain,
+        &mdist
+      );
+
+      if (mlen >= 3ul) {
+        if (this.useLazy && mlen < 128ul && this.pos + 1ul < this.winLen) {
+          if (this.pos + 3ul <= this.winLen) {
+            ulong h0 = deflate_hash3(this.win.buffer, this.pos);
+            this.prev[this.pos & DEFLATE_WIN_MASK] = this.head[h0];
+            this.head[h0] = (int) this.pos;
+          }
+          uint ndist = 0u32;
+          ulong nlen = find_best_match(
+            this.win.buffer,
+            this.winLen,
+            this.pos + 1ul,
+            this.head.buffer,
+            this.prev.buffer,
+            this.maxChain,
+            &ndist
+          );
+          if (nlen > mlen + 1ul) {
+            this.tokVal[this.tokCount] = (ushort) this.win[this.pos];
+            this.tokDist[this.tokCount] = 0u16;
+            this.tokCount++;
+            this.pos++;
+            if (this.tokCount >= DEFLATE_MAX_TOKENS || (this.pos - this.blockStart) >= DEFLATE_WIN_SIZE) {
+              emitActiveBlock(false);
+            }
+            this.tokVal[this.tokCount] = (ushort) nlen;
+            this.tokDist[this.tokCount] = (ushort) ndist;
+            this.tokCount++;
+            ulong endM = this.pos + nlen;
+            ulong q = this.pos;
+            while (q < endM) {
+              if (q + 3ul <= this.winLen) {
+                ulong hq = deflate_hash3(this.win.buffer, q);
+                this.prev[q & DEFLATE_WIN_MASK] = this.head[hq];
+                this.head[hq] = (int) q;
+              }
+              q++;
+            }
+            this.pos = endM;
+          } else {
+            this.tokVal[this.tokCount] = (ushort) mlen;
+            this.tokDist[this.tokCount] = (ushort) mdist;
+            this.tokCount++;
+            ulong endM = this.pos + mlen;
+            ulong q = this.pos + 1ul;
+            while (q < endM) {
+              if (q + 3ul <= this.winLen) {
+                ulong hq = deflate_hash3(this.win.buffer, q);
+                this.prev[q & DEFLATE_WIN_MASK] = this.head[hq];
+                this.head[hq] = (int) q;
+              }
+              q++;
+            }
+            this.pos = endM;
+          }
+        } else {
+          this.tokVal[this.tokCount] = (ushort) mlen;
+          this.tokDist[this.tokCount] = (ushort) mdist;
+          this.tokCount++;
+          ulong endM = this.pos + mlen;
+          ulong q = this.pos;
+          while (q < endM) {
+            if (q + 3ul <= this.winLen) {
+              ulong hq = deflate_hash3(this.win.buffer, q);
+              this.prev[q & DEFLATE_WIN_MASK] = this.head[hq];
+              this.head[hq] = (int) q;
+            }
+            q++;
+          }
+          this.pos = endM;
+        }
+      } else {
+        if (this.pos + 3ul <= this.winLen) {
+          ulong h0 = deflate_hash3(this.win.buffer, this.pos);
+          this.prev[this.pos & DEFLATE_WIN_MASK] = this.head[h0];
+          this.head[h0] = (int) this.pos;
+        }
+        this.tokVal[this.tokCount] = (ushort) this.win[this.pos];
+        this.tokDist[this.tokCount] = 0u16;
+        this.tokCount++;
+        this.pos++;
+      }
+
+      if (this.tokCount >= DEFLATE_MAX_TOKENS || (this.pos - this.blockStart) >= DEFLATE_WIN_SIZE) {
+        emitActiveBlock(false);
+      }
+    }
+  }
+
+  internal void write(const ubyte* ptr, ulong length) {
+    if (length == 0ul) {
+      return;
+    }
+    if (this.level == CompressionLevel.NONE) {
+      ulong off = 0ul;
+      while (off < length) {
+        ulong space = DEFLATE_WIN_SIZE - this.winLen;
+        ulong rem = length - off;
+        ulong take = rem < space ? rem : space;
+        copy((void*) (this.win.buffer + this.winLen), (const void*) (ptr + off), take);
+        this.winLen += take;
+        off += take;
+        if (this.winLen == DEFLATE_WIN_SIZE) {
+          emitStoredBlock(this.win.buffer, this.winLen, false);
+          this.winLen = 0ul;
+        }
+      }
+      return;
+    }
+
+    ulong off = 0ul;
+    while (off < length) {
+      ulong space = STREAM_DEF_WIN_CAP - this.winLen;
+      ulong rem = length - off;
+      ulong take = rem < space ? rem : space;
+      copy((void*) (this.win.buffer + this.winLen), (const void*) (ptr + off), take);
+      this.winLen += take;
+      off += take;
+      if (this.winLen == STREAM_DEF_WIN_CAP) {
+        compressAvailable(false);
+        slideWindow();
+      }
+    }
+  }
+
+  internal void finish() {
+    if (this.finishedFlag) {
+      return;
+    }
+    this.finishedFlag = true;
+    if (this.level == CompressionLevel.NONE) {
+      emitStoredBlock(this.win.buffer, this.winLen, true);
+      this.winLen = 0ul;
+      return;
+    }
+    compressAvailable(true);
+    if (this.tokCount > 0ul || this.pos > this.blockStart) {
+      emitActiveBlock(true);
+    } else {
+      emitStoredBlock(this.win.buffer, 0ul, true);
+    }
+    this.bw.alignByte();
+    flushBitWriterOut();
+  }
 }
 
 // ==================== Public DEFLATE / INFLATE API ====================

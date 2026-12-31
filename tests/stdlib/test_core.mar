@@ -99,10 +99,91 @@ void test_maybe_composition_and_suppressed_exceptions() {
   assert_true(caught);
 }
 
+
+void test_char_companion_and_literal_promotion() {
+  // Constants
+  assert_equals(32, char.BITS);
+  assert_equals(4ul, char.BYTES);
+  assert_equals('\0', char.NUL);
+  assert_equals('\uFFFD', char.REPLACEMENT);
+
+  // Code points & UTF-8 lengths (static + essential instance properties)
+  assert_true(char.isValidCodePoint(0u32));
+  assert_true(char.isValidCodePoint(0x10FFFFu32));
+  assert_false(char.isValidCodePoint(0xD800u32));
+  assert_false(char.isValidCodePoint(0xDFFFu32));
+  assert_false(char.isValidCodePoint(0x110000u32));
+
+  char a = char.fromCodePoint(65u32);
+  assert_equals('A', a);
+  assert_equals(65u32, a.codePoint);
+  assert_equals(1ul, a.utf8Length);
+  assert_equals(1ul, char.utf8Length(a));
+
+  char eAcute = 'é';
+  assert_equals(2ul, eAcute.utf8Length);
+  assert_equals(2ul, char.utf8Length(eAcute));
+
+  char euro = '€';
+  assert_equals(3ul, euro.utf8Length);
+  assert_equals(3ul, char.utf8Length(euro));
+
+  char grin = char.fromCodePoint(0x1F600u32);
+  assert_equals(4ul, grin.utf8Length);
+  assert_equals(4ul, char.utf8Length(grin));
+  assert_true(char.tryFromCodePoint(0xD800u32) == null);
+  assert_throws<IllegalArgumentException>(() -> { char.fromCodePoint(0x110000u32); });
+
+  // Classification & conversion static methods
+  assert_true(char.isAscii('~'));
+  assert_false(char.isAscii('é'));
+  assert_true(char.isDigit('0'));
+  assert_true(char.isDigit('9'));
+  assert_false(char.isDigit('a'));
+  assert_true(char.isOctalDigit('7'));
+  assert_false(char.isOctalDigit('8'));
+  assert_true(char.isHexDigit('f'));
+  assert_true(char.isHexDigit('A'));
+  assert_false(char.isHexDigit('g'));
+  assert_true(char.isUppercase('Z'));
+  assert_true(char.isLowercase('z'));
+  assert_true(char.isAlphabetic('m'));
+  assert_true(char.isAlphanumeric('7'));
+  assert_true(char.isWhitespace(' '));
+  assert_true(char.isWhitespace('\t'));
+  assert_true(char.isWhitespace('\n'));
+  assert_true(char.isWhitespace('\u3000'));
+  assert_false(char.isWhitespace('x'));
+  assert_true(char.isControl('\n'));
+  assert_false(char.isControl(' '));
+  assert_true(char.isPrintable('~'));
+  assert_false(char.isPrintable('\t'));
+
+  assert_equals('A', char.toUpper('a'));
+  assert_equals('a', char.toLower('A'));
+  assert_equals('é', char.toUpper('é'));
+  assert_equals(5, char.toDigit('5')!);
+  assert_true(char.toDigit('x') == null);
+  assert_equals(15, char.toDigit('F', 16u32)!);
+  assert_equals(35, char.toDigit('z', 36u32)!);
+  assert_true(char.toDigit('2', 2u32) == null);
+  assert_throws<IllegalArgumentException>(() -> { char.toDigit('0', 1u32); });
+
+  // Char literal promotion & char - '0' -> int
+  ubyte b = 'A';
+  assert_equals(65u8, b);
+  assert_true(b >= 'A' && b <= 'Z');
+  assert_equals((ubyte) 'a', (ubyte) ('A' | 0x20u8));
+  char d = '7';
+  assert_equals(7, d - '0');
+  assert_equals(25, 'Z' - 'A');
+}
+
 int main() {
   test_maybe();
   test_closeable_and_exceptions();
   test_maybe_composition_and_suppressed_exceptions();
+  test_char_companion_and_literal_promotion();
   stdout.println("ALL core tests passed!");
   return 0;
 }

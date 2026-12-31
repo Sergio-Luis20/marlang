@@ -328,8 +328,15 @@ public final class ConstExpressionEvaluator {
                 case LE -> new BoolVal(lc <= rc);
                 case GT -> new BoolVal(lc > rc);
                 case GE -> new BoolVal(lc >= rc);
+                case DASH -> new IntVal(BigInteger.valueOf((long) lc - (long) rc), PrimitiveType.INT);
                 default -> null;
             };
+        }
+
+        if (lv instanceof CharVal(int lc) && rv instanceof IntVal) {
+            lv = new IntVal(BigInteger.valueOf(lc), PrimitiveType.INT);
+        } else if (rv instanceof CharVal(int rc) && lv instanceof IntVal) {
+            rv = new IntVal(BigInteger.valueOf(rc), PrimitiveType.INT);
         }
 
         if (lv instanceof IntVal(BigInteger li, PrimitiveType lpt)

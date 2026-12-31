@@ -1,0 +1,147 @@
+import parent simd;
+
+/**
+ * Runtime CPU SIMD and bit-manipulation instruction set capabilities detected
+ * for the executing processor.
+ *
+ * @see cpu_features
+ * @since 0.1.7
+ */
+struct CpuFeatures {
+  public boolean sse;
+  public boolean sse2;
+  public boolean sse3;
+  public boolean ssse3;
+  public boolean sse41;
+  public boolean sse42;
+  public boolean popcnt;
+  public boolean aes;
+  public boolean avx;
+  public boolean avx2;
+  public boolean fma;
+  public boolean bmi1;
+  public boolean bmi2;
+  public boolean avx512f;
+  public boolean neon;
+
+  public CpuFeatures() {
+    this.sse = false;
+    this.sse2 = false;
+    this.sse3 = false;
+    this.ssse3 = false;
+    this.sse41 = false;
+    this.sse42 = false;
+    this.popcnt = false;
+    this.aes = false;
+    this.avx = false;
+    this.avx2 = false;
+    this.fma = false;
+    this.bmi1 = false;
+    this.bmi2 = false;
+    this.avx512f = false;
+    this.neon = false;
+  }
+
+  /** Preferred vector register width in bytes (`32` if AVX2, `16` if SSE2/NEON, else `16`). */
+  public ulong preferredVectorBytes => avx2 ? 32ul : 16ul;
+}
+
+/**
+ * Queries hardware SIMD and bit-manipulation features supported by the current
+ * CPU and operating system.
+ *
+ * On `x86_64`, executes `cpuid` (and `xgetbv` when `OSXSAVE` is enabled so AVX
+ * and AVX2 flags are only reported when the OS saves YMM/ZMM registers). On
+ * `aarch64`, reports mandatory baseline NEON support.
+ *
+ * @return Snapshot of detected `CpuFeatures`.
+ * @since 0.1.7
+ */
+CpuFeatures cpu_features() {
+  CpuFeatures f = CpuFeatures();
+  const if (TargetPlatform.IS_X86_64) {
+    unsafe {
+      uint maxLeaf = 0u32;
+      uint ebx0 = 0u32;
+      uint ecx0 = 0u32;
+      uint edx0 = 0u32;
+      asm ("intel") volatile {
+        "cpuid"
+      } with {
+        inout eax => maxLeaf,
+        -> ebx => ebx0,
+        inout ecx => ecx0,
+        -> edx => edx0,
+        clobber { cc }
+      }
+
+      boolean osYmm = false;
+      boolean osZmm = false;
+      if (maxLeaf >= 1u32) {
+        uint eax1 = 1u32;
+        uint ebx1 = 0u32;
+        uint ecx1 = 0u32;
+        uint edx1 = 0u32;
+        asm ("intel") volatile {
+          "cpuid"
+        } with {
+          inout eax => eax1,
+          -> ebx => ebx1,
+          inout ecx => ecx1,
+          -> edx => edx1,
+          clobber { cc }
+        }
+        f.sse    = (edx1 & (1u32 << 25u32)) != 0u32;
+        f.sse2   = (edx1 & (1u32 << 26u32)) != 0u32;
+        f.sse3   = (ecx1 & (1u32 << 0u32))  != 0u32;
+        f.ssse3  = (ecx1 & (1u32 << 9u32))  != 0u32;
+        f.sse41  = (ecx1 & (1u32 << 19u32)) != 0u32;
+        f.sse42  = (ecx1 & (1u32 << 20u32)) != 0u32;
+        f.popcnt = (ecx1 & (1u32 << 23u32)) != 0u32;
+        f.aes    = (ecx1 & (1u32 << 25u32)) != 0u32;
+
+        boolean osxsave = (ecx1 & (1u32 << 27u32)) != 0u32;
+        if (osxsave) {
+          uint xcrIdx = 0u32;
+          uint xcrLo = 0u32;
+          uint xcrHi = 0u32;
+          asm ("intel") volatile {
+            "xgetbv"
+          } with {
+            ecx => xcrIdx,
+            -> eax => xcrLo,
+            -> edx => xcrHi,
+            clobber { cc }
+          }
+          osYmm = (xcrLo & 0x6u32) == 0x6u32;
+          osZmm = (xcrLo & 0xE6u32) == 0xE6u32;
+        }
+        f.avx = osYmm && (ecx1 & (1u32 << 28u32)) != 0u32;
+        f.fma = osYmm && (ecx1 & (1u32 << 12u32)) != 0u32;
+      }
+
+      if (maxLeaf >= 7u32) {
+        uint eax7 = 7u32;
+        uint ebx7 = 0u32;
+        uint ecx7 = 0u32;
+        uint edx7 = 0u32;
+        asm ("intel") volatile {
+          "cpuid"
+        } with {
+          inout eax => eax7,
+          -> ebx => ebx7,
+          inout ecx => ecx7,
+          -> edx => edx7,
+          clobber { cc }
+        }
+        f.bmi1    = (ebx7 & (1u32 << 3u32))  != 0u32;
+        f.avx2    = osYmm && (ebx7 & (1u32 << 5u32)) != 0u32;
+        f.bmi2    = (ebx7 & (1u32 << 8u32))  != 0u32;
+        f.avx512f = osZmm && (ebx7 & (1u32 << 16u32)) != 0u32;
+      }
+    }
+  } else const if (TargetPlatform.IS_AARCH64) {
+    f.neon = true;
+  }
+  return f;
+}

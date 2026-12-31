@@ -3,9 +3,9 @@ import parent compression;
 // ==================== DEFLATE Streams (RFC 1951) ====================
 
 /**
- * `OutputStream` wrapper that compresses written bytes into raw RFC 1951
- * DEFLATE format and writes the compressed stream to an underlying `OutputStream`
- * upon `finish()` or `close()`.
+ * `OutputStream` wrapper that incrementally compresses written bytes into raw
+ * RFC 1951 DEFLATE format using a fixed 64 KiB sliding window and writes blocks
+ * directly to the underlying `OutputStream`, finalizing on `finish()` or `close()`.
  *
  * @see DeflateInputStream
  * @see deflate
@@ -13,8 +13,7 @@ import parent compression;
  */
 public class DeflateOutputStream extends OutputStream {
   private OutputStream target;
-  private ByteGrowBuf buffer;
-  private CompressionLevel level;
+  private StreamingDeflater deflater;
   private boolean closeUnderlying;
   private boolean finished;
 
@@ -24,7 +23,7 @@ public class DeflateOutputStream extends OutputStream {
   /**
    * Creates a `DeflateOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination stream receiving raw DEFLATE bytes.
    */
   public DeflateOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
@@ -33,7 +32,7 @@ public class DeflateOutputStream extends OutputStream {
   /**
    * Creates a `DeflateOutputStream` with an explicit compression `level` and closing `out` on `close()`.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination stream receiving raw DEFLATE bytes.
    * @param level Compression level.
    */
   public DeflateOutputStream(OutputStream out, CompressionLevel level) {
@@ -55,8 +54,7 @@ public class DeflateOutputStream extends OutputStream {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
     }
     this.target = out;
-    this.buffer = new ByteGrowBuf(256ul);
-    this.level = level;
+    this.deflater = new StreamingDeflater(out, level);
     this.closeUnderlying = closeUnderlying;
     this.finished = false;
   }
@@ -80,7 +78,7 @@ public class DeflateOutputStream extends OutputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Source buffer pointer cannot be null");
     }
-    buffer.pushBytes((const ubyte*) (ptr + offset), length);
+    deflater.write((const ubyte*) (ptr + offset), length);
     return length;
   }
 
@@ -90,11 +88,12 @@ public class DeflateOutputStream extends OutputStream {
     if (finished) {
       throw new IOException("DeflateOutputStream has already been finished");
     }
-    buffer.pushByte(value);
+    ubyte b = value;
+    deflater.write(&b, 1ul);
   }
 
   /**
-   * Compresses all buffered bytes, writes the raw DEFLATE stream to the
+   * Finalizes the raw DEFLATE stream, writes any remaining blocks to the
    * underlying `OutputStream`, and flushes it without closing it. Idempotent.
    */
   public synchronized void finish() {
@@ -103,10 +102,7 @@ public class DeflateOutputStream extends OutputStream {
       return;
     }
     finished = true;
-    ubyte[] encoded = deflate_raw(buffer.data.buffer, buffer.length, level);
-    if (encoded.length > 0ul) {
-      target.write(encoded);
-    }
+    deflater.finish();
     target.flush();
   }
 
@@ -135,29 +131,22 @@ public class DeflateOutputStream extends OutputStream {
 }
 
 /**
- * `InputStream` wrapper that decompresses raw RFC 1951 DEFLATE bytes from an
- * underlying `InputStream`.
+ * `InputStream` wrapper that incrementally decompresses raw RFC 1951 DEFLATE
+ * bytes from an underlying `InputStream` using a fixed 32 KiB sliding window.
  *
- * @implNote Current implementation decodes eagerly on the first `read()` or
- * `available()` call by reading the underlying stream to EOF and inflating into
- * an internal buffer. Always pass an explicit `maxOutputBytes` cap when reading
- * untrusted inputs to bound memory usage.
  * @see DeflateOutputStream
  * @see inflate
  * @since 0.1.6
  */
 public class DeflateInputStream extends InputStream {
   private InputStream source;
-  private ulong maxOutputBytes;
+  private StreamingInflater inflater;
   private boolean closeUnderlying;
-  private boolean decodedReady;
-  private ubyte[] decoded;
-  private ulong pos;
 
   /**
    * Creates a `DeflateInputStream` with unlimited output and closing `in` on `close()`.
    *
-   * @param in The in (`InputStream`).
+   * @param in Underlying compressed input stream.
    */
   public DeflateInputStream(InputStream in) {
     this(in, 0ul, true);
@@ -166,8 +155,8 @@ public class DeflateInputStream extends InputStream {
   /**
    * Creates a `DeflateInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
    *
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param in Underlying compressed input stream.
+   * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
    */
   public DeflateInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
@@ -176,10 +165,10 @@ public class DeflateInputStream extends InputStream {
   /**
    * Creates a `DeflateInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
    *
+   * @param in Underlying compressed input stream.
+   * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
+   * @param closeUnderlying Whether `close()` also closes `in`.
    * @throws IllegalArgumentException If `in` is `null`.
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
-   * @param closeUnderlying The close underlying (`boolean`).
    */
   public DeflateInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
@@ -188,11 +177,8 @@ public class DeflateInputStream extends InputStream {
       throw new IllegalArgumentException("Source InputStream cannot be null");
     }
     this.source = in;
-    this.maxOutputBytes = maxOutputBytes;
+    this.inflater = new StreamingInflater(new StreamBitReader(in), maxOutputBytes);
     this.closeUnderlying = closeUnderlying;
-    this.decodedReady = false;
-    this.decoded = new ubyte[0];
-    this.pos = 0ul;
   }
 
   @Override
@@ -202,22 +188,15 @@ public class DeflateInputStream extends InputStream {
     }
   }
 
-  private void ensureDecoded() {
-    if (decodedReady) {
-      return;
-    }
-    ubyte[] compressed = source.readAllBytes();
-    decoded = inflate(compressed, maxOutputBytes);
-    pos = 0ul;
-    decodedReady = true;
-  }
-
+  /**
+   * Returns `0` once end-of-stream has been reached, or `1` while additional
+   * decompressed bytes may still be produced (non-blocking; never reads eagerly).
+   */
   @Override
   public ulong available {
     get {
       ensureOpen();
-      ensureDecoded();
-      return pos < decoded.length ? decoded.length - pos : 0ul;
+      return inflater.isDone ? 0ul : 1ul;
     }
   }
 
@@ -230,26 +209,17 @@ public class DeflateInputStream extends InputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Destination buffer pointer cannot be null");
     }
-    ensureDecoded();
-    if (pos >= decoded.length) {
-      return 0ul;
-    }
-    ulong avail = decoded.length - pos;
-    ulong toCopy = length < avail ? length : avail;
-    copy((void*) (ptr + offset), (const void*) (decoded.buffer + pos), toCopy);
-    pos += toCopy;
-    return toCopy;
+    return inflater.readInto((ubyte*) (ptr + offset), length);
   }
 
   @Override
   public synchronized ubyte? readByte() {
     ensureOpen();
-    ensureDecoded();
-    if (pos >= decoded.length) {
+    ubyte b = 0u8;
+    ulong n = inflater.readInto(&b, 1ul);
+    if (n == 0ul) {
       return null;
     }
-    ubyte b = decoded[pos];
-    pos++;
     return b;
   }
 
@@ -268,8 +238,9 @@ public class DeflateInputStream extends InputStream {
 // ==================== Zlib Streams (RFC 1950) ====================
 
 /**
- * `OutputStream` wrapper that compresses written bytes into RFC 1950 Zlib
- * format (DEFLATE payload with Zlib header and trailing Adler-32 checksum).
+ * `OutputStream` wrapper that incrementally compresses written bytes into RFC
+ * 1950 Zlib format (2-byte Zlib header, streaming DEFLATE payload, and trailing
+ * 4-byte big-endian Adler-32 checksum) in O(1) memory.
  *
  * @see ZlibInputStream
  * @see zlib_compress
@@ -277,27 +248,29 @@ public class DeflateInputStream extends InputStream {
  */
 public class ZlibOutputStream extends OutputStream {
   private OutputStream target;
-  private ByteGrowBuf buffer;
+  private StreamingDeflater deflater;
+  private Adler32 adler;
   private CompressionLevel level;
   private boolean closeUnderlying;
+  private boolean headerWritten;
   private boolean finished;
 
   /** Whether the Zlib stream has already been finalized and written. */
   public boolean isFinished => finished;
 
   /**
-   * Creates a `ZlibOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
+   * Creates a `ZlibOutputStream` with `CompressionLevel.DEFAULT` and closing `out` on `close()`.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    */
   public ZlibOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, true);
   }
 
   /**
-   * Creates a `ZlibOutputStream` with an explicit compression `level`.
+   * Creates a `ZlibOutputStream` with explicit `level` and closing `out` on `close()`.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    * @param level Compression level.
    */
   public ZlibOutputStream(OutputStream out, CompressionLevel level) {
@@ -307,10 +280,10 @@ public class ZlibOutputStream extends OutputStream {
   /**
    * Creates a `ZlibOutputStream` with explicit `level` and `closeUnderlying` policy.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    * @param level Compression level.
-   * @param closeUnderlying The close underlying (`boolean`).
-   * @throws IllegalArgumentException If target OutputStream cannot be null.
+   * @param closeUnderlying Whether `close()` also closes `out`.
+   * @throws IllegalArgumentException If `out` is `null`.
    */
   public ZlibOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     super(-1);
@@ -319,9 +292,11 @@ public class ZlibOutputStream extends OutputStream {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
     }
     this.target = out;
-    this.buffer = new ByteGrowBuf(256ul);
+    this.deflater = new StreamingDeflater(out, level);
+    this.adler = new Adler32();
     this.level = level;
     this.closeUnderlying = closeUnderlying;
+    this.headerWritten = false;
     this.finished = false;
   }
 
@@ -330,6 +305,24 @@ public class ZlibOutputStream extends OutputStream {
     if (closed) {
       throw new IOException("ZlibOutputStream is closed");
     }
+  }
+
+  private void ensureHeaderWritten() {
+    if (headerWritten) {
+      return;
+    }
+    headerWritten = true;
+    uint cmf = 0x78u32;
+    int lv = level.value();
+    uint flevel = lv <= 1 ? 0u32 : (lv <= 3 ? 1u32 : (lv <= 6 ? 2u32 : 3u32));
+    uint flg = flevel << 6u32;
+    uint fcheck = (31u32 - (((cmf << 8u32) | flg) % 31u32)) % 31u32;
+    flg |= fcheck;
+
+    ubyte[2] hdr;
+    hdr[0] = (ubyte) cmf;
+    hdr[1] = (ubyte) flg;
+    target.write((const byte*) &hdr[0], 0ul, 2ul);
   }
 
   @Override
@@ -344,7 +337,10 @@ public class ZlibOutputStream extends OutputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Source buffer pointer cannot be null");
     }
-    buffer.pushBytes((const ubyte*) (ptr + offset), length);
+    ensureHeaderWritten();
+    const ubyte* src = (const ubyte*) (ptr + offset);
+    adler.update(src, length);
+    deflater.write(src, length);
     return length;
   }
 
@@ -354,20 +350,28 @@ public class ZlibOutputStream extends OutputStream {
     if (finished) {
       throw new IOException("ZlibOutputStream has already been finished");
     }
-    buffer.pushByte(value);
+    ensureHeaderWritten();
+    ubyte b = value;
+    adler.update(b);
+    deflater.write(&b, 1ul);
   }
 
-  /** Finalizes and writes the complete RFC 1950 Zlib stream to the underlying `OutputStream`. */
+  /** Finalizes the RFC 1950 Zlib stream and writes its Adler-32 trailer. Idempotent. */
   public synchronized void finish() {
     ensureOpen();
     if (finished) {
       return;
     }
     finished = true;
-    ubyte[] encoded = zlib_compress_raw(buffer.data.buffer, buffer.length, level);
-    if (encoded.length > 0ul) {
-      target.write(encoded);
-    }
+    ensureHeaderWritten();
+    deflater.finish();
+    uint checksum = adler.value;
+    ubyte[4] trailer;
+    trailer[0] = (ubyte) ((checksum >> 24u32) & 0xFFu32);
+    trailer[1] = (ubyte) ((checksum >> 16u32) & 0xFFu32);
+    trailer[2] = (ubyte) ((checksum >> 8u32) & 0xFFu32);
+    trailer[3] = (ubyte) (checksum & 0xFFu32);
+    target.write((const byte*) &trailer[0], 0ul, 4ul);
     target.flush();
   }
 
@@ -396,29 +400,27 @@ public class ZlibOutputStream extends OutputStream {
 }
 
 /**
- * `InputStream` wrapper that decompresses RFC 1950 Zlib data and validates its
- * header checksum and trailing Adler-32 checksum.
+ * `InputStream` wrapper that incrementally decompresses RFC 1950 Zlib data in
+ * O(1) memory, validating the header checksum on first read and the trailing
+ * Adler-32 checksum upon completing the DEFLATE stream.
  *
- * @implNote Current implementation decodes eagerly on the first `read()` or
- * `available()` call by reading the underlying stream to EOF and inflating into
- * an internal buffer. Always pass an explicit `maxOutputBytes` cap when reading
- * untrusted inputs to bound memory usage.
  * @see ZlibOutputStream
  * @see zlib_decompress
  * @since 0.1.6
  */
 public class ZlibInputStream extends InputStream {
   private InputStream source;
-  private ulong maxOutputBytes;
+  private StreamBitReader br;
+  private StreamingInflater inflater;
+  private Adler32 adler;
   private boolean closeUnderlying;
-  private boolean decodedReady;
-  private ubyte[] decoded;
-  private ulong pos;
+  private boolean headerRead;
+  private boolean finished;
 
   /**
    * Creates a `ZlibInputStream` with unlimited output and closing `in` on `close()`.
    *
-   * @param in The in (`InputStream`).
+   * @param in Underlying Zlib input stream.
    */
   public ZlibInputStream(InputStream in) {
     this(in, 0ul, true);
@@ -427,8 +429,8 @@ public class ZlibInputStream extends InputStream {
   /**
    * Creates a `ZlibInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
    *
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param in Underlying Zlib input stream.
+   * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
    */
   public ZlibInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
@@ -437,10 +439,10 @@ public class ZlibInputStream extends InputStream {
   /**
    * Creates a `ZlibInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
    *
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
-   * @param closeUnderlying The close underlying (`boolean`).
-   * @throws IllegalArgumentException If source InputStream cannot be null.
+   * @param in Underlying Zlib input stream.
+   * @param maxOutputBytes Maximum allowed decompressed output size (`0` = unlimited).
+   * @param closeUnderlying Whether `close()` also closes `in`.
+   * @throws IllegalArgumentException If `in` is `null`.
    */
   public ZlibInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
@@ -449,11 +451,12 @@ public class ZlibInputStream extends InputStream {
       throw new IllegalArgumentException("Source InputStream cannot be null");
     }
     this.source = in;
-    this.maxOutputBytes = maxOutputBytes;
+    this.br = new StreamBitReader(in);
+    this.inflater = new StreamingInflater(this.br, maxOutputBytes);
+    this.adler = new Adler32();
     this.closeUnderlying = closeUnderlying;
-    this.decodedReady = false;
-    this.decoded = new ubyte[0];
-    this.pos = 0ul;
+    this.headerRead = false;
+    this.finished = false;
   }
 
   @Override
@@ -463,22 +466,47 @@ public class ZlibInputStream extends InputStream {
     }
   }
 
-  private void ensureDecoded() {
-    if (decodedReady) {
+  private void ensureHeaderRead() {
+    if (headerRead) {
       return;
     }
-    ubyte[] compressed = source.readAllBytes();
-    decoded = zlib_decompress(compressed, maxOutputBytes);
-    pos = 0ul;
-    decodedReady = true;
+    uint cmf = (uint) br.readAlignedByte("Truncated Zlib stream (missing CMF header byte)");
+    uint flg = (uint) br.readAlignedByte("Truncated Zlib stream (missing FLG header byte)");
+    if ((cmf & 0x0Fu32) != 8u32) {
+      throw new CompressionException("Unsupported Zlib compression method (expected 8 / DEFLATE)");
+    }
+    if ((cmf >> 4u32) > 7u32) {
+      throw new CompressionException("Invalid Zlib window size (CINFO > 7)");
+    }
+    if ((((cmf << 8u32) | flg) % 31u32) != 0u32) {
+      throw new CompressionException("Invalid Zlib header checksum (FCHECK)");
+    }
+    if ((flg & 0x20u32) != 0u32) {
+      throw new CompressionException("Zlib preset dictionaries (FDICT) are not supported");
+    }
+    headerRead = true;
   }
 
+  private void finishAndVerifyTrailer() {
+    if (finished) {
+      return;
+    }
+    uint expectedAdler = br.readAlignedU32BE("Truncated Zlib Adler-32 trailer");
+    if (adler.value != expectedAdler) {
+      throw new CompressionException("Zlib Adler-32 checksum mismatch");
+    }
+    finished = true;
+  }
+
+  /**
+   * Returns `0` once end-of-stream has been reached, or `1` while additional
+   * decompressed bytes may still be produced (non-blocking; never reads eagerly).
+   */
   @Override
   public ulong available {
     get {
       ensureOpen();
-      ensureDecoded();
-      return pos < decoded.length ? decoded.length - pos : 0ul;
+      return finished ? 0ul : 1ul;
     }
   }
 
@@ -491,26 +519,32 @@ public class ZlibInputStream extends InputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Destination buffer pointer cannot be null");
     }
-    ensureDecoded();
-    if (pos >= decoded.length) {
+    if (finished) {
       return 0ul;
     }
-    ulong avail = decoded.length - pos;
-    ulong toCopy = length < avail ? length : avail;
-    copy((void*) (ptr + offset), (const void*) (decoded.buffer + pos), toCopy);
-    pos += toCopy;
-    return toCopy;
+    ensureHeaderRead();
+    ubyte* dst = (ubyte*) (ptr + offset);
+    ulong n = inflater.readInto(dst, length);
+    if (n > 0ul) {
+      adler.update(dst, n);
+    }
+    if (inflater.isDone) {
+      finishAndVerifyTrailer();
+    }
+    return n;
   }
 
   @Override
   public synchronized ubyte? readByte() {
     ensureOpen();
-    ensureDecoded();
-    if (pos >= decoded.length) {
+    if (finished) {
       return null;
     }
-    ubyte b = decoded[pos];
-    pos++;
+    ubyte b = 0u8;
+    ulong n = read((byte*) &b, 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
     return b;
   }
 
@@ -529,11 +563,12 @@ public class ZlibInputStream extends InputStream {
 // ==================== Gzip Streams (RFC 1952) ====================
 
 /**
- * `OutputStream` wrapper that compresses written bytes into an RFC 1952 Gzip
- * member (with optional filename, comment, and mtime metadata).
+ * `OutputStream` wrapper that incrementally compresses written bytes into an
+ * RFC 1952 Gzip member (with optional filename, comment, and mtime metadata)
+ * in O(1) memory.
  *
  * Passing `closeUnderlying = false` allows writing multiple concatenated Gzip
- * members sequentially to the same destination stream.
+ * members to the same underlying stream.
  *
  * @see GzipInputStream
  * @see gzip_compress
@@ -541,21 +576,24 @@ public class ZlibInputStream extends InputStream {
  */
 public class GzipOutputStream extends OutputStream {
   private OutputStream target;
-  private ByteGrowBuf buffer;
+  private StreamingDeflater deflater;
+  private Crc32 crc;
+  private ulong rawByteCount;
   private CompressionLevel level;
   private string filename;
   private string comment;
   private uint mtime;
   private boolean closeUnderlying;
+  private boolean headerWritten;
   private boolean finished;
 
   /** Whether the Gzip member has already been finalized and written. */
   public boolean isFinished => finished;
 
   /**
-   * Creates a `GzipOutputStream` using `CompressionLevel.DEFAULT` and closing `out` on `close()`.
+   * Creates a `GzipOutputStream` with `CompressionLevel.DEFAULT` and no extra metadata.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    */
   public GzipOutputStream(OutputStream out) {
     this(out, CompressionLevel.DEFAULT, "", "", 0u32, true);
@@ -564,7 +602,7 @@ public class GzipOutputStream extends OutputStream {
   /**
    * Creates a `GzipOutputStream` with an explicit compression `level`.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    * @param level Compression level.
    */
   public GzipOutputStream(OutputStream out, CompressionLevel level) {
@@ -574,25 +612,24 @@ public class GzipOutputStream extends OutputStream {
   /**
    * Creates a `GzipOutputStream` with explicit `level` and `closeUnderlying` policy.
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    * @param level Compression level.
-   * @param closeUnderlying The close underlying (`boolean`).
+   * @param closeUnderlying Whether `close()` also closes `out`.
    */
   public GzipOutputStream(OutputStream out, CompressionLevel level, boolean closeUnderlying) {
     this(out, level, "", "", 0u32, closeUnderlying);
   }
 
   /**
-   * Creates a `GzipOutputStream` with explicit `level`, header metadata
-   * (`filename`, `comment`, Unix `mtime`), and `closeUnderlying` policy.
+   * Creates a `GzipOutputStream` with full header metadata (`filename`, `comment`, `mtime`).
    *
-   * @param out The out (`OutputStream`).
+   * @param out Destination output stream.
    * @param level Compression level.
-   * @param filename The filename (`string`).
-   * @param comment The comment (`string`).
-   * @param mtime The mtime (`uint`).
-   * @param closeUnderlying The close underlying (`boolean`).
-   * @throws IllegalArgumentException If target OutputStream cannot be null.
+   * @param filename Optional original filename stored in `FNAME`.
+   * @param comment Optional comment stored in `FCOMMENT`.
+   * @param mtime Unix modification timestamp in seconds (`0` = unset).
+   * @param closeUnderlying Whether `close()` also closes `out`.
+   * @throws IllegalArgumentException If `out` is `null`.
    */
   public GzipOutputStream(
     OutputStream out,
@@ -608,12 +645,15 @@ public class GzipOutputStream extends OutputStream {
       throw new IllegalArgumentException("Target OutputStream cannot be null");
     }
     this.target = out;
-    this.buffer = new ByteGrowBuf(256ul);
+    this.deflater = new StreamingDeflater(out, level);
+    this.crc = new Crc32();
+    this.rawByteCount = 0ul;
     this.level = level;
     this.filename = filename;
     this.comment = comment;
     this.mtime = mtime;
     this.closeUnderlying = closeUnderlying;
+    this.headerWritten = false;
     this.finished = false;
   }
 
@@ -621,6 +661,45 @@ public class GzipOutputStream extends OutputStream {
   protected void ensureOpen() {
     if (closed) {
       throw new IOException("GzipOutputStream is closed");
+    }
+  }
+
+  private void ensureHeaderWritten() {
+    if (headerWritten) {
+      return;
+    }
+    headerWritten = true;
+
+    ubyte flg = 0u8;
+    if (filename.length > 0ul) {
+      flg |= 0x08u8; // FNAME
+    }
+    if (comment.length > 0ul) {
+      flg |= 0x10u8; // FCOMMENT
+    }
+    int lv = level.value();
+    ubyte xfl = lv >= 9 ? 2u8 : (lv <= 1 ? 4u8 : 0u8);
+
+    ubyte[10] hdr;
+    hdr[0] = 0x1Fu8;
+    hdr[1] = 0x8Bu8;
+    hdr[2] = 8u8;
+    hdr[3] = flg;
+    hdr[4] = (ubyte) (mtime & 0xFFu32);
+    hdr[5] = (ubyte) ((mtime >> 8u32) & 0xFFu32);
+    hdr[6] = (ubyte) ((mtime >> 16u32) & 0xFFu32);
+    hdr[7] = (ubyte) ((mtime >> 24u32) & 0xFFu32);
+    hdr[8] = xfl;
+    hdr[9] = 255u8; // OS = unknown (portable)
+    target.write((const byte*) &hdr[0], 0ul, 10ul);
+
+    if (filename.length > 0ul) {
+      target.write((const byte*) filename.buffer, 0ul, filename.length);
+      target.writeByte(0u8);
+    }
+    if (comment.length > 0ul) {
+      target.write((const byte*) comment.buffer, 0ul, comment.length);
+      target.writeByte(0u8);
     }
   }
 
@@ -636,7 +715,11 @@ public class GzipOutputStream extends OutputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Source buffer pointer cannot be null");
     }
-    buffer.pushBytes((const ubyte*) (ptr + offset), length);
+    ensureHeaderWritten();
+    const ubyte* src = (const ubyte*) (ptr + offset);
+    crc.update(src, length);
+    rawByteCount += length;
+    deflater.write(src, length);
     return length;
   }
 
@@ -646,20 +729,34 @@ public class GzipOutputStream extends OutputStream {
     if (finished) {
       throw new IOException("GzipOutputStream has already been finished");
     }
-    buffer.pushByte(value);
+    ensureHeaderWritten();
+    ubyte b = value;
+    crc.update(b);
+    rawByteCount++;
+    deflater.write(&b, 1ul);
   }
 
-  /** Finalizes and writes the complete RFC 1952 Gzip member to the underlying `OutputStream`. */
+  /** Finalizes and writes the remaining DEFLATE blocks and 8-byte CRC-32/ISIZE trailer. Idempotent. */
   public synchronized void finish() {
     ensureOpen();
     if (finished) {
       return;
     }
     finished = true;
-    ubyte[] encoded = gzip_compress_raw(buffer.data.buffer, buffer.length, level, filename, comment, mtime);
-    if (encoded.length > 0ul) {
-      target.write(encoded);
-    }
+    ensureHeaderWritten();
+    deflater.finish();
+    uint checksum = crc.value;
+    uint isize = (uint) (rawByteCount & 0xFFFFFFFFul);
+    ubyte[8] trailer;
+    trailer[0] = (ubyte) (checksum & 0xFFu32);
+    trailer[1] = (ubyte) ((checksum >> 8u32) & 0xFFu32);
+    trailer[2] = (ubyte) ((checksum >> 16u32) & 0xFFu32);
+    trailer[3] = (ubyte) ((checksum >> 24u32) & 0xFFu32);
+    trailer[4] = (ubyte) (isize & 0xFFu32);
+    trailer[5] = (ubyte) ((isize >> 8u32) & 0xFFu32);
+    trailer[6] = (ubyte) ((isize >> 16u32) & 0xFFu32);
+    trailer[7] = (ubyte) ((isize >> 24u32) & 0xFFu32);
+    target.write((const byte*) &trailer[0], 0ul, 8ul);
     target.flush();
   }
 
@@ -688,31 +785,32 @@ public class GzipOutputStream extends OutputStream {
 }
 
 /**
- * `InputStream` wrapper that decompresses RFC 1952 Gzip archives (including
- * concatenated multi-member archives) and exposes the first member's parsed
- * `GzipHeader`.
+ * `InputStream` wrapper that incrementally decompresses RFC 1952 Gzip archives
+ * (including concatenated multi-member archives) in O(1) memory, exposing the
+ * first member's parsed `GzipHeader` without eagerly consuming the payload.
  *
- * @implNote Current implementation decodes eagerly on the first `read()`,
- * `header()`, or `available()` call by reading the underlying stream to EOF and
- * inflating into an internal buffer. Always pass an explicit `maxOutputBytes`
- * cap when reading untrusted inputs to bound memory usage.
  * @see GzipOutputStream
  * @see gzip_decompress
  * @since 0.1.6
  */
 public class GzipInputStream extends InputStream {
   private InputStream source;
+  private StreamBitReader br;
+  private StreamingInflater inflater;
+  private Crc32 memberCrc;
+  private ulong memberOutBytes;
+  private ulong totalOutBytes;
   private ulong maxOutputBytes;
   private boolean closeUnderlying;
-  private boolean decodedReady;
+  private boolean headerParsed;
+  private boolean memberActive;
+  private boolean eofReached;
   private GzipHeader firstHeader;
-  private ubyte[] decoded;
-  private ulong pos;
 
   /**
    * Creates a `GzipInputStream` with unlimited output and closing `in` on `close()`.
    *
-   * @param in The in (`InputStream`).
+   * @param in Underlying Gzip input stream.
    */
   public GzipInputStream(InputStream in) {
     this(in, 0ul, true);
@@ -721,8 +819,8 @@ public class GzipInputStream extends InputStream {
   /**
    * Creates a `GzipInputStream` with an explicit `maxOutputBytes` limit (`0` = unlimited).
    *
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
+   * @param in Underlying Gzip input stream.
+   * @param maxOutputBytes Maximum total allowed decompressed output size (`0` = unlimited).
    */
   public GzipInputStream(InputStream in, ulong maxOutputBytes) {
     this(in, maxOutputBytes, true);
@@ -731,10 +829,10 @@ public class GzipInputStream extends InputStream {
   /**
    * Creates a `GzipInputStream` with explicit `maxOutputBytes` and `closeUnderlying` policy.
    *
-   * @param in The in (`InputStream`).
-   * @param maxOutputBytes The max output bytes (`ulong`).
-   * @param closeUnderlying The close underlying (`boolean`).
-   * @throws IllegalArgumentException If source InputStream cannot be null.
+   * @param in Underlying Gzip input stream.
+   * @param maxOutputBytes Maximum total allowed decompressed output size (`0` = unlimited).
+   * @param closeUnderlying Whether `close()` also closes `in`.
+   * @throws IllegalArgumentException If `in` is `null`.
    */
   public GzipInputStream(InputStream in, ulong maxOutputBytes, boolean closeUnderlying) {
     super(-1);
@@ -743,12 +841,17 @@ public class GzipInputStream extends InputStream {
       throw new IllegalArgumentException("Source InputStream cannot be null");
     }
     this.source = in;
+    this.br = new StreamBitReader(in);
+    this.inflater = new StreamingInflater(this.br, maxOutputBytes);
+    this.memberCrc = new Crc32();
+    this.memberOutBytes = 0ul;
+    this.totalOutBytes = 0ul;
     this.maxOutputBytes = maxOutputBytes;
     this.closeUnderlying = closeUnderlying;
-    this.decodedReady = false;
+    this.headerParsed = false;
+    this.memberActive = false;
+    this.eofReached = false;
     this.firstHeader = GzipHeader();
-    this.decoded = new ubyte[0];
-    this.pos = 0ul;
   }
 
   @Override
@@ -758,32 +861,157 @@ public class GzipInputStream extends InputStream {
     }
   }
 
-  private void ensureDecoded() {
-    if (decodedReady) {
-      return;
+  private string readStreamCString(Crc32 hcrc, string fieldName) {
+    ByteGrowBuf buf = new ByteGrowBuf(32ul);
+    while (true) {
+      int b = br.tryReadAlignedByte();
+      if (b < 0) {
+        throw new CompressionException("Unterminated Gzip header field: " + fieldName);
+      }
+      ubyte ub = (ubyte) b;
+      hcrc.update(ub);
+      if (ub == 0u8) {
+        break;
+      }
+      buf.pushByte(ub);
     }
-    ubyte[] compressed = source.readAllBytes();
-    firstHeader = gzip_read_header(compressed);
-    decoded = gzip_decompress(compressed, maxOutputBytes);
-    pos = 0ul;
-    decodedReady = true;
+    if (buf.length == 0ul) {
+      return "";
+    }
+    return string.fromBytes(buf.toByteArray());
   }
 
-  /** Parsed RFC 1952 header of the first Gzip member in this stream. */
+  private boolean startNextMember(boolean isFirst) {
+    int id1 = br.tryReadAlignedByte();
+    if (id1 < 0) {
+      if (isFirst) {
+        throw new CompressionException("Truncated Gzip header (fewer than 10 bytes)");
+      }
+      eofReached = true;
+      memberActive = false;
+      return false;
+    }
+
+    ubyte[10] fixedHdr;
+    fixedHdr[0] = (ubyte) id1;
+    br.readAlignedExact(&fixedHdr[1], 9ul, "Truncated Gzip header (fewer than 10 bytes)");
+
+    if (fixedHdr[0] != 0x1Fu8 || fixedHdr[1] != 0x8Bu8) {
+      throw new CompressionException("Invalid Gzip magic bytes (expected 0x1F 0x8B)");
+    }
+    if (fixedHdr[2] != 8u8) {
+      throw new CompressionException("Unsupported Gzip compression method (expected 8 / DEFLATE)");
+    }
+    ubyte flg = fixedHdr[3];
+    if ((flg & 0xE0u8) != 0u8) {
+      throw new CompressionException("Invalid Gzip header: reserved flag bits are set");
+    }
+
+    Crc32 hcrc = new Crc32();
+    hcrc.update(&fixedHdr[0], 10ul);
+
+    GzipHeader hdr = GzipHeader();
+    hdr.flags = flg;
+    hdr.mtime = ((uint) fixedHdr[4])
+      | (((uint) fixedHdr[5]) << 8u32)
+      | (((uint) fixedHdr[6]) << 16u32)
+      | (((uint) fixedHdr[7]) << 24u32);
+    hdr.extraFlags = fixedHdr[8];
+    hdr.os = fixedHdr[9];
+    hdr.isText = (flg & 0x01u8) != 0u8;
+    hdr.hasHeaderCrc = (flg & 0x02u8) != 0u8;
+
+    if ((flg & 0x04u8) != 0u8) { // FEXTRA
+      ubyte[2] xlBytes;
+      br.readAlignedExact(&xlBytes[0], 2ul, "Truncated Gzip FEXTRA length");
+      hcrc.update(&xlBytes[0], 2ul);
+      ulong xlen = (ulong) (((ushort) xlBytes[0]) | (((ushort) xlBytes[1]) << 8u16));
+      ubyte[] ex = new ubyte[xlen];
+      if (xlen > 0ul) {
+        br.readAlignedExact(ex.buffer, xlen, "Truncated Gzip FEXTRA payload");
+        hcrc.update(ex.buffer, xlen);
+      }
+      hdr.extra = ex;
+    }
+
+    if ((flg & 0x08u8) != 0u8) { // FNAME
+      hdr.filename = readStreamCString(hcrc, "FNAME");
+    }
+
+    if ((flg & 0x10u8) != 0u8) { // FCOMMENT
+      hdr.comment = readStreamCString(hcrc, "FCOMMENT");
+    }
+
+    if ((flg & 0x02u8) != 0u8) { // FHCRC
+      ushort expectedHcrc = br.readAlignedU16LE("Truncated Gzip FHCRC field");
+      ushort actualHcrc = (ushort) (hcrc.value & 0xFFFFu32);
+      if (actualHcrc != expectedHcrc) {
+        throw new CompressionException("Gzip header CRC-16 (FHCRC) mismatch");
+      }
+    }
+
+    if (isFirst) {
+      firstHeader = hdr;
+      headerParsed = true;
+    }
+
+    ulong remainingBudget = 0ul;
+    if (maxOutputBytes > 0ul) {
+      if (totalOutBytes > maxOutputBytes) {
+        throw new CompressionException(
+          "Decompressed output exceeds configured maximum of \{maxOutputBytes} bytes"
+        );
+      }
+      remainingBudget = maxOutputBytes - totalOutBytes;
+      if (remainingBudget == 0ul) {
+        // Still allow a 0-byte member; any emitted byte will trip the check below.
+        remainingBudget = 1ul;
+      }
+    }
+
+    memberCrc.reset();
+    memberOutBytes = 0ul;
+    inflater.resetForNextMember(remainingBudget);
+    memberActive = true;
+    return true;
+  }
+
+  private void verifyMemberTrailer() {
+    uint expectedCrc = br.readAlignedU32LE("Truncated Gzip trailer (expected 8 bytes for CRC32 + ISIZE)");
+    uint expectedIsize = br.readAlignedU32LE("Truncated Gzip trailer (expected 8 bytes for CRC32 + ISIZE)");
+    if (memberCrc.value != expectedCrc) {
+      throw new CompressionException("Gzip CRC-32 checksum mismatch");
+    }
+    uint actualIsize = (uint) (memberOutBytes & 0xFFFFFFFFul);
+    if (actualIsize != expectedIsize) {
+      throw new CompressionException("Gzip ISIZE length mismatch");
+    }
+    memberActive = false;
+  }
+
+  /**
+   * Parsed RFC 1952 header of the first Gzip member in this stream.
+   * Reads only the header bytes without eagerly decompressing the payload.
+   */
   public GzipHeader header {
     get {
       ensureOpen();
-      ensureDecoded();
+      if (!headerParsed) {
+        startNextMember(true);
+      }
       return firstHeader;
     }
   }
 
+  /**
+   * Returns `0` once end-of-stream has been reached across all Gzip members, or
+   * `1` while additional decompressed bytes may still be produced (non-blocking).
+   */
   @Override
   public ulong available {
     get {
       ensureOpen();
-      ensureDecoded();
-      return pos < decoded.length ? decoded.length - pos : 0ul;
+      return eofReached ? 0ul : 1ul;
     }
   }
 
@@ -796,26 +1024,49 @@ public class GzipInputStream extends InputStream {
     if (ptr == null) {
       throw new IllegalArgumentException("Destination buffer pointer cannot be null");
     }
-    ensureDecoded();
-    if (pos >= decoded.length) {
+    if (eofReached) {
       return 0ul;
     }
-    ulong avail = decoded.length - pos;
-    ulong toCopy = length < avail ? length : avail;
-    copy((void*) (ptr + offset), (const void*) (decoded.buffer + pos), toCopy);
-    pos += toCopy;
-    return toCopy;
+
+    ubyte* dst = (ubyte*) (ptr + offset);
+    while (!eofReached) {
+      if (!memberActive) {
+        if (!startNextMember(!headerParsed)) {
+          return 0ul;
+        }
+      }
+      ulong n = inflater.readInto(dst, length);
+      if (n > 0ul) {
+        if (maxOutputBytes > 0ul && n > maxOutputBytes - totalOutBytes) {
+          throw new CompressionException(
+            "Decompressed output exceeds configured maximum of \{maxOutputBytes} bytes"
+          );
+        }
+        memberCrc.update(dst, n);
+        memberOutBytes += n;
+        totalOutBytes += n;
+      }
+      if (inflater.isDone) {
+        verifyMemberTrailer();
+      }
+      if (n > 0ul) {
+        return n;
+      }
+    }
+    return 0ul;
   }
 
   @Override
   public synchronized ubyte? readByte() {
     ensureOpen();
-    ensureDecoded();
-    if (pos >= decoded.length) {
+    if (eofReached) {
       return null;
     }
-    ubyte b = decoded[pos];
-    pos++;
+    ubyte b = 0u8;
+    ulong n = read((byte*) &b, 0ul, 1ul);
+    if (n == 0ul) {
+      return null;
+    }
     return b;
   }
 

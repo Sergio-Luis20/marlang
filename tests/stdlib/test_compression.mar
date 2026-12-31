@@ -276,7 +276,7 @@ void test_compression_streams() {
   assert_true(defSink.size > 0ul);
 
   try (DeflateInputStream dis = new DeflateInputStream(new ByteArrayInputStream(defSink.toByteArray()))) {
-    assert_equals(payload.length + 1ul, dis.available);
+    assert_true(dis.available > 0ul);
     ubyte? first = dis.readByte();
     assert_true(first != null);
     assert_equals((ubyte) 'S', first!);
@@ -285,6 +285,7 @@ void test_compression_streams() {
     assert_equals(payload.length, moved);
     assert_equals(payload + "!", "S" + rest.toString());
     assert_true(dis.readByte() == null);
+    assert_equals(0ul, dis.available);
   }
 
   // 2. ZlibOutputStream + ZlibInputStream + zip-bomb guard

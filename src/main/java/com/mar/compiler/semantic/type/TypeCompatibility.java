@@ -117,7 +117,7 @@ public final class TypeCompatibility {
             return false;
         }
         switch (target) {
-            case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && sp.isInteger() -> {
+            case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar()) -> {
                 return tp.fitsIn(intLiteralValue);
             }
             case PrimitiveType tp when intLiteralValue != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isInteger() -> {

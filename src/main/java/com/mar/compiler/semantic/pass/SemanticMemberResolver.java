@@ -1202,13 +1202,22 @@ final class SemanticMemberResolver {
         if (staticPropOpt.isPresent()) {
             CompositeSemanticType.PropertyInfo prop = staticPropOpt.get();
             if (!prop.isStatic()) {
-                model.diagnostics().error(
-                        "E3083",
-                        expr.identifier().pos(),
-                        "Cannot access instance property '" + memberName + "' on type '" + owner.name() + "'."
-                );
-                return ErrorType.INSTANCE;
+                boolean hasStaticMethodOverload = context.isExpectingCallee()
+                        && (!owner.resolveStaticMethodsInHierarchy(memberName).isEmpty()
+                        || !owner.resolveGenericStaticMethodsInHierarchy(memberName).isEmpty());
+                if (!hasStaticMethodOverload) {
+                    model.diagnostics().error(
+                            "E3083",
+                            expr.identifier().pos(),
+                            "Cannot access instance property '" + memberName + "' on type '" + owner.name() + "'."
+                    );
+                    return ErrorType.INSTANCE;
+                }
+                staticPropOpt = Optional.empty();
             }
+        }
+        if (staticPropOpt.isPresent()) {
+            CompositeSemanticType.PropertyInfo prop = staticPropOpt.get();
             if (!sa.validatePropertyAccess(prop, owner, false, expr.identifier().pos(), context, expr, false)) {
                 return ErrorType.INSTANCE;
             }

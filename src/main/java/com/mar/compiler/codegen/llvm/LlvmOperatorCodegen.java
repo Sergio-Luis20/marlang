@@ -170,12 +170,13 @@ final class LlvmOperatorCodegen {
             return emitRelationalComparison(op, left, right, fn);
         }
         if (op == TokenType.BIT_LSHIFT || op == TokenType.BIT_RSHIFT) {
-            LlvmValue rConv = convertValue(right, left.semanticType(), fn);
+            LlvmValue lConv = convertValue(left, resultType, fn);
+            LlvmValue rConv = convertValue(right, resultType, fn);
             String inst = op == TokenType.BIT_LSHIFT ? "shl"
-                    : (left.semanticType().isSignedInteger() ? "ashr" : "lshr");
+                    : (resultType.isSignedInteger() ? "ashr" : "lshr");
             String res = fn.nextTemp("sh");
-            fn.emit(res + " = " + inst + " " + left.llvmType() + " " + left.operand() + ", " + rConv.operand());
-            return new LlvmValue(left.llvmType(), res, left.semanticType());
+            fn.emit(res + " = " + inst + " " + lConv.llvmType() + " " + lConv.operand() + ", " + rConv.operand());
+            return new LlvmValue(lConv.llvmType(), res, resultType);
         }
 
         LlvmValue lConv = convertValue(left, resultType, fn);
@@ -703,7 +704,7 @@ final class LlvmOperatorCodegen {
 
     private boolean isMixedSignedUnsigned(SemanticType left, SemanticType right) {
         return left instanceof PrimitiveType lp && right instanceof PrimitiveType rp
-                && lp.isInteger() && rp.isInteger()
+                && (lp.isInteger() || lp.isChar()) && (rp.isInteger() || rp.isChar())
                 && lp.isSignedInteger() != rp.isSignedInteger();
     }
 

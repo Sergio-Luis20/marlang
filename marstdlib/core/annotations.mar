@@ -276,3 +276,19 @@ annotation FullArgs {
 })
 annotation OpenForMetacode {
 }
+
+/**
+ * Binds a bodyless free function directly to a compiler-recognized LLVM or SIMD
+ * intrinsic lowered inline at call sites (no external C symbol is linked).
+ *
+ * Supported families include bitwise LLVM intrinsics (`"llvm.bswap"`,
+ * `"llvm.ctpop"`, `"llvm.ctlz"`, `"llvm.cttz"`, `"llvm.bitreverse"`,
+ * `"llvm.fshl"`, `"llvm.fshr"`) and portable SIMD vector operations (`"simd.*"`).
+ *
+ * @since 0.1.7
+ */
+@Retention(RetentionPolicy.SOURCE)
+@Target({ ElementType.FUNCTION })
+annotation Intrinsic {
+  string value;
+}

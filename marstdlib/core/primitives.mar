@@ -765,6 +765,218 @@ private struct Char {
 
   /** Maximum Unicode scalar value (`'\U0010FFFF'`). */
   public static const char MAX_VALUE = '\U0010FFFF';
+
+  /** NUL character (`'\0'`). */
+  public static const char NUL = '\0';
+
+  /** Unicode replacement character (`'\uFFFD'`). */
+  public static const char REPLACEMENT = '\uFFFD';
+
+  /** Numeric Unicode scalar value (`uint`) of this `char`. */
+  public uint codePoint => (uint) _value;
+
+  /** Number of UTF-8 bytes (`1`..`4`) required to encode this `char`. */
+  public ulong utf8Length {
+    get {
+      uint cp = (uint) _value;
+      if (cp <= 0x7Fu32) return 1ul;
+      if (cp <= 0x7FFu32) return 2ul;
+      if (cp <= 0xFFFFu32) return 3ul;
+      return 4ul;
+    }
+  }
+
+  /**
+   * Returns `true` if `cp` is a valid Unicode scalar value (`0x0000..0x10FFFF`,
+   * excluding UTF-16 surrogates `0xD800..0xDFFF`).
+   *
+   * @param cp Candidate Unicode code point.
+   * @return `true` if valid, `false` otherwise.
+   * @since 0.1.7
+   */
+  public static boolean isValidCodePoint(uint cp) {
+    return cp <= 0x10FFFFu32 && (cp < 0xD800u32 || cp > 0xDFFFu32);
+  }
+
+  /**
+   * Converts a validated Unicode scalar value `cp` into a `char`.
+   *
+   * @param cp Unicode scalar value (`0x0000..0x10FFFF`, non-surrogate).
+   * @return The corresponding `char`.
+   * @throws IllegalArgumentException If `cp` is outside `0..0x10FFFF` or is a surrogate.
+   * @since 0.1.7
+   */
+  public static char fromCodePoint(uint cp) {
+    if (!isValidCodePoint(cp)) {
+      throw new IllegalArgumentException("Invalid Unicode scalar value");
+    }
+    return (char) cp;
+  }
+
+  /**
+   * Attempts to convert `cp` into a `char`, returning `null` if invalid.
+   *
+   * @param cp Candidate Unicode code point.
+   * @return The corresponding `char`, or `null` if `cp` is invalid.
+   * @since 0.1.7
+   */
+  public static char? tryFromCodePoint(uint cp) {
+    if (!isValidCodePoint(cp)) {
+      return null;
+    }
+    return (char) cp;
+  }
+
+  /**
+   * Returns the number of UTF-8 bytes (`1`..`4`) required to encode `c`.
+   *
+   * @param c Character to inspect.
+   * @return UTF-8 encoded length in bytes.
+   * @since 0.1.7
+   */
+  public static ulong utf8Length(char c) {
+    uint cp = (uint) c;
+    if (cp <= 0x7Fu32) return 1ul;
+    if (cp <= 0x7FFu32) return 2ul;
+    if (cp <= 0xFFFFu32) return 3ul;
+    return 4ul;
+  }
+
+  /** Returns `true` if `c` is a 7-bit ASCII character (`0x00..0x7F`). */
+  public static boolean isAscii(char c) {
+    return (uint) c <= 0x7Fu32;
+  }
+
+  /** Returns `true` if `c` is an ASCII decimal digit (`'0'..'9'`). */
+  public static boolean isDigit(char c) {
+    return c >= '0' && c <= '9';
+  }
+
+  /** Returns `true` if `c` is an ASCII octal digit (`'0'..'7'`). */
+  public static boolean isOctalDigit(char c) {
+    return c >= '0' && c <= '7';
+  }
+
+  /** Returns `true` if `c` is an ASCII hexadecimal digit (`'0'..'9'`, `'a'..'f'`, `'A'..'F'`). */
+  public static boolean isHexDigit(char c) {
+    return (c >= '0' && c <= '9')
+      || (c >= 'a' && c <= 'f')
+      || (c >= 'A' && c <= 'F');
+  }
+
+  /** Returns `true` if `c` is an ASCII uppercase letter (`'A'..'Z'`). */
+  public static boolean isUppercase(char c) {
+    return c >= 'A' && c <= 'Z';
+  }
+
+  /** Returns `true` if `c` is an ASCII lowercase letter (`'a'..'z'`). */
+  public static boolean isLowercase(char c) {
+    return c >= 'a' && c <= 'z';
+  }
+
+  /** Returns `true` if `c` is an ASCII letter (`'A'..'Z'` or `'a'..'z'`). */
+  public static boolean isAlphabetic(char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  }
+
+  /** Returns `true` if `c` is an ASCII letter or decimal digit. */
+  public static boolean isAlphanumeric(char c) {
+    return isAlphabetic(c) || isDigit(c);
+  }
+
+  /**
+   * Returns `true` if `c` is ASCII or common Unicode whitespace
+   * (`' '`, `'\t'`, `'\n'`, `'\r'`, `'\v'`, `'\f'`, NBSP `0x00A0`,
+   * NEL `0x0085`, Unicode spaces `0x2000..0x200A`, `0x2028`, `0x2029`, `0x3000`).
+   */
+  public static boolean isWhitespace(char c) {
+    uint cp = (uint) c;
+    if (cp == 0x20u32 || (cp >= 0x09u32 && cp <= 0x0Du32)) {
+      return true;
+    }
+    if (cp < 0x80u32) {
+      return false;
+    }
+    return cp == 0x85u32
+      || cp == 0xA0u32
+      || cp == 0x1680u32
+      || (cp >= 0x2000u32 && cp <= 0x200Au32)
+      || cp == 0x2028u32
+      || cp == 0x2029u32
+      || cp == 0x202Fu32
+      || cp == 0x205Fu32
+      || cp == 0x3000u32;
+  }
+
+  /** Returns `true` if `c` is an ASCII/C1 control character (`0x00..0x1F` or `0x7F..0x9F`). */
+  public static boolean isControl(char c) {
+    uint cp = (uint) c;
+    return cp <= 0x1Fu32 || (cp >= 0x7Fu32 && cp <= 0x9Fu32);
+  }
+
+  /** Returns `true` if `c` is a printable ASCII graphic or space (`0x20..0x7E`). */
+  public static boolean isPrintable(char c) {
+    uint cp = (uint) c;
+    return cp >= 0x20u32 && cp <= 0x7Eu32;
+  }
+
+  /** Converts ASCII lowercase `'a'..'z'` to `'A'..'Z'`; returns all other characters unchanged. */
+  public static char toUpper(char c) {
+    if (c >= 'a' && c <= 'z') {
+      return (char) ((uint) c - 32u32);
+    }
+    return c;
+  }
+
+  /** Converts ASCII uppercase `'A'..'Z'` to `'a'..'z'`; returns all other characters unchanged. */
+  public static char toLower(char c) {
+    if (c >= 'A' && c <= 'Z') {
+      return (char) ((uint) c + 32u32);
+    }
+    return c;
+  }
+
+  /**
+   * Returns the numeric value (`0`..`9`) of an ASCII decimal digit, or `null` if `c` is not a digit.
+   *
+   * @param c Character to convert.
+   * @return Digit value in `0..9`, or `null`.
+   * @since 0.1.7
+   */
+  public static int? toDigit(char c) {
+    if (c >= '0' && c <= '9') {
+      return c - '0';
+    }
+    return null;
+  }
+
+  /**
+   * Returns the numeric value (`0`..`radix - 1`) of `c` in base `radix` (`2`..`36`),
+   * or `null` if `c` is not a valid digit in that radix.
+   *
+   * @param c Character to convert.
+   * @param radix Base in `[2, 36]`.
+   * @return Digit value, or `null` if not a valid digit in `radix`.
+   * @throws IllegalArgumentException If `radix < 2` or `radix > 36`.
+   * @since 0.1.7
+   */
+  public static int? toDigit(char c, uint radix) {
+    if (radix < 2u32 || radix > 36u32) {
+      throw new IllegalArgumentException("Radix must be in [2, 36]");
+    }
+    int val = -1;
+    if (c >= '0' && c <= '9') {
+      val = c - '0';
+    } else if (c >= 'a' && c <= 'z') {
+      val = (c - 'a') + 10;
+    } else if (c >= 'A' && c <= 'Z') {
+      val = (c - 'A') + 10;
+    }
+    if (val < 0 || (uint) val >= radix) {
+      return null;
+    }
+    return val;
+  }
 }
 
 /**

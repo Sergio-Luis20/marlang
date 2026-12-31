@@ -3166,10 +3166,19 @@ public final class DeclarationCollector {
 
         boolean isExpect = PlatformFilter.hasExpect(fn.annotations());
         boolean isActual = PlatformFilter.hasActual(fn.annotations());
+        Optional<AnnotationUse> intrinsicAnno = findAnnotation(fn.annotations(), "Intrinsic");
+        boolean isIntrinsic = intrinsicAnno.isPresent();
         if (isExpect && isActual) {
             model.diagnostics().error("E2070", namePos, "Function '" + name + "' cannot be annotated with both '@Expect' and '@Actual'.");
         }
-        if (isExtern) {
+        if (isIntrinsic) {
+            if (fn.body() != null) {
+                model.diagnostics().error("E2074", intrinsicAnno.get().pos(), "'@Intrinsic' function '" + name + "' must not have a body.");
+            }
+            if (isExtern || isExpect || isActual) {
+                model.diagnostics().error("E2074", intrinsicAnno.get().pos(), "'@Intrinsic' function '" + name + "' cannot also be 'extern', '@Expect', or '@Actual'.");
+            }
+        } else if (isExtern) {
             if (fn.body() != null) {
                 model.diagnostics().error("E2002", namePos, "Extern function '" + name + "' cannot have a body.");
             }
@@ -3231,7 +3240,17 @@ public final class DeclarationCollector {
         ResolvedParams resolved = resolveParameters(name, fn.parameters(), isExtern && !isCoreInternalHook);
         FunctionSemanticType signature = new FunctionSemanticType(returnType, resolved.types(), resolved.variadic());
         List<CompositeSemanticType> thrownTypes = resolveThrownTypes(fn.thrownTypes());
-        FunctionSymbol.InlineMode fnInline = extractInlineMode(fn.annotations(), fn.body() == null, isExtern, isExpect, "function '" + name + "'");
+        String intrinsicName = null;
+        if (isIntrinsic) {
+            if (isAsync) {
+                model.diagnostics().error("E2074", intrinsicAnno.get().pos(), "'@Intrinsic' function '" + name + "' cannot be 'async'.");
+            }
+            if (isUnsafeCall) {
+                model.diagnostics().error("E2074", intrinsicAnno.get().pos(), "'@Intrinsic' function '" + name + "' cannot be annotated with '@UnsafeCall'.");
+            }
+            intrinsicName = extractIntrinsicName(intrinsicAnno.get(), name, signature);
+        }
+        FunctionSymbol.InlineMode fnInline = extractInlineMode(fn.annotations(), fn.body() == null && !isIntrinsic, isExtern, isExpect || isIntrinsic, "function '" + name + "'");
         FunctionSymbol symbol = new FunctionSymbol(
                 name,
                 signature,
@@ -3241,7 +3260,8 @@ public final class DeclarationCollector {
                 fn.body() != null,
                 thrownTypes,
                 isUnsafeCall,
-                fnInline
+                fnInline,
+                intrinsicName
         );
 
         List<FunctionSymbol> existing = model.moduleScope().resolveLocalFunctions(name);
@@ -3791,6 +3811,37 @@ public final class DeclarationCollector {
             };
         }
         return FunctionSymbol.InlineMode.HINT;
+    }
+
+    private String extractIntrinsicName(AnnotationUse use, String fnName, FunctionSemanticType signature) {
+        List<AnnotationUse.AnnotationArgument> args = use.arguments();
+        if (args.size() != 1) {
+            model.diagnostics().error("E2074", use.pos(), "'@Intrinsic' on '" + fnName + "' requires exactly 1 string literal argument.");
+            return null;
+        }
+        AnnotationUse.AnnotationArgument arg = args.getFirst();
+        if (arg.isNamed() && !"value".equals(arg.name().lexeme())) {
+            model.diagnostics().error("E2074", arg.name().pos(), "Unknown argument '" + arg.name().lexeme() + "' on '@Intrinsic'.");
+            return null;
+        }
+        if (!(arg.value() instanceof LiteralExpression lit)) {
+            model.diagnostics().error("E2074", arg.value().pos(), "'@Intrinsic' argument must be a string literal.");
+            return null;
+        }
+        DiagnosticBag tmp = new DiagnosticBag();
+        LiteralDecoder.DecodeResult dec = LiteralDecoder.decode(lit.token(), tmp);
+        if (tmp.hasErrors() || !(dec.decoded() instanceof DecodedLiteral.StringLiteral sl)
+                || sl.prefix() == DecodedLiteral.StringPrefix.C) {
+            model.diagnostics().error("E2074", arg.value().pos(), "'@Intrinsic' argument must be a Mar string literal.");
+            return null;
+        }
+        String intrinsicName = sl.value();
+        Optional<String> validationError = IntrinsicRegistry.validate(intrinsicName, signature);
+        if (validationError.isPresent()) {
+            model.diagnostics().error("E2074", use.pos(), validationError.get());
+            return null;
+        }
+        return intrinsicName;
     }
 
     private static Optional<AnnotationUse> findAnnotation(List<AnnotationUse> annotations, String simpleName) {

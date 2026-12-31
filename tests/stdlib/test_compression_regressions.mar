@@ -60,11 +60,203 @@ void test_compression_size_limit_exact_boundary() {
   assert_throws<CompressionException>(() -> { gzip_decompress(gzipData, input.length - 1ul); });
 }
 
+
+// Chunked counting InputStream to prove incremental O(1)-memory streaming:
+// delivers at most `maxChunk` bytes per read() call and tracks total source bytes consumed.
+class ChunkedCountingInputStream extends InputStream {
+  private ubyte[] src;
+  private ulong cursor;
+  private ulong maxChunk;
+  public ulong bytesReadFromSource;
+  public ulong readCalls;
+
+  public ChunkedCountingInputStream(ubyte[] src, ulong maxChunk) {
+    super(-1);
+    this.ownsFd = false;
+    this.src = src;
+    this.cursor = 0ul;
+    this.maxChunk = maxChunk > 0ul ? maxChunk : 1ul;
+    this.bytesReadFromSource = 0ul;
+    this.readCalls = 0ul;
+  }
+
+  @Override
+  protected void ensureOpen() {
+    if (closed) {
+      throw new IOException("ChunkedCountingInputStream is closed");
+    }
+  }
+
+  @Override
+  public synchronized ulong read(byte* ptr, ulong offset, ulong length) {
+    ensureOpen();
+    readCalls++;
+    if (length == 0ul || cursor >= src.length) {
+      return 0ul;
+    }
+    ulong rem = src.length - cursor;
+    ulong take = length < rem ? length : rem;
+    if (take > maxChunk) {
+      take = maxChunk;
+    }
+    for (ulong i = 0ul; i < take; i++) {
+      ptr[offset + i] = (byte) src[cursor + i];
+    }
+    cursor += take;
+    bytesReadFromSource += take;
+    return take;
+  }
+
+  @Override
+  public synchronized void close() {
+    closed = true;
+  }
+}
+
+ubyte[] build_large_mixed_payload(ulong size) {
+  ubyte[] data = new ubyte[size];
+  ulong st = 0x1234_5678_9ABC_DEF0ul;
+  for (ulong i = 0ul; i < size; i++) {
+    // Mix pseudo-random segments and compressible runs so compressed output spans multiple 8 KiB chunks
+    if ((i & 511ul) < 200ul) {
+      st = st * 6364136223846793005ul + 1442695040888963407ul;
+      data[i] = (ubyte) ((st >> 24) & 0xFFul);
+    } else {
+      data[i] = (ubyte) ('A' + (int) ((i / 7ul) % 26ul));
+    }
+  }
+  return data;
+}
+
+void test_incremental_streaming_does_not_read_whole_source_upfront() {
+  // 140 KiB mixed payload -> spans multiple 32 KiB LZ77 sliding windows and > 40 KiB compressed output!
+  ubyte[] original = build_large_mixed_payload(140ul * 1024ul);
+
+  // 1. Streaming DeflateOutputStream (writes in 13 KiB chunks across sliding window boundaries)
+  ByteArrayOutputStream defSink = new ByteArrayOutputStream();
+  try (DeflateOutputStream dos = new DeflateOutputStream(defSink, CompressionLevel.DEFAULT)) {
+    ulong off = 0ul;
+    while (off < original.length) {
+      ulong rem = original.length - off;
+      ulong step = rem < 13000ul ? rem : 13000ul;
+      dos.write((const byte*) original.buffer, off, step);
+      off += step;
+    }
+  }
+  ubyte[] deflated = defSink.toByteArray();
+  assert_true(deflated.length > 24000ul);
+
+  // Reading 1 byte from DeflateInputStream must NOT consume the entire compressed stream!
+  ChunkedCountingInputStream defSrc = new ChunkedCountingInputStream(deflated, 1024ul);
+  try (DeflateInputStream dis = new DeflateInputStream(defSrc)) {
+    assert_true(dis.available > 0ul);
+    assert_equals(0ul, defSrc.bytesReadFromSource); // available() must not read eagerly!
+
+    ubyte? b0 = dis.readByte();
+    assert_true(b0 != null);
+    assert_equals(original[0], b0!);
+    assert_true(defSrc.bytesReadFromSource < deflated.length / 2ul);
+
+    // Read remainder in small uneven chunks (317 bytes) and verify exact byte-for-byte match
+    ubyte[] restored = new ubyte[original.length];
+    restored[0] = b0!;
+    ulong pos = 1ul;
+    while (pos < original.length) {
+      ulong rem = original.length - pos;
+      ulong want = rem < 317ul ? rem : 317ul;
+      ulong n = dis.read((byte*) restored.buffer, pos, want);
+      assert_true(n > 0ul);
+      pos += n;
+    }
+    assert_true(dis.readByte() == null);
+    assert_equals(0ul, dis.available);
+    for (ulong i = 0ul; i < original.length; i++) {
+      assert_equals(original[i], restored[i]);
+    }
+  }
+
+  // 2. Streaming ZlibOutputStream + ZlibInputStream with 7-byte source chunks
+  ByteArrayOutputStream zSink = new ByteArrayOutputStream();
+  try (ZlibOutputStream zos = new ZlibOutputStream(zSink, CompressionLevel.FAST)) {
+    zos.write(original);
+  }
+  ubyte[] zBytes = zSink.toByteArray();
+  ChunkedCountingInputStream zSrc = new ChunkedCountingInputStream(zBytes, 7ul);
+  try (ZlibInputStream zis = new ZlibInputStream(zSrc)) {
+    assert_equals(0ul, zSrc.bytesReadFromSource);
+    ubyte? zb0 = zis.readByte();
+    assert_true(zb0 != null);
+    assert_equals(original[0], zb0!);
+    assert_true(zSrc.bytesReadFromSource < zBytes.length / 2ul);
+
+    ubyte[] rest = zis.readAllBytes();
+    assert_equals(original.length - 1ul, rest.length);
+    for (ulong i = 0ul; i < rest.length; i++) {
+      assert_equals(original[i + 1ul], rest[i]);
+    }
+    assert_equals(0ul, zis.available);
+  }
+
+  // Corrupted Zlib Adler-32 trailer must still be caught on streaming EOF
+  ubyte[] badZ = new ubyte[zBytes.length];
+  for (ulong i = 0ul; i < zBytes.length; i++) badZ[i] = zBytes[i];
+  badZ[badZ.length - 1ul] = badZ[badZ.length - 1ul] ^ 0xFFu8;
+  assert_throws<CompressionException>(() -> {
+    try (ZlibInputStream zis = new ZlibInputStream(new ChunkedCountingInputStream(badZ, 128ul))) {
+      zis.readAllBytes();
+    }
+  });
+
+  // 3. Streaming GzipOutputStream (multi-member) + GzipInputStream with 1-byte source chunks
+  ByteArrayOutputStream gzSink = new ByteArrayOutputStream();
+  try (GzipOutputStream g1 = new GzipOutputStream(gzSink, CompressionLevel.DEFAULT, "m1.bin", "first", 1700001111u32, false)) {
+    g1.write((const byte*) original.buffer, 0ul, 70000ul);
+  }
+  try (GzipOutputStream g2 = new GzipOutputStream(gzSink, CompressionLevel.NONE, "m2.bin", "second", 1700002222u32, true)) {
+    g2.write((const byte*) original.buffer, 70000ul, original.length - 70000ul);
+  }
+  ubyte[] gzBytes = gzSink.toByteArray();
+
+  // Accessing gis.header reads ONLY the header, not the payload!
+  ChunkedCountingInputStream gzSrc = new ChunkedCountingInputStream(gzBytes, 1ul);
+  try (GzipInputStream gis = new GzipInputStream(gzSrc)) {
+    assert_equals(0ul, gzSrc.bytesReadFromSource);
+    GzipHeader hdr = gis.header;
+    assert_equals("m1.bin", hdr.filename);
+    assert_equals("first", hdr.comment);
+    assert_equals(1700001111u32, hdr.mtime);
+    assert_true(gzSrc.bytesReadFromSource < 64ul);
+
+    ubyte? gb0 = gis.readByte();
+    assert_true(gb0 != null);
+    assert_equals(original[0], gb0!);
+    assert_true(gzSrc.bytesReadFromSource < gzBytes.length / 4ul);
+
+    ubyte[] gzRest = gis.readAllBytes();
+    assert_equals(original.length - 1ul, gzRest.length);
+    for (ulong i = 0ul; i < gzRest.length; i++) {
+      assert_equals(original[i + 1ul], gzRest[i]);
+    }
+    assert_equals(0ul, gis.available);
+  }
+
+  // Exact maxOutputBytes boundary across multi-member streaming Gzip
+  try (GzipInputStream gisExact = new GzipInputStream(new ChunkedCountingInputStream(gzBytes, 512ul), original.length)) {
+    assert_equals(original.length, gisExact.readAllBytes().length);
+  }
+  assert_throws<CompressionException>(() -> {
+    try (GzipInputStream gisTooSmall = new GzipInputStream(new ChunkedCountingInputStream(gzBytes, 512ul), original.length - 1ul)) {
+      gisTooSmall.readAllBytes();
+    }
+  });
+}
+
 int main() {
   test_zip_utf8_empty_and_replaced_entries();
   test_zip_path_validation_and_total_output_limit();
   test_invalid_and_truncated_archive_headers();
   test_compression_size_limit_exact_boundary();
+  test_incremental_streaming_does_not_read_whole_source_upfront();
   stdout.println("Compression regression tests passed!");
   return 0;
 }

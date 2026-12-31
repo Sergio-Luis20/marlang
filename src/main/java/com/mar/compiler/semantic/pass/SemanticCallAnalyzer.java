@@ -1225,7 +1225,12 @@ final class SemanticCallAnalyzer {
                     .filter(c -> c.signature().equals(expectedFn))
                     .toList();
             if (exact.size() == 1) {
-                return exact.getFirst();
+                FunctionSymbol chosen = exact.getFirst();
+                if (chosen.isIntrinsic()) {
+                    model.diagnostics().error("E2074", pos, "Intrinsic function '" + name + "' cannot be used as a function value; call it directly.");
+                    return null;
+                }
+                return chosen;
             }
             if (exact.isEmpty()) {
                 model.diagnostics().error(
@@ -1238,7 +1243,12 @@ final class SemanticCallAnalyzer {
         }
 
         if (candidates.size() == 1) {
-            return candidates.getFirst();
+            FunctionSymbol chosen = candidates.getFirst();
+            if (chosen.isIntrinsic()) {
+                model.diagnostics().error("E2074", pos, "Intrinsic function '" + name + "' cannot be used as a function value; call it directly.");
+                return null;
+            }
+            return chosen;
         }
 
         model.diagnostics().error(

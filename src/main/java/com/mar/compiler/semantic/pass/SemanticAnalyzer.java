@@ -2543,7 +2543,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case DASH -> checkSub(expr, leftType, leftLit, rightType, rightLit);
             case STAR, SLASH, PERCENT -> checkNumericBinary(expr, leftType, leftLit, rightType, rightLit);
             case AMPERSAND, BAR, XOR -> checkBitwiseBinary(expr, leftType, leftLit, rightType, rightLit);
-            case BIT_LSHIFT, BIT_RSHIFT -> checkShiftBinary(expr, leftType, rightType);
+            case BIT_LSHIFT, BIT_RSHIFT -> checkShiftBinary(expr, leftType, leftLit, rightType, rightLit);
             case EQ, DIFF -> {
                 if (!areEqualityCompatible(leftType, leftLit, rightType, rightLit)) {
                     model.diagnostics().error(
@@ -2862,7 +2862,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             case DASH_EQ -> checkSubTypes(expr.operator().pos(), targetType, null, effectiveValType, valueLit);
             case STAR_EQ, SLASH_EQ, PERCENT_EQ -> checkNumericTypes(expr.operator(), targetType, null, effectiveValType, valueLit);
             case AMPERSAND_EQ, BAR_EQ, XOR_EQ, NOT_EQ -> checkBitwiseTypes(expr.operator(), targetType, null, effectiveValType, valueLit);
-            case BIT_LSHIFT_EQ, BIT_RSHIFT_EQ -> checkShiftTypes(expr.operator(), targetType, valueType);
+            case BIT_LSHIFT_EQ, BIT_RSHIFT_EQ -> checkShiftTypes(expr.operator(), targetType, null, valueType, valueLit);
             case AND_EQ, OR_EQ -> {
                 if (!targetType.isBoolean() || !valueType.isBoolean()) {
                     model.diagnostics().error("E3023", expr.operator().pos(), "Operator '" + expr.operator().lexeme() + "' requires 'boolean' operands.");
@@ -4722,6 +4722,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             return PrimitiveType.LONG;
         }
+        if (left.isChar() && right.isChar()) {
+            return PrimitiveType.INT;
+        }
         Optional<PrimitiveType> common = resolveCommonNumericWithLiterals(left, leftLit, right, rightLit);
         if (common.isPresent()) {
             return common.get();
@@ -4758,7 +4761,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     private SemanticType checkBitwiseTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
-        if (left.isInteger() && right.isInteger()) {
+        boolean leftIntOrCharLit = left.isInteger() || (left.isChar() && leftLit != null);
+        boolean rightIntOrCharLit = right.isInteger() || (right.isChar() && rightLit != null);
+        if (leftIntOrCharLit && rightIntOrCharLit && (left.isInteger() || right.isInteger())) {
             Optional<PrimitiveType> common = resolveCommonNumericWithLiterals(left, leftLit, right, rightLit);
             if (common.isPresent()) {
                 return common.get();
@@ -4772,13 +4777,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkShiftBinary(BinaryExpression expr, SemanticType left, SemanticType right) {
-        return checkShiftTypes(expr.operator(), left, right);
+    private SemanticType checkShiftBinary(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+        return checkShiftTypes(expr.operator(), left, leftLit, right, rightLit);
     }
 
-    private SemanticType checkShiftTypes(Token op, SemanticType left, SemanticType right) {
-        if (left.isInteger() && right.isInteger()) {
-            return left;
+    private SemanticType checkShiftTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+        boolean leftIntOrCharLit = left.isInteger() || (left.isChar() && leftLit != null);
+        boolean rightIntOrCharLit = right.isInteger() || (right.isChar() && rightLit != null);
+        if (leftIntOrCharLit && rightIntOrCharLit && (left.isInteger() || right.isInteger())) {
+            return left.isChar() ? PrimitiveType.INT : left;
         }
         model.diagnostics().error(
                 "E3028",
@@ -4865,6 +4872,14 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 return Optional.of(rp);
             }
         }
+        if (left instanceof PrimitiveType lp && lp.isChar() && leftLit != null
+                && right instanceof PrimitiveType rp && rp.isInteger()) {
+            return Optional.of(rp.fitsIn(leftLit) ? rp : PrimitiveType.INT);
+        }
+        if (right instanceof PrimitiveType rp && rp.isChar() && rightLit != null
+                && left instanceof PrimitiveType lp && lp.isInteger()) {
+            return Optional.of(lp.fitsIn(rightLit) ? lp : PrimitiveType.INT);
+        }
         return Optional.empty();
     }
 
@@ -4882,6 +4897,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return left.isNullable();
         }
         if (left.isInteger() && right.isInteger()) {
+            return true;
+        }
+        if ((left.isInteger() && right.isChar() && rightLit != null)
+                || (right.isInteger() && left.isChar() && leftLit != null)) {
             return true;
         }
         if (left.isNumeric() && right.isNumeric()) {
@@ -4910,6 +4929,10 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private boolean areRelationalCompatible(SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
         if (left.isInteger() && right.isInteger()) {
+            return true;
+        }
+        if ((left.isInteger() && right.isChar() && rightLit != null)
+                || (right.isInteger() && left.isChar() && leftLit != null)) {
             return true;
         }
         if (left.isNumeric() && right.isNumeric()) {
@@ -5121,10 +5144,15 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     }
 
     BigInteger extractIntLiteralValue(Expression expr) {
-        if (expr instanceof LiteralExpression lit
-                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
-                && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.IntLiteral(BigInteger value1)) {
-            return value1;
+        if (expr instanceof LiteralExpression lit) {
+            DecodedLiteral dec = model.getDecodedLiteral(lit).orElse(null);
+            if (dec instanceof DecodedLiteral.IntLiteral(BigInteger value1)
+                    && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())) {
+                return value1;
+            }
+            if (dec instanceof DecodedLiteral.CharLiteral(int codePoint)) {
+                return BigInteger.valueOf(codePoint);
+            }
         }
         if (expr instanceof UnaryExpression(Token operator, Expression operand) && operand instanceof LiteralExpression lit
                 && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())

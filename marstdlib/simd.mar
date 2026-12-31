@@ -1,0 +1,25 @@
+/**module
+ * Portable SIMD vector types, masks, CPU feature detection, and vectorized
+ * bulk operations lowered directly to native LLVM vector instructions (`<N x T>`).
+ *
+ * Provides:
+ * - **CPU Feature Detection:** `CpuFeatures` and `cpu_features()` (runtime
+ *   `cpuid` + `xgetbv` on `x86_64`, baseline NEON on `aarch64`);
+ * - **Lane Masks:** `SimdMask` bitmask operations (`any`, `all`, `none`,
+ *   `count()`, `firstSet()`, `lastSet()`, `clearLowest()`, `test(lane)`);
+ * - **128-bit Portable Vectors (SSE2 / NEON):** `U8x16`, `I8x16`, `U16x8`,
+ *   `I16x8`, `U32x4`, `I32x4`, `U64x2`, `I64x2`, `F32x4`, `F64x2`;
+ * - **256-bit Wide Vectors (AVX2 / split 2x128):** `U8x32`, `I32x8`, `U32x8`,
+ *   `I64x4`, `U64x4`, `F32x8`, `F64x4`;
+ * - **Vectorized Kernels:** `simd_find_byte`, `simd_find_any_byte2`,
+ *   `simd_find_any_byte3`, `simd_count_byte`, `simd_equal_bytes`,
+ *   `simd_is_ascii`, `simd_xor_bytes`, `simd_sum_i32`, `simd_sum_f32`,
+ *   `simd_sum_f64`, `simd_dot_f32`, and `simd_dot_f64`.
+ *
+ * @since 0.1.7
+ */
+
+import bytes;
+import mem;
+
+import child simd.*;

@@ -156,7 +156,7 @@ public final class OverloadResolver {
         }
         if (arg.intLiteralValue() != null
                 && target instanceof PrimitiveType tp && tp.isInteger()
-                && source instanceof PrimitiveType sp && sp.isInteger()) {
+                && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar())) {
             return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
         }
         if (arg.floatLiteral() != null
