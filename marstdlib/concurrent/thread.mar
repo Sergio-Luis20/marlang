@@ -15,14 +15,13 @@ internal class ThreadState implements ExecutionContext {
   internal AtomicBool interruptedFlag;
   internal AtomicBool finishedFlag;
   internal long wakeEvent;
-  internal long doneEvent;
+  internal DoneSignal doneSignal;
   internal Throwable uncaughtError;
   internal ArrayList<Runnable> exitHooks;
   internal ArrayList<AmbientCarrier> activeAmbients;
   internal AmbientSnapshot[] inheritedAmbients;
   internal FiberState activeFiber;
   internal AsyncRuntime activeAsyncRuntime;
-  internal ArrayList<FiberState> doneFiberWaiters;
 
   internal ThreadState(string nameVal) {
     this.taskId = allocate_task_id();
@@ -31,14 +30,13 @@ internal class ThreadState implements ExecutionContext {
     this.interruptedFlag = new AtomicBool(false);
     this.finishedFlag = new AtomicBool(false);
     this.wakeEvent = native_event_create();
-    this.doneEvent = native_event_create();
+    this.doneSignal = new DoneSignal();
     this.uncaughtError = null;
     this.exitHooks = new ArrayList<Runnable>(4);
     this.activeAmbients = new ArrayList<AmbientCarrier>(4);
     this.inheritedAmbients = new AmbientSnapshot[0];
     this.activeFiber = null;
     this.activeAsyncRuntime = null;
-    this.doneFiberWaiters = new ArrayList<FiberState>(2);
   }
 
   @Override
@@ -106,25 +104,36 @@ internal class ThreadState implements ExecutionContext {
 
   internal void interrupt() {
     interruptedFlag.store(true);
-    native_event_signal(wakeEvent);
+    synchronized (this) {
+      if (wakeEvent != 0l) {
+        native_event_signal(wakeEvent);
+      }
+    }
   }
 
   internal void markFinished() {
     finishedFlag.store(true);
-    native_event_signal(doneEvent);
-    FiberState[] fw;
+    doneSignal.signal();
+  }
+
+  internal void disposeWakeEvent() {
+    long h = 0l;
     synchronized (this) {
-      fw = doneFiberWaiters.toArray();
-      doneFiberWaiters.clear();
+      h = wakeEvent;
+      wakeEvent = 0l;
     }
-    for (ulong i = 0ul; i < fw.length; i++) {
-      fw[i].unpark();
+    if (h != 0l) {
+      native_event_destroy(h);
     }
   }
 
   internal void checkAndClearInterrupt() {
     if (interruptedFlag.exchange(false)) {
-      native_event_reset(wakeEvent);
+      synchronized (this) {
+        if (wakeEvent != 0l) {
+          native_event_reset(wakeEvent);
+        }
+      }
       throw new InterruptedException("Thread '\{nameVal}' was interrupted");
     }
   }
@@ -280,7 +289,7 @@ public void sleep(Duration duration) {
   }
   ThreadState st = current_thread_state();
   st.checkAndClearInterrupt();
-  long totalMs = duration.toMillis();
+  long totalMs = duration_to_wait_millis_ceil(duration);
   if (totalMs <= 0l) {
     return;
   }
@@ -288,7 +297,7 @@ public void sleep(Duration duration) {
   while (true) {
     st.checkAndClearInterrupt();
     Duration rem = deadline.remaining();
-    long remMs = rem.toMillis();
+    long remMs = duration_to_wait_millis_ceil(rem);
     if (remMs <= 0l) {
       return;
     }
@@ -396,6 +405,7 @@ internal void mar_thread_entry(ulong slotId) {
     slot.state.runExitHooks();
     slot.state.markFinished();
     unregister_thread_state(tid);
+    slot.state.disposeWakeEvent();
   }
 }
 
@@ -453,32 +463,7 @@ public class JoinHandle<T> {
    * @return The resulting `T` value.
    */
   public T join() {
-    FiberState callerFiber = current_fiber_state();
-    if (callerFiber != null) {
-      while (!state.finishedFlag.load()) {
-        callerFiber.checkAndClearInterrupt();
-        synchronized (state) {
-          if (state.finishedFlag.load()) break;
-          state.doneFiberWaiters.add(callerFiber);
-        }
-        try {
-          callerFiber.parkCurrent();
-        } finally {
-          synchronized (state) {
-            state.doneFiberWaiters.remove(callerFiber);
-          }
-        }
-      }
-    } else {
-      ThreadState caller = current_thread_state();
-      while (!state.finishedFlag.load()) {
-        caller.checkAndClearInterrupt();
-        int which = native_event_wait2(state.doneEvent, caller.wakeEvent, -1l);
-        if (which == 2 || caller.interruptedFlag.load()) {
-          caller.checkAndClearInterrupt();
-        }
-      }
-    }
+    state.doneSignal.wait();
     synchronized (this) {
       if (!joinedOrDetached && osHandle != 0l) {
         native_thread_join(osHandle);
@@ -500,41 +485,8 @@ public class JoinHandle<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> joinTimeout(Duration timeout) {
-    check_interrupted();
-    Instant deadline = Instant.now().plus(timeout);
-    FiberState callerFiber = current_fiber_state();
-    if (callerFiber != null) {
-      while (!state.finishedFlag.load()) {
-        callerFiber.checkAndClearInterrupt();
-        long remMs = deadline.remaining().toMillis();
-        if (remMs <= 0l) {
-          return Maybe<T>.none();
-        }
-        synchronized (state) {
-          if (state.finishedFlag.load()) break;
-          state.doneFiberWaiters.add(callerFiber);
-        }
-        try {
-          callerFiber.parkWithTimeoutMillis(remMs);
-        } finally {
-          synchronized (state) {
-            state.doneFiberWaiters.remove(callerFiber);
-          }
-        }
-      }
-    } else {
-      ThreadState caller = current_thread_state();
-      while (!state.finishedFlag.load()) {
-        caller.checkAndClearInterrupt();
-        long remMs = deadline.remaining().toMillis();
-        if (remMs <= 0l) {
-          return Maybe<T>.none();
-        }
-        int which = native_event_wait2(state.doneEvent, caller.wakeEvent, remMs);
-        if (which == 2 || caller.interruptedFlag.load()) {
-          caller.checkAndClearInterrupt();
-        }
-      }
+    if (!state.doneSignal.waitTimeout(timeout)) {
+      return Maybe<T>.none();
     }
     return some(join());
   }

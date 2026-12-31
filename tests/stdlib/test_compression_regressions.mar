@@ -1,0 +1,70 @@
+import compression;
+import mario;
+import testing;
+
+void test_zip_utf8_empty_and_replaced_entries() {
+  ZipArchive archive = ZipArchive.create();
+  archive.addTextEntry("資料/ação.txt", "conteúdo UTF-8: ação, coração, 東京");
+  archive.addTextEntry("empty.txt", "");
+  archive.addTextEntry("replace.txt", "first");
+  archive.addTextEntry("replace.txt", "second");
+
+  assert_equals(3ul, archive.entryCount);
+  assert_equals("conteúdo UTF-8: ação, coração, 東京", Charset.UTF_8.decode(archive.readEntry("資料/ação.txt")));
+  assert_equals(0ul, archive.readEntry("empty.txt").length);
+  assert_equals("second", Charset.UTF_8.decode(archive.readEntry("replace.txt")));
+
+  ubyte[] encoded = archive.toBytes();
+  ZipArchive reopened = ZipArchive.fromBytes(encoded);
+  assert_equals(3ul, reopened.entryCount);
+  assert_equals("second", Charset.UTF_8.decode(reopened.readEntry("replace.txt")));
+}
+
+void test_zip_path_validation_and_total_output_limit() {
+  ZipArchive archive = ZipArchive.create();
+  assert_throws<CompressionException>(() -> { archive.addTextEntry("../escape.txt", "bad"); });
+  assert_throws<CompressionException>(() -> { archive.addTextEntry("a/../../escape.txt", "bad"); });
+
+  archive.addTextEntry("a.txt", "0123456789");
+  archive.addTextEntry("b.txt", "abcdefghij");
+  ubyte[] data = archive.toBytes();
+  assert_throws<CompressionException>(() -> { ZipArchive.fromBytes(data, 19ul); });
+  ZipArchive accepted = ZipArchive.fromBytes(data, 20ul);
+  assert_equals(2ul, accepted.entryCount);
+}
+
+void test_invalid_and_truncated_archive_headers() {
+  ubyte[] tooShortZip = { 0x50u8, 0x4Bu8, 0x03u8, 0x04u8 };
+  assert_throws<CompressionException>(() -> { ZipArchive.fromBytes(tooShortZip); });
+
+  ubyte[] badGzipMagic = {
+    0x00u8, 0x8Bu8, 0x08u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0xFFu8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    0x00u8, 0x00u8
+  };
+  assert_throws<CompressionException>(() -> { gzip_decompress(badGzipMagic); });
+}
+
+void test_compression_size_limit_exact_boundary() {
+  string input = "Mar compression limit test: " + "0123456789";
+  ubyte[] deflated = deflate(input.toBytes(), CompressionLevel.BEST);
+  ubyte[] zlibData = zlib_compress(input.toBytes(), CompressionLevel.BEST);
+  ubyte[] gzipData = gzip_compress(input.toBytes(), CompressionLevel.BEST);
+
+  assert_equals(input.length, inflate(deflated, input.length).length);
+  assert_equals(input.length, zlib_decompress(zlibData, input.length).length);
+  assert_equals(input.length, gzip_decompress(gzipData, input.length).length);
+
+  assert_throws<CompressionException>(() -> { inflate(deflated, input.length - 1ul); });
+  assert_throws<CompressionException>(() -> { zlib_decompress(zlibData, input.length - 1ul); });
+  assert_throws<CompressionException>(() -> { gzip_decompress(gzipData, input.length - 1ul); });
+}
+
+int main() {
+  test_zip_utf8_empty_and_replaced_entries();
+  test_zip_path_validation_and_total_output_limit();
+  test_invalid_and_truncated_archive_headers();
+  test_compression_size_limit_exact_boundary();
+  stdout.println("Compression regression tests passed!");
+  return 0;
+}

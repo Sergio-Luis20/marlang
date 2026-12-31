@@ -148,7 +148,7 @@ public class BlockingQueue<T> implements Queue<T> {
       }
       try {
         Duration rem = deadline.remaining();
-        if (rem.toMillis() > 0l) {
+        if (rem.isPositive) {
           ev.waitTimeout(rem);
         }
       } finally {
@@ -217,7 +217,7 @@ public class BlockingQueue<T> implements Queue<T> {
       }
       try {
         Duration rem = deadline.remaining();
-        if (rem.toMillis() > 0l) {
+        if (rem.isPositive) {
           ev.waitTimeout(rem);
         }
       } finally {

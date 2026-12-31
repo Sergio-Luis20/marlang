@@ -1,0 +1,118 @@
+import collections;
+import mario;
+import testing;
+
+struct CollectionStableItem {
+  public int key;
+  public int sequence;
+
+  public CollectionStableItem(int key, int sequence) {
+    this.key = key;
+    this.sequence = sequence;
+  }
+}
+
+void test_binary_search_duplicate_bounds_and_empty_ranges() {
+  int[] values = { 1, 2, 2, 2, 4, 7, 7, 9 };
+  ulong lo = lower_bound(values, 2);
+  ulong hi = upper_bound(values, 2);
+  assert_equals(1ul, lo);
+  assert_equals(4ul, hi);
+
+  ulong? found = binary_search(values, 2);
+  assert_true(found != null);
+  assert_true(found! >= lo && found! < hi);
+  assert_true(binary_search(values, 3) == null);
+
+  int[] empty = new int[0];
+  assert_equals(0ul, lower_bound(empty, 10));
+  assert_equals(0ul, upper_bound(empty, 10));
+  assert_true(binary_search(empty, 10) == null);
+}
+
+void test_stable_sort_preserves_equal_key_order() {
+  ArrayList<CollectionStableItem> items = new ArrayList<CollectionStableItem>();
+  items.add(CollectionStableItem(2, 0));
+  items.add(CollectionStableItem(1, 1));
+  items.add(CollectionStableItem(2, 2));
+  items.add(CollectionStableItem(1, 3));
+  items.add(CollectionStableItem(2, 4));
+
+  sort<CollectionStableItem>(items,
+    comparing<CollectionStableItem, int>((CollectionStableItem x) -> x.key));
+
+  assert_equals(1, items[0].key);
+  assert_equals(1, items[0].sequence);
+  assert_equals(3, items[1].sequence);
+  assert_equals(0, items[2].sequence);
+  assert_equals(2, items[3].sequence);
+  assert_equals(4, items[4].sequence);
+}
+
+void test_priority_queue_duplicates_and_removal_contract() {
+  PriorityQueue<int> queue = new PriorityQueue<int>();
+  queue.enqueue(5);
+  queue.enqueue(1);
+  queue.enqueue(5);
+  queue.enqueue(3);
+  queue.enqueue(1);
+  assert_equals(1, queue.dequeue());
+  assert_equals(1, queue.dequeue());
+  assert_equals(3, queue.dequeue());
+  assert_equals(5, queue.dequeue());
+  assert_equals(5, queue.dequeue());
+  assert_true(queue.poll().isEmpty);
+}
+
+void test_linked_hash_map_insertion_and_access_order() {
+  LinkedHashMap<string, int> insertion = new LinkedHashMap<string, int>();
+  insertion.put("a", 1);
+  insertion.put("b", 2);
+  insertion.put("c", 3);
+  insertion.put("b", 20);
+  string[] keys = insertion.keys();
+  assert_equals("a", keys[0]);
+  assert_equals("b", keys[1]);
+  assert_equals("c", keys[2]);
+
+  LinkedHashMap<string, int> lru = new LinkedHashMap<string, int>(16ul, true);
+  lru.put("a", 1);
+  lru.put("b", 2);
+  lru.put("c", 3);
+  assert_equals(1, lru.get("a")); // moves a to the most-recently-used tail
+  string[] afterRead = lru.keys();
+  assert_equals("b", afterRead[0]);
+  assert_equals("c", afterRead[1]);
+  assert_equals("a", afterRead[2]);
+  lru.remove("c");
+  lru.put("c", 30);
+  string[] afterReinsert = lru.keys();
+  assert_equals("b", afterReinsert[0]);
+  assert_equals("a", afterReinsert[1]);
+  assert_equals("c", afterReinsert[2]);
+}
+
+void test_views_reflect_backing_storage_and_enforce_readonly() {
+  ArrayList<int> backing = new ArrayList<int>();
+  backing.add(10);
+  List<int> readOnly = unmodifiable_list(backing);
+  assert_equals(10, readOnly[0]);
+  backing.add(20);
+  assert_equals(2ul, readOnly.size());
+  assert_throws<UnsupportedOperationException>(() -> { readOnly.add(30); });
+
+  List<int> synchronizedView = synchronized_list(backing);
+  synchronizedView.add(30);
+  assert_equals(3ul, backing.size());
+  assert_equals(30, backing[2]);
+}
+
+int main() {
+  test_binary_search_duplicate_bounds_and_empty_ranges();
+  test_stable_sort_preserves_equal_key_order();
+  test_priority_queue_duplicates_and_removal_contract();
+  test_linked_hash_map_insertion_and_access_order();
+  test_views_reflect_backing_storage_and_enforce_readonly();
+  stdout.println("Collections regression tests passed!");
+  return 0;
+}

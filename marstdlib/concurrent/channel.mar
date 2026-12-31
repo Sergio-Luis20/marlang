@@ -192,7 +192,7 @@ public class Channel<T> implements Closeable {
         if (closedFlag) {
           return Maybe<T>.none();
         }
-        long remMs = deadline.remaining().toMillis();
+        long remMs = duration_to_wait_millis_ceil(deadline.remaining());
         if (remMs <= 0l) {
           return Maybe<T>.none();
         }
@@ -200,7 +200,7 @@ public class Channel<T> implements Closeable {
         recvWaiters.add(node);
       }
       try {
-        long remMs = deadline.remaining().toMillis();
+        long remMs = duration_to_wait_millis_ceil(deadline.remaining());
         if (remMs > 0l) {
           wait_node_interruptibly(node, remMs);
         }

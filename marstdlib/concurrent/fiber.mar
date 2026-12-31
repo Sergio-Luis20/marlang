@@ -99,7 +99,7 @@ internal class FiberState implements ExecutionContext {
   internal CarrierContext homeCarrier;
   internal CarrierContext activeCarrier;
   internal Throwable uncaughtError;
-  internal WaitEvent doneEvent;
+  internal DoneSignal doneSignal;
   internal ArrayList<Runnable> exitHooks;
   internal ArrayList<AmbientCarrier> activeAmbients;
   internal AmbientSnapshot[] inheritedAmbients;
@@ -124,7 +124,7 @@ internal class FiberState implements ExecutionContext {
     this.homeCarrier = null;
     this.activeCarrier = null;
     this.uncaughtError = null;
-    this.doneEvent = new WaitEvent();
+    this.doneSignal = new DoneSignal();
     this.exitHooks = new ArrayList<Runnable>(4);
     this.activeAmbients = new ArrayList<AmbientCarrier>(4);
     this.inheritedAmbients = new AmbientSnapshot[0];
@@ -496,7 +496,7 @@ public class FiberHandle<T> {
   public ulong taskId => state.taskId;
 
   /** Whether this fiber has finished executing. */
-  public boolean isFinished => state.doneEvent.isSignaled;
+  public boolean isFinished => state.doneSignal.isSignaled;
 
   /**
    * Interrupts this fiber, waking it immediately from any `sleep`, `join`,
@@ -516,7 +516,7 @@ public class FiberHandle<T> {
    * @return The resulting `T` value.
    */
   public T join() {
-    state.doneEvent.wait();
+    state.doneSignal.wait();
     if (state.uncaughtError != null) {
       throw state.uncaughtError;
     }
@@ -530,7 +530,7 @@ public class FiberHandle<T> {
    * @return A `Maybe<T>` containing the result if present, or `Maybe.none()` otherwise.
    */
   public Maybe<T> joinTimeout(Duration timeout) {
-    if (!state.doneEvent.waitTimeout(timeout)) {
+    if (!state.doneSignal.waitTimeout(timeout)) {
       return Maybe<T>.none();
     }
     if (state.uncaughtError != null) {
@@ -565,7 +565,7 @@ public class ScheduledTask {
   internal AtomicBool cancelledFlag;
   internal AtomicBool doneFlag;
   internal AtomicULong runCountVal;
-  internal WaitEvent doneEvent;
+  internal DoneSignal doneSignal;
   internal FiberTimerEntry pendingTimer;
   internal FiberState activeFiberRef;
   internal AmbientSnapshot[] capturedAmbients;
@@ -584,7 +584,7 @@ public class ScheduledTask {
     this.cancelledFlag = new AtomicBool(false);
     this.doneFlag = new AtomicBool(false);
     this.runCountVal = new AtomicULong(0ul);
-    this.doneEvent = new WaitEvent();
+    this.doneSignal = new DoneSignal();
     this.pendingTimer = null;
     this.activeFiberRef = null;
     this.capturedAmbients = capturedAmbients;
@@ -618,13 +618,13 @@ public class ScheduledTask {
 
   internal void markDone() {
     if (!doneFlag.exchange(true)) {
-      doneEvent.signal();
+      doneSignal.signal();
     }
   }
 
   /** Waits (interruptibly and fiber-cooperatively) until this scheduled task finishes or is cancelled. */
   public void waitDone() {
-    doneEvent.wait();
+    doneSignal.wait();
   }
 
   /**
@@ -634,7 +634,7 @@ public class ScheduledTask {
    * @return `true` if the operation succeeded or matched, `false` otherwise.
    */
   public boolean waitDoneTimeout(Duration timeout) {
-    return doneEvent.waitTimeout(timeout);
+    return doneSignal.waitTimeout(timeout);
   }
 
   internal void fireFromReactor(Instant scheduledDeadline) {
@@ -964,7 +964,7 @@ public class FiberScheduler implements Executor, Closeable {
       long deadCtx = f.nativeCtx;
       f.nativeCtx = 0l;
       native_fiber_destroy(deadCtx);
-      f.doneEvent.signal();
+      f.doneSignal.signal();
       synchronized (liveFibers) {
         liveFibers.remove(f);
       }
@@ -1063,7 +1063,7 @@ public class FiberScheduler implements Executor, Closeable {
               due = timerHeap.pop();
             } else {
               Duration rem = top.deadline.remaining();
-              long ms = rem.toMillis();
+              long ms = duration_to_wait_millis_ceil(rem);
               pollTimeout = Duration.ofMillis(ms < 1l ? 1l : ms);
             }
             break;
@@ -1138,7 +1138,7 @@ public class FiberScheduler implements Executor, Closeable {
       while (!f.ioReadyFlag) {
         f.checkAndClearInterrupt();
         if (hasTimeout) {
-          long remMs = deadline.remaining().toMillis();
+          long remMs = duration_to_wait_millis_ceil(deadline.remaining());
           if (remMs <= 0l) {
             break;
           }

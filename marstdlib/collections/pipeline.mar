@@ -73,25 +73,49 @@ private class RangeIterator implements ReadOnlyIterator<long> {
   private long cur;
   private long endExclusive;
   private long step;
+  private boolean exhausted;
 
   internal RangeIterator(long startInclusive, long endExclusive, long step) {
     this.cur = startInclusive;
     this.endExclusive = endExclusive;
     this.step = step;
+    this.exhausted = step > 0l ? (startInclusive >= endExclusive) : (startInclusive <= endExclusive);
   }
 
   @Override
   public boolean hasNext() {
-    return step > 0l ? cur < endExclusive : cur > endExclusive;
+    return !exhausted;
   }
 
   @Override
   public long next() {
-    if (!hasNext()) {
+    if (exhausted) {
       throw new NoSuchElementException("RangeIterator exhausted");
     }
     long v = cur;
-    cur += step;
+    if (step > 0l) {
+      if (cur > long.MAX_VALUE - step) {
+        exhausted = true;
+      } else {
+        long nextVal = cur + step;
+        if (nextVal >= endExclusive) {
+          exhausted = true;
+        } else {
+          cur = nextVal;
+        }
+      }
+    } else {
+      if (cur < long.MIN_VALUE - step) {
+        exhausted = true;
+      } else {
+        long nextVal = cur + step;
+        if (nextVal <= endExclusive) {
+          exhausted = true;
+        } else {
+          cur = nextVal;
+        }
+      }
+    }
     return v;
   }
 }

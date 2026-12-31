@@ -197,7 +197,7 @@ private ulong win_poller_scan_sockets(IOPollerEntry[] entries, ArrayList<IOEvent
 
     uint waitMs = WIN_POLLER_INFINITE;
     if (hasDeadline) {
-      long rem = deadline.remaining().toMillis();
+      long rem = duration_to_wait_millis_ceil(deadline.remaining());
       if (rem <= 0l) {
         return false;
       }

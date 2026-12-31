@@ -1,0 +1,105 @@
+import collections;
+import mario;
+import testing;
+
+struct PipelineStableItem {
+  public int key;
+  public int sequence;
+
+  public PipelineStableItem(int key, int sequence) {
+    this.key = key;
+    this.sequence = sequence;
+  }
+}
+
+void test_range_overflow_at_signed_long_boundaries() {
+  long maxLong = 0x7FFF_FFFF_FFFF_FFFFl;
+  Pipeline<long> upper = range(maxLong - 1l, maxLong, 2l);
+  ReadOnlyIterator<long> upperIt = upper.iterator();
+  assert_true(upperIt.hasNext());
+  assert_equals(maxLong - 1l, upperIt.next());
+  assert_false(upperIt.hasNext());
+
+  long minLong = -maxLong - 1l;
+  Pipeline<long> lower = range(minLong + 1l, minLong, -2l);
+  ReadOnlyIterator<long> lowerIt = lower.iterator();
+  assert_true(lowerIt.hasNext());
+  assert_equals(minLong + 1l, lowerIt.next());
+  assert_false(lowerIt.hasNext());
+
+  assert_equals(3ul, range(5l, -1l, -2l).count());
+  assert_throws<IllegalArgumentException>(() -> { range(0l, 10l, 0l); });
+}
+
+void test_take_zero_and_terminal_short_circuiting() {
+  int visited = 0;
+  ArrayList<int> none = iterate<int>(1, (int x) -> x + 1)
+    .peek((int _) -> { visited++; })
+    .take(0ul)
+    .collectList();
+  assert_true(none.isEmpty());
+  assert_equals(0, visited);
+
+  int anyVisited = 0;
+  boolean found = iterate<int>(1, (int x) -> x + 1)
+    .peek((int _) -> { anyVisited++; })
+    .any((int x) -> x == 7);
+  assert_true(found);
+  assert_equals(7, anyVisited);
+
+  int findVisited = 0;
+  Maybe<int> first = iterate<int>(10, (int x) -> x + 1)
+    .peek((int _) -> { findVisited++; })
+    .find((int x) -> x == 12);
+  assert_equals(12, first.unwrap());
+  assert_equals(3, findVisited);
+}
+
+void test_zip_shortest_and_sorted_stability() {
+  ArrayList<long> zipped = range(1l, 7l)
+    .zip<long, long>(range(10l, 30l, 10l), (long a, long b) -> a + b)
+    .collectList();
+  assert_equals(2ul, zipped.size());
+  assert_equals(11l, zipped[0]);
+  assert_equals(22l, zipped[1]);
+
+  ArrayList<PipelineStableItem> source = new ArrayList<PipelineStableItem>();
+  source.add(PipelineStableItem(2, 0));
+  source.add(PipelineStableItem(1, 1));
+  source.add(PipelineStableItem(2, 2));
+  source.add(PipelineStableItem(1, 3));
+  source.add(PipelineStableItem(2, 4));
+
+  ArrayList<PipelineStableItem> sortedItems = pipeline<PipelineStableItem>(source)
+    .sorted((PipelineStableItem a, PipelineStableItem b) ->
+      a.key < b.key ? -1 : (a.key > b.key ? 1 : 0))
+    .collectList();
+
+  assert_equals(1, sortedItems[0].key);
+  assert_equals(1, sortedItems[0].sequence);
+  assert_equals(3, sortedItems[1].sequence);
+  assert_equals(0, sortedItems[2].sequence);
+  assert_equals(2, sortedItems[3].sequence);
+  assert_equals(4, sortedItems[4].sequence);
+}
+
+void test_pipeline_repeatable_source_and_empty_operations() {
+  Pipeline<long> reusable = range(1l, 4l);
+  assert_equals(6l, reusable.fold<long>(0l, (long acc, long value) -> acc + value));
+  assert_equals(3ul, reusable.count());
+  assert_equals(6l, reusable.fold<long>(0l, (long acc, long value) -> acc + value));
+
+  assert_true(empty_pipeline<int>().first().isEmpty);
+  assert_true(empty_pipeline<int>().last().isEmpty);
+  assert_true(empty_pipeline<int>().any((int _) -> true) == false);
+  assert_true(empty_pipeline<int>().all((int _) -> false));
+}
+
+int main() {
+  test_range_overflow_at_signed_long_boundaries();
+  test_take_zero_and_terminal_short_circuiting();
+  test_zip_shortest_and_sorted_stability();
+  test_pipeline_repeatable_source_and_empty_operations();
+  stdout.println("Pipeline regression tests passed!");
+  return 0;
+}

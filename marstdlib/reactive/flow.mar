@@ -80,63 +80,131 @@ internal class FilterSubscriber<T> implements Subscriber<T>, Subscription {
   private Predicate<T> pred;
   private Subscription upstream;
   private boolean done;
+  private ulong pendingRequests;
+  private boolean drainingRequests;
 
   internal FilterSubscriber(Subscriber<T> downstream, Predicate<T> pred) {
     this.downstream = downstream;
     this.pred = pred;
     this.upstream = null;
     this.done = false;
+    this.pendingRequests = 0ul;
+    this.drainingRequests = false;
+  }
+
+  private void requestUpstream(ulong n) {
+    Subscription up = null;
+    synchronized (this) {
+      if (done || upstream == null) return;
+      if (n == 0ul) {
+        up = upstream;
+      } else {
+        if (pendingRequests >= UNBOUNDED_DEMAND - n) {
+          pendingRequests = UNBOUNDED_DEMAND;
+        } else {
+          pendingRequests += n;
+        }
+        if (drainingRequests) {
+          return;
+        }
+        drainingRequests = true;
+        up = upstream;
+      }
+    }
+    if (n == 0ul) {
+      up.request(0ul);
+      return;
+    }
+    try {
+      while (true) {
+        ulong batch = 0ul;
+        synchronized (this) {
+          if (done || pendingRequests == 0ul || upstream == null) {
+            drainingRequests = false;
+            return;
+          }
+          batch = pendingRequests;
+          pendingRequests = 0ul;
+          up = upstream;
+        }
+        up.request(batch);
+      }
+    } catch (Throwable ex) {
+      synchronized (this) {
+        drainingRequests = false;
+      }
+      throw ex;
+    }
   }
 
   @Override
   public void onSubscribe(Subscription subscription) {
-    this.upstream = subscription;
+    synchronized (this) {
+      this.upstream = subscription;
+    }
     downstream.onSubscribe(this);
   }
 
   @Override
   public void onNext(T item) {
-    if (done) return;
+    synchronized (this) {
+      if (done) return;
+    }
     boolean matched = false;
     try {
       matched = pred.test(item);
     } catch (Throwable ex) {
-      done = true;
-      if (upstream != null) upstream.cancel();
+      Subscription up = null;
+      synchronized (this) {
+        if (done) return;
+        done = true;
+        up = upstream;
+      }
+      if (up != null) up.cancel();
       downstream.onError(ex);
       return;
     }
     if (matched) {
       downstream.onNext(item);
-    } else if (upstream != null && !done) {
-      // Replenish demand for the dropped item so downstream never stalls!
-      upstream.request(1ul);
+    } else {
+      // Replenish demand iteratively via the trampoline so synchronous publishers never recurse deeply.
+      requestUpstream(1ul);
     }
   }
 
   @Override
   public void onError(Throwable error) {
-    if (done) return;
-    done = true;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
     downstream.onError(error);
   }
 
   @Override
   public void onComplete() {
-    if (done) return;
-    done = true;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
     downstream.onComplete();
   }
 
   @Override
   public void request(ulong n) {
-    if (upstream != null) upstream.request(n);
+    requestUpstream(n);
   }
 
   @Override
   public void cancel() {
-    done = true;
-    if (upstream != null) upstream.cancel();
+    Subscription up = null;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      pendingRequests = 0ul;
+      up = upstream;
+    }
+    if (up != null) up.cancel();
   }
 }
 
@@ -265,28 +333,83 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
   private ulong toSkip;
   private Subscription upstream;
   private boolean done;
+  private ulong pendingRequests;
+  private boolean drainingRequests;
 
   internal SkipSubscriber(Subscriber<T> downstream, ulong toSkip) {
     this.downstream = downstream;
     this.toSkip = toSkip;
     this.upstream = null;
     this.done = false;
+    this.pendingRequests = 0ul;
+    this.drainingRequests = false;
+  }
+
+  private void requestUpstream(ulong n) {
+    Subscription up = null;
+    synchronized (this) {
+      if (done || upstream == null) return;
+      if (n == 0ul) {
+        up = upstream;
+      } else {
+        if (pendingRequests >= UNBOUNDED_DEMAND - n) {
+          pendingRequests = UNBOUNDED_DEMAND;
+        } else {
+          pendingRequests += n;
+        }
+        if (drainingRequests) {
+          return;
+        }
+        drainingRequests = true;
+        up = upstream;
+      }
+    }
+    if (n == 0ul) {
+      up.request(0ul);
+      return;
+    }
+    try {
+      while (true) {
+        ulong batch = 0ul;
+        synchronized (this) {
+          if (done || pendingRequests == 0ul || upstream == null) {
+            drainingRequests = false;
+            return;
+          }
+          batch = pendingRequests;
+          pendingRequests = 0ul;
+          up = upstream;
+        }
+        up.request(batch);
+      }
+    } catch (Throwable ex) {
+      synchronized (this) {
+        drainingRequests = false;
+      }
+      throw ex;
+    }
   }
 
   @Override
   public void onSubscribe(Subscription subscription) {
-    this.upstream = subscription;
+    synchronized (this) {
+      this.upstream = subscription;
+    }
     downstream.onSubscribe(this);
   }
 
   @Override
   public void onNext(T item) {
-    if (done) return;
-    if (toSkip > 0ul) {
-      toSkip--;
-      if (upstream != null && !done) {
-        upstream.request(1ul);
+    boolean shouldSkip = false;
+    synchronized (this) {
+      if (done) return;
+      if (toSkip > 0ul) {
+        toSkip--;
+        shouldSkip = true;
       }
+    }
+    if (shouldSkip) {
+      requestUpstream(1ul);
       return;
     }
     downstream.onNext(item);
@@ -294,27 +417,37 @@ internal class SkipSubscriber<T> implements Subscriber<T>, Subscription {
 
   @Override
   public void onError(Throwable error) {
-    if (done) return;
-    done = true;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
     downstream.onError(error);
   }
 
   @Override
   public void onComplete() {
-    if (done) return;
-    done = true;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+    }
     downstream.onComplete();
   }
 
   @Override
   public void request(ulong n) {
-    if (upstream != null) upstream.request(n);
+    requestUpstream(n);
   }
 
   @Override
   public void cancel() {
-    done = true;
-    if (upstream != null) upstream.cancel();
+    Subscription up = null;
+    synchronized (this) {
+      if (done) return;
+      done = true;
+      pendingRequests = 0ul;
+      up = upstream;
+    }
+    if (up != null) up.cancel();
   }
 }
 

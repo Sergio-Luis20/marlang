@@ -477,7 +477,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   @Override public synchronized string toString() { return inner.toString(); }
 }
 
-/** Returns a thread-safe synchronized wrapper around `collection`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `collection`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> Collection<T> synchronized_collection(Collection<T> collection) {
   if (collection == null) {
     throw new NullPointerException("collection must not be null.");
@@ -485,7 +491,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedCollection<T>(collection);
 }
 
-/** Returns a thread-safe synchronized wrapper around `list`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `list`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> List<T> synchronized_list(List<T> list) {
   if (list == null) {
     throw new NullPointerException("list must not be null.");
@@ -493,7 +505,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedList<T>(list);
 }
 
-/** Returns a thread-safe synchronized wrapper around `set`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `set`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> Set<T> synchronized_set(Set<T> set) {
   if (set == null) {
     throw new NullPointerException("set must not be null.");
@@ -501,7 +519,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedSet<T>(set);
 }
 
-/** Returns a thread-safe synchronized wrapper around `set`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `set`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> NavigableSet<T> synchronized_navigable_set(NavigableSet<T> set) {
   if (set == null) {
     throw new NullPointerException("set must not be null.");
@@ -509,7 +533,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedNavigableSet<T>(set);
 }
 
-/** Returns a thread-safe synchronized wrapper around `queue`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `queue`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> Queue<T> synchronized_queue(Queue<T> queue) {
   if (queue == null) {
     throw new NullPointerException("queue must not be null.");
@@ -517,7 +547,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedQueue<T>(queue);
 }
 
-/** Returns a thread-safe synchronized wrapper around `deque`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `deque`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <T> Deque<T> synchronized_deque(Deque<T> deque) {
   if (deque == null) {
     throw new NullPointerException("deque must not be null.");
@@ -525,7 +561,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedDeque<T>(deque);
 }
 
-/** Returns a thread-safe synchronized wrapper around `map`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `map`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <K, V> Map<K, V> synchronized_map(Map<K, V> map) {
   if (map == null) {
     throw new NullPointerException("map must not be null.");
@@ -533,7 +575,13 @@ private class SynchronizedNavigableMap<K, V> implements NavigableMap<K, V> {
   return new SynchronizedMap<K, V>(map);
 }
 
-/** Returns a thread-safe synchronized wrapper around `map`. */
+/**
+ * Returns a thread-safe synchronized wrapper around `map`.
+ *
+ * @apiNote Individual method calls are synchronized on the returned wrapper,
+ * but `iterator()` returns the backing iterator directly; callers must hold
+ * `synchronized (view) { ... }` around manual iteration.
+ */
 <K, V> NavigableMap<K, V> synchronized_navigable_map(NavigableMap<K, V> map) {
   if (map == null) {
     throw new NullPointerException("map must not be null.");

@@ -138,6 +138,10 @@ public class DeflateOutputStream extends OutputStream {
  * `InputStream` wrapper that decompresses raw RFC 1951 DEFLATE bytes from an
  * underlying `InputStream`.
  *
+ * @implNote Current implementation decodes eagerly on the first `read()` or
+ * `available()` call by reading the underlying stream to EOF and inflating into
+ * an internal buffer. Always pass an explicit `maxOutputBytes` cap when reading
+ * untrusted inputs to bound memory usage.
  * @see DeflateOutputStream
  * @see inflate
  * @since 0.1.6
@@ -395,6 +399,10 @@ public class ZlibOutputStream extends OutputStream {
  * `InputStream` wrapper that decompresses RFC 1950 Zlib data and validates its
  * header checksum and trailing Adler-32 checksum.
  *
+ * @implNote Current implementation decodes eagerly on the first `read()` or
+ * `available()` call by reading the underlying stream to EOF and inflating into
+ * an internal buffer. Always pass an explicit `maxOutputBytes` cap when reading
+ * untrusted inputs to bound memory usage.
  * @see ZlibOutputStream
  * @see zlib_decompress
  * @since 0.1.6
@@ -684,6 +692,10 @@ public class GzipOutputStream extends OutputStream {
  * concatenated multi-member archives) and exposes the first member's parsed
  * `GzipHeader`.
  *
+ * @implNote Current implementation decodes eagerly on the first `read()`,
+ * `header()`, or `available()` call by reading the underlying stream to EOF and
+ * inflating into an internal buffer. Always pass an explicit `maxOutputBytes`
+ * cap when reading untrusted inputs to bound memory usage.
  * @see GzipOutputStream
  * @see gzip_decompress
  * @since 0.1.6

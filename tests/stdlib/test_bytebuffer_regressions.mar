@@ -1,0 +1,95 @@
+import bytes;
+import mario;
+import testing;
+
+void test_bytebuffer_order_and_primitive_roundtrip() {
+  ByteBuffer be = ByteBuffer.allocate(8ul);
+  be.putUInt(0x01020304u32);
+  be.putUShort(0xA0B0u16);
+  be.flip();
+  assert_equals(0x01020304u32, be.getUInt());
+  assert_equals(0xA0B0u16, be.getUShort());
+  assert_false(be.hasRemaining);
+
+  ByteBuffer le = ByteBuffer.allocate(4ul, ByteOrder.LITTLE_ENDIAN);
+  le.putUInt(0x01020304u32);
+  le.flip();
+  assert_equals(0x04u8, le.getUByte());
+  assert_equals(0x03u8, le.getUByte());
+  assert_equals(0x02u8, le.getUByte());
+  assert_equals(0x01u8, le.getUByte());
+
+  assert_throws<BufferUnderflowException>(() -> { le.getUByte(); });
+}
+
+void test_bytebuffer_slice_duplicate_and_clone_ownership() {
+  ByteBuffer original = ByteBuffer.allocate(6ul);
+  original.putUByte(10u8);
+  original.putUByte(20u8);
+  original.putUByte(30u8);
+  original.putUByte(40u8);
+  original.flip();
+  original.position = 1ul;
+
+  ByteBuffer view = original.slice();
+  assert_equals(3ul, view.capacity);
+  assert_equals(0ul, view.position);
+  view.putUByte(99u8);
+  assert_equals(99u8, original.get(1ul));
+
+  ByteBuffer duplicate = original.duplicate();
+  duplicate.position = 0ul;
+  duplicate.putUByte(77u8);
+  assert_equals(77u8, original.get(0ul));
+  assert_equals(1ul, original.position);
+  assert_equals(1ul, duplicate.position);
+
+  ByteBuffer deepCopy = original.clone();
+  deepCopy.set(0ul, 55u8);
+  assert_equals(77u8, original.get(0ul));
+  assert_equals(55u8, deepCopy.get(0ul));
+}
+
+void test_bytebuffer_readonly_compact_and_state_invariants() {
+  ByteBuffer source = ByteBuffer.allocate(4ul);
+  source.putUByte(1u8).putUByte(2u8).putUByte(3u8).putUByte(4u8);
+  source.flip();
+  source.position = 1ul;
+
+  ByteBuffer readOnly = source.asReadOnly();
+  assert_true(readOnly.isReadOnly);
+  assert_throws<UnsupportedOperationException>(() -> { readOnly.putUByte(9u8); });
+  assert_throws<UnsupportedOperationException>(() -> { readOnly.set(0ul, 9u8); });
+
+  source.compact();
+  assert_equals(3ul, source.position);
+  assert_equals(4ul, source.limit);
+  assert_equals(4ul, source.capacity);
+  assert_equals(2u8, source.get(0ul));
+  assert_equals(3u8, source.get(1ul));
+  assert_equals(4u8, source.get(2ul));
+
+  assert_throws<IllegalArgumentException>(() -> { source.position = 5ul; });
+  assert_throws<IllegalArgumentException>(() -> { source.limit = 5ul; });
+  assert_throws<BufferOverflowException>(() -> { source.putUByte(5u8).putUByte(6u8); });
+}
+
+void test_bytebuffer_wrap_alias_and_subrange() {
+  ubyte[] raw = { 10u8, 20u8, 30u8, 40u8, 50u8 };
+  ByteBuffer wrapped = ByteBuffer.wrap(raw, 1ul, 3ul);
+  assert_equals(3ul, wrapped.capacity);
+  wrapped.putUByte(99u8);
+  assert_equals(10u8, raw[0]);
+  assert_equals(99u8, raw[1]);
+  assert_equals(30u8, raw[2]);
+  assert_equals(40u8, raw[3]);
+}
+
+int main() {
+  test_bytebuffer_order_and_primitive_roundtrip();
+  test_bytebuffer_slice_duplicate_and_clone_ownership();
+  test_bytebuffer_readonly_compact_and_state_invariants();
+  test_bytebuffer_wrap_alias_and_subrange();
+  stdout.println("ByteBuffer regression tests passed!");
+  return 0;
+}

@@ -1,0 +1,173 @@
+import concurrent;
+import mario;
+import testing;
+import time;
+
+// Regression fixture for AsyncRuntime cancellation while poll() is in flight.
+// The promise deliberately blocks inside poll() so the test can cancel the task
+// while AsyncTask.schedState is POLLING.
+class GatePendingPromise implements Promise<int> {
+  public CountDownLatch entered;
+  public CountDownLatch releasePoll;
+  public CountDownLatch returnedFromPoll;
+  public AtomicInt pollCalls;
+  public Waker savedWaker;
+
+  public GatePendingPromise() {
+    this.entered = new CountDownLatch(1ul);
+    this.releasePoll = new CountDownLatch(1ul);
+    this.returnedFromPoll = new CountDownLatch(1ul);
+    this.pollCalls = new AtomicInt(0);
+    this.savedWaker = null;
+  }
+
+  @Override
+  public Poll<int> poll(TaskContext cx) {
+    pollCalls.incrementAndGet();
+    savedWaker = cx.waker;
+    entered.countDown();
+    releasePoll.wait();
+    returnedFromPoll.countDown();
+    return Poll<int>.pending();
+  }
+}
+
+void test_cyclic_barrier_reset_breaks_old_generation() {
+  CyclicBarrier barrier = new CyclicBarrier(2ul);
+  AtomicBool gotBrokenBarrier = new AtomicBool(false);
+  AtomicBool returnedNormally = new AtomicBool(false);
+
+  JoinHandle<boolean> waiter = spawn_run("barrier-reset-waiter", () -> {
+    try {
+      barrier.wait();
+      returnedNormally.store(true);
+    } catch (BrokenBarrierException ex) {
+      gotBrokenBarrier.store(true);
+    }
+  });
+
+  // Wait until the worker has registered itself in the old generation.
+  while (barrier.numberWaiting != 1ul) {
+    sleep_millis(1l);
+  }
+
+  barrier.reset();
+  waiter.join();
+
+  assert_true(gotBrokenBarrier.load());
+  assert_false(returnedNormally.load());
+  assert_false(barrier.isBroken);
+  assert_equals(0ul, barrier.numberWaiting);
+
+  // The new generation must still be reusable.
+  AtomicInt crossed = new AtomicInt(0);
+  JoinHandle<boolean> first = spawn_run("barrier-generation-a", () -> {
+    barrier.wait();
+    crossed.incrementAndGet();
+  });
+  JoinHandle<boolean> second = spawn_run("barrier-generation-b", () -> {
+    barrier.wait();
+    crossed.incrementAndGet();
+  });
+  first.join();
+  second.join();
+  assert_equals(2, crossed.load());
+  assert_false(barrier.isBroken);
+}
+
+void test_async_cancel_during_poll_does_not_resurrect_task() {
+  try (AsyncRuntime runtime = new AsyncRuntime(1ul)) {
+    GatePendingPromise promise = new GatePendingPromise();
+    TaskHandle<int> task = runtime.spawn<int>(promise);
+
+    // entered is signaled from inside poll(), before that call returns.
+    promise.entered.wait();
+    task.cancel();
+    assert_true(task.isDone);
+    assert_true(task.isCancelled);
+
+    // Let runStep() finish its pending-poll path, then issue a stale wake.
+    promise.releasePoll.countDown();
+    promise.returnedFromPoll.wait();
+    sleep_millis(10l);
+    promise.savedWaker.wake();
+    sleep_millis(10l);
+
+    assert_true(task.isDone);
+    assert_true(task.isCancelled);
+    assert_equals(1, promise.pollCalls.load());
+    assert_throws<CancellationException>(() -> { task.blockGet(); });
+  }
+}
+
+void test_wait_event_close_is_idempotent() {
+  WaitEvent event = new WaitEvent();
+  event.signal();
+  assert_true(event.isSignaled);
+  event.close();
+  event.close();
+  assert_false(event.waitTimeout(Duration.ofNanos(1_000_000l)));
+}
+
+void test_timeout_zero_and_negative_boundaries() {
+  Semaphore sem = new Semaphore(0ul);
+  assert_false(sem.acquireTimeout(1ul, Duration.ofNanos(0l)));
+  assert_false(sem.acquireTimeout(1ul, Duration.ofNanos(-1l)));
+
+  CountDownLatch latch = new CountDownLatch(1ul);
+  assert_false(latch.waitTimeout(Duration.ofNanos(0l)));
+  assert_false(latch.waitTimeout(Duration.ofNanos(-1l)));
+
+  WaitEvent event = new WaitEvent();
+  assert_false(event.waitTimeout(Duration.ofNanos(0l)));
+  assert_false(event.waitTimeout(Duration.ofNanos(-1l)));
+  event.close();
+}
+
+
+void test_sub_millisecond_positive_timeout_is_not_truncated_to_zero() {
+  // Positive sub-ms timeouts (1ns, 500us, 999999ns) must not fail before waiting when signaled promptly,
+  // and must still time out cleanly if never signaled.
+  CountDownLatch latch = new CountDownLatch(1ul);
+  assert_false(latch.waitTimeout(Duration.ofNanos(1l)));
+  assert_false(latch.waitTimeout(Duration.ofNanos(500_000l)));
+
+  WaitEvent ev = new WaitEvent();
+  assert_false(ev.waitTimeout(Duration.ofNanos(1l)));
+  ev.signal();
+  assert_true(ev.waitTimeout(Duration.ofNanos(1l)));
+  ev.close();
+
+  Semaphore sem = new Semaphore(0ul);
+  assert_false(sem.acquireTimeout(1ul, Duration.ofNanos(1l)));
+  sem.release();
+  assert_true(sem.acquireTimeout(1ul, Duration.ofNanos(1l)));
+}
+
+void test_latch_and_async_task_slot_lifecycle_without_handle_leaks() {
+  // Create/complete many CountDownLatches and AsyncTaskSlots without leaking OS handles.
+  for (int i = 0; i < 200; i++) {
+    CountDownLatch latch = new CountDownLatch(1ul);
+    latch.countDown();
+    latch.wait();
+    assert_equals(0ul, latch.count);
+  }
+  try (AsyncRuntime rt = new AsyncRuntime(2ul)) {
+    for (int i = 0; i < 100; i++) {
+      int v = i;
+      TaskHandle<int> h = rt.spawn<int>(async_ready<int>(v));
+      assert_equals(v, h.blockGet());
+    }
+  }
+}
+
+int main() {
+  test_cyclic_barrier_reset_breaks_old_generation();
+  test_async_cancel_during_poll_does_not_resurrect_task();
+  test_wait_event_close_is_idempotent();
+  test_timeout_zero_and_negative_boundaries();
+  test_sub_millisecond_positive_timeout_is_not_truncated_to_zero();
+  test_latch_and_async_task_slot_lifecycle_without_handle_leaks();
+  stdout.println("Concurrency regression tests passed!");
+  return 0;
+}

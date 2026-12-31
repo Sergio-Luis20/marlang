@@ -69,7 +69,12 @@ internal abstract class AsyncTask implements Waker {
 
     boolean reenqueue = false;
     synchronized (this) {
-      if (schedState.load() == ASYNC_TASK_POLLING_WOKEN) {
+      int st = schedState.load();
+      if (st == ASYNC_TASK_COMPLETED || cancelledFlag.load()) {
+        schedState.store(ASYNC_TASK_COMPLETED);
+        return;
+      }
+      if (st == ASYNC_TASK_POLLING_WOKEN) {
         schedState.store(ASYNC_TASK_SCHEDULED);
         reenqueue = true;
       } else {
@@ -89,7 +94,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
   internal T resultVal;
   internal Throwable errorVal;
   internal boolean completedFlag;
-  internal WaitEvent doneEvent;
+  internal DoneSignal doneSignal;
   private ArrayList<Waker> awaiters;
   private TaskContext cachedCx;
 
@@ -98,13 +103,13 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
     this.innerPromise = promise;
     this.errorVal = null;
     this.completedFlag = false;
-    this.doneEvent = new WaitEvent();
+    this.doneSignal = new DoneSignal();
     this.awaiters = new ArrayList<Waker>(2);
     this.cachedCx = new TaskContext(this);
   }
 
   private void notifyCompletion() {
-    doneEvent.signal();
+    doneSignal.signal();
     Waker[] toWake = new Waker[0];
     synchronized (this) {
       if (!awaiters.isEmpty()) {
@@ -199,7 +204,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
   }
 
   internal T blockGet() {
-    doneEvent.wait();
+    doneSignal.wait();
     synchronized (this) {
       if (errorVal != null) {
         throw errorVal;
@@ -209,7 +214,7 @@ internal class AsyncTaskSlot<T> extends AsyncTask {
   }
 
   internal Maybe<T> blockGetTimeout(Duration timeout) {
-    if (!doneEvent.waitTimeout(timeout)) {
+    if (!doneSignal.waitTimeout(timeout)) {
       return Maybe<T>.none();
     }
     synchronized (this) {
@@ -241,7 +246,7 @@ public class TaskHandle<T> implements Promise<T> {
   }
 
   /** Whether this task has finished (normally, with an exception, or via cancellation). */
-  public boolean isDone => slot.doneEvent.isSignaled;
+  public boolean isDone => slot.doneSignal.isSignaled;
 
   /** Whether this task was cancelled. */
   public boolean isCancelled => slot.cancelledFlag.load();
@@ -633,7 +638,7 @@ public class AsyncRuntime implements Closeable {
               due = timerHeap.pop();
             } else {
               Duration rem = top.deadline.remaining();
-              long ms = rem.toMillis();
+              long ms = duration_to_wait_millis_ceil(rem);
               pollTimeout = Duration.ofMillis(ms < 1l ? 1l : ms);
             }
             break;

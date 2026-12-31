@@ -1,0 +1,170 @@
+import collections;
+import mario;
+import reactive;
+import testing;
+
+// Synchronous external Publisher that emits directly inside request(n) without
+// its own trampoline, tracking maximum call-stack reentrancy depth.
+class ReentrantSyncRangeSubscription implements Subscription {
+  private Subscriber<long> downstream;
+  private long cur;
+  private long endExclusive;
+  private boolean cancelled;
+  public int currentDepth;
+  public int maxDepth;
+
+  public ReentrantSyncRangeSubscription(Subscriber<long> downstream, long start, long endExclusive) {
+    this.downstream = downstream;
+    this.cur = start;
+    this.endExclusive = endExclusive;
+    this.cancelled = false;
+    this.currentDepth = 0;
+    this.maxDepth = 0;
+  }
+
+  @Override
+  public void request(ulong n) {
+    if (cancelled) return;
+    if (n == 0ul) {
+      cancelled = true;
+      downstream.onError(new IllegalArgumentException("Reactive Streams Rule 3.9: request(0)"));
+      return;
+    }
+    currentDepth++;
+    if (currentDepth > maxDepth) {
+      maxDepth = currentDepth;
+    }
+    ulong sent = 0ul;
+    while (!cancelled && sent < n && cur < endExclusive) {
+      long v = cur;
+      cur++;
+      sent++;
+      downstream.onNext(v);
+    }
+    if (!cancelled && cur >= endExclusive) {
+      cancelled = true;
+      downstream.onComplete();
+    }
+    currentDepth--;
+  }
+
+  @Override
+  public void cancel() {
+    cancelled = true;
+  }
+}
+
+class ReentrantSyncRangePublisher implements Publisher<long> {
+  private long start;
+  private long endExclusive;
+  public ReentrantSyncRangeSubscription lastSub;
+
+  public ReentrantSyncRangePublisher(long start, long endExclusive) {
+    this.start = start;
+    this.endExclusive = endExclusive;
+    this.lastSub = null;
+  }
+
+  @Override
+  public void subscribe(Subscriber<long> subscriber) {
+    ReentrantSyncRangeSubscription sub = new ReentrantSyncRangeSubscription(subscriber, start, endExclusive);
+    lastSub = sub;
+    subscriber.onSubscribe(sub);
+  }
+}
+
+class CollectingSubscriber<T> implements Subscriber<T> {
+  public Subscription sub;
+  public ArrayList<T> items;
+  public boolean completed;
+  public Throwable err;
+
+  public CollectingSubscriber() {
+    this.sub = null;
+    this.items = new ArrayList<T>();
+    this.completed = false;
+    this.err = null;
+  }
+
+  @Override
+  public void onSubscribe(Subscription subscription) {
+    this.sub = subscription;
+  }
+
+  @Override
+  public void onNext(T item) {
+    items.add(item);
+  }
+
+  @Override
+  public void onError(Throwable error) {
+    err = error;
+  }
+
+  @Override
+  public void onComplete() {
+    completed = true;
+  }
+}
+
+void test_filter_trampoline_prevents_deep_recursion_on_sync_publisher() {
+  // Drop 5,000 consecutive items before accepting the final item (4999).
+  // Without an iterative request trampoline, a synchronous Publisher would recurse 5,000 frames deep.
+  ReentrantSyncRangePublisher pub = new ReentrantSyncRangePublisher(0l, 5000l);
+  CollectingSubscriber<long> collector = new CollectingSubscriber<long>();
+
+  flow<long>(pub)
+    .filter((long x) -> x == 4999l)
+    .subscribe(collector);
+
+  collector.sub.request(1ul);
+  assert_equals(1ul, collector.items.size());
+  assert_equals(4999l, collector.items[0]);
+  assert_true(collector.completed);
+  assert_equals(1, pub.lastSub.maxDepth);
+}
+
+void test_skip_trampoline_prevents_deep_recursion_on_sync_publisher() {
+  // Skip 5,000 consecutive items on a synchronous reentrant Publisher.
+  ReentrantSyncRangePublisher pub = new ReentrantSyncRangePublisher(0l, 5003l);
+  CollectingSubscriber<long> collector = new CollectingSubscriber<long>();
+
+  flow<long>(pub)
+    .skip(5000ul)
+    .subscribe(collector);
+
+  collector.sub.request(2ul);
+  assert_equals(2ul, collector.items.size());
+  assert_equals(5000l, collector.items[0]);
+  assert_equals(5001l, collector.items[1]);
+  assert_false(collector.completed);
+  assert_equals(1, pub.lastSub.maxDepth);
+
+  collector.sub.request(5ul);
+  assert_equals(3ul, collector.items.size());
+  assert_equals(5002l, collector.items[2]);
+  assert_true(collector.completed);
+  assert_equals(1, pub.lastSub.maxDepth);
+}
+
+void test_filter_and_skip_preserve_rule_3_9_on_zero_request() {
+  ReentrantSyncRangePublisher pub1 = new ReentrantSyncRangePublisher(0l, 10l);
+  CollectingSubscriber<long> c1 = new CollectingSubscriber<long>();
+  flow<long>(pub1).filter((long x) -> x > 0l).subscribe(c1);
+  c1.sub.request(0ul);
+  assert_true(c1.err is IllegalArgumentException);
+
+  ReentrantSyncRangePublisher pub2 = new ReentrantSyncRangePublisher(0l, 10l);
+  CollectingSubscriber<long> c2 = new CollectingSubscriber<long>();
+  flow<long>(pub2).skip(2ul).subscribe(c2);
+  c2.sub.request(0ul);
+  assert_true(c2.err is IllegalArgumentException);
+}
+
+int main() {
+  test_filter_trampoline_prevents_deep_recursion_on_sync_publisher();
+  test_skip_trampoline_prevents_deep_recursion_on_sync_publisher();
+  test_filter_and_skip_preserve_rule_3_9_on_zero_request();
+  stdout.println("Reactive trampoline regression tests passed!");
+  return 0;
+}
