@@ -493,20 +493,28 @@ public class MutBigUInt implements Comparable<MutBigUInt>, Cloneable {
   public MutBigUInt mulAssign(MutBigUInt other) {
     if (other == null) throw new NullPointerException("other must not be null.");
     if (len == 0 || other.len == 0) return setZero();
+    if (other === this) {
+      return squareInPlace();
+    }
     uint[] a = bu_normalize_copy(buf, len);
-    uint[] b = other === this ? a : bu_normalize_copy(other.buf, other.len);
+    uint[] b = bu_normalize_copy(other.buf, other.len);
     uint[] prod = bu_mul_limbs(a, b);
     setFromLimbs(prod.buffer, prod.length);
     return this;
   }
 
   /**
-   * Squares this value in place (`this = this * this`).
+   * Squares this value in place (`this = this * this`) using symmetric squaring
+   * and Karatsuba recursion for large operands.
    *
    * @return The resulting `MutBigUInt` value.
    */
   public MutBigUInt squareInPlace() {
-    return mulAssign(this);
+    if (len == 0 || isOne) return this;
+    uint[] a = bu_normalize_copy(buf, len);
+    uint[] prod = bu_square_limbs(a);
+    setFromLimbs(prod.buffer, prod.length);
+    return this;
   }
 
   /**

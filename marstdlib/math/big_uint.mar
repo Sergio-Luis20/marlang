@@ -106,7 +106,42 @@ internal uint[] bu_sub_limbs_unchecked(uint[] a, uint[] b) {
   return bu_normalize_copy(res, a.length);
 }
 
-internal uint[] bu_mul_limbs(uint[] a, uint[] b) {
+internal const ulong BU_KARATSUBA_THRESHOLD = 64ul;
+internal const ulong BU_KARATSUBA_SQUARE_THRESHOLD = 80ul;
+
+internal uint[] bu_slice_normalized(uint[] src, ulong start, ulong end) {
+  if (start >= src.length || start >= end) {
+    return new uint[0];
+  }
+  ulong e = end < src.length ? end : src.length;
+  while (e > start && src[e - 1] == 0u32) {
+    e--;
+  }
+  ulong len = e - start;
+  uint[] out = new uint[len];
+  for (ulong i = 0; i < len; i++) {
+    out[i] = src[start + i];
+  }
+  return out;
+}
+
+internal void bu_add_at_in_place(uint[] dst, ulong offset, uint[] src) {
+  ulong carry = 0;
+  for (ulong i = 0; i < src.length; i++) {
+    ulong s = (ulong) dst[offset + i] + (ulong) src[i] + carry;
+    dst[offset + i] = (uint) s;
+    carry = s >> 32;
+  }
+  ulong k = offset + src.length;
+  while (carry != 0) {
+    ulong s = (ulong) dst[k] + carry;
+    dst[k] = (uint) s;
+    carry = s >> 32;
+    k++;
+  }
+}
+
+internal uint[] bu_mul_schoolbook(uint[] a, uint[] b) {
   if (a.length == 0 || b.length == 0) {
     return new uint[0];
   }
@@ -123,6 +158,154 @@ internal uint[] bu_mul_limbs(uint[] a, uint[] b) {
     }
     res[i + b.length] = (uint) ((ulong) res[i + b.length] + carry);
   }
+  return bu_normalize_copy(res, outLen);
+}
+
+internal uint[] bu_mul_limbs(uint[] a, uint[] b) {
+  if (a.length == 0 || b.length == 0) {
+    return new uint[0];
+  }
+  if (a.length < b.length) {
+    uint[] tmp = a;
+    a = b;
+    b = tmp;
+  }
+  ulong n = a.length;
+  ulong m = b.length;
+  if (m < BU_KARATSUBA_THRESHOLD) {
+    return bu_mul_schoolbook(a, b);
+  }
+
+  // Unbalanced operands (n >= 2*m): chunk a into m-limb blocks so each block uses balanced Karatsuba
+  if (n >= m * 2ul) {
+    ulong outLen = n + m;
+    uint[] res = bu_alloc_zero(outLen);
+    ulong offset = 0;
+    while (offset < n) {
+      uint[] chunk = bu_slice_normalized(a, offset, offset + m);
+      if (chunk.length > 0) {
+        uint[] prod = bu_mul_limbs(chunk, b);
+        bu_add_at_in_place(res, offset, prod);
+      }
+      offset += m;
+    }
+    return bu_normalize_copy(res, outLen);
+  }
+
+  // Balanced Karatsuba: a = a1*B^split + a0, b = b1*B^split + b0 (split = floor(n/2) < m <= n)
+  ulong split = n / 2ul;
+  uint[] a0 = bu_slice_normalized(a, 0ul, split);
+  uint[] a1 = bu_slice_normalized(a, split, n);
+  uint[] b0 = bu_slice_normalized(b, 0ul, split);
+  uint[] b1 = bu_slice_normalized(b, split, m);
+
+  uint[] z0 = bu_mul_limbs(a0, b0);
+  uint[] z2 = bu_mul_limbs(a1, b1);
+  uint[] sa = bu_add_limbs(a0, a1);
+  uint[] sb = bu_add_limbs(b0, b1);
+  uint[] z1 = bu_mul_limbs(sa, sb);
+  z1 = bu_sub_limbs_unchecked(z1, z0);
+  z1 = bu_sub_limbs_unchecked(z1, z2);
+
+  ulong outLen = n + m;
+  uint[] res = bu_alloc_zero(outLen);
+  for (ulong i = 0; i < z0.length; i++) {
+    res[i] = z0[i];
+  }
+  bu_add_at_in_place(res, split, z1);
+  bu_add_at_in_place(res, split * 2ul, z2);
+  return bu_normalize_copy(res, outLen);
+}
+
+internal uint[] bu_square_schoolbook(uint[] a) {
+  ulong n = a.length;
+  if (n == 0) {
+    return new uint[0];
+  }
+  if (n == 1) {
+    ulong p = (ulong) a[0] * (ulong) a[0];
+    uint hi = (uint) (p >> 32);
+    if (hi != 0u32) {
+      uint[] pair = new uint[2];
+      pair[0] = (uint) p;
+      pair[1] = hi;
+      return pair;
+    }
+    uint[] single = new uint[1];
+    single[0] = (uint) p;
+    return single;
+  }
+
+  ulong outLen = n * 2ul;
+  uint[] res = bu_alloc_zero(outLen);
+
+  // 1. Accumulate strictly off-diagonal products a[i] * a[j] for i < j
+  for (ulong i = 0; i < n; i++) {
+    ulong ai = (ulong) a[i];
+    if (ai == 0) continue;
+    ulong carry = 0;
+    for (ulong j = i + 1; j < n; j++) {
+      ulong prod = ai * (ulong) a[j] + (ulong) res[i + j] + carry;
+      res[i + j] = (uint) prod;
+      carry = prod >> 32;
+    }
+    ulong k = i + n;
+    while (carry != 0) {
+      ulong s = (ulong) res[k] + carry;
+      res[k] = (uint) s;
+      carry = s >> 32;
+      k++;
+    }
+  }
+
+  // 2. Double the off-diagonal sum in place (left shift by 1 bit)
+  ulong shCarry = 0;
+  for (ulong i = 0; i < outLen; i++) {
+    ulong v = (ulong) res[i];
+    res[i] = (uint) ((v << 1) | shCarry);
+    shCarry = v >> 31;
+  }
+
+  // 3. Add diagonal squares a[i]^2 at positions 2*i and 2*i + 1
+  ulong diagCarry = 0;
+  for (ulong i = 0; i < n; i++) {
+    ulong ai = (ulong) a[i];
+    ulong sq = ai * ai;
+    ulong lo = (ulong) res[2ul * i] + (sq & 0xFFFF_FFFFul) + diagCarry;
+    res[2ul * i] = (uint) lo;
+    ulong hi = (ulong) res[2ul * i + 1ul] + (sq >> 32) + (lo >> 32);
+    res[2ul * i + 1ul] = (uint) hi;
+    diagCarry = hi >> 32;
+  }
+
+  return bu_normalize_copy(res, outLen);
+}
+
+internal uint[] bu_square_limbs(uint[] a) {
+  ulong n = a.length;
+  if (n < BU_KARATSUBA_SQUARE_THRESHOLD) {
+    return bu_square_schoolbook(a);
+  }
+
+  // Karatsuba squaring: z0 = a0^2, z2 = a1^2, z1 = (a0 + a1)^2 - z0 - z2
+  ulong split = n / 2ul;
+  uint[] a0 = bu_slice_normalized(a, 0ul, split);
+  uint[] a1 = bu_slice_normalized(a, split, n);
+
+  uint[] z0 = bu_square_limbs(a0);
+  uint[] z2 = bu_square_limbs(a1);
+  uint[] sum = bu_add_limbs(a0, a1);
+  uint[] z1 = bu_square_limbs(sum);
+  z1 = bu_sub_limbs_unchecked(z1, z0);
+  z1 = bu_sub_limbs_unchecked(z1, z2);
+
+  ulong outLen = n * 2ul;
+  uint[] res = bu_alloc_zero(outLen);
+  for (ulong i = 0; i < z0.length; i++) {
+    res[i] = z0[i];
+  }
+  bu_add_at_in_place(res, split, z1);
+  bu_add_at_in_place(res, split * 2ul, z2);
   return bu_normalize_copy(res, outLen);
 }
 
@@ -831,6 +1014,7 @@ public class BigUInt implements Comparable<BigUInt> {
     if (this.limbs.length == 0 || other.limbs.length == 0) return ZERO;
     if (this.isOne) return other;
     if (other.isOne) return this;
+    if (this === other) return new BigUInt(bu_square_limbs(this.limbs));
     return new BigUInt(bu_mul_limbs(this.limbs, other.limbs));
   }
 
@@ -855,7 +1039,9 @@ public class BigUInt implements Comparable<BigUInt> {
    * @return The resulting `BigUInt` value.
    */
   public BigUInt square() {
-    return mul(this);
+    if (this.limbs.length == 0) return ZERO;
+    if (this.isOne) return ONE;
+    return new BigUInt(bu_square_limbs(this.limbs));
   }
 
   /**

@@ -259,12 +259,104 @@ void test_mut_big_types() {
   assert_true(r2.isPositive);
 }
 
+
+BigUInt makePatternBigUInt(ulong limbCount, ulong seed) {
+  ubyte[] bytes = new ubyte[limbCount * 4ul];
+  ulong st = seed;
+  for (ulong i = 0; i < bytes.length; i++) {
+    st = st * 6364136223846793005ul + 1442695040888963407ul;
+    bytes[i] = (ubyte) ((st >> 24) & 0xFFul);
+  }
+  bytes[0] = (ubyte) (bytes[0] | 0x80u8); // ensure full limb count (MSB set)
+  return BigUInt.fromBytesBE(bytes);
+}
+
+void test_karatsuba_and_dedicated_squaring() {
+  // 1. Exact closed-form identity (2^k - 1)^2 = 2^(2k) - 2^(k+1) + 1 across schoolbook & Karatsuba thresholds
+  //    (63 limbs = 2016 bits, 64 limbs = 2048 bits, 80 limbs = 2560 bits, 130 limbs = 4160 bits)
+  ulong[] bitSizes = { 32ul, 64ul, 1024ul, 2016ul, 2048ul, 2080ul, 2560ul, 2592ul, 4160ul };
+  for (ulong idx = 0; idx < bitSizes.length; idx++) {
+    ulong k = bitSizes[idx];
+    BigUInt allOnes = BigUInt.ONE.shl(k).sub(BigUInt.ONE);
+    BigUInt expectedSq = BigUInt.ONE.shl(k * 2ul).sub(BigUInt.ONE.shl(k + 1ul)).add(BigUInt.ONE);
+
+    assert_equals(expectedSq, allOnes.square());
+    // Distinct copy forces bu_mul_limbs (not self-ref fast path)
+    BigUInt allOnesCopy = BigUInt.ONE.shl(k).sub(BigUInt.ONE);
+    assert_equals(expectedSq, allOnes.mul(allOnesCopy));
+
+    // MutBigUInt.squareInPlace()
+    MutBigUInt mutSq = allOnes.toMut();
+    mutSq.squareInPlace();
+    assert_equals(expectedSq, mutSq.toBigUInt());
+  }
+
+  // 2. Balanced Karatsuba & squaring algebraic identities (33, 64, 70, 96, 160 limbs):
+  //    (a + b)^2 == a^2 + 2ab + b^2, (a + b)(a - b) == a^2 - b^2, and (a * b) / a == b
+  ulong[] limbCounts = { 33ul, 64ul, 70ul, 96ul, 160ul };
+  for (ulong idx = 0; idx < limbCounts.length; idx++) {
+    ulong lc = limbCounts[idx];
+    BigUInt a = makePatternBigUInt(lc, 0x1234_5678ul + idx * 17ul);
+    BigUInt b = makePatternBigUInt(lc, 0x9ABC_DEF0ul + idx * 31ul);
+    if (a.compareTo(b) < 0) {
+      BigUInt tmp = a;
+      a = b;
+      b = tmp;
+    }
+    BigUInt sum = a.add(b);
+    BigUInt diff = a.sub(b);
+    BigUInt ab = a.mul(b);
+    BigUInt ba = b.mul(a);
+    assert_equals(ab, ba);
+
+    BigUInt a2 = a.square();
+    BigUInt b2 = b.square();
+    // (a + b)^2 == a^2 + 2ab + b^2
+    assert_equals(sum.square(), a2.add(ab.shl(1ul)).add(b2));
+    // (a + b)(a - b) == a^2 - b^2
+    assert_equals(sum.mul(diff), a2.sub(b2));
+
+    // Exact division roundtrip verifies Karatsuba product against Knuth Algorithm D
+    BigUIntDivRem dr = ab.divRem(a);
+    assert_equals(b, dr.quotient);
+    assert_true(dr.remainder.isZero);
+  }
+
+  // 3. Heavily unbalanced Karatsuba chunking (210 limbs * 70 limbs and 70 limbs * 210 limbs)
+  BigUInt big = makePatternBigUInt(210ul, 0xCAFE_BABEul);
+  BigUInt med = makePatternBigUInt(70ul, 0xDEAD_BEEFul);
+  BigUInt p1 = big.mul(med);
+  BigUInt p2 = med.mul(big);
+  assert_equals(p1, p2);
+  BigUIntDivRem checkUnbal = p1.divRem(big);
+  assert_equals(med, checkUnbal.quotient);
+  assert_true(checkUnbal.remainder.isZero);
+
+  // 4. Sparse operands (mostly zero limbs) above threshold: (2^2600 + 3) * (2^2500 + 5)
+  BigUInt sp1 = BigUInt.ONE.shl(2600ul).add(BigUInt.of(3ul));
+  BigUInt sp2 = BigUInt.ONE.shl(2500ul).add(BigUInt.of(5ul));
+  BigUInt spExpected = BigUInt.ONE.shl(5100ul)
+    .add(BigUInt.of(5ul).shl(2600ul))
+    .add(BigUInt.of(3ul).shl(2500ul))
+    .add(BigUInt.of(15ul));
+  assert_equals(spExpected, sp1.mul(sp2));
+
+  // 5. BigInt signed Karatsuba & square
+  BigInt signedA = BigInt.fromSignAndMagnitude(true, big);
+  BigInt signedB = BigInt.fromSignAndMagnitude(false, med);
+  BigInt signedProd = signedA.mul(signedB);
+  assert_true(signedProd.isNegative);
+  assert_equals(p1, signedProd.abs().magnitude());
+  assert_equals(big.square(), signedA.square().magnitude());
+}
+
 int main() {
   test_big_uint_arithmetic_and_division();
   test_big_uint_number_theory_and_rsa_modpow();
   test_big_int_signed_and_der_bytes();
   test_big_dec_precision_rounding_and_sqrt();
   test_mut_big_types();
+  test_karatsuba_and_dedicated_squaring();
   stdout.println("ALL big math tests passed!");
   return 0;
 }
