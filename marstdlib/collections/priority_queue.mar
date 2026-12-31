@@ -171,9 +171,7 @@ class PriorityQueue<T extends Comparable<T>> implements Queue<T>, Cloneable {
       newCap += step;
     }
     T[] grown = new T[newCap];
-    for (ulong i = 0ul; i < count; i++) {
-      grown[i] = heap[i];
-    }
+    relocate_to_fresh<T>(grown, 0ul, heap, 0ul, count);
     heap = grown;
   }
 

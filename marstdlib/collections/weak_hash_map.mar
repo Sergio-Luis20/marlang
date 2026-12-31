@@ -125,20 +125,11 @@ class WeakHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public ulong length => size();
 
   private static ulong capacityForEntries(ulong expectedEntries) {
-    if (expectedEntries > MAX_ENTRIES) {
-      throw new AllocationException("WeakHashMap capacity overflow");
-    }
-    if (expectedEntries <= 12ul) {
-      return DEFAULT_INITIAL_CAPACITY;
-    }
-    ulong cap = DEFAULT_INITIAL_CAPACITY;
-    while (((cap >> 2) * 3ul) < expectedEntries) {
-      cap <<= 1ul;
-    }
-    return cap;
+    return hash_table_capacity_for(expectedEntries, DEFAULT_INITIAL_CAPACITY, MAX_ENTRIES, "WeakHashMap");
   }
 
   private static ulong mixHash(ulong h) {
+    h ^= process_hash_seed_k0();
     h ^= h >> 30;
     h *= 0x2545_F491_4F6C_DD1Dul;
     h ^= h >> 27;

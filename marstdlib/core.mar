@@ -9,7 +9,7 @@
  * interfaces (`Runnable`, `Executor`, `Consumer`, `BiConsumer`, `Predicate`,
  * `BiPredicate`, `Function`, `BiFunction`, `Supplier`), numeric generic protocols
  * (`Number`, `Integer`, `SignedNumber`, `Signed`, `Unsigned`, `FloatingPoint`),
- * universal `Maybe<T>`, stackless async primitives (`Unit`, `Poll<T>`, `Waker`, `TaskContext`, `Promise<T>`), compile-time target metadata (`TargetPlatform`), compiler-bound primitive and `string` companions, and compiler-recognized annotations (`@Retention`,
+ * universal `Maybe<T>`, process-seeded hashing (`HashBuilder`, `Hashable`, `SipHasher`, `FxHasher`, `FnvHasher`, `set_hash_seed`, `hash_combine`), stackless async primitives (`Unit`, `Poll<T>`, `Waker`, `TaskContext`, `Promise<T>`), compile-time target metadata (`TargetPlatform`), compiler-bound primitive and `string` companions, and compiler-recognized annotations (`@Retention`,
  * `@Target`, `@Override`, `@Deprecated`, `@SuppressWarnings`, `@Expose`,
  * `@UnsafeCall`, `@Platform`, `@Expect`, `@Actual`).
  *

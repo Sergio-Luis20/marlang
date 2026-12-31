@@ -92,9 +92,41 @@ void test_mem_zero_and_realloc_contracts() {
   assert_equals(9u8, dst[0]);
 }
 
+
+void test_mem_zero_and_unsafe_calls() {
+  ubyte* buf = (ubyte*) malloc(64ul);
+  fill((void*) buf, 0x5Au8, 64ul);
+  for (ulong i = 0ul; i < 64ul; i++) {
+    assert_equals(0x5Au8, buf[i]);
+  }
+  zero((void*) buf, 64ul);
+  for (ulong i = 0ul; i < 64ul; i++) {
+    assert_equals(0u8, buf[i]);
+  }
+  zero(null, 0ul);
+  assert_throws<NullPointerException>(() -> { zero(null, 8ul); });
+
+  ubyte* dst = (ubyte*) malloc(64ul);
+  unsafe {
+    fill((void*) buf, 0x3Cu8, 64ul);
+    copy((void*) dst, (const void*) buf, 64ul);
+    assert_equals(0, compare((const void*) buf, (const void*) dst, 64ul));
+    move((void*) (dst + 8ul), (const void*) dst, 48ul);
+    zero((void*) dst, 8ul);
+  }
+  assert_equals(0u8, dst[0]);
+  assert_equals(0u8, dst[7]);
+  assert_equals(0x3Cu8, dst[8]);
+  assert_equals(0x3Cu8, dst[55]);
+
+  free((void*) buf);
+  free((void*) dst);
+}
+
 int main() {
   test_alloc_and_buffer_ops();
   test_mem_zero_and_realloc_contracts();
+  test_mem_zero_and_unsafe_calls();
   stdout.println("ALL mem tests passed!");
   return 0;
 }

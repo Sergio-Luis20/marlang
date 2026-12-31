@@ -32,6 +32,10 @@ internal extern void __mar_set_allocator(
     void(void*) freeFn
 );
 internal extern void __mar_reset_allocator();
+private extern void* memcpy(void* dest, const void* src, ulong count);
+private extern void* memmove(void* dest, const void* src, ulong count);
+private extern void* memset(void* dest, int value, ulong count);
+private extern int memcmp(const void* a, const void* b, ulong count);
 
 // ==================== Checked Allocation & Deallocation ====================
 
@@ -210,6 +214,7 @@ void reset_allocator() {
 // ==================== Raw Byte Buffer Utilities ====================
 
 /** Copies `count` non-overlapping bytes from `src` to `dest`. */
+@Inline(InlineMode.HINT)
 void copy(void* dest, const void* src, ulong count) {
   if (count == 0ul || dest == src) {
     return;
@@ -217,14 +222,20 @@ void copy(void* dest, const void* src, ulong count) {
   if (dest == null || src == null) {
     throw new NullPointerException("copy destination and source pointers must not be null.");
   }
-  ubyte* d = (ubyte*) dest;
-  const ubyte* s = (const ubyte*) src;
-  for (ulong i = 0ul; i < count; i++) {
-    d[i] = s[i];
+  memcpy(dest, src, count);
+}
+
+/** Unchecked non-overlapping byte copy dispatched inside lexical `unsafe { ... }` blocks. */
+@UnsafeCall
+@Inline(InlineMode.ALWAYS)
+void copy(void* dest, const void* src, ulong count) {
+  if (count > 0ul && dest != src) {
+    memcpy(dest, src, count);
   }
 }
 
 /** Copies `count` bytes from `src` to `dest`, safely handling overlapping regions. */
+@Inline(InlineMode.HINT)
 void move(void* dest, const void* src, ulong count) {
   if (count == 0ul || dest == src) {
     return;
@@ -232,24 +243,20 @@ void move(void* dest, const void* src, ulong count) {
   if (dest == null || src == null) {
     throw new NullPointerException("move destination and source pointers must not be null.");
   }
-  ubyte* d = (ubyte*) dest;
-  const ubyte* s = (const ubyte*) src;
-  ulong dAddr = (ulong) dest;
-  ulong sAddr = (ulong) src;
-  if (dAddr < sAddr || dAddr >= sAddr + count) {
-    for (ulong i = 0ul; i < count; i++) {
-      d[i] = s[i];
-    }
-  } else {
-    ulong i = count;
-    while (i > 0ul) {
-      i--;
-      d[i] = s[i];
-    }
+  memmove(dest, src, count);
+}
+
+/** Unchecked overlap-safe byte move dispatched inside lexical `unsafe { ... }` blocks. */
+@UnsafeCall
+@Inline(InlineMode.ALWAYS)
+void move(void* dest, const void* src, ulong count) {
+  if (count > 0ul && dest != src) {
+    memmove(dest, src, count);
   }
 }
 
 /** Fills `count` bytes starting at `dest` with `value`. */
+@Inline(InlineMode.HINT)
 void fill(void* dest, ubyte value, ulong count) {
   if (count == 0ul) {
     return;
@@ -257,9 +264,41 @@ void fill(void* dest, ubyte value, ulong count) {
   if (dest == null) {
     throw new NullPointerException("fill destination pointer must not be null.");
   }
-  ubyte* d = (ubyte*) dest;
-  for (ulong i = 0ul; i < count; i++) {
-    d[i] = value;
+  memset(dest, (int) value, count);
+}
+
+/** Unchecked byte fill dispatched inside lexical `unsafe { ... }` blocks. */
+@UnsafeCall
+@Inline(InlineMode.ALWAYS)
+void fill(void* dest, ubyte value, ulong count) {
+  if (count > 0ul) {
+    memset(dest, (int) value, count);
+  }
+}
+
+/**
+ * Zero-fills `count` bytes starting at `dest`.
+ *
+ * @throws NullPointerException If `count > 0` and `dest == null`.
+ * @since 0.1.7
+ */
+@Inline(InlineMode.HINT)
+void zero(void* dest, ulong count) {
+  if (count == 0ul) {
+    return;
+  }
+  if (dest == null) {
+    throw new NullPointerException("zero destination pointer must not be null.");
+  }
+  memset(dest, 0, count);
+}
+
+/** Unchecked zero-fill dispatched inside lexical `unsafe { ... }` blocks. */
+@UnsafeCall
+@Inline(InlineMode.ALWAYS)
+void zero(void* dest, ulong count) {
+  if (count > 0ul) {
+    memset(dest, 0, count);
   }
 }
 
@@ -268,6 +307,7 @@ void fill(void* dest, ubyte value, ulong count) {
  *
  * @return Negative if `a < b`, `0` if equal, positive if `a > b`.
  */
+@Inline(InlineMode.HINT)
 int compare(const void* a, const void* b, ulong count) {
   if (count == 0ul || a == b) {
     return 0;
@@ -275,12 +315,15 @@ int compare(const void* a, const void* b, ulong count) {
   if (a == null || b == null) {
     throw new NullPointerException("compare pointers must not be null.");
   }
-  const ubyte* pa = (const ubyte*) a;
-  const ubyte* pb = (const ubyte*) b;
-  for (ulong i = 0ul; i < count; i++) {
-    if (pa[i] != pb[i]) {
-      return (int) pa[i] - (int) pb[i];
-    }
+  return memcmp(a, b, count);
+}
+
+/** Unchecked byte comparison dispatched inside lexical `unsafe { ... }` blocks. */
+@UnsafeCall
+@Inline(InlineMode.ALWAYS)
+int compare(const void* a, const void* b, ulong count) {
+  if (count == 0ul || a == b) {
+    return 0;
   }
-  return 0;
+  return memcmp(a, b, count);
 }

@@ -50,6 +50,16 @@ final class LlvmRuntimeEmitter {
     static final String PTR_TO_STR_FN = "__mar_ptr_to_string";
     static final String SLICE_TO_STR_FN = "__mar_slice_to_string";
     static final String BYTES_HASH_FN = "__mar_bytes_hash";
+    static final String HASH_SEED_STATE_GLOBAL = "__mar_hash_seed_state";
+    static final String HASH_SEED_K0_GLOBAL = "__mar_hash_seed_k0_val";
+    static final String HASH_SEED_K1_GLOBAL = "__mar_hash_seed_k1_val";
+    static final String HASH_TRY_OS_ENTROPY_FN = "__mar_hash_try_os_entropy";
+    static final String HASH_SPLITMIX64_FN = "__mar_hash_splitmix64";
+    static final String HASH_ENSURE_SEED_FN = "__mar_hash_ensure_seed";
+    static final String HASH_SET_SEED_FN = "__mar_hash_set_seed";
+    static final String HASH_SEED_K0_FN = "__mar_hash_seed_k0";
+    static final String HASH_SEED_K1_FN = "__mar_hash_seed_k1";
+    static final String SIPHASH13_FN = "__mar_siphash13";
     static final String LEN_TO_INT_FN = "__mar_len_to_i32";
     static final String LEN_TO_UINT_FN = "__mar_len_to_u32";
     static final String PARSE_I128_FN = "__mar_parse_i128";
@@ -254,6 +264,7 @@ final class LlvmRuntimeEmitter {
     private boolean needPtrToStr = false;
     private boolean needSliceToStr = false;
     private boolean needBytesHash = false;
+    private boolean needHashSeedRuntime = false;
     private boolean needLenToInt = false;
     private boolean needLenToUint = false;
     private boolean needParseI128 = false;
@@ -301,7 +312,7 @@ final class LlvmRuntimeEmitter {
     LlvmRuntimeEmitter(IrModuleBuilder module, LlvmCodeGenerator cg) {
         this.module = module;
         this.ooEmitter = new LlvmOoRuntimeEmitter(module, this);
-        this.stringEmitter = new LlvmStringRuntimeEmitter(module, this);
+        this.stringEmitter = new LlvmStringRuntimeEmitter(module, this, cg);
         this.ieeeConvEmitter = new LlvmIeeeConvRuntimeEmitter(module, this);
         this.ieeeDecEmitter = new LlvmIeeeDecimalRuntimeEmitter(module, this);
         this.dummyEmitter = new LlvmDummyRuntimeEmitter(module, this, cg);
@@ -416,7 +427,8 @@ final class LlvmRuntimeEmitter {
     void requireI128Srem() { needI128Urem = true; needI128Srem = true; }
     void requirePtrToStr() { needPtrToStr = true; }
     void requireSliceToStr() { needSliceToStr = true; }
-    void requireBytesHash() { needBytesHash = true; }
+    void requireBytesHash() { needHashSeedRuntime = true; needBytesHash = true; }
+    void requireHashSeedRuntime() { needHashSeedRuntime = true; }
     void requireLenToInt() { needLenToInt = true; }
     void requireLenToUint() { needLenToUint = true; }
     void requireParseI128() { needParseI128 = true; }
@@ -731,7 +743,8 @@ final class LlvmRuntimeEmitter {
         if (needI128Sdiv && markOnce("i128Sdiv")) { ieeeConvEmitter.emitI128SdivHelper(); any = true; }
         if (needI128Srem && markOnce("i128Srem")) { ieeeConvEmitter.emitI128SremHelper(); any = true; }
         if (needPtrToStr && markOnce("ptrToStr")) { stringEmitter.emitPtrToStringHelper(); any = true; }
-        if (needBytesHash && markOnce("bytesHash")) { stringEmitter.emitBytesHashHelper(); any = true; }
+        if (needHashSeedRuntime && markOnce("hashSeedRuntime")) { stringEmitter.emitHashSeedRuntime(); any = true; }
+        if (needBytesHash && markOnce("bytesHash")) { needHashSeedRuntime = true; stringEmitter.emitBytesHashHelper(); any = true; }
         if (needParseI128 && markOnce("parseI128")) { stringEmitter.emitParseIntHelper(PARSE_I128_FN, true); any = true; }
         if (needParseU128 && markOnce("parseU128")) { stringEmitter.emitParseIntHelper(PARSE_U128_FN, false); any = true; }
         if (needParseIeeeBits && markOnce("parseIeeeBits")) { ieeeDecEmitter.emitParseIeeeBitsHelper(); any = true; }

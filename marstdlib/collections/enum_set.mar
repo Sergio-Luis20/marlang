@@ -107,9 +107,7 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
     this.universe = E.values();
     ulong numWords = (this.universe.length + 63ul) >> 6ul;
     this.words = new ulong[numWords];
-    for (ulong i = 0ul; i < numWords; i++) {
-      this.words[i] = 0ul;
-    }
+    unsafe { mem.zero((void*) this.words.buffer, numWords * sizeof(ulong)); }
     this.count = 0ul;
     this.modCount = 0ul;
   }
@@ -269,9 +267,7 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
     if (count == 0ul) {
       return;
     }
-    for (ulong i = 0ul; i < words.length; i++) {
-      words[i] = 0ul;
-    }
+    unsafe { mem.zero((void*) words.buffer, words.length * sizeof(ulong)); }
     count = 0ul;
     modCount++;
   }
@@ -326,11 +322,26 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
+    ulong nw = words.length;
     ulong total = 0ul;
-    for (ulong i = 0ul; i < words.length; i++) {
+    ulong i = 0ul;
+    unsafe {
+      const ulong* ap = words.buffer;
+      const ulong* bp = other.words.buffer;
+      ulong* rp = res.words.buffer;
+      while (i + 4ul <= nw) {
+        U64x4 v = U64x4.load(ap + i).or(U64x4.load(bp + i));
+        v.store(rp + i);
+        total += (ulong) popcount(rp[i]) + (ulong) popcount(rp[i + 1ul])
+          + (ulong) popcount(rp[i + 2ul]) + (ulong) popcount(rp[i + 3ul]);
+        i += 4ul;
+      }
+    }
+    while (i < nw) {
       ulong w = words[i] | other.words[i];
       res.words[i] = w;
       total += (ulong) popcount(w);
+      i++;
     }
     res.count = total;
     return res;
@@ -342,11 +353,26 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
+    ulong nw = words.length;
     ulong total = 0ul;
-    for (ulong i = 0ul; i < words.length; i++) {
+    ulong i = 0ul;
+    unsafe {
+      const ulong* ap = words.buffer;
+      const ulong* bp = other.words.buffer;
+      ulong* rp = res.words.buffer;
+      while (i + 4ul <= nw) {
+        U64x4 v = U64x4.load(ap + i).and(U64x4.load(bp + i));
+        v.store(rp + i);
+        total += (ulong) popcount(rp[i]) + (ulong) popcount(rp[i + 1ul])
+          + (ulong) popcount(rp[i + 2ul]) + (ulong) popcount(rp[i + 3ul]);
+        i += 4ul;
+      }
+    }
+    while (i < nw) {
       ulong w = words[i] & other.words[i];
       res.words[i] = w;
       total += (ulong) popcount(w);
+      i++;
     }
     res.count = total;
     return res;
@@ -358,11 +384,26 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
       throw new NullPointerException("other must not be null.");
     }
     EnumSet<E> res = new EnumSet<E>();
+    ulong nw = words.length;
     ulong total = 0ul;
-    for (ulong i = 0ul; i < words.length; i++) {
+    ulong i = 0ul;
+    unsafe {
+      const ulong* ap = words.buffer;
+      const ulong* bp = other.words.buffer;
+      ulong* rp = res.words.buffer;
+      while (i + 4ul <= nw) {
+        U64x4 v = U64x4.load(ap + i).and(U64x4.load(bp + i).not());
+        v.store(rp + i);
+        total += (ulong) popcount(rp[i]) + (ulong) popcount(rp[i + 1ul])
+          + (ulong) popcount(rp[i + 2ul]) + (ulong) popcount(rp[i + 3ul]);
+        i += 4ul;
+      }
+    }
+    while (i < nw) {
       ulong w = words[i] & (~other.words[i]);
       res.words[i] = w;
       total += (ulong) popcount(w);
+      i++;
     }
     res.count = total;
     return res;
@@ -376,8 +417,8 @@ class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
   /** Returns a shallow copy of this `EnumSet<E>`. */
   public EnumSet<E> clone() {
     EnumSet<E> copy = new EnumSet<E>();
-    for (ulong i = 0ul; i < words.length; i++) {
-      copy.words[i] = words[i];
+    if (words.length > 0ul) {
+      unsafe { mem.copy((void*) copy.words.buffer, (const void*) words.buffer, words.length * sizeof(ulong)); }
     }
     copy.count = count;
     return copy;

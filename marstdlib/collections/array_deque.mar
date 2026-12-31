@@ -124,11 +124,7 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
     if (minCap > MAX_CAPACITY) {
       throw new AllocationException("ArrayDeque capacity overflow");
     }
-    ulong cap = DEFAULT_INITIAL_CAPACITY;
-    while (cap < minCap) {
-      cap = cap << 1;
-    }
-    return cap;
+    return next_power_of_two(minCap);
   }
 
   /** Creates an empty `ArrayDeque<T>` with the default capacity (16). */
@@ -152,9 +148,16 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
     }
     ulong newCap = oldCap == 0 ? DEFAULT_INITIAL_CAPACITY : (oldCap << 1);
     T[] grown = new T[newCap];
-    ulong mask = oldCap - 1;
-    for (ulong i = 0; i < count; i++) {
-      grown[i] = data[(head + i) & mask];
+    if (count > 0ul) {
+      ulong firstPart = oldCap - head;
+      if (firstPart > count) {
+        firstPart = count;
+      }
+      relocate_to_fresh<T>(grown, 0ul, data, head, firstPart);
+      ulong secondPart = count - firstPart;
+      if (secondPart > 0ul) {
+        relocate_to_fresh<T>(grown, firstPart, data, 0ul, secondPart);
+      }
     }
     data = grown;
     head = 0;
@@ -169,12 +172,20 @@ class ArrayDeque<T> implements Deque<T>, WritableIndexable<ulong, T>, Cloneable 
       removeLast();
       return;
     }
-    ulong mask = data.length - 1;
-    for (ulong j = index + 1ul; j < count; j++) {
-      data[(head + j - 1ul) & mask] = data[(head + j) & mask];
+    ulong mask = data.length - 1ul;
+    ulong physStart = (head + index) & mask;
+    ulong tailCount = count - index - 1ul;
+    if (physStart + 1ul + tailCount <= data.length) {
+      data[physStart] = zeroSlot;
+      shift_left_one<T>(data, physStart, tailCount);
+      count--;
+    } else {
+      for (ulong j = index + 1ul; j < count; j++) {
+        data[(head + j - 1ul) & mask] = data[(head + j) & mask];
+      }
+      count--;
+      data[(head + count) & mask] = zeroSlot;
     }
-    count--;
-    data[(head + count) & mask] = zeroSlot;
     modCount++;
   }
 

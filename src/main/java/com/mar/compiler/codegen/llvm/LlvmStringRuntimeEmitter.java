@@ -1,22 +1,26 @@
 package com.mar.compiler.codegen.llvm;
 
 import com.mar.compiler.semantic.model.BuiltinTypes;
+import com.mar.compiler.semantic.type.TargetPlatform;
 
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.StringGlobal;
 import static com.mar.compiler.codegen.llvm.LlvmRuntimeEmitter.*;
 
 /**
- * Emits LLVM IR runtime helpers for strings, byte hashing, primitive formatting, and integer/boolean parsing.
+ * Emits LLVM IR runtime helpers for strings, keyed SipHash-1-3 byte hashing,
+ * process-wide 3-level hash seed initialization, primitive formatting, and integer/boolean parsing.
  */
 final class LlvmStringRuntimeEmitter {
 
     private final IrModuleBuilder module;
     private final LlvmRuntimeEmitter runtime;
+    private final LlvmCodeGenerator cg;
 
-    LlvmStringRuntimeEmitter(IrModuleBuilder module, LlvmRuntimeEmitter runtime) {
+    LlvmStringRuntimeEmitter(IrModuleBuilder module, LlvmRuntimeEmitter runtime, LlvmCodeGenerator cg) {
         this.module = module;
         this.runtime = runtime;
+        this.cg = cg;
     }
 
     void emitLenToNarrowIntHelper(String fnName, long maxAllowed) {
@@ -441,46 +445,487 @@ final class LlvmStringRuntimeEmitter {
 
     void emitBytesHashHelper() {
         FunctionBuilder fn = new FunctionBuilder("define internal i64 @" + BYTES_HASH_FN + "(ptr %p, i64 %len)");
-        String hashAddr = fn.emitEntryAlloca("i64", "hash");
-        String idxAddr = fn.emitEntryAlloca("i64", "idx");
-        fn.emit("store i64 " + 0xcbf29ce484222325L + ", ptr " + hashAddr);
-        fn.emit("store i64 0, ptr " + idxAddr);
+        fn.emit("call void @" + HASH_ENSURE_SEED_FN + "()");
+        String k0 = fn.nextTemp("k0");
+        String k1 = fn.nextTemp("k1");
+        String res = fn.nextTemp("res");
+        fn.emit(k0 + " = load i64, ptr @" + HASH_SEED_K0_GLOBAL);
+        fn.emit(k1 + " = load i64, ptr @" + HASH_SEED_K1_GLOBAL);
+        fn.emit(res + " = call i64 @" + SIPHASH13_FN + "(ptr %p, i64 %len, i64 " + k0 + ", i64 " + k1 + ")");
+        fn.emitTerminator("ret i64 " + res);
+        module.addFunction(fn);
+    }
 
-        String condLbl = fn.nextLabel("bh.cond");
-        String bodyLbl = fn.nextLabel("bh.body");
-        String doneLbl = fn.nextLabel("bh.done");
-        fn.emitTerminator("br label %" + condLbl);
+    void emitHashSeedRuntime() {
+        cg.addGlobalDef(HASH_SEED_STATE_GLOBAL, true, false, "global i32 0");
+        cg.addGlobalDef(HASH_SEED_K0_GLOBAL, true, false, "global i64 0");
+        cg.addGlobalDef(HASH_SEED_K1_GLOBAL, true, false, "global i64 0");
 
-        fn.startBlock(condLbl);
-        String i = fn.nextTemp("i");
-        String cmp = fn.nextTemp("cmp");
-        fn.emit(i + " = load i64, ptr " + idxAddr);
-        fn.emit(cmp + " = icmp ult i64 " + i + ", %len");
-        fn.emitTerminator("br i1 " + cmp + ", label %" + bodyLbl + ", label %" + doneLbl);
+        emitHashSplitMix64Helper();
+        emitHashTryOsEntropyHelper();
+        emitHashEnsureSeedHelper();
+        emitHashSetSeedHelper();
+        emitHashSeedGetter(HASH_SEED_K0_FN, HASH_SEED_K0_GLOBAL);
+        emitHashSeedGetter(HASH_SEED_K1_FN, HASH_SEED_K1_GLOBAL);
+        emitSipHash13Helper();
+    }
 
-        fn.startBlock(bodyLbl);
-        String bPtr = fn.nextTemp("bp");
+    private void emitHashSplitMix64Helper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i64", HASH_SPLITMIX64_FN, "i64 %x", false, true, true)
+        );
+        String a = fn.nextTemp("a");
         String b = fn.nextTemp("b");
-        String b64 = fn.nextTemp("b64");
+        String c = fn.nextTemp("c");
+        String d = fn.nextTemp("d");
+        String e = fn.nextTemp("e");
+        String f = fn.nextTemp("f");
+        String g = fn.nextTemp("g");
         String h = fn.nextTemp("h");
-        String hx = fn.nextTemp("hx");
-        String hm = fn.nextTemp("hm");
-        String nextI = fn.nextTemp("ni");
-        fn.emit(bPtr + " = getelementptr i8, ptr %p, i64 " + i);
-        fn.emit(b + " = load i8, ptr " + bPtr);
-        fn.emit(b64 + " = zext i8 " + b + " to i64");
-        fn.emit(h + " = load i64, ptr " + hashAddr);
-        fn.emit(hx + " = xor i64 " + h + ", " + b64);
-        fn.emit(hm + " = mul i64 " + hx + ", " + 0x100000001b3L);
-        fn.emit("store i64 " + hm + ", ptr " + hashAddr);
-        fn.emit(nextI + " = add i64 " + i + ", 1");
-        fn.emit("store i64 " + nextI + ", ptr " + idxAddr);
-        fn.emitTerminator("br label %" + condLbl);
+        String r = fn.nextTemp("r");
+        fn.emit(a + " = add i64 %x, -7046029254386353131");
+        fn.emit(b + " = lshr i64 " + a + ", 30");
+        fn.emit(c + " = xor i64 " + a + ", " + b);
+        fn.emit(d + " = mul i64 " + c + ", -4658895280553007687");
+        fn.emit(e + " = lshr i64 " + d + ", 27");
+        fn.emit(f + " = xor i64 " + d + ", " + e);
+        fn.emit(g + " = mul i64 " + f + ", -7723592293110705685");
+        fn.emit(h + " = lshr i64 " + g + ", 31");
+        fn.emit(r + " = xor i64 " + g + ", " + h);
+        fn.emitTerminator("ret i64 " + r);
+        module.addFunction(fn);
+    }
+
+    private void emitHashTryOsEntropyHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i1", HASH_TRY_OS_ENTROPY_FN, "ptr %buf", false, true, false)
+        );
+        TargetPlatform platform = cg.targetPlatform();
+        if (platform.isWindows()) {
+            module.declareExtern("LoadLibraryA", "declare ptr @LoadLibraryA(ptr)");
+            module.declareExtern("GetProcAddress", "declare ptr @GetProcAddress(ptr, ptr)");
+            StringGlobal bcryptDll = module.internString("bcrypt.dll");
+            StringGlobal bcryptSym = module.internString("BCryptGenRandom");
+            StringGlobal advDll = module.internString("advapi32.dll");
+            StringGlobal rtlSym = module.internString("SystemFunction036");
+
+            String mod1 = fn.nextTemp("bm");
+            String hasMod1 = fn.nextTemp("hbm");
+            String tryBcFn = fn.nextLabel("hs.bc.fn");
+            String tryBcCall = fn.nextLabel("hs.bc.call");
+            String tryRtl = fn.nextLabel("hs.rtl");
+            String tryRtlFn = fn.nextLabel("hs.rtl.fn");
+            String tryRtlCall = fn.nextLabel("hs.rtl.call");
+            String okLbl = fn.nextLabel("hs.ok");
+            String failLbl = fn.nextLabel("hs.fail");
+
+            fn.emit(mod1 + " = call ptr @LoadLibraryA(ptr " + bcryptDll.globalName() + ")");
+            fn.emit(hasMod1 + " = icmp ne ptr " + mod1 + ", null");
+            fn.emitTerminator("br i1 " + hasMod1 + ", label %" + tryBcFn + ", label %" + tryRtl);
+
+            fn.startBlock(tryBcFn);
+            String bcFn = fn.nextTemp("bcfn");
+            String hasBcFn = fn.nextTemp("hbcfn");
+            fn.emit(bcFn + " = call ptr @GetProcAddress(ptr " + mod1 + ", ptr " + bcryptSym.globalName() + ")");
+            fn.emit(hasBcFn + " = icmp ne ptr " + bcFn + ", null");
+            fn.emitTerminator("br i1 " + hasBcFn + ", label %" + tryBcCall + ", label %" + tryRtl);
+
+            fn.startBlock(tryBcCall);
+            String bcSt = fn.nextTemp("bcst");
+            String bcOk = fn.nextTemp("bcok");
+            fn.emit(bcSt + " = call i32 " + bcFn + "(ptr null, ptr %buf, i32 16, i32 2)");
+            fn.emit(bcOk + " = icmp sge i32 " + bcSt + ", 0");
+            fn.emitTerminator("br i1 " + bcOk + ", label %" + okLbl + ", label %" + tryRtl);
+
+            fn.startBlock(tryRtl);
+            String mod2 = fn.nextTemp("am");
+            String hasMod2 = fn.nextTemp("ham");
+            fn.emit(mod2 + " = call ptr @LoadLibraryA(ptr " + advDll.globalName() + ")");
+            fn.emit(hasMod2 + " = icmp ne ptr " + mod2 + ", null");
+            fn.emitTerminator("br i1 " + hasMod2 + ", label %" + tryRtlFn + ", label %" + failLbl);
+
+            fn.startBlock(tryRtlFn);
+            String rtlFn = fn.nextTemp("rtlfn");
+            String hasRtlFn = fn.nextTemp("hrtlfn");
+            fn.emit(rtlFn + " = call ptr @GetProcAddress(ptr " + mod2 + ", ptr " + rtlSym.globalName() + ")");
+            fn.emit(hasRtlFn + " = icmp ne ptr " + rtlFn + ", null");
+            fn.emitTerminator("br i1 " + hasRtlFn + ", label %" + tryRtlCall + ", label %" + failLbl);
+
+            fn.startBlock(tryRtlCall);
+            String rtlRes = fn.nextTemp("rtlres");
+            String rtlOk = fn.nextTemp("rtlok");
+            fn.emit(rtlRes + " = call i8 " + rtlFn + "(ptr %buf, i32 16)");
+            fn.emit(rtlOk + " = icmp ne i8 " + rtlRes + ", 0");
+            fn.emitTerminator("br i1 " + rtlOk + ", label %" + okLbl + ", label %" + failLbl);
+
+            fn.startBlock(okLbl);
+            fn.emitTerminator("ret i1 true");
+
+            fn.startBlock(failLbl);
+            fn.emitTerminator("ret i1 false");
+        } else if (platform.isLinux()) {
+            module.declareExtern("getrandom", "declare i64 @getrandom(ptr, i64, i32)");
+            String offAddr = fn.emitEntryAlloca("i64", "off");
+            fn.emit("store i64 0, ptr " + offAddr);
+            String loopLbl = fn.nextLabel("gr.loop");
+            String bodyLbl = fn.nextLabel("gr.body");
+            String okLbl = fn.nextLabel("gr.ok");
+            String failLbl = fn.nextLabel("gr.fail");
+            fn.emitTerminator("br label %" + loopLbl);
+
+            fn.startBlock(loopLbl);
+            String off = fn.nextTemp("off");
+            String more = fn.nextTemp("more");
+            fn.emit(off + " = load i64, ptr " + offAddr);
+            fn.emit(more + " = icmp ult i64 " + off + ", 16");
+            fn.emitTerminator("br i1 " + more + ", label %" + bodyLbl + ", label %" + okLbl);
+
+            fn.startBlock(bodyLbl);
+            String dst = fn.nextTemp("dst");
+            String rem = fn.nextTemp("rem");
+            String n = fn.nextTemp("n");
+            String pos = fn.nextTemp("pos");
+            String nextOff = fn.nextTemp("noff");
+            String advLbl = fn.nextLabel("gr.adv");
+            fn.emit(dst + " = getelementptr i8, ptr %buf, i64 " + off);
+            fn.emit(rem + " = sub i64 16, " + off);
+            fn.emit(n + " = call i64 @getrandom(ptr " + dst + ", i64 " + rem + ", i32 0)");
+            fn.emit(pos + " = icmp sgt i64 " + n + ", 0");
+            fn.emitTerminator("br i1 " + pos + ", label %" + advLbl + ", label %" + failLbl);
+
+            fn.startBlock(advLbl);
+            fn.emit(nextOff + " = add i64 " + off + ", " + n);
+            fn.emit("store i64 " + nextOff + ", ptr " + offAddr);
+            fn.emitTerminator("br label %" + loopLbl);
+
+            fn.startBlock(okLbl);
+            fn.emitTerminator("ret i1 true");
+
+            fn.startBlock(failLbl);
+            fn.emitTerminator("ret i1 false");
+        } else if (platform.isMacOs()) {
+            module.declareExtern("arc4random_buf", "declare void @arc4random_buf(ptr, i64)");
+            fn.emit("call void @arc4random_buf(ptr %buf, i64 16)");
+            fn.emitTerminator("ret i1 true");
+        } else {
+            fn.emitTerminator("ret i1 false");
+        }
+        module.addFunction(fn);
+    }
+
+    private void emitHashEnsureSeedHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("void", HASH_ENSURE_SEED_FN, "", false, true, false)
+        );
+        String st = fn.nextTemp("st");
+        String ready = fn.nextTemp("ready");
+        String doneLbl = fn.nextLabel("hs.done");
+        String slowLbl = fn.nextLabel("hs.slow");
+        String initLbl = fn.nextLabel("hs.init");
+        String spinLbl = fn.nextLabel("hs.spin");
+        String osOkLbl = fn.nextLabel("hs.osok");
+        String fallbackLbl = fn.nextLabel("hs.fb");
+        String storeLbl = fn.nextLabel("hs.store");
+
+        fn.emit(st + " = load atomic i32, ptr @" + HASH_SEED_STATE_GLOBAL + " acquire, align 4");
+        fn.emit(ready + " = icmp eq i32 " + st + ", 2");
+        fn.emitTerminator("br i1 " + ready + ", label %" + doneLbl + ", label %" + slowLbl);
+
+        fn.startBlock(slowLbl);
+        String cas = fn.nextTemp("cas");
+        String won = fn.nextTemp("won");
+        fn.emit(cas + " = cmpxchg ptr @" + HASH_SEED_STATE_GLOBAL + ", i32 0, i32 1 acq_rel acquire");
+        fn.emit(won + " = extractvalue { i32, i1 } " + cas + ", 1");
+        fn.emitTerminator("br i1 " + won + ", label %" + initLbl + ", label %" + spinLbl);
+
+        fn.startBlock(initLbl);
+        String buf = fn.emitEntryAlloca("[16 x i8]", "seedbuf");
+        String osOk = fn.nextTemp("osok");
+        fn.emit(osOk + " = call i1 @" + HASH_TRY_OS_ENTROPY_FN + "(ptr " + buf + ")");
+        fn.emitTerminator("br i1 " + osOk + ", label %" + osOkLbl + ", label %" + fallbackLbl);
+
+        fn.startBlock(osOkLbl);
+        String p1 = fn.nextTemp("p1");
+        String ok0 = fn.nextTemp("ok0");
+        String ok1 = fn.nextTemp("ok1");
+        fn.emit(ok0 + " = load i64, ptr " + buf + ", align 1");
+        fn.emit(p1 + " = getelementptr i8, ptr " + buf + ", i64 8");
+        fn.emit(ok1 + " = load i64, ptr " + p1 + ", align 1");
+        fn.emitTerminator("br label %" + storeLbl);
+
+        // Level 3 OS-free fallback: ASLR (stack + static + code) + CPU cycle counter (x86_64) -> SplitMix64
+        fn.startBlock(fallbackLbl);
+        String sAddr = fn.nextTemp("sa");
+        String gAddr = fn.nextTemp("ga");
+        String fAddr = fn.nextTemp("fa");
+        String cyc = fn.nextTemp("cyc");
+        fn.emit(sAddr + " = ptrtoint ptr " + buf + " to i64");
+        fn.emit(gAddr + " = ptrtoint ptr @" + HASH_SEED_STATE_GLOBAL + " to i64");
+        fn.emit(fAddr + " = ptrtoint ptr @" + HASH_ENSURE_SEED_FN + " to i64");
+        if (cg.targetPlatform().arch() == TargetPlatform.Arch.X86_64) {
+            module.declareExtern("llvm.readcyclecounter", "declare i64 @llvm.readcyclecounter()");
+            fn.emit(cyc + " = call i64 @llvm.readcyclecounter()");
+        } else {
+            fn.emit(cyc + " = add i64 " + sAddr + ", 2611923443488327891");
+        }
+        String m1 = fn.nextTemp("m1");
+        String m2 = fn.nextTemp("m2");
+        String fb0 = fn.nextTemp("fb0");
+        String fb1 = fn.nextTemp("fb1");
+        fn.emit(m1 + " = xor i64 " + sAddr + ", " + cyc);
+        fn.emit(fb0 + " = call i64 @" + HASH_SPLITMIX64_FN + "(i64 " + m1 + ")");
+        fn.emit(m2 + " = xor i64 " + gAddr + ", " + fAddr);
+        String m3 = fn.nextTemp("m3");
+        fn.emit(m3 + " = xor i64 " + m2 + ", " + fb0);
+        fn.emit(fb1 + " = call i64 @" + HASH_SPLITMIX64_FN + "(i64 " + m3 + ")");
+        fn.emitTerminator("br label %" + storeLbl);
+
+        fn.startBlock(storeLbl);
+        String raw0 = fn.nextTemp("rk0");
+        String raw1 = fn.nextTemp("rk1");
+        String both = fn.nextTemp("both");
+        String isZero = fn.nextTemp("isz");
+        String final0 = fn.nextTemp("fk0");
+        fn.emit(raw0 + " = phi i64 [ " + ok0 + ", %" + osOkLbl + " ], [ " + fb0 + ", %" + fallbackLbl + " ]");
+        fn.emit(raw1 + " = phi i64 [ " + ok1 + ", %" + osOkLbl + " ], [ " + fb1 + ", %" + fallbackLbl + " ]");
+        fn.emit(both + " = or i64 " + raw0 + ", " + raw1);
+        fn.emit(isZero + " = icmp eq i64 " + both + ", 0");
+        fn.emit(final0 + " = select i1 " + isZero + ", i64 8317987319222330741, i64 " + raw0);
+        fn.emit("store i64 " + final0 + ", ptr @" + HASH_SEED_K0_GLOBAL);
+        fn.emit("store i64 " + raw1 + ", ptr @" + HASH_SEED_K1_GLOBAL);
+        fn.emit("store atomic i32 2, ptr @" + HASH_SEED_STATE_GLOBAL + " release, align 4");
+        fn.emitTerminator("br label %" + doneLbl);
+
+        fn.startBlock(spinLbl);
+        String wst = fn.nextTemp("wst");
+        String wready = fn.nextTemp("wready");
+        fn.emit(wst + " = load atomic i32, ptr @" + HASH_SEED_STATE_GLOBAL + " acquire, align 4");
+        fn.emit(wready + " = icmp eq i32 " + wst + ", 2");
+        fn.emitTerminator("br i1 " + wready + ", label %" + doneLbl + ", label %" + spinLbl);
 
         fn.startBlock(doneLbl);
-        String res = fn.nextTemp("res");
-        fn.emit(res + " = load i64, ptr " + hashAddr);
-        fn.emitTerminator("ret i64 " + res);
+        fn.emitTerminator("ret void");
+        module.addFunction(fn);
+    }
+
+    private void emitHashSetSeedHelper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i1", HASH_SET_SEED_FN, "i64 %k0, i64 %k1", false, true, false)
+        );
+        String cas = fn.nextTemp("cas");
+        String won = fn.nextTemp("won");
+        String setLbl = fn.nextLabel("hset.ok");
+        String failLbl = fn.nextLabel("hset.fail");
+        fn.emit(cas + " = cmpxchg ptr @" + HASH_SEED_STATE_GLOBAL + ", i32 0, i32 1 acq_rel acquire");
+        fn.emit(won + " = extractvalue { i32, i1 } " + cas + ", 1");
+        fn.emitTerminator("br i1 " + won + ", label %" + setLbl + ", label %" + failLbl);
+
+        fn.startBlock(setLbl);
+        fn.emit("store i64 %k0, ptr @" + HASH_SEED_K0_GLOBAL);
+        fn.emit("store i64 %k1, ptr @" + HASH_SEED_K1_GLOBAL);
+        fn.emit("store atomic i32 2, ptr @" + HASH_SEED_STATE_GLOBAL + " release, align 4");
+        fn.emitTerminator("ret i1 true");
+
+        fn.startBlock(failLbl);
+        fn.emitTerminator("ret i1 false");
+        module.addFunction(fn);
+    }
+
+    private void emitHashSeedGetter(String fnName, String globalName) {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i64", fnName, "", false, true, true)
+        );
+        fn.emit("call void @" + HASH_ENSURE_SEED_FN + "()");
+        String val = fn.nextTemp("k");
+        fn.emit(val + " = load i64, ptr @" + globalName);
+        fn.emitTerminator("ret i64 " + val);
+        module.addFunction(fn);
+    }
+
+    private static String emitRotl64(FunctionBuilder fn, String val, int bits) {
+        String l = fn.nextTemp("rl");
+        String r = fn.nextTemp("rr");
+        String res = fn.nextTemp("rot");
+        fn.emit(l + " = shl i64 " + val + ", " + bits);
+        fn.emit(r + " = lshr i64 " + val + ", " + (64 - bits));
+        fn.emit(res + " = or i64 " + l + ", " + r);
+        return res;
+    }
+
+    private static String[] emitSipRound(FunctionBuilder fn, String v0, String v1, String v2, String v3) {
+        String a0 = fn.nextTemp("s0");
+        fn.emit(a0 + " = add i64 " + v0 + ", " + v1);
+        String r1 = emitRotl64(fn, v1, 13);
+        String x1 = fn.nextTemp("s1");
+        fn.emit(x1 + " = xor i64 " + r1 + ", " + a0);
+        String r0 = emitRotl64(fn, a0, 32);
+
+        String a2 = fn.nextTemp("s2");
+        fn.emit(a2 + " = add i64 " + v2 + ", " + v3);
+        String r3 = emitRotl64(fn, v3, 16);
+        String x3 = fn.nextTemp("s3");
+        fn.emit(x3 + " = xor i64 " + r3 + ", " + a2);
+
+        String b0 = fn.nextTemp("s4");
+        fn.emit(b0 + " = add i64 " + r0 + ", " + x3);
+        String r3b = emitRotl64(fn, x3, 21);
+        String x3b = fn.nextTemp("s5");
+        fn.emit(x3b + " = xor i64 " + r3b + ", " + b0);
+
+        String b2 = fn.nextTemp("s6");
+        fn.emit(b2 + " = add i64 " + a2 + ", " + x1);
+        String r1b = emitRotl64(fn, x1, 17);
+        String x1b = fn.nextTemp("s7");
+        fn.emit(x1b + " = xor i64 " + r1b + ", " + b2);
+        String r2 = emitRotl64(fn, b2, 32);
+
+        return new String[]{b0, x1b, r2, x3b};
+    }
+
+    private void emitSipHash13Helper() {
+        FunctionBuilder fn = new FunctionBuilder(
+                cg.buildFunctionHeader("i64", SIPHASH13_FN, "ptr %p, i64 %len, i64 %k0, i64 %k1", false, true, false)
+        );
+        String v0a = fn.emitEntryAlloca("i64", "v0");
+        String v1a = fn.emitEntryAlloca("i64", "v1");
+        String v2a = fn.emitEntryAlloca("i64", "v2");
+        String v3a = fn.emitEntryAlloca("i64", "v3");
+        String offA = fn.emitEntryAlloca("i64", "off");
+        String tailA = fn.emitEntryAlloca("i64", "tail");
+
+        String i0 = fn.nextTemp("iv0");
+        String i1 = fn.nextTemp("iv1");
+        String i2 = fn.nextTemp("iv2");
+        String i3 = fn.nextTemp("iv3");
+        fn.emit(i0 + " = xor i64 %k0, 8317987319222330741");
+        fn.emit(i1 + " = xor i64 %k1, 7237128888997146477");
+        fn.emit(i2 + " = xor i64 %k0, 7816392313619706465");
+        fn.emit(i3 + " = xor i64 %k1, 8387220255154660723");
+        fn.emit("store i64 " + i0 + ", ptr " + v0a);
+        fn.emit("store i64 " + i1 + ", ptr " + v1a);
+        fn.emit("store i64 " + i2 + ", ptr " + v2a);
+        fn.emit("store i64 " + i3 + ", ptr " + v3a);
+        fn.emit("store i64 0, ptr " + offA);
+
+        String fullEnd = fn.nextTemp("fend");
+        fn.emit(fullEnd + " = and i64 %len, -8");
+
+        String blkCond = fn.nextLabel("sh.bcond");
+        String blkBody = fn.nextLabel("sh.bbody");
+        String tailInit = fn.nextLabel("sh.tinit");
+        String tailCond = fn.nextLabel("sh.tcond");
+        String tailBody = fn.nextLabel("sh.tbody");
+        String finLbl = fn.nextLabel("sh.fin");
+
+        fn.emitTerminator("br label %" + blkCond);
+
+        // Full 8-byte blocks
+        fn.startBlock(blkCond);
+        String off = fn.nextTemp("off");
+        String hasBlk = fn.nextTemp("hb");
+        fn.emit(off + " = load i64, ptr " + offA);
+        fn.emit(hasBlk + " = icmp ult i64 " + off + ", " + fullEnd);
+        fn.emitTerminator("br i1 " + hasBlk + ", label %" + blkBody + ", label %" + tailInit);
+
+        fn.startBlock(blkBody);
+        String mPtr = fn.nextTemp("mp");
+        String m = fn.nextTemp("m");
+        String lv0 = fn.nextTemp("lv0");
+        String lv1 = fn.nextTemp("lv1");
+        String lv2 = fn.nextTemp("lv2");
+        String lv3 = fn.nextTemp("lv3");
+        String lv3m = fn.nextTemp("lv3m");
+        fn.emit(mPtr + " = getelementptr i8, ptr %p, i64 " + off);
+        fn.emit(m + " = load i64, ptr " + mPtr + ", align 1");
+        fn.emit(lv0 + " = load i64, ptr " + v0a);
+        fn.emit(lv1 + " = load i64, ptr " + v1a);
+        fn.emit(lv2 + " = load i64, ptr " + v2a);
+        fn.emit(lv3 + " = load i64, ptr " + v3a);
+        fn.emit(lv3m + " = xor i64 " + lv3 + ", " + m);
+        String[] r = emitSipRound(fn, lv0, lv1, lv2, lv3m);
+        String nv0 = fn.nextTemp("nv0");
+        fn.emit(nv0 + " = xor i64 " + r[0] + ", " + m);
+        fn.emit("store i64 " + nv0 + ", ptr " + v0a);
+        fn.emit("store i64 " + r[1] + ", ptr " + v1a);
+        fn.emit("store i64 " + r[2] + ", ptr " + v2a);
+        fn.emit("store i64 " + r[3] + ", ptr " + v3a);
+        String noff = fn.nextTemp("noff");
+        fn.emit(noff + " = add i64 " + off + ", 8");
+        fn.emit("store i64 " + noff + ", ptr " + offA);
+        fn.emitTerminator("br label %" + blkCond);
+
+        // Tail 0..7 bytes + length byte in top 8 bits
+        fn.startBlock(tailInit);
+        String lenLo = fn.nextTemp("llo");
+        String bInit = fn.nextTemp("bi");
+        String jAddr = fn.emitEntryAlloca("i64", "j");
+        String remLen = fn.nextTemp("rlen");
+        fn.emit(lenLo + " = and i64 %len, 255");
+        fn.emit(bInit + " = shl i64 " + lenLo + ", 56");
+        fn.emit("store i64 " + bInit + ", ptr " + tailA);
+        fn.emit("store i64 0, ptr " + jAddr);
+        fn.emit(remLen + " = and i64 %len, 7");
+        fn.emitTerminator("br label %" + tailCond);
+
+        fn.startBlock(tailCond);
+        String j = fn.nextTemp("j");
+        String hasTail = fn.nextTemp("ht");
+        fn.emit(j + " = load i64, ptr " + jAddr);
+        fn.emit(hasTail + " = icmp ult i64 " + j + ", " + remLen);
+        fn.emitTerminator("br i1 " + hasTail + ", label %" + tailBody + ", label %" + finLbl);
+
+        fn.startBlock(tailBody);
+        String idx = fn.nextTemp("ti");
+        String bp = fn.nextTemp("tbp");
+        String bv = fn.nextTemp("tbv");
+        String b64 = fn.nextTemp("tb64");
+        String sh = fn.nextTemp("tsh");
+        String sv = fn.nextTemp("tsv");
+        String curB = fn.nextTemp("cb");
+        String nxtB = fn.nextTemp("nb");
+        String nxtJ = fn.nextTemp("nj");
+        fn.emit(idx + " = add i64 " + fullEnd + ", " + j);
+        fn.emit(bp + " = getelementptr i8, ptr %p, i64 " + idx);
+        fn.emit(bv + " = load i8, ptr " + bp);
+        fn.emit(b64 + " = zext i8 " + bv + " to i64");
+        fn.emit(sh + " = shl i64 " + j + ", 3");
+        fn.emit(sv + " = shl i64 " + b64 + ", " + sh);
+        fn.emit(curB + " = load i64, ptr " + tailA);
+        fn.emit(nxtB + " = or i64 " + curB + ", " + sv);
+        fn.emit("store i64 " + nxtB + ", ptr " + tailA);
+        fn.emit(nxtJ + " = add i64 " + j + ", 1");
+        fn.emit("store i64 " + nxtJ + ", ptr " + jAddr);
+        fn.emitTerminator("br label %" + tailCond);
+
+        // Final compression + 3 finalization rounds
+        fn.startBlock(finLbl);
+        String bFin = fn.nextTemp("bfin");
+        String fv0 = fn.nextTemp("fv0");
+        String fv1 = fn.nextTemp("fv1");
+        String fv2 = fn.nextTemp("fv2");
+        String fv3 = fn.nextTemp("fv3");
+        String fv3b = fn.nextTemp("fv3b");
+        fn.emit(bFin + " = load i64, ptr " + tailA);
+        fn.emit(fv0 + " = load i64, ptr " + v0a);
+        fn.emit(fv1 + " = load i64, ptr " + v1a);
+        fn.emit(fv2 + " = load i64, ptr " + v2a);
+        fn.emit(fv3 + " = load i64, ptr " + v3a);
+        fn.emit(fv3b + " = xor i64 " + fv3 + ", " + bFin);
+        String[] s = emitSipRound(fn, fv0, fv1, fv2, fv3b);
+        String sv0 = fn.nextTemp("sv0");
+        String sv2 = fn.nextTemp("sv2");
+        fn.emit(sv0 + " = xor i64 " + s[0] + ", " + bFin);
+        fn.emit(sv2 + " = xor i64 " + s[2] + ", 255");
+        s = emitSipRound(fn, sv0, s[1], sv2, s[3]);
+        s = emitSipRound(fn, s[0], s[1], s[2], s[3]);
+        s = emitSipRound(fn, s[0], s[1], s[2], s[3]);
+        String x01 = fn.nextTemp("x01");
+        String x23 = fn.nextTemp("x23");
+        String outHash = fn.nextTemp("hout");
+        fn.emit(x01 + " = xor i64 " + s[0] + ", " + s[1]);
+        fn.emit(x23 + " = xor i64 " + s[2] + ", " + s[3]);
+        fn.emit(outHash + " = xor i64 " + x01 + ", " + x23);
+        fn.emitTerminator("ret i64 " + outHash);
         module.addFunction(fn);
     }
 

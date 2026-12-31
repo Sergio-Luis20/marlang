@@ -25,6 +25,8 @@ import child collections.algorithms;
 import child collections.array_deque;
 import child collections.array_list;
 import bytes;
+import mem as mem;
+import simd;
 import child collections.enum_map;
 import child collections.enum_set;
 import child collections.exceptions;
@@ -108,4 +110,117 @@ internal <T> boolean isSelfReference(T candidate, object self) {
     return obj === self;
   }
   return false;
+}
+
+// ==================== Low-Level ARC-Safe & SIMD Internal Helpers ====================
+
+/**
+ * Transfers ownership of `count` contiguous elements from `src[srcOffset..]` into
+ * freshly allocated zeroed slots at `dst[dstOffset..]`, zeroing the moved source
+ * range so ARC releases neither prematurely nor twice.
+ */
+@Inline(InlineMode.ALWAYS)
+internal <T> void relocate_to_fresh(T[] dst, ulong dstOffset, T[] src, ulong srcOffset, ulong count) {
+  if (count == 0ul) {
+    return;
+  }
+  ulong numBytes = count * sizeof(T);
+  unsafe {
+    mem.copy((void*) (dst.buffer + dstOffset), (const void*) (src.buffer + srcOffset), numBytes);
+    mem.zero((void*) (src.buffer + srcOffset), numBytes);
+  }
+}
+
+/**
+ * Shifts `moveCount` elements in `arr` starting at `fromIndex` one position to
+ * the right (into `fromIndex + 1 .. fromIndex + moveCount`) and zeroes
+ * `arr[fromIndex]` so the caller can assign a new value without releasing the
+ * moved element. Precondition: `arr[fromIndex + moveCount]` is currently empty/zeroed.
+ */
+@Inline(InlineMode.ALWAYS)
+internal <T> void shift_right_one(T[] arr, ulong fromIndex, ulong moveCount) {
+  if (moveCount == 0ul) {
+    return;
+  }
+  ulong numBytes = moveCount * sizeof(T);
+  unsafe {
+    mem.move((void*) (arr.buffer + fromIndex + 1ul), (const void*) (arr.buffer + fromIndex), numBytes);
+    mem.zero((void*) (arr.buffer + fromIndex), sizeof(T));
+  }
+}
+
+/**
+ * Shifts `moveCount` elements in `arr` starting at `dstIndex + 1` one position
+ * to the left (into `dstIndex .. dstIndex + moveCount - 1`) and zeroes the
+ * vacated tail slot `arr[dstIndex + moveCount]`.
+ * Precondition: `arr[dstIndex]` has already been released/zeroed by the caller.
+ */
+@Inline(InlineMode.ALWAYS)
+internal <T> void shift_left_one(T[] arr, ulong dstIndex, ulong moveCount) {
+  if (moveCount == 0ul) {
+    return;
+  }
+  ulong numBytes = moveCount * sizeof(T);
+  unsafe {
+    mem.move((void*) (arr.buffer + dstIndex), (const void*) (arr.buffer + dstIndex + 1ul), numBytes);
+    mem.zero((void*) (arr.buffer + dstIndex + moveCount), sizeof(T));
+  }
+}
+
+/**
+ * Computes the smallest power-of-two table capacity `>= defaultCap` whose 75%
+ * load threshold `(cap >> 2) * 3` is `>= expectedEntries`, in $O(1)$ using
+ * `bytes.next_power_of_two` (`@Intrinsic("llvm.ctlz")`).
+ */
+internal ulong hash_table_capacity_for(ulong expectedEntries, ulong defaultCap, ulong maxEntries, string ownerName) {
+  if (expectedEntries > maxEntries) {
+    throw new AllocationException("\{ownerName} capacity overflow");
+  }
+  ulong defaultThreshold = (defaultCap >> 2ul) * 3ul;
+  if (expectedEntries <= defaultThreshold) {
+    return defaultCap;
+  }
+  ulong needed = expectedEntries + ((expectedEntries + 2ul) / 3ul);
+  ulong cap = next_power_of_two(needed);
+  return cap < defaultCap ? defaultCap : cap;
+}
+
+/**
+ * SIMD-accelerated scan for the first occupied hash slot (`hashes[i] != 0ul`)
+ * in `[start, limit)`, returning `limit` if none remain.
+ */
+@Inline(InlineMode.HINT)
+internal ulong simd_next_occupied_hash(ulong[] hashes, ulong start, ulong limit) {
+  if (start >= limit) {
+    return limit;
+  }
+  const ulong* ptr = hashes.buffer;
+  ulong i = start;
+  unsafe {
+    if (limit - i >= 4ul) {
+      U64x4 zero4 = U64x4.zero();
+      while (i + 4ul <= limit) {
+        SimdMask m = U64x4.load(ptr + i).ne(zero4);
+        if (m.any) {
+          return i + m.firstSet()!;
+        }
+        i += 4ul;
+      }
+    }
+    if (i + 2ul <= limit) {
+      U64x2 zero2 = U64x2.zero();
+      SimdMask m = U64x2.load(ptr + i).ne(zero2);
+      if (m.any) {
+        return i + m.firstSet()!;
+      }
+      i += 2ul;
+    }
+    while (i < limit) {
+      if (ptr[i] != 0ul) {
+        return i;
+      }
+      i++;
+    }
+  }
+  return limit;
 }

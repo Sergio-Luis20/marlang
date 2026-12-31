@@ -19,9 +19,7 @@ internal class ValueHashMapIterator<K extends object, V> implements Iterator<Map
   }
 
   private void advance() {
-    while (cursor < limit && !map.isSlotOccupied(cursor)) {
-      cursor++;
-    }
+    cursor = simd_next_occupied_hash(map.hashes, cursor, limit);
   }
 
   private void checkForComodification() {
@@ -119,7 +117,7 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public static const ulong MAX_CAPACITY = 1ul << 62;
   public static const ulong MAX_ENTRIES = (MAX_CAPACITY >> 2) * 3ul;
 
-  private ulong[] hashes;
+  internal ulong[] hashes;
   private K[] keySlots;
   private V[] valSlots;
   private ulong count;
@@ -134,20 +132,11 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public ulong capacity => hashes.length;
 
   private static ulong capacityForEntries(ulong expectedEntries) {
-    if (expectedEntries > MAX_ENTRIES) {
-      throw new AllocationException("ValueHashMap capacity overflow");
-    }
-    if (expectedEntries <= 12ul) {
-      return DEFAULT_INITIAL_CAPACITY;
-    }
-    ulong cap = DEFAULT_INITIAL_CAPACITY;
-    while (((cap >> 2) * 3ul) < expectedEntries) {
-      cap <<= 1ul;
-    }
-    return cap;
+    return hash_table_capacity_for(expectedEntries, DEFAULT_INITIAL_CAPACITY, MAX_ENTRIES, "ValueHashMap");
   }
 
   private static ulong mixHash(ulong h) {
+    h ^= process_hash_seed_k0();
     h ^= h >> 30;
     h *= 0x2545_F491_4F6C_DD1Dul;
     h ^= h >> 27;
@@ -170,9 +159,7 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public ValueHashMap(ulong expectedEntries) {
     ulong cap = capacityForEntries(expectedEntries);
     this.hashes = new ulong[cap];
-    for (ulong i = 0ul; i < cap; i++) {
-      this.hashes[i] = 0ul;
-    }
+    unsafe { mem.zero((void*) this.hashes.buffer, cap * sizeof(ulong)); }
     this.keySlots = new K[cap];
     this.valSlots = new V[cap];
     this.count = 0ul;
@@ -186,18 +173,15 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
     ulong oldCap = oldHashes.length;
 
     hashes = new ulong[newCap];
-    for (ulong i = 0ul; i < newCap; i++) {
-      hashes[i] = 0ul;
-    }
+    unsafe { mem.zero((void*) hashes.buffer, newCap * sizeof(ulong)); }
     keySlots = new K[newCap];
     valSlots = new V[newCap];
 
     ulong mask = newCap - 1ul;
-    for (ulong i = 0ul; i < oldCap; i++) {
-      ulong h = oldHashes[i];
-      if (h != 0ul) {
-        insertPrehashed(h, oldKeys[i], oldVals[i], mask);
-      }
+    ulong i = simd_next_occupied_hash(oldHashes, 0ul, oldCap);
+    while (i < oldCap) {
+      insertPrehashed(oldHashes[i], oldKeys[i], oldVals[i], mask);
+      i = simd_next_occupied_hash(oldHashes, i + 1ul, oldCap);
     }
   }
 
@@ -407,13 +391,17 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
 
   @Override
   public void clear() {
-    for (ulong i = 0ul; i < hashes.length; i++) {
-      if (hashes[i] != 0ul) {
-        hashes[i] = 0ul;
-        keySlots[i] = zeroKey;
-        valSlots[i] = zeroVal;
-      }
+    if (count == 0ul) {
+      return;
     }
+    ulong len = hashes.length;
+    ulong i = simd_next_occupied_hash(hashes, 0ul, len);
+    while (i < len) {
+      keySlots[i] = zeroKey;
+      valSlots[i] = zeroVal;
+      i = simd_next_occupied_hash(hashes, i + 1ul, len);
+    }
+    unsafe { mem.zero((void*) hashes.buffer, len * sizeof(ulong)); }
     count = 0ul;
     modCount++;
   }
@@ -422,11 +410,12 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public K[] keys() {
     K[] out = new K[count];
     ulong j = 0ul;
-    for (ulong i = 0ul; i < hashes.length; i++) {
-      if (hashes[i] != 0ul) {
-        out[j] = keySlots[i];
-        j++;
-      }
+    ulong len = hashes.length;
+    ulong i = simd_next_occupied_hash(hashes, 0ul, len);
+    while (i < len) {
+      out[j] = keySlots[i];
+      j++;
+      i = simd_next_occupied_hash(hashes, i + 1ul, len);
     }
     return out;
   }
@@ -435,11 +424,12 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public V[] values() {
     V[] out = new V[count];
     ulong j = 0ul;
-    for (ulong i = 0ul; i < hashes.length; i++) {
-      if (hashes[i] != 0ul) {
-        out[j] = valSlots[i];
-        j++;
-      }
+    ulong len = hashes.length;
+    ulong i = simd_next_occupied_hash(hashes, 0ul, len);
+    while (i < len) {
+      out[j] = valSlots[i];
+      j++;
+      i = simd_next_occupied_hash(hashes, i + 1ul, len);
     }
     return out;
   }
@@ -448,11 +438,12 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   public MapEntry<K, V>[] entries() {
     MapEntry<K, V>[] out = new MapEntry<K, V>[count];
     ulong j = 0ul;
-    for (ulong i = 0ul; i < hashes.length; i++) {
-      if (hashes[i] != 0ul) {
-        out[j] = MapEntry<K, V>(keySlots[i], valSlots[i]);
-        j++;
-      }
+    ulong len = hashes.length;
+    ulong i = simd_next_occupied_hash(hashes, 0ul, len);
+    while (i < len) {
+      out[j] = MapEntry<K, V>(keySlots[i], valSlots[i]);
+      j++;
+      i = simd_next_occupied_hash(hashes, i + 1ul, len);
     }
     return out;
   }
@@ -465,10 +456,11 @@ class ValueHashMap<K extends object, V> implements Map<K, V>, Cloneable {
   @Override
   public ValueHashMap<K, V> clone() {
     ValueHashMap<K, V> copy = new ValueHashMap<K, V>(count);
-    for (ulong i = 0ul; i < hashes.length; i++) {
-      if (hashes[i] != 0ul) {
-        copy.put(keySlots[i], valSlots[i]);
-      }
+    ulong len = hashes.length;
+    ulong i = simd_next_occupied_hash(hashes, 0ul, len);
+    while (i < len) {
+      copy.put(keySlots[i], valSlots[i]);
+      i = simd_next_occupied_hash(hashes, i + 1ul, len);
     }
     return copy;
   }

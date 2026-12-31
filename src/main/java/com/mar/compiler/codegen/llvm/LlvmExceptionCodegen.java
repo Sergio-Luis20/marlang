@@ -50,12 +50,16 @@ final class LlvmExceptionCodegen {
         boolean emittedAny = false;
         while (true) {
             List<CompositeSemanticType> pending = cg.drainPendingBuiltins();
-            if (pending.isEmpty()) {
+            List<FunctionSymbol> pendingFns = cg.drainPendingBuiltinFunctions();
+            if (pending.isEmpty() && pendingFns.isEmpty()) {
                 break;
             }
             emittedAny = true;
             for (CompositeSemanticType type : pending) {
                 emitSingleBuiltinType(type, emittedTypeNames);
+            }
+            for (FunctionSymbol fn : pendingFns) {
+                cg.emitCoreBuiltinFunction(fn);
             }
         }
         return emittedAny;

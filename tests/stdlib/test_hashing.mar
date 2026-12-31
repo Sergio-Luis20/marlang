@@ -1,0 +1,144 @@
+import collections;
+import mario;
+import testing;
+
+class AccountKey implements Hashable {
+  public string tenant;
+  public ulong id;
+
+  public AccountKey(string tenant, ulong id) {
+    this.tenant = tenant;
+    this.id = id;
+  }
+
+  @Override
+  public void hashInto(HashBuilder h) {
+    h.writeString(tenant);
+    h.writeULong(id);
+  }
+
+  @Override
+  public boolean equals(object other) {
+    if (other is AccountKey ak) {
+      return id == ak.id && tenant == ak.tenant;
+    }
+    return false;
+  }
+}
+
+struct GridCoord implements Hashable {
+  public int x;
+  public int y;
+
+  public GridCoord(int x, int y) {
+    this.x = x;
+    this.y = y;
+  }
+
+  @Override
+  public void hashInto(HashBuilder h) {
+    h.writeInt(x);
+    h.writeInt(y);
+  }
+}
+
+void test_siphash_official_vectors_and_streaming() {
+  ulong k0 = 0x0706_0504_0302_0100ul;
+  ulong k1 = 0x0f0e_0d0c_0b0a_0908ul;
+
+  // Deterministic SipHash-1-3 vectors (independent of process seed)
+  assert_equals(0xabac_0158_050f_c4dcul, (ulong) SipHasher.hashStringWithKey("", k0, k1));
+  assert_equals(0x1c26_97ab_786a_6237ul, (ulong) SipHasher.hashStringWithKey("a", k0, k1));
+  assert_equals(0xb6be_2b8c_d613_85b7ul, (ulong) SipHasher.hashStringWithKey("hello", k0, k1));
+  assert_equals(0xf110_97d4_e692_8600ul, (ulong) SipHasher.hashStringWithKey("Mar", k0, k1));
+  assert_equals(0x9bd9_3043_0f05_b1ceul, (ulong) SipHasher.hashStringWithKey("The quick brown fox jumps over the lazy dog", k0, k1));
+
+  // Streaming chunked SipHasher matches one-shot SipHasher.hashWithKey for lengths 0..31
+  ubyte[31] data;
+  for (ulong i = 0ul; i < 31ul; i++) {
+    data[i] = (ubyte) i;
+  }
+  assert_equals(0xc9f4_9bf3_7d57_ca93ul, (ulong) SipHasher.hashWithKey(&data[0], 1ul, k0, k1));
+  assert_equals(0xd392_7d98_9bb1_1140ul, (ulong) SipHasher.hashWithKey(&data[0], 7ul, k0, k1));
+  assert_equals(0x3690_9511_8d29_9a8eul, (ulong) SipHasher.hashWithKey(&data[0], 8ul, k0, k1));
+  assert_equals(0xd320_d86d_2a51_9956ul, (ulong) SipHasher.hashWithKey(&data[0], 15ul, k0, k1));
+  assert_equals(0xcc4f_dd1a_7d90_8b66ul, (ulong) SipHasher.hashWithKey(&data[0], 16ul, k0, k1));
+  assert_equals(0x2370_dd1f_8c21_d1bcul, (ulong) SipHasher.hashWithKey(&data[0], 31ul, k0, k1));
+
+  SipHasher stream = new SipHasher(k0, k1);
+  stream.writeBytes(&data[0], 5ul);
+  stream.writeBytes(&data[5], 11ul);
+  stream.writeBytes(&data[16], 15ul);
+  assert_equals(0x2370_dd1f_8c21_d1bcul, (ulong) stream.finish());
+  // finish() is non-destructive
+  assert_equals(0x2370_dd1f_8c21_d1bcul, (ulong) stream.finish());
+
+  // Length-delimited writeString prevents ("ab", "c") == ("a", "bc") collision
+  SipHasher s1 = new SipHasher(k0, k1);
+  s1.writeString("ab");
+  s1.writeString("c");
+  SipHasher s2 = new SipHasher(k0, k1);
+  s2.writeString("a");
+  s2.writeString("bc");
+  assert_not_equals(s1.finish(), s2.finish());
+}
+
+void test_fx_fnv_and_hash_combine() {
+  FxHasher fx1 = new FxHasher(0ul);
+  fx1.writeString("Mar");
+  fx1.writeLong(12345l);
+  fx1.writeFloat(-0.0f);
+  fx1.writeDouble(double.NAN);
+
+  FxHasher fx2 = new FxHasher(0ul);
+  fx2.writeString("Mar");
+  fx2.writeLong(12345l);
+  fx2.writeFloat(0.0f);
+  fx2.writeDouble(double.NAN);
+  assert_equals(fx1.finish(), fx2.finish());
+
+  FnvHasher fnv = new FnvHasher();
+  fnv.writeBytes((const ubyte*) "hello".buffer, 5ul);
+  assert_equals(FnvHasher.hashBytes((const ubyte*) "hello".buffer, 5ul), fnv.finish());
+
+  long c1 = hash_combine(17l, 42l);
+  long c2 = hash_combine(42l, 17l);
+  assert_not_equals(c1, c2);
+}
+
+void test_hashable_in_collections() {
+  // Process seed is non-zero and frozen after first access
+  ulong pk0 = process_hash_seed_k0();
+  ulong pk1 = process_hash_seed_k1();
+  assert_true((pk0 | pk1) != 0ul);
+  assert_false(set_hash_seed(1ul, 2ul));
+
+  // Class implementing Hashable in HashMap
+  HashMap<AccountKey, string> accounts = new HashMap<AccountKey, string>();
+  accounts.put(new AccountKey("acme", 101ul), "billing");
+  accounts.put(new AccountKey("acme", 102ul), "ops");
+  accounts.put(new AccountKey("globex", 101ul), "root");
+  assert_equals(3ul, accounts.size());
+  assert_equals("billing", accounts[new AccountKey("acme", 101ul)]);
+  assert_equals("ops", accounts[new AccountKey("acme", 102ul)]);
+  assert_equals("root", accounts[new AccountKey("globex", 101ul)]);
+
+  // Struct implementing Hashable in HashMap & HashSet
+  HashMap<GridCoord, int> grid = new HashMap<GridCoord, int>();
+  grid.put(GridCoord(1, 2), 12);
+  grid.put(GridCoord(2, 1), 21);
+  assert_equals(12, grid[GridCoord(1, 2)]);
+  assert_equals(21, grid[GridCoord(2, 1)]);
+
+  // Interface reference Hashable dispatches dynamically
+  Hashable h = new AccountKey("acme", 101ul);
+  assert_equals(new AccountKey("acme", 101ul).hashCode(), h.hashCode());
+}
+
+int main() {
+  test_siphash_official_vectors_and_streaming();
+  test_fx_fnv_and_hash_combine();
+  test_hashable_in_collections();
+  stdout.println("ALL hashing & process seed tests passed!");
+  return 0;
+}

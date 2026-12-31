@@ -170,9 +170,7 @@ class ArrayList<T> implements List<T>, Cloneable {
       newCap = newCap + growth;
     }
     T[] grown = new T[newCap];
-    for (ulong i = 0; i < count; i++) {
-      grown[i] = data[i];
-    }
+    relocate_to_fresh<T>(grown, 0ul, data, 0ul, count);
     data = grown;
   }
 
@@ -182,9 +180,7 @@ class ArrayList<T> implements List<T>, Cloneable {
       return;
     }
     T[] trimmed = new T[count];
-    for (ulong i = 0; i < count; i++) {
-      trimmed[i] = data[i];
-    }
+    relocate_to_fresh<T>(trimmed, 0ul, data, 0ul, count);
     data = trimmed;
   }
 
@@ -332,11 +328,7 @@ class ArrayList<T> implements List<T>, Cloneable {
       throw new AllocationException("ArrayList capacity overflow");
     }
     ensureCapacity(count + 1);
-    ulong i = count;
-    while (i > index) {
-      data[i] = data[i - 1];
-      i--;
-    }
+    shift_right_one<T>(data, index, count - index);
     data[index] = value;
     count++;
     modCount++;
@@ -353,11 +345,9 @@ class ArrayList<T> implements List<T>, Cloneable {
       throw new IndexOutOfBoundsException("Index \{index} out of bounds for ArrayList of size \{count}");
     }
     T removed = data[index];
-    for (ulong i = index + 1; i < count; i++) {
-      data[i - 1] = data[i];
-    }
+    data[index] = zeroSlot;
     count--;
-    data[count] = zeroSlot;
+    shift_left_one<T>(data, index, count - index);
     modCount++;
     return removed;
   }

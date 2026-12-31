@@ -1,0 +1,686 @@
+import parent core;
+
+// ==================== Internal Process Hash Seed & SipHash Runtime Hooks ====================
+
+internal extern boolean __mar_hash_set_seed(ulong k0, ulong k1);
+internal extern ulong __mar_hash_seed_k0();
+internal extern ulong __mar_hash_seed_k1();
+internal extern long __mar_siphash13(const ubyte* ptr, ulong len, ulong k0, ulong k1);
+
+// ==================== Process-Wide Hash Seed Configuration ====================
+
+/**
+ * Sets the process-wide 128-bit hash seed `(k0, k1)` used by `string.hashCode()`,
+ * `SipHasher.seeded()`, and `collections` hash tables.
+ *
+ * This function only succeeds if called **before** the first hash operation
+ * initializes and freezes the process seed (for example, at the start of `main()`
+ * for deterministic tests or custom hardware entropy sources). Once frozen,
+ * subsequent calls have no effect and return `false`.
+ *
+ * If never called, the runtime automatically seeds itself on first use from OS
+ * cryptographic entropy (`BCryptGenRandom`/`SystemFunction036` on Windows,
+ * `getrandom` on Linux, `arc4random_buf` on macOS), falling back to ASLR + CPU
+ * cycle mixing on freestanding targets without an OS entropy source.
+ *
+ * @param k0 First 64-bit half of the secret key.
+ * @param k1 Second 64-bit half of the secret key.
+ * @return `true` if the custom seed was installed, `false` if already frozen.
+ * @since 0.1.7
+ */
+boolean set_hash_seed(ulong k0, ulong k1) {
+  return __mar_hash_set_seed(k0, k1);
+}
+
+/**
+ * Returns the first 64-bit half (`k0`) of the process-wide hash seed,
+ * lazily initializing and freezing it if not yet set.
+ *
+ * @since 0.1.7
+ */
+ulong process_hash_seed_k0() {
+  return __mar_hash_seed_k0();
+}
+
+/**
+ * Returns the second 64-bit half (`k1`) of the process-wide hash seed,
+ * lazily initializing and freezing it if not yet set.
+ *
+ * @since 0.1.7
+ */
+ulong process_hash_seed_k1() {
+  return __mar_hash_seed_k1();
+}
+
+/**
+ * Combines an accumulated hash value with another 64-bit hash using an
+ * avalanche-friendly golden-ratio mixer.
+ *
+ * @since 0.1.7
+ */
+@Inline(InlineMode.ALWAYS)
+long hash_combine(long seed, long value) {
+  ulong s = (ulong) seed;
+  ulong v = (ulong) value;
+  ulong mixed = s ^ (v + 0x9E37_79B9_7F4A_7C15ul + (s << 6ul) + (s >> 2ul));
+  return (long) mixed;
+}
+
+// ==================== HashBuilder & Hashable Contracts ====================
+
+/**
+ * Incremental hash accumulator contract for composing structured hash codes
+ * across fields without intermediate allocations.
+ *
+ * Standard implementations in `core`:
+ * - `SipHasher` — SipHash-1-3 keyed hasher (HashDoS-resistant, seeded per process);
+ * - `FxHasher` — ultra-fast non-cryptographic hasher for trusted internal tables;
+ * - `FnvHasher` — deterministic FNV-1a 64-bit hasher.
+ *
+ * @see Hashable
+ * @see SipHasher
+ * @see FxHasher
+ * @see FnvHasher
+ * @since 0.1.7
+ */
+interface HashBuilder {
+  /** Feeds a single unsigned byte into the hash state. */
+  void writeByte(ubyte value);
+
+  /** Feeds `length` raw bytes starting at `ptr` into the hash state. */
+  void writeBytes(const ubyte* ptr, ulong length);
+
+  /** Feeds all bytes from `data` into the hash state. */
+  void writeSlice(Slice<const ubyte> data);
+
+  /** Feeds a `boolean` (`1u8` or `0u8`). */
+  void writeBool(boolean value);
+
+  /** Feeds a Unicode scalar `char` (32-bit little-endian code point). */
+  void writeChar(char value);
+
+  /** Feeds a 16-bit signed integer. */
+  void writeShort(short value);
+
+  /** Feeds a 16-bit unsigned integer. */
+  void writeUShort(ushort value);
+
+  /** Feeds a 32-bit signed integer. */
+  void writeInt(int value);
+
+  /** Feeds a 32-bit unsigned integer. */
+  void writeUInt(uint value);
+
+  /** Feeds a 64-bit signed integer. */
+  void writeLong(long value);
+
+  /** Feeds a 64-bit unsigned integer. */
+  void writeULong(ulong value);
+
+  /** Feeds a canonicalized 32-bit IEEE 754 `float` (`-0.0 == +0.0`, canonical NaN). */
+  void writeFloat(float value);
+
+  /** Feeds a canonicalized 64-bit IEEE 754 `double` (`-0.0 == +0.0`, canonical NaN). */
+  void writeDouble(double value);
+
+  /** Feeds a length-delimited UTF-8 `string` (prevents boundary collisions like `("ab","c")` vs `("a","bc")`). */
+  void writeString(string value);
+
+  /** Finalizes and returns the 64-bit hash digest without mutating future calls after `reset()`. */
+  long finish();
+
+  /** Resets the accumulator back to its initial seeded state. */
+  void reset();
+
+  /** Feeds a `Hashable` instance directly into this builder (or a null sentinel byte if `null`). */
+  default void write(Hashable value) {
+    if (value == null) {
+      writeByte(0u8);
+    } else {
+      value.hashInto(this);
+    }
+  }
+
+  /** Feeds any value via its `hashCode()` into this builder. */
+  default <T> void write(T value) {
+    writeLong(value.hashCode());
+  }
+}
+
+/**
+ * Optional compositional hashing protocol.
+ *
+ * Types that implement `Hashable` only need to implement `hashInto(HashBuilder)`
+ * and automatically inherit a consistent, HashDoS-resistant `hashCode()` backed
+ * by `SipHasher.seeded()`.
+ *
+ * @see HashBuilder
+ * @see SipHasher
+ * @since 0.1.7
+ */
+interface Hashable {
+  /** Feeds all fields participating in value equality into `hasher`. */
+  void hashInto(HashBuilder hasher);
+
+  /** Computes a 64-bit hash code using `SipHasher.seeded()` and `hashInto(...)`. */
+  @Override
+  default long hashCode() {
+    SipHasher h = SipHasher.seeded();
+    hashInto(h);
+    return h.finish();
+  }
+}
+
+// ==================== Internal Float Canonicalization Helpers ====================
+
+private uint hash_canonical_f32_bits(float value) {
+  if (float.isNaN(value)) {
+    return 0x7FC0_0000u32;
+  }
+  if (value == 0.0f) {
+    return 0u32;
+  }
+  float copy = value;
+  unsafe {
+    return *(uint*) &copy;
+  }
+}
+
+private ulong hash_canonical_f64_bits(double value) {
+  if (double.isNaN(value)) {
+    return 0x7FF8_0000_0000_0000ul;
+  }
+  if (value == 0.0) {
+    return 0ul;
+  }
+  double copy = value;
+  unsafe {
+    return *(ulong*) &copy;
+  }
+}
+
+@Inline(InlineMode.ALWAYS)
+private ulong sip_rotl(ulong x, ulong b) {
+  return (x << b) | (x >> (64ul - b));
+}
+
+// ==================== SipHasher (SipHash-1-3) ====================
+
+/**
+ * Streaming SipHash-1-3 implementation of `HashBuilder`.
+ *
+ * Matches the exact output of `string.hashCode()` and the official SipHash-1-3
+ * specification. Use `SipHasher.seeded()` for HashDoS-resistant process-seeded
+ * hashing, or `new SipHasher(k0, k1)` for deterministic keyed hashing.
+ *
+ * @see HashBuilder
+ * @see set_hash_seed
+ * @since 0.1.7
+ */
+class SipHasher implements HashBuilder {
+  private ulong initK0;
+  private ulong initK1;
+  private ulong v0;
+  private ulong v1;
+  private ulong v2;
+  private ulong v3;
+  private ulong tail;
+  private ulong tailLen;
+  private ulong totalLen;
+
+  /** Creates a `SipHasher` initialized with the process-wide secret seed. */
+  public SipHasher() {
+    this(__mar_hash_seed_k0(), __mar_hash_seed_k1());
+  }
+
+  /** Creates a `SipHasher` initialized with an explicit 128-bit key `(k0, k1)`. */
+  public SipHasher(ulong k0, ulong k1) {
+    this.initK0 = k0;
+    this.initK1 = k1;
+    reset();
+  }
+
+  /** Factory returning a `SipHasher` seeded with the process-wide secret key. */
+  public static SipHasher seeded() {
+    return new SipHasher(__mar_hash_seed_k0(), __mar_hash_seed_k1());
+  }
+
+  /** One-shot zero-allocation SipHash-1-3 of `length` bytes using the process-wide seed. */
+  public static long hashBytes(const ubyte* ptr, ulong length) {
+    return __mar_siphash13(ptr, length, __mar_hash_seed_k0(), __mar_hash_seed_k1());
+  }
+
+  /** One-shot zero-allocation SipHash-1-3 of `length` bytes using explicit key `(k0, k1)`. */
+  public static long hashWithKey(const ubyte* ptr, ulong length, ulong k0, ulong k1) {
+    return __mar_siphash13(ptr, length, k0, k1);
+  }
+
+  /** One-shot zero-allocation SipHash-1-3 of a `string` using the process-wide seed. */
+  public static long hashString(string value) {
+    return __mar_siphash13((const ubyte*) value.buffer, value.length, __mar_hash_seed_k0(), __mar_hash_seed_k1());
+  }
+
+  /** One-shot zero-allocation SipHash-1-3 of a `string` using explicit key `(k0, k1)`. */
+  public static long hashStringWithKey(string value, ulong k0, ulong k1) {
+    return __mar_siphash13((const ubyte*) value.buffer, value.length, k0, k1);
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  private void sipRound() {
+    v0 += v1;
+    v1 = sip_rotl(v1, 13ul);
+    v1 ^= v0;
+    v0 = sip_rotl(v0, 32ul);
+
+    v2 += v3;
+    v3 = sip_rotl(v3, 16ul);
+    v3 ^= v2;
+
+    v0 += v3;
+    v3 = sip_rotl(v3, 21ul);
+    v3 ^= v0;
+
+    v2 += v1;
+    v1 = sip_rotl(v1, 17ul);
+    v1 ^= v2;
+    v2 = sip_rotl(v2, 32ul);
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  private void compressWord(ulong m) {
+    v3 ^= m;
+    sipRound();
+    v0 ^= m;
+  }
+
+  @Override
+  public void reset() {
+    v0 = 0x736f_6d65_7073_6575ul ^ initK0;
+    v1 = 0x646f_7261_6e64_6f6dul ^ initK1;
+    v2 = 0x6c79_6765_6e65_7261ul ^ initK0;
+    v3 = 0x7465_6462_7974_6573ul ^ initK1;
+    tail = 0ul;
+    tailLen = 0ul;
+    totalLen = 0ul;
+  }
+
+  @Override
+  public void writeByte(ubyte value) {
+    tail |= ((ulong) value) << (tailLen << 3ul);
+    tailLen++;
+    totalLen++;
+    if (tailLen == 8ul) {
+      compressWord(tail);
+      tail = 0ul;
+      tailLen = 0ul;
+    }
+  }
+
+  @Override
+  public void writeBytes(const ubyte* ptr, ulong length) {
+    if (length == 0ul) {
+      return;
+    }
+    if (ptr == null) {
+      throw new NullPointerException("SipHasher.writeBytes pointer must not be null when length > 0.");
+    }
+    ulong i = 0ul;
+    while (tailLen > 0ul && i < length) {
+      writeByte(ptr[i]);
+      i++;
+    }
+    while (i + 8ul <= length) {
+      ulong m = ((ulong) ptr[i])
+        | (((ulong) ptr[i + 1ul]) << 8ul)
+        | (((ulong) ptr[i + 2ul]) << 16ul)
+        | (((ulong) ptr[i + 3ul]) << 24ul)
+        | (((ulong) ptr[i + 4ul]) << 32ul)
+        | (((ulong) ptr[i + 5ul]) << 40ul)
+        | (((ulong) ptr[i + 6ul]) << 48ul)
+        | (((ulong) ptr[i + 7ul]) << 56ul);
+      compressWord(m);
+      totalLen += 8ul;
+      i += 8ul;
+    }
+    while (i < length) {
+      tail |= ((ulong) ptr[i]) << (tailLen << 3ul);
+      tailLen++;
+      totalLen++;
+      i++;
+    }
+  }
+
+  @Override
+  public void writeSlice(Slice<const ubyte> data) {
+    writeBytes(data.buffer, data.length);
+  }
+
+  @Override
+  public void writeBool(boolean value) {
+    writeByte(value ? 1u8 : 0u8);
+  }
+
+  @Override
+  public void writeChar(char value) {
+    writeUInt(value.codePoint);
+  }
+
+  @Override
+  public void writeShort(short value) {
+    writeUShort((ushort) value);
+  }
+
+  @Override
+  public void writeUShort(ushort value) {
+    writeByte((ubyte) (value & 0xFFu16));
+    writeByte((ubyte) ((value >> 8u16) & 0xFFu16));
+  }
+
+  @Override
+  public void writeInt(int value) {
+    writeUInt((uint) value);
+  }
+
+  @Override
+  public void writeUInt(uint value) {
+    writeByte((ubyte) (value & 0xFFu32));
+    writeByte((ubyte) ((value >> 8u32) & 0xFFu32));
+    writeByte((ubyte) ((value >> 16u32) & 0xFFu32));
+    writeByte((ubyte) ((value >> 24u32) & 0xFFu32));
+  }
+
+  @Override
+  public void writeLong(long value) {
+    writeULong((ulong) value);
+  }
+
+  @Override
+  public void writeULong(ulong value) {
+    if (tailLen == 0ul) {
+      compressWord(value);
+      totalLen += 8ul;
+      return;
+    }
+    writeByte((ubyte) (value & 0xFFul));
+    writeByte((ubyte) ((value >> 8ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 16ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 24ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 32ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 40ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 48ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 56ul) & 0xFFul));
+  }
+
+  @Override
+  public void writeFloat(float value) {
+    writeUInt(hash_canonical_f32_bits(value));
+  }
+
+  @Override
+  public void writeDouble(double value) {
+    writeULong(hash_canonical_f64_bits(value));
+  }
+
+  @Override
+  public void writeString(string value) {
+    writeULong(value.length);
+    writeBytes((const ubyte*) value.buffer, value.length);
+  }
+
+  @Override
+  public long finish() {
+    ulong sv0 = v0;
+    ulong sv1 = v1;
+    ulong sv2 = v2;
+    ulong sv3 = v3;
+    ulong b = ((totalLen & 0xFFul) << 56ul) | tail;
+
+    v3 ^= b;
+    sipRound();
+    v0 ^= b;
+
+    v2 ^= 0xFFul;
+    sipRound();
+    sipRound();
+    sipRound();
+    ulong digest = v0 ^ v1 ^ v2 ^ v3;
+
+    // Restore state so finish() is non-destructive
+    v0 = sv0;
+    v1 = sv1;
+    v2 = sv2;
+    v3 = sv3;
+    return (long) digest;
+  }
+}
+
+// ==================== FxHasher (Fast Non-Cryptographic) ====================
+
+/**
+ * Fast non-cryptographic `HashBuilder` inspired by `rustc`'s `FxHasher`.
+ *
+ * Ideal for trusted, latency-critical tables (compilers, symbol tables, caches)
+ * where adversarial HashDoS input is not a threat.
+ *
+ * @see HashBuilder
+ * @see SipHasher
+ * @since 0.1.7
+ */
+class FxHasher implements HashBuilder {
+  private static const ulong K = 0x517C_C1B7_2722_0A95ul;
+  private ulong initialSeed;
+  private ulong state;
+
+  /** Creates a deterministic `FxHasher` starting from `0`. */
+  public FxHasher() {
+    this(0ul);
+  }
+
+  /** Creates an `FxHasher` initialized with `seed`. */
+  public FxHasher(ulong seed) {
+    this.initialSeed = seed;
+    this.state = seed;
+  }
+
+  /** Creates an `FxHasher` initialized with the process-wide hash seed. */
+  public static FxHasher seeded() {
+    return new FxHasher(__mar_hash_seed_k0());
+  }
+
+  @Inline(InlineMode.ALWAYS)
+  private void addWord(ulong word) {
+    state = (sip_rotl(state, 5ul) ^ word) * K;
+  }
+
+  @Override
+  public void reset() {
+    state = initialSeed;
+  }
+
+  @Override
+  public void writeByte(ubyte value) {
+    addWord((ulong) value);
+  }
+
+  @Override
+  public void writeBytes(const ubyte* ptr, ulong length) {
+    if (length == 0ul) {
+      return;
+    }
+    if (ptr == null) {
+      throw new NullPointerException("FxHasher.writeBytes pointer must not be null when length > 0.");
+    }
+    ulong i = 0ul;
+    while (i + 8ul <= length) {
+      ulong w = ((ulong) ptr[i])
+        | (((ulong) ptr[i + 1ul]) << 8ul)
+        | (((ulong) ptr[i + 2ul]) << 16ul)
+        | (((ulong) ptr[i + 3ul]) << 24ul)
+        | (((ulong) ptr[i + 4ul]) << 32ul)
+        | (((ulong) ptr[i + 5ul]) << 40ul)
+        | (((ulong) ptr[i + 6ul]) << 48ul)
+        | (((ulong) ptr[i + 7ul]) << 56ul);
+      addWord(w);
+      i += 8ul;
+    }
+    while (i < length) {
+      addWord((ulong) ptr[i]);
+      i++;
+    }
+  }
+
+  @Override
+  public void writeSlice(Slice<const ubyte> data) {
+    writeBytes(data.buffer, data.length);
+  }
+
+  @Override
+  public void writeBool(boolean value) { addWord(value ? 1ul : 0ul); }
+  @Override
+  public void writeChar(char value) { addWord((ulong) value.codePoint); }
+  @Override
+  public void writeShort(short value) { addWord((ulong) ((ushort) value)); }
+  @Override
+  public void writeUShort(ushort value) { addWord((ulong) value); }
+  @Override
+  public void writeInt(int value) { addWord((ulong) ((uint) value)); }
+  @Override
+  public void writeUInt(uint value) { addWord((ulong) value); }
+  @Override
+  public void writeLong(long value) { addWord((ulong) value); }
+  @Override
+  public void writeULong(ulong value) { addWord(value); }
+  @Override
+  public void writeFloat(float value) { addWord((ulong) hash_canonical_f32_bits(value)); }
+  @Override
+  public void writeDouble(double value) { addWord(hash_canonical_f64_bits(value)); }
+
+  @Override
+  public void writeString(string value) {
+    addWord(value.length);
+    writeBytes((const ubyte*) value.buffer, value.length);
+  }
+
+  @Override
+  public long finish() {
+    return (long) state;
+  }
+}
+
+// ==================== FnvHasher (Deterministic FNV-1a 64-bit) ====================
+
+/**
+ * Deterministic 64-bit FNV-1a implementation of `HashBuilder`.
+ *
+ * Produces identical hashes across processes and platforms (useful for stable
+ * fingerprints, cache keys, and reproducible non-cryptographic checksums).
+ *
+ * @see HashBuilder
+ * @since 0.1.7
+ */
+class FnvHasher implements HashBuilder {
+  public static const ulong OFFSET_BASIS = 0xCBF2_9CE4_8422_2325ul;
+  public static const ulong PRIME = 0x0000_0100_0000_01B3ul;
+
+  private ulong initialBasis;
+  private ulong state;
+
+  /** Creates a standard FNV-1a 64-bit hasher. */
+  public FnvHasher() {
+    this(OFFSET_BASIS);
+  }
+
+  /** Creates an FNV-1a 64-bit hasher starting from a custom offset basis. */
+  public FnvHasher(ulong basis) {
+    this.initialBasis = basis;
+    this.state = basis;
+  }
+
+  /** One-shot FNV-1a 64-bit hash over `length` raw bytes. */
+  public static long hashBytes(const ubyte* ptr, ulong length) {
+    ulong h = OFFSET_BASIS;
+    for (ulong i = 0ul; i < length; i++) {
+      h = (h ^ (ulong) ptr[i]) * PRIME;
+    }
+    return (long) h;
+  }
+
+  @Override
+  public void reset() {
+    state = initialBasis;
+  }
+
+  @Override
+  public void writeByte(ubyte value) {
+    state = (state ^ (ulong) value) * PRIME;
+  }
+
+  @Override
+  public void writeBytes(const ubyte* ptr, ulong length) {
+    if (length == 0ul) {
+      return;
+    }
+    if (ptr == null) {
+      throw new NullPointerException("FnvHasher.writeBytes pointer must not be null when length > 0.");
+    }
+    ulong h = state;
+    for (ulong i = 0ul; i < length; i++) {
+      h = (h ^ (ulong) ptr[i]) * PRIME;
+    }
+    state = h;
+  }
+
+  @Override
+  public void writeSlice(Slice<const ubyte> data) {
+    writeBytes(data.buffer, data.length);
+  }
+
+  @Override
+  public void writeBool(boolean value) { writeByte(value ? 1u8 : 0u8); }
+  @Override
+  public void writeChar(char value) { writeUInt(value.codePoint); }
+  @Override
+  public void writeShort(short value) { writeUShort((ushort) value); }
+  @Override
+  public void writeUShort(ushort value) {
+    writeByte((ubyte) (value & 0xFFu16));
+    writeByte((ubyte) ((value >> 8u16) & 0xFFu16));
+  }
+  @Override
+  public void writeInt(int value) { writeUInt((uint) value); }
+  @Override
+  public void writeUInt(uint value) {
+    writeByte((ubyte) (value & 0xFFu32));
+    writeByte((ubyte) ((value >> 8u32) & 0xFFu32));
+    writeByte((ubyte) ((value >> 16u32) & 0xFFu32));
+    writeByte((ubyte) ((value >> 24u32) & 0xFFu32));
+  }
+  @Override
+  public void writeLong(long value) { writeULong((ulong) value); }
+  @Override
+  public void writeULong(ulong value) {
+    writeByte((ubyte) (value & 0xFFul));
+    writeByte((ubyte) ((value >> 8ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 16ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 24ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 32ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 40ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 48ul) & 0xFFul));
+    writeByte((ubyte) ((value >> 56ul) & 0xFFul));
+  }
+  @Override
+  public void writeFloat(float value) { writeUInt(hash_canonical_f32_bits(value)); }
+  @Override
+  public void writeDouble(double value) { writeULong(hash_canonical_f64_bits(value)); }
+
+  @Override
+  public void writeString(string value) {
+    writeULong(value.length);
+    writeBytes((const ubyte*) value.buffer, value.length);
+  }
+
+  @Override
+  public long finish() {
+    return (long) state;
+  }
+}

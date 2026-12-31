@@ -184,6 +184,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
 
     private final Set<CompositeSemanticType> neededBuiltins;
     private final Set<CompositeSemanticType> emittedBuiltins;
+    private final Set<FunctionSymbol> neededBuiltinFunctions;
+    private final Set<FunctionSymbol> emittedBuiltinFunctions;
     private final Set<String> emittedTypeNames;
     private final Set<FieldSymbol> constantInitializedStaticFields =
             Collections.newSetFromMap(new IdentityHashMap<>());
@@ -225,6 +227,43 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         }
         neededBuiltins.clear();
         return batch;
+    }
+
+    void requireBuiltinFunction(FunctionSymbol fn) {
+        if (fn == null || emittedBuiltinFunctions.contains(fn) || neededBuiltinFunctions.contains(fn)) {
+            return;
+        }
+        if (BuiltinTypes.declarationAstOf(fn).isPresent()) {
+            neededBuiltinFunctions.add(fn);
+        }
+    }
+
+    List<FunctionSymbol> drainPendingBuiltinFunctions() {
+        if (neededBuiltinFunctions.isEmpty()) {
+            return List.of();
+        }
+        List<FunctionSymbol> batch = new ArrayList<>();
+        for (FunctionSymbol fn : neededBuiltinFunctions) {
+            if (emittedBuiltinFunctions.add(fn)) {
+                batch.add(fn);
+            }
+        }
+        neededBuiltinFunctions.clear();
+        return batch;
+    }
+
+    void emitCoreBuiltinFunction(FunctionSymbol fn) {
+        Optional<FunctionDeclarationStatement> astOpt = BuiltinTypes.declarationAstOf(fn);
+        if (astOpt.isEmpty()) {
+            return;
+        }
+        FunctionDeclarationStatement decl = astOpt.get();
+        LlvmCodeGenerator coreCg = getOrCreateCoreCodeGenerator();
+        String mangled = NameMangler.mangleFunction(fn, coreCg.model);
+        coreCg.emitCallableDefinition(
+                null, fn, mangled, decl.parameters(), decl.body(),
+                false, false, true, false, null, false
+        );
     }
 
     boolean isDefinedInThisModule(CompositeSemanticType type) {
@@ -326,6 +365,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.emittedComdats = new HashSet<>();
         this.neededBuiltins = new LinkedHashSet<>();
         this.emittedBuiltins = Collections.newSetFromMap(new IdentityHashMap<>());
+        this.neededBuiltinFunctions = new LinkedHashSet<>();
+        this.emittedBuiltinFunctions = Collections.newSetFromMap(new IdentityHashMap<>());
         this.emittedTypeNames = new HashSet<>();
         this.ooMeta = new LlvmOoMetadataEmitter(this);
         this.hasGen = new LlvmHasCodegen(this);
@@ -350,6 +391,8 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         this.emittedComdats = parent.emittedComdats;
         this.neededBuiltins = parent.neededBuiltins;
         this.emittedBuiltins = parent.emittedBuiltins;
+        this.neededBuiltinFunctions = parent.neededBuiltinFunctions;
+        this.emittedBuiltinFunctions = parent.emittedBuiltinFunctions;
         this.emittedTypeNames = parent.emittedTypeNames;
         this.arcGen = parent.arcGen;
         this.ooMeta = new LlvmOoMetadataEmitter(this);
@@ -3869,6 +3912,9 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
                 runtime.requireParseIeeeBits();
             } else if (LlvmRuntimeEmitter.STR_FROM_ARC_BUF_FN.equals(extName)) {
                 runtime.requireStrFromArcBuf();
+            } else if (extName.startsWith("__mar_hash_")
+                    || LlvmRuntimeEmitter.SIPHASH13_FN.equals(extName)) {
+                runtime.requireHashSeedRuntime();
             }
         }
         if (!this.currentlyUnsafe
@@ -3936,7 +3982,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
         return emitInstanceMethodCall(declOwner, target, thisPtr, args, callNode, fn);
     }
 
-    private LlvmValue emitInterfaceDefaultDirectCall(
+    LlvmValue emitInterfaceDefaultDirectCall(
             CompositeSemanticType concreteOwner,
             CompositeSemanticType ifaceOwner,
             FunctionSymbol target,
@@ -6395,8 +6441,14 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             declareFunctionSignature(target);
             return;
         }
-        if (target.isExtern() && !target.name().startsWith("__mar_")) {
-            declareFunctionSignature(target);
+        if (target.isExtern()) {
+            if (!target.name().startsWith("__mar_")) {
+                declareFunctionSignature(target);
+            }
+            return;
+        }
+        if (BuiltinTypes.declarationAstOf(target).isPresent()) {
+            requireBuiltinFunction(target);
             return;
         }
         ModuleId ownerMod = model.getOwnerModule(target);

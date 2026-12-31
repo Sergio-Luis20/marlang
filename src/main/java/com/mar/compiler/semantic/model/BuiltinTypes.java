@@ -39,7 +39,8 @@ public final class BuiltinTypes {
             "/marstdlib/core/primitives.mar",
             "/marstdlib/core/strings.mar",
             "/marstdlib/core/maybe.mar",
-            "/marstdlib/core/promises.mar"
+            "/marstdlib/core/promises.mar",
+            "/marstdlib/core/hashing.mar"
     );
 
     public static final Position SYNTHETIC_POS = createSyntheticPosition();
@@ -47,6 +48,7 @@ public final class BuiltinTypes {
     private static final SemanticModel CORE_MODEL;
     private static final List<Statement> CORE_STATEMENTS;
     private static final Map<CompositeSemanticType, Statement> CORE_TYPE_ASTS;
+    private static final Map<FunctionSymbol, FunctionDeclarationStatement> CORE_FUNCTION_ASTS;
 
     public static final CompositeSemanticType CLOSEABLE;
     public static final FunctionSymbol CLOSEABLE_CLOSE;
@@ -55,6 +57,8 @@ public final class BuiltinTypes {
     public static final FunctionSymbol RUNNABLE_RUN;
 
     public static final CompositeSemanticType EXECUTOR;
+    public static final CompositeSemanticType HASH_BUILDER;
+    public static final CompositeSemanticType HASHABLE;
     public static final FunctionSymbol EXECUTOR_EXECUTE;
 
     public static final CompositeSemanticType TARGET_PLATFORM;
@@ -205,6 +209,8 @@ public final class BuiltinTypes {
         RUNNABLE_RUN = requireMethod(RUNNABLE, "run", List.of());
 
         EXECUTOR = requireType(coreModel, "Executor", CompositeSemanticType.Kind.INTERFACE);
+        HASH_BUILDER = requireType(coreModel, "HashBuilder", CompositeSemanticType.Kind.INTERFACE);
+        HASHABLE = requireType(coreModel, "Hashable", CompositeSemanticType.Kind.INTERFACE);
         EXECUTOR_EXECUTE = requireMethod(EXECUTOR, "execute", List.of(RUNNABLE));
 
         UNIT = requireType(coreModel, "Unit", CompositeSemanticType.Kind.STRUCT);
@@ -281,16 +287,23 @@ public final class BuiltinTypes {
         }
 
         Map<CompositeSemanticType, Statement> astMap = new IdentityHashMap<>();
+        Map<FunctionSymbol, FunctionDeclarationStatement> fnAstMap = new IdentityHashMap<>();
         for (Statement stmt : mergedStatements) {
             Optional<Symbol> sym = coreModel.getSymbol(stmt);
             if (sym.isPresent() && sym.get() instanceof TypeSymbol(CompositeSemanticType comp)) {
                 astMap.put(comp, stmt);
+            } else if (stmt instanceof FunctionDeclarationStatement fnDecl
+                    && fnDecl.body() != null
+                    && sym.isPresent()
+                    && sym.get() instanceof FunctionSymbol fnSym) {
+                fnAstMap.put(fnSym, fnDecl);
             }
         }
 
         CORE_MODEL = coreModel;
         CORE_STATEMENTS = List.copyOf(mergedStatements);
         CORE_TYPE_ASTS = Collections.unmodifiableMap(astMap);
+        CORE_FUNCTION_ASTS = Collections.unmodifiableMap(fnAstMap);
 
         ALL_BUILTIN_TYPES = List.copyOf(coreModel.declaredTypes());
         ALL_BUILTIN_GENERIC_TYPES = List.copyOf(builtinGenMap.values());
@@ -393,6 +406,10 @@ public final class BuiltinTypes {
 
     public static Optional<Statement> declarationAstOf(CompositeSemanticType type) {
         return Optional.ofNullable(CORE_TYPE_ASTS.get(type));
+    }
+
+    public static Optional<FunctionDeclarationStatement> declarationAstOf(FunctionSymbol fn) {
+        return Optional.ofNullable(CORE_FUNCTION_ASTS.get(fn));
     }
 
     public static List<CompositeSemanticType> allBuiltinTypes() {

@@ -876,6 +876,27 @@ final class LlvmBuiltInCodegen {
             return new LlvmValue("i64", res, PrimitiveType.LONG);
         }
         if (type instanceof CompositeSemanticType comp && comp.isReferenceType()) {
+            if (comp.isInterface()) {
+                Optional<FunctionSymbol> customHash = comp.findExactInstanceMethod("hashCode", List.of())
+                        .filter(m -> m.signature().returnType() == PrimitiveType.LONG);
+                if (customHash.isPresent()) {
+                    String isNull = cg.emitIsNull(val, fn);
+                    String nonNullLbl = fn.nextLabel("ih.nonnull");
+                    String doneLbl = fn.nextLabel("ih.done");
+                    String startBlock = fn.currentBlock();
+                    fn.emitTerminator("br i1 " + isNull + ", label %" + doneLbl + ", label %" + nonNullLbl);
+
+                    fn.startBlock(nonNullLbl);
+                    LlvmValue res = cg.emitInterfaceMethodCall(comp, customHash.get(), val, List.of(), null, fn);
+                    String endBlock = fn.currentBlock();
+                    fn.emitTerminator("br label %" + doneLbl);
+
+                    fn.startBlock(doneLbl);
+                    String phi = fn.nextTemp("ihash");
+                    fn.emit(phi + " = phi i64 [ 0, %" + startBlock + " ], [ " + res.operand() + ", %" + endBlock + " ]");
+                    return new LlvmValue("i64", phi, PrimitiveType.LONG);
+                }
+            }
             if (comp.isClass()) {
                 Optional<FunctionSymbol> customHash = comp.findExactInstanceMethod("hashCode", List.of())
                         .filter(m -> m.signature().returnType() == PrimitiveType.LONG);
@@ -912,6 +933,10 @@ final class LlvmBuiltInCodegen {
             if (customHash.isPresent()) {
                 String slot = cg.spillToTempSlot(val, fn);
                 FunctionSymbol target = customHash.get();
+                CompositeSemanticType declOwner = model.getMemberOwner(target).orElse(comp);
+                if (declOwner.isInterface()) {
+                    return cg.emitInterfaceDefaultDirectCall(comp, declOwner, target, slot, List.of(), null, fn);
+                }
                 cg.ensureFunctionDeclared(target);
                 String res = fn.nextTemp("chash");
                 fn.emit(res + " = call i64 @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ")");
@@ -1253,6 +1278,10 @@ final class LlvmBuiltInCodegen {
             if (customStr.isPresent()) {
                 String slot = cg.spillToTempSlot(val, fn);
                 FunctionSymbol target = customStr.get();
+                CompositeSemanticType declOwner = model.getMemberOwner(target).orElse(comp);
+                if (declOwner.isInterface()) {
+                    return cg.emitInterfaceDefaultDirectCall(comp, declOwner, target, slot, List.of(), null, fn);
+                }
                 cg.ensureFunctionDeclared(target);
                 String res = fn.nextTemp("cstr");
                 fn.emit(res + " = call " + LlvmTypeMapper.SLICE_LLVM_TYPE + " @" + NameMangler.mangleFunction(target, model) + "(ptr " + slot + ")");
