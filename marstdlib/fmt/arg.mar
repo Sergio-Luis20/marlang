@@ -1,0 +1,112 @@
+import parent fmt;
+
+internal enum FormatArgKind : ubyte {
+  SIGNED = 0,
+  UNSIGNED = 1,
+  FLOAT = 2,
+  STRING = 3,
+  CHAR = 4,
+  BOOL = 5
+}
+
+/**
+ * Type-erased argument value passed to variadic `format(...)`, `format_to(...)`,
+ * and `printf(...)` / `printlnf(...)` calls.
+ *
+ * Construct via `FormatArg.of(...)` or the concise `arg(...)` helper overloads.
+ *
+ * @see arg
+ * @see format
+ * @since 0.1.7
+ */
+struct FormatArg {
+  internal FormatArgKind kind;
+  internal long signedVal;
+  internal ulong unsignedVal;
+  internal double floatVal;
+  internal string strVal;
+  internal char charVal;
+  internal boolean boolVal;
+
+  public FormatArg() {
+    this.kind = FormatArgKind.STRING;
+    this.signedVal = 0l;
+    this.unsignedVal = 0ul;
+    this.floatVal = 0.0;
+    this.strVal = "";
+    this.charVal = '\0';
+    this.boolVal = false;
+  }
+
+  public static FormatArg of(long v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.SIGNED;
+    a.signedVal = v;
+    return a;
+  }
+
+  public static FormatArg of(int v)   { return of((long) v); }
+  public static FormatArg of(short v) { return of((long) v); }
+  public static FormatArg of(byte v)  { return of((long) v); }
+
+  public static FormatArg of(ulong v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.UNSIGNED;
+    a.unsignedVal = v;
+    return a;
+  }
+
+  public static FormatArg of(uint v)   { return of((ulong) v); }
+  public static FormatArg of(ushort v) { return of((ulong) v); }
+  public static FormatArg of(ubyte v)  { return of((ulong) v); }
+
+  public static FormatArg of(double v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.FLOAT;
+    a.floatVal = v;
+    return a;
+  }
+
+  public static FormatArg of(float v) { return of((double) v); }
+
+  public static FormatArg of(string v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.STRING;
+    a.strVal = v;
+    return a;
+  }
+
+  public static FormatArg of(char v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.CHAR;
+    a.charVal = v;
+    return a;
+  }
+
+  public static FormatArg of(boolean v) {
+    FormatArg a = FormatArg();
+    a.kind = FormatArgKind.BOOL;
+    a.boolVal = v;
+    return a;
+  }
+
+  public static FormatArg of(object v) {
+    return of(v == null ? "null" : "\{v}");
+  }
+}
+
+/** Wraps a value into a `FormatArg` for `format(...)` / `printf(...)`. */
+@Inline(InlineMode.ALWAYS) FormatArg arg(long v)    { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(int v)     { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(short v)   { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(byte v)    { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(ulong v)   { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(uint v)    { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(ushort v)  { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(ubyte v)   { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(double v)  { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(float v)   { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(string v)  { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(char v)    { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(boolean v) { return FormatArg.of(v); }
+@Inline(InlineMode.ALWAYS) FormatArg arg(object v)  { return FormatArg.of(v); }

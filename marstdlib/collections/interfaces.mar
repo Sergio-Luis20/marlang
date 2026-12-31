@@ -605,3 +605,60 @@ interface NavigableMap<K, V> extends ReadOnlyNavigableMap<K, V>, Map<K, V> {
   /** Removes and returns the entry with the largest key, or `Maybe.none()` if empty. */
   Maybe<MapEntry<K, V>> pollLastEntry();
 }
+
+/**
+ * Read-only bidirectional map enforcing uniqueness on both keys and values,
+ * enabling $O(1)$ lookups in both `K -> V` and `V -> K` directions.
+ *
+ * @see BiMap
+ * @see HashBiMap
+ * @since 0.1.7
+ */
+interface ReadOnlyBiMap<K, V> extends ReadOnlyMap<K, V> {
+  /**
+   * Returns the unique key mapped to `value`.
+   *
+   * @throws NoSuchElementException If `value` is not mapped to any key.
+   */
+  K getKey(V value);
+
+  /**
+   * Returns the unique key mapped to `value` wrapped in `Maybe<K>`, or
+   * `Maybe.none()` if `value` is not present.
+   */
+  Maybe<K> tryGetKey(V value);
+}
+
+/**
+ * Mutable bidirectional map maintaining a 1-to-1 bijection between keys of
+ * type `K` and values of type `V`.
+ *
+ * Unlike a standard `Map<K, V>`, calling `put(k, v)` throws
+ * `IllegalArgumentException` if `v` is already associated with a different key.
+ * Use `forcePut(k, v)` to silently evict any conflicting value binding.
+ *
+ * @see ReadOnlyBiMap
+ * @see HashBiMap
+ * @since 0.1.7
+ */
+interface BiMap<K, V> extends ReadOnlyBiMap<K, V>, Map<K, V> {
+  /**
+   * Associates `key` with `value`, silently removing any existing entry bound
+   * to `value` (as well as replacing any previous value bound to `key`).
+   *
+   * @return The previous value associated with `key`, or `Maybe.none()`.
+   */
+  Maybe<V> forcePut(K key, V value);
+
+  /**
+   * Removes the entry whose value equals `value`, returning its former key
+   * wrapped in `Maybe<K>`, or `Maybe.none()` if `value` was absent.
+   */
+  Maybe<K> removeByValue(V value);
+
+  /**
+   * Returns a live inverse `BiMap<V, K>` view backed by this map. Mutations
+   * through either map are immediately reflected in the other.
+   */
+  BiMap<V, K> inverse();
+}

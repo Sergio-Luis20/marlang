@@ -1,4 +1,5 @@
 import mario;
+import strings;
 import testing;
 
 void test_memory_and_buffered_streams() {
@@ -118,11 +119,41 @@ void test_mario_stream_and_charset_edges() {
   assert_equals("two", fs.readAllText(p));
 }
 
+
+void throw_sample_io_error() {
+  throw new IOException("sample stream failure");
+}
+
+void test_throwable_print_stack_trace_to_streams_and_writers() {
+  try {
+    throw_sample_io_error();
+    fail("Expected IOException");
+  } catch (IOException ex) {
+    // 1. OutputStream (ByteArrayOutputStream implements TextSink)
+    ByteArrayOutputStream os = new ByteArrayOutputStream();
+    ex.printStackTrace(os);
+    string fromStream = os.toString();
+    assert_true(fromStream.length > 0ul);
+    assert_equals(ex.formatStackTrace(), fromStream);
+
+    // 2. Writer (StringWriter implements TextSink)
+    StringWriter sw = new StringWriter();
+    ex.printStackTrace(sw);
+    assert_equals(fromStream, sw.toString());
+
+    // 3. StringBuilder (implements TextSink)
+    StringBuilder sb = new StringBuilder();
+    ex.printStackTrace(sb);
+    assert_equals(fromStream, sb.toString());
+  }
+}
+
 int main() {
   test_memory_and_buffered_streams();
   test_charsets_and_text_readers_writers();
   test_file_seek_and_open_modes();
   test_mario_stream_and_charset_edges();
+  test_throwable_print_stack_trace_to_streams_and_writers();
   stdout.println("ALL mario tests passed!");
   return 0;
 }

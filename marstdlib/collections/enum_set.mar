@@ -1,0 +1,385 @@
+import parent collections;
+
+// ==================== EnumSet<E extends Enum<E>> ====================
+
+internal class EnumSetIterator<E extends Enum<E>> implements Iterator<E> {
+  private EnumSet<E> owner;
+  private ulong expectedModCount;
+  private ulong nextOrd;
+  private ulong lastOrd;
+  private boolean canRemove;
+
+  internal EnumSetIterator(EnumSet<E> owner) {
+    this.owner = owner;
+    this.expectedModCount = owner.modCount;
+    this.nextOrd = owner.nextSetOrdinal(0ul);
+    this.lastOrd = 0ul;
+    this.canRemove = false;
+  }
+
+  private void checkMod() {
+    if (owner.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("EnumSet was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkMod();
+    return nextOrd < owner.universe.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return nextOrd < owner.universe.length;
+  }
+
+  @Override
+  public E next() {
+    checkMod();
+    if (nextOrd >= owner.universe.length) {
+      throw new NoSuchElementException("EnumSet iterator exhausted");
+    }
+    lastOrd = nextOrd;
+    E val = owner.universe[nextOrd];
+    nextOrd = owner.nextSetOrdinal(nextOrd + 1ul);
+    canRemove = true;
+    return val;
+  }
+
+  @UnsafeCall
+  @Override
+  public E next() {
+    if (nextOrd >= owner.universe.length) {
+      throw new NoSuchElementException("EnumSet iterator exhausted");
+    }
+    lastOrd = nextOrd;
+    E val = owner.universe[nextOrd];
+    nextOrd = owner.nextSetOrdinal(nextOrd + 1ul);
+    canRemove = true;
+    return val;
+  }
+
+  @Override
+  public void remove() {
+    checkMod();
+    if (!canRemove) {
+      throw new IllegalStateException("remove() requires a preceding next() call");
+    }
+    owner.clearOrdinal(lastOrd);
+    expectedModCount = owner.modCount;
+    canRemove = false;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("remove() requires a preceding next() call");
+    }
+    owner.clearOrdinal(lastOrd);
+    expectedModCount = owner.modCount;
+    canRemove = false;
+  }
+}
+
+/**
+ * Compact, bitset-backed `Set<E>` specialized for `enum` types (`<E extends Enum<E>>`).
+ *
+ * Uses a single 64-bit word for enums with up to 64 variants (or an array of
+ * `ulong` words for larger enums), providing $O(1)$ membership, insertion,
+ * removal, and bit-parallel set algebra (`union`, `intersection`, `difference`,
+ * `complement`) with declaration-order iteration.
+ *
+ * @see EnumMap
+ * @see Set
+ * @since 0.1.7
+ */
+class EnumSet<E extends Enum<E>> implements Set<E>, Cloneable {
+  internal E[] universe;
+  internal ulong[] words;
+  internal ulong count;
+  internal ulong modCount;
+
+  /** Constructs an empty `EnumSet<E>`. */
+  public EnumSet() {
+    this.universe = E.values();
+    ulong numWords = (this.universe.length + 63ul) >> 6ul;
+    this.words = new ulong[numWords];
+    for (ulong i = 0ul; i < numWords; i++) {
+      this.words[i] = 0ul;
+    }
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  /** Number of enum variants currently in this set. */
+  public ulong length => count;
+
+  /** Returns an empty `EnumSet<E>`. */
+  public static EnumSet<E> noneOf() {
+    return new EnumSet<E>();
+  }
+
+  /** Returns an `EnumSet<E>` containing all variants declared by `E`. */
+  public static EnumSet<E> allOf() {
+    EnumSet<E> s = new EnumSet<E>();
+    ulong n = s.universe.length;
+    if (n == 0ul) {
+      return s;
+    }
+    ulong fullWords = n >> 6ul;
+    for (ulong i = 0ul; i < fullWords; i++) {
+      s.words[i] = ~0ul;
+    }
+    ulong remBits = n & 63ul;
+    if (remBits > 0ul) {
+      s.words[fullWords] = (1ul << remBits) - 1ul;
+    }
+    s.count = n;
+    return s;
+  }
+
+  /** Returns an `EnumSet<E>` initialized with the specified variants. */
+  public static EnumSet<E> of(E... items) {
+    EnumSet<E> s = new EnumSet<E>();
+    for (ulong i = 0ul; i < items.length; i++) {
+      s.add(items[i]);
+    }
+    return s;
+  }
+
+  /**
+   * Returns an `EnumSet<E>` containing all variants from `from` through `to`
+   * (inclusive, in declaration order).
+   *
+   * @throws IllegalArgumentException If `from.ordinal() > to.ordinal()`.
+   */
+  public static EnumSet<E> range(E from, E to) {
+    int lo = from.ordinal();
+    int hi = to.ordinal();
+    if (lo > hi) {
+      throw new IllegalArgumentException("EnumSet.range: start ordinal exceeds end ordinal");
+    }
+    EnumSet<E> s = new EnumSet<E>();
+    for (ulong ord = (ulong) lo; ord <= (ulong) hi; ord++) {
+      s.setOrdinal(ord);
+    }
+    return s;
+  }
+
+  /**
+   * Returns a new `EnumSet<E>` containing every variant of `E` not present in `other`.
+   *
+   * @throws NullPointerException If `other` is `null`.
+   */
+  public static EnumSet<E> complementOf(EnumSet<E> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    EnumSet<E> res = allOf();
+    ulong nw = res.words.length;
+    ulong total = 0ul;
+    for (ulong i = 0ul; i < nw; i++) {
+      res.words[i] = res.words[i] & (~other.words[i]);
+      total += (ulong) popcount(res.words[i]);
+    }
+    res.count = total;
+    return res;
+  }
+
+  internal boolean setOrdinal(ulong ord) {
+    ulong w = ord >> 6ul;
+    ulong bit = 1ul << (ord & 63ul);
+    if ((words[w] & bit) != 0ul) {
+      return false;
+    }
+    words[w] = words[w] | bit;
+    count++;
+    modCount++;
+    return true;
+  }
+
+  internal boolean clearOrdinal(ulong ord) {
+    ulong w = ord >> 6ul;
+    ulong bit = 1ul << (ord & 63ul);
+    if ((words[w] & bit) == 0ul) {
+      return false;
+    }
+    words[w] = words[w] & (~bit);
+    count--;
+    modCount++;
+    return true;
+  }
+
+  internal ulong nextSetOrdinal(ulong fromOrd) {
+    ulong n = universe.length;
+    if (fromOrd >= n) {
+      return n;
+    }
+    ulong w = fromOrd >> 6ul;
+    ulong shift = fromOrd & 63ul;
+    ulong word = words[w] & (~0ul << shift);
+    while (true) {
+      if (word != 0ul) {
+        ulong bit = (ulong) trailing_zeros(word);
+        ulong ord = (w << 6ul) + bit;
+        return ord < n ? ord : n;
+      }
+      w++;
+      if (w >= words.length) {
+        return n;
+      }
+      word = words[w];
+    }
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public boolean contains(E value) {
+    ulong ord = (ulong) value.ordinal();
+    if (ord >= universe.length) {
+      return false;
+    }
+    return (words[ord >> 6ul] & (1ul << (ord & 63ul))) != 0ul;
+  }
+
+  @Override
+  public boolean add(E value) {
+    return setOrdinal((ulong) value.ordinal());
+  }
+
+  @Override
+  public boolean remove(E value) {
+    return clearOrdinal((ulong) value.ordinal());
+  }
+
+  @Override
+  public void clear() {
+    if (count == 0ul) {
+      return;
+    }
+    for (ulong i = 0ul; i < words.length; i++) {
+      words[i] = 0ul;
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public E[] toArray() {
+    E[] out = new E[count];
+    ulong idx = 0ul;
+    ulong ord = nextSetOrdinal(0ul);
+    while (ord < universe.length) {
+      out[idx] = universe[ord];
+      idx++;
+      ord = nextSetOrdinal(ord + 1ul);
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<E> iterator() {
+    return new EnumSetIterator<E>(this);
+  }
+
+  @Override
+  public void forEach(Consumer<E> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong snapMod = modCount;
+    ulong ord = nextSetOrdinal(0ul);
+    while (ord < universe.length) {
+      if (modCount != snapMod) {
+        throw new ConcurrentModificationException("EnumSet was modified during forEach");
+      }
+      action.accept(universe[ord]);
+      ord = nextSetOrdinal(ord + 1ul);
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<E> action) {
+    ulong ord = nextSetOrdinal(0ul);
+    while (ord < universe.length) {
+      action.accept(universe[ord]);
+      ord = nextSetOrdinal(ord + 1ul);
+    }
+  }
+
+  /** Returns a new `EnumSet<E>` containing the union (`this | other`). */
+  public EnumSet<E> unite(EnumSet<E> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    EnumSet<E> res = new EnumSet<E>();
+    ulong total = 0ul;
+    for (ulong i = 0ul; i < words.length; i++) {
+      ulong w = words[i] | other.words[i];
+      res.words[i] = w;
+      total += (ulong) popcount(w);
+    }
+    res.count = total;
+    return res;
+  }
+
+  /** Returns a new `EnumSet<E>` containing the intersection (`this & other`). */
+  public EnumSet<E> intersect(EnumSet<E> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    EnumSet<E> res = new EnumSet<E>();
+    ulong total = 0ul;
+    for (ulong i = 0ul; i < words.length; i++) {
+      ulong w = words[i] & other.words[i];
+      res.words[i] = w;
+      total += (ulong) popcount(w);
+    }
+    res.count = total;
+    return res;
+  }
+
+  /** Returns a new `EnumSet<E>` containing the set difference (`this & ~other`). */
+  public EnumSet<E> difference(EnumSet<E> other) {
+    if (other == null) {
+      throw new NullPointerException("other must not be null.");
+    }
+    EnumSet<E> res = new EnumSet<E>();
+    ulong total = 0ul;
+    for (ulong i = 0ul; i < words.length; i++) {
+      ulong w = words[i] & (~other.words[i]);
+      res.words[i] = w;
+      total += (ulong) popcount(w);
+    }
+    res.count = total;
+    return res;
+  }
+
+  /** Returns a new `EnumSet<E>` containing all variants not in `this`. */
+  public EnumSet<E> complement() {
+    return complementOf(this);
+  }
+
+  /** Returns a shallow copy of this `EnumSet<E>`. */
+  public EnumSet<E> clone() {
+    EnumSet<E> copy = new EnumSet<E>();
+    for (ulong i = 0ul; i < words.length; i++) {
+      copy.words[i] = words[i];
+    }
+    copy.count = count;
+    return copy;
+  }
+}

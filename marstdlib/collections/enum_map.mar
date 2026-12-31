@@ -1,0 +1,356 @@
+import parent collections;
+
+// ==================== EnumMap<K extends Enum<K>, V> ====================
+
+internal class EnumMapIterator<K extends Enum<K>, V> implements Iterator<MapEntry<K, V>> {
+  private EnumMap<K, V> owner;
+  private ulong expectedModCount;
+  private ulong nextOrd;
+  private ulong lastOrd;
+  private boolean canRemove;
+
+  internal EnumMapIterator(EnumMap<K, V> owner) {
+    this.owner = owner;
+    this.expectedModCount = owner.modCount;
+    this.nextOrd = owner.nextPresentOrdinal(0ul);
+    this.lastOrd = 0ul;
+    this.canRemove = false;
+  }
+
+  private void checkMod() {
+    if (owner.modCount != expectedModCount) {
+      throw new ConcurrentModificationException("EnumMap was modified during iteration");
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    checkMod();
+    return nextOrd < owner.universe.length;
+  }
+
+  @UnsafeCall
+  @Override
+  public boolean hasNext() {
+    return nextOrd < owner.universe.length;
+  }
+
+  @Override
+  public MapEntry<K, V> next() {
+    checkMod();
+    if (nextOrd >= owner.universe.length) {
+      throw new NoSuchElementException("EnumMap iterator exhausted");
+    }
+    lastOrd = nextOrd;
+    MapEntry<K, V> entry = MapEntry<K, V>(owner.universe[nextOrd], owner.valSlots[nextOrd]);
+    nextOrd = owner.nextPresentOrdinal(nextOrd + 1ul);
+    canRemove = true;
+    return entry;
+  }
+
+  @UnsafeCall
+  @Override
+  public MapEntry<K, V> next() {
+    if (nextOrd >= owner.universe.length) {
+      throw new NoSuchElementException("EnumMap iterator exhausted");
+    }
+    lastOrd = nextOrd;
+    MapEntry<K, V> entry = MapEntry<K, V>(owner.universe[nextOrd], owner.valSlots[nextOrd]);
+    nextOrd = owner.nextPresentOrdinal(nextOrd + 1ul);
+    canRemove = true;
+    return entry;
+  }
+
+  @Override
+  public void remove() {
+    checkMod();
+    if (!canRemove) {
+      throw new IllegalStateException("remove() requires a preceding next() call");
+    }
+    owner.removeAtOrdinal(lastOrd);
+    expectedModCount = owner.modCount;
+    canRemove = false;
+  }
+
+  @UnsafeCall
+  @Override
+  public void remove() {
+    if (!canRemove) {
+      throw new IllegalStateException("remove() requires a preceding next() call");
+    }
+    owner.removeAtOrdinal(lastOrd);
+    expectedModCount = owner.modCount;
+    canRemove = false;
+  }
+}
+
+/**
+ * Dense array-backed `Map<K, V>` specialized for `enum` keys (`<K extends Enum<K>, V>`).
+ *
+ * Indexes directly by `key.ordinal()` with zero hashing overhead, guaranteed
+ * $O(1)$ lookups/updates, and deterministic declaration-order iteration.
+ *
+ * @see EnumSet
+ * @see Map
+ * @since 0.1.7
+ */
+class EnumMap<K extends Enum<K>, V> implements Map<K, V>, Cloneable {
+  internal K[] universe;
+  internal boolean[] present;
+  internal V[] valSlots;
+  private V zeroVal;
+  private ulong count;
+  internal ulong modCount;
+
+  /** Constructs an empty `EnumMap<K, V>`. */
+  public EnumMap() {
+    this.universe = K.values();
+    ulong n = this.universe.length;
+    this.present = new boolean[n];
+    this.valSlots = new V[n];
+    for (ulong i = 0ul; i < n; i++) {
+      this.present[i] = false;
+    }
+    this.count = 0ul;
+    this.modCount = 0ul;
+  }
+
+  /** Number of entries currently stored in this map. */
+  public ulong length => count;
+
+  internal ulong nextPresentOrdinal(ulong fromOrd) {
+    ulong n = universe.length;
+    ulong i = fromOrd;
+    while (i < n && !present[i]) {
+      i++;
+    }
+    return i;
+  }
+
+  internal Maybe<V> removeAtOrdinal(ulong ord) {
+    if (ord >= universe.length || !present[ord]) {
+      return Maybe<V>.none();
+    }
+    V prev = valSlots[ord];
+    valSlots[ord] = zeroVal;
+    present[ord] = false;
+    count--;
+    modCount++;
+    return some(prev);
+  }
+
+  @Override
+  public ulong size() {
+    return count;
+  }
+
+  @Override
+  public boolean isEmpty() {
+    return count == 0ul;
+  }
+
+  @Override
+  public V get(K key) {
+    ulong ord = (ulong) key.ordinal();
+    if (ord >= universe.length || !present[ord]) {
+      throw new NoSuchElementException("Key not found in EnumMap: \{key}");
+    }
+    return valSlots[ord];
+  }
+
+  @Override
+  public void set(K key, V value) {
+    put(key, value);
+  }
+
+  @Override
+  public Maybe<V> tryGet(K key) {
+    ulong ord = (ulong) key.ordinal();
+    if (ord >= universe.length || !present[ord]) {
+      return Maybe<V>.none();
+    }
+    return some(valSlots[ord]);
+  }
+
+  @Override
+  public V getOrDefault(K key, V fallback) {
+    ulong ord = (ulong) key.ordinal();
+    if (ord >= universe.length || !present[ord]) {
+      return fallback;
+    }
+    return valSlots[ord];
+  }
+
+  @Override
+  public Maybe<V> put(K key, V value) {
+    ulong ord = (ulong) key.ordinal();
+    if (present[ord]) {
+      V prev = valSlots[ord];
+      valSlots[ord] = value;
+      return some(prev);
+    }
+    present[ord] = true;
+    valSlots[ord] = value;
+    count++;
+    modCount++;
+    return Maybe<V>.none();
+  }
+
+  @Override
+  public boolean putIfAbsent(K key, V value) {
+    ulong ord = (ulong) key.ordinal();
+    if (present[ord]) {
+      return false;
+    }
+    present[ord] = true;
+    valSlots[ord] = value;
+    count++;
+    modCount++;
+    return true;
+  }
+
+  @Override
+  public boolean containsKey(K key) {
+    ulong ord = (ulong) key.ordinal();
+    return ord < universe.length && present[ord];
+  }
+
+  @Override
+  public boolean containsValue(V value) {
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i] && valSlots[i] == value) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @Override
+  public Maybe<V> remove(K key) {
+    return removeAtOrdinal((ulong) key.ordinal());
+  }
+
+  @Override
+  public void clear() {
+    if (count == 0ul) {
+      return;
+    }
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        present[i] = false;
+        valSlots[i] = zeroVal;
+      }
+    }
+    count = 0ul;
+    modCount++;
+  }
+
+  @Override
+  public K[] keys() {
+    K[] out = new K[count];
+    ulong idx = 0ul;
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        out[idx] = universe[i];
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public V[] values() {
+    V[] out = new V[count];
+    ulong idx = 0ul;
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        out[idx] = valSlots[i];
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public MapEntry<K, V>[] entries() {
+    MapEntry<K, V>[] out = new MapEntry<K, V>[count];
+    ulong idx = 0ul;
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        out[idx] = MapEntry<K, V>(universe[i], valSlots[i]);
+        idx++;
+      }
+    }
+    return out;
+  }
+
+  @Override
+  public Iterator<MapEntry<K, V>> iterator() {
+    return new EnumMapIterator<K, V>(this);
+  }
+
+  @Override
+  public void forEach(Consumer<MapEntry<K, V>> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong snapMod = modCount;
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        if (modCount != snapMod) {
+          throw new ConcurrentModificationException("EnumMap was modified during forEach");
+        }
+        action.accept(MapEntry<K, V>(universe[i], valSlots[i]));
+      }
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEach(Consumer<MapEntry<K, V>> action) {
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        action.accept(MapEntry<K, V>(universe[i], valSlots[i]));
+      }
+    }
+  }
+
+  @Override
+  public void forEachEntry(BiConsumer<K, V> action) {
+    if (action == null) {
+      throw new NullPointerException("action must not be null.");
+    }
+    ulong snapMod = modCount;
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        if (modCount != snapMod) {
+          throw new ConcurrentModificationException("EnumMap was modified during forEachEntry");
+        }
+        action.accept(universe[i], valSlots[i]);
+      }
+    }
+  }
+
+  @UnsafeCall
+  @Override
+  public void forEachEntry(BiConsumer<K, V> action) {
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        action.accept(universe[i], valSlots[i]);
+      }
+    }
+  }
+
+  /** Returns a shallow copy of this `EnumMap<K, V>`. */
+  public EnumMap<K, V> clone() {
+    EnumMap<K, V> copy = new EnumMap<K, V>();
+    for (ulong i = 0ul; i < universe.length; i++) {
+      if (present[i]) {
+        copy.present[i] = true;
+        copy.valSlots[i] = valSlots[i];
+      }
+    }
+    copy.count = count;
+    return copy;
+  }
+}

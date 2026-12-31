@@ -179,8 +179,8 @@ final class SemanticDummyAnalyzer {
                     model.diagnostics().error("E3048", fi.fieldName().pos(), "Duplicate field '" + fname + "' in initializer for '" + target.name() + "'.");
                 }
                 SemanticType valType = sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                BigInteger intLit = sa.extractIntLiteralValue(fi.value());
-                DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(fi.value());
+                IntLiteralRange intLit = sa.extractIntLiteralRange(fi.value());
+                FloatLiteralGroup floatLit = sa.extractFloatLiteral(fi.value());
                 if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
                     model.markZeroInitialized(fi.value());
                 } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
@@ -217,8 +217,8 @@ final class SemanticDummyAnalyzer {
                     sa.reportInaccessibleMember(valExpr.pos(), "Field", field.name(), field.owner());
                 }
                 SemanticType valType = sa.visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                BigInteger intLit = sa.extractIntLiteralValue(valExpr);
-                DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
+                IntLiteralRange intLit = sa.extractIntLiteralRange(valExpr);
+                FloatLiteralGroup floatLit = sa.extractFloatLiteral(valExpr);
                 if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
                     model.markZeroInitialized(valExpr);
                 } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
@@ -273,8 +273,8 @@ final class SemanticDummyAnalyzer {
                 continue;
             }
             SemanticType valType = sa.visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(elemType));
-            BigInteger intLit = sa.extractIntLiteralValue(valExpr);
-            DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
+            IntLiteralRange intLit = sa.extractIntLiteralRange(valExpr);
+            FloatLiteralGroup floatLit = sa.extractFloatLiteral(valExpr);
             if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
                 model.markZeroInitialized(valExpr);
             } else if (!TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
@@ -315,8 +315,8 @@ final class SemanticDummyAnalyzer {
         for (int i = 0; i < expr.fields().size(); i++) {
             Expression valExpr = expr.fields().get(i).value();
             SemanticType valType = sa.visitExpression(valExpr, context.withoutCalleeAndExpectedType().withExpectedType(elemType));
-            BigInteger intLit = sa.extractIntLiteralValue(valExpr);
-            DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
+            IntLiteralRange intLit = sa.extractIntLiteralRange(valExpr);
+            FloatLiteralGroup floatLit = sa.extractFloatLiteral(valExpr);
             if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
                 model.markZeroInitialized(valExpr);
             } else if (!TypeCompatibility.isAssignable(elemType, valType, intLit, floatLit, true)) {
@@ -370,8 +370,8 @@ final class SemanticDummyAnalyzer {
                 }
                 if (fi.hasValue()) {
                     SemanticType valType = sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(field.type()));
-                    BigInteger intLit = sa.extractIntLiteralValue(fi.value());
-                    DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(fi.value());
+                    IntLiteralRange intLit = sa.extractIntLiteralRange(fi.value());
+                    FloatLiteralGroup floatLit = sa.extractFloatLiteral(fi.value());
                     if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
                         model.markZeroInitialized(fi.value());
                     } else if (!TypeCompatibility.isAssignable(field.type(), valType, intLit, floatLit, true)) {
@@ -424,8 +424,8 @@ final class SemanticDummyAnalyzer {
                     if (fieldType != null) valCtx = valCtx.withExpectedType(fieldType);
                     SemanticType valType = sa.visitExpression(fi.value(), valCtx);
                     if (fieldType != null) {
-                        BigInteger intLit = sa.extractIntLiteralValue(fi.value());
-                        DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(fi.value());
+                        IntLiteralRange intLit = sa.extractIntLiteralRange(fi.value());
+                        FloatLiteralGroup floatLit = sa.extractFloatLiteral(fi.value());
                         if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
                             model.markZeroInitialized(fi.value());
                         } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
@@ -479,8 +479,8 @@ final class SemanticDummyAnalyzer {
                 }
                 if (fi.hasValue()) {
                     SemanticType valType = sa.visitExpression(fi.value(), context.withoutCalleeAndExpectedType().withExpectedType(fieldType));
-                    BigInteger intLit = sa.extractIntLiteralValue(fi.value());
-                    DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(fi.value());
+                    IntLiteralRange intLit = sa.extractIntLiteralRange(fi.value());
+                    FloatLiteralGroup floatLit = sa.extractFloatLiteral(fi.value());
                     if (valType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
                         model.markZeroInitialized(fi.value());
                     } else if (!TypeCompatibility.isAssignable(fieldType, valType, intLit, floatLit, true)) {
@@ -595,8 +595,8 @@ final class SemanticDummyAnalyzer {
             String fieldName,
             Expression valExpr,
             SemanticType valType,
-            BigInteger intLit,
-            DecodedLiteral.FloatLiteral floatLit,
+            IntLiteralRange intLit,
+            FloatLiteralGroup floatLit,
             Position errPos
     ) {
         if (valType == null || valType.isError()) {
@@ -705,8 +705,8 @@ final class SemanticDummyAnalyzer {
                     String k = constKey.get();
                     Expression valExpr = rawArgs.get(1);
                     SemanticType valType = argTypes.get(1);
-                    BigInteger intLit = sa.extractIntLiteralValue(valExpr);
-                    DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(valExpr);
+                    IntLiteralRange intLit = sa.extractIntLiteralRange(valExpr);
+                    FloatLiteralGroup floatLit = sa.extractFloatLiteral(valExpr);
 
                     if (knownStatic != null) {
                         Optional<FieldSymbol> fieldOpt = knownStatic.resolveFieldInHierarchy(k);
@@ -1129,8 +1129,8 @@ final class SemanticDummyAnalyzer {
     private static boolean isDynamicAssignCompatible(
             SemanticType fieldType,
             SemanticType valType,
-            BigInteger intLit,
-            DecodedLiteral.FloatLiteral floatLit
+            IntLiteralRange intLit,
+            FloatLiteralGroup floatLit
     ) {
         if (fieldType.isError() || valType.isError() || valType == DynamicValueType.INSTANCE) {
             return true;

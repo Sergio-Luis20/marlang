@@ -1,0 +1,188 @@
+import parent fmt;
+
+/**
+ * Field alignment mode parsed from a format specifier.
+ *
+ * @see FormatSpec
+ * @since 0.1.7
+ */
+enum FormatAlign : ubyte {
+  /** Default alignment (left for strings/chars/booleans, right for numbers). */
+  NONE = 0,
+  /** Left-align (`<`). */
+  LEFT = 1,
+  /** Right-align (`>`). */
+  RIGHT = 2,
+  /** Center-align (`^`). */
+  CENTER = 3,
+  /** Pad between sign/prefix and digits (`=`). */
+  SIGN_AWARE = 4
+}
+
+/**
+ * Sign presentation policy for numeric format specifiers.
+ *
+ * @see FormatSpec
+ * @since 0.1.7
+ */
+enum FormatSign : ubyte {
+  /** Emit `'-'` for negative numbers only (`-`, default). */
+  MINUS = 0,
+  /** Emit `'+'` for non-negative numbers and `'-'` for negative numbers (`+`). */
+  PLUS = 1,
+  /** Emit `' '` for non-negative numbers and `'-'` for negative numbers (` `). */
+  SPACE = 2
+}
+
+/**
+ * Parsed representation of a format specifier:
+ * `[[fill]align][sign][#][0][width][,][.precision][type]`.
+ *
+ * @see parse_format_spec
+ * @since 0.1.7
+ */
+struct FormatSpec {
+  public char fill;
+  public FormatAlign align;
+  public FormatSign sign;
+  public boolean alternate;
+  public boolean zeroPad;
+  public ulong width;
+  public boolean grouping;
+  public boolean hasPrecision;
+  public ulong precision;
+  public char typeChar;
+
+  public FormatSpec() {
+    this.fill = ' ';
+    this.align = FormatAlign.NONE;
+    this.sign = FormatSign.MINUS;
+    this.alternate = false;
+    this.zeroPad = false;
+    this.width = 0ul;
+    this.grouping = false;
+    this.hasPrecision = false;
+    this.precision = 0ul;
+    this.typeChar = '\0';
+  }
+}
+
+private FormatAlign fmt_char_to_align(char c) {
+  if (c == '<') return FormatAlign.LEFT;
+  if (c == '>') return FormatAlign.RIGHT;
+  if (c == '^') return FormatAlign.CENTER;
+  if (c == '=') return FormatAlign.SIGN_AWARE;
+  return FormatAlign.NONE;
+}
+
+/**
+ * Parses a format specifier string (the portion following `:` inside `{...}`).
+ *
+ * @param spec Format specifier text (empty string yields default `FormatSpec`).
+ * @return Parsed `FormatSpec`.
+ * @throws FormatException If `spec` contains invalid syntax or trailing garbage.
+ * @since 0.1.7
+ */
+FormatSpec parse_format_spec(string spec) {
+  FormatSpec out = FormatSpec();
+  if (spec.length == 0ul) {
+    return out;
+  }
+  char[] chars = to_chars(spec);
+  ulong n = chars.length;
+  ulong i = 0ul;
+
+  // 1. Optional [fill]align
+  if (n >= 2ul && fmt_char_to_align(chars[1]) != FormatAlign.NONE) {
+    out.fill = chars[0];
+    out.align = fmt_char_to_align(chars[1]);
+    i = 2ul;
+  } else if (n >= 1ul && fmt_char_to_align(chars[0]) != FormatAlign.NONE) {
+    out.align = fmt_char_to_align(chars[0]);
+    i = 1ul;
+  }
+
+  // 2. Optional sign ('+', '-', ' ')
+  if (i < n) {
+    if (chars[i] == '+') {
+      out.sign = FormatSign.PLUS;
+      i++;
+    } else if (chars[i] == '-') {
+      out.sign = FormatSign.MINUS;
+      i++;
+    } else if (chars[i] == ' ') {
+      out.sign = FormatSign.SPACE;
+      i++;
+    }
+  }
+
+  // 3. Optional '#' (alternate form)
+  if (i < n && chars[i] == '#') {
+    out.alternate = true;
+    i++;
+  }
+
+  // 4. Optional '0' (sign-aware zero padding)
+  if (i < n && chars[i] == '0') {
+    out.zeroPad = true;
+    i++;
+  }
+
+  // 5. Optional width (decimal digits)
+  if (i < n && char.isDigit(chars[i])) {
+    ulong w = 0ul;
+    while (i < n && char.isDigit(chars[i])) {
+      ulong d = (ulong) (chars[i] - '0');
+      if (w > 1_000_000ul) {
+        throw new FormatException("Format width exceeds supported maximum");
+      }
+      w = w * 10ul + d;
+      i++;
+    }
+    out.width = w;
+  }
+
+  // 6. Optional ',' (thousands grouping)
+  if (i < n && chars[i] == ',') {
+    out.grouping = true;
+    i++;
+  }
+
+  // 7. Optional '.precision'
+  if (i < n && chars[i] == '.') {
+    i++;
+    if (i >= n || !char.isDigit(chars[i])) {
+      throw new FormatException("Expected precision digits after '.' in format spec '\{spec}'");
+    }
+    ulong p = 0ul;
+    while (i < n && char.isDigit(chars[i])) {
+      ulong d = (ulong) (chars[i] - '0');
+      if (p > 1_000_000ul) {
+        throw new FormatException("Format precision exceeds supported maximum");
+      }
+      p = p * 10ul + d;
+      i++;
+    }
+    out.hasPrecision = true;
+    out.precision = p;
+  }
+
+  // 8. Optional type character
+  if (i < n) {
+    char tc = chars[i];
+    if (tc == 'd' || tc == 'b' || tc == 'o' || tc == 'x' || tc == 'X'
+        || tc == 'f' || tc == 'F' || tc == 'e' || tc == 'E'
+        || tc == 'g' || tc == 'G' || tc == '%'
+        || tc == 's' || tc == 'c') {
+      out.typeChar = tc;
+      i++;
+    } else {
+      throw new FormatException("Unknown format presentation type '\{tc}' in '\{spec}'");
+    }
+  }
+
+  if (i < n) {
+    throw new FormatException("Invalid trailing characters in format spec '\{spec}'");
+  }
+  return out;
+}

@@ -643,6 +643,17 @@ public final class DeclarationCollector {
                     }
                 }
                 bindInterfaceList(owner, e.implementedInterfaces(), "implement");
+                GenericTypeTemplate enumTpl = BuiltinTypes.ENUM_TEMPLATE != null
+                        ? BuiltinTypes.ENUM_TEMPLATE
+                        : model.resolveLocalGenericType("Enum").orElse(null);
+                if (enumTpl != null) {
+                    SemanticType enumIface = model.genericInstantiator().instantiateType(
+                            enumTpl, List.of(owner), owner.declarationPos()
+                    );
+                    if (enumIface instanceof CompositeSemanticType enumIfaceComp && enumIfaceComp.isInterface()) {
+                        owner.addInterface(enumIfaceComp);
+                    }
+                }
             }
             case DummyDeclarationStatement d -> {
                 if (d.superDummy() != null) {

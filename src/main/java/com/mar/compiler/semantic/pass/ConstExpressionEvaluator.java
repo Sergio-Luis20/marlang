@@ -193,6 +193,7 @@ public final class ConstExpressionEvaluator {
             case IdentifierExpression id -> evalIdentifier(id, model);
             case MemberAccessExpression mem -> evalMemberAccess(mem, model);
             case StringInterpolationExpression si -> evalStringInterpolation(si, model, depth + 1);
+            case CallExpression call -> model.getIsUnsafeCall(call).map(BoolVal::new).orElse(null);
             default -> null;
         };
     }

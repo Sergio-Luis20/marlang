@@ -577,8 +577,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             FieldSymbol field = fieldOpt.get();
                             SemanticType fieldType = field.type();
                             SemanticType initType = visitExpression(init, variantCtx.withExpectedType(fieldType));
-                            BigInteger litVal = extractIntLiteralValue(init);
-                            DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                            IntLiteralRange litVal = extractIntLiteralRange(init);
+                            FloatLiteralGroup floatLit = extractFloatLiteral(init);
                             if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                                 model.markZeroInitialized(init);
                             } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
@@ -633,8 +633,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 FieldSymbol field = fieldOpt.get();
                 SemanticType fieldType = field.type();
                 SemanticType initType = visitExpression(init, typeCtx.withExpectedType(fieldType));
-                BigInteger litVal = extractIntLiteralValue(init);
-                DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                IntLiteralRange litVal = extractIntLiteralRange(init);
+                FloatLiteralGroup floatLit = extractFloatLiteral(init);
                 if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                     model.markZeroInitialized(init);
                 } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
@@ -684,7 +684,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             init.pos(),
                             "Default value for annotation field '" + field.name() + "' must be a compile-time constant."
                     );
-                } else if (!TypeCompatibility.isAssignable(fieldType, initType, extractIntLiteralValue(init), extractFloatLiteral(init), false)) {
+                } else if (!TypeCompatibility.isAssignable(fieldType, initType, extractIntLiteralRange(init), extractFloatLiteral(init), false)) {
                     model.diagnostics().error(
                             "E3048",
                             init.pos(),
@@ -725,8 +725,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             ? typeCtx.withExpectedType(propType)
                             : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(propType);
                     SemanticType initType = visitExpression(init, initCtx);
-                    BigInteger litVal = extractIntLiteralValue(init);
-                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                    IntLiteralRange litVal = extractIntLiteralRange(init);
+                    FloatLiteralGroup floatLit = extractFloatLiteral(init);
                     if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(propType, initType, litVal, floatLit, true)) {
                         model.markZeroInitialized(init);
                     } else if (!TypeCompatibility.isAssignable(propType, initType, litVal, floatLit, true)) {
@@ -768,8 +768,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                             ? typeCtx.withExpectedType(fieldType)
                             : context.forMemberFunction(model.moduleScope(), null, owner, true).withExpectedType(fieldType);
                     SemanticType initType = visitExpression(init, initCtx);
-                    BigInteger litVal = extractIntLiteralValue(init);
-                    DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(init);
+                    IntLiteralRange litVal = extractIntLiteralRange(init);
+                    FloatLiteralGroup floatLit = extractFloatLiteral(init);
                     if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
                         model.markZeroInitialized(init);
                     } else if (!TypeCompatibility.isAssignable(fieldType, initType, litVal, floatLit, true)) {
@@ -925,7 +925,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (acc.expressionBody() != null) {
                     SemanticType exprType = visitExpression(acc.expressionBody(), getCtx.withExpectedType(info.type()));
                     if (!info.type().isError()
-                            && !TypeCompatibility.isAssignable(info.type(), exprType, extractIntLiteralValue(acc.expressionBody()), extractFloatLiteral(acc.expressionBody()), false)) {
+                            && !TypeCompatibility.isAssignable(info.type(), exprType, extractIntLiteralRange(acc.expressionBody()), extractFloatLiteral(acc.expressionBody()), false)) {
                         model.diagnostics().error(
                                 "E3094",
                                 acc.expressionBody().pos(),
@@ -1300,8 +1300,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 if (init != null) {
                     AnalysisContext initCtx = context.withExpectedType(declaredType);
                     SemanticType initType = visitExpression(init, initCtx);
-                    BigInteger initLitVal = extractIntLiteralValue(init);
-                    DecodedLiteral.FloatLiteral initFloatLit = extractFloatLiteral(init);
+                    IntLiteralRange initLitVal = extractIntLiteralRange(init);
+                    FloatLiteralGroup initFloatLit = extractFloatLiteral(init);
 
                     if (initType == NullType.INSTANCE && TypeCompatibility.isAssignable(declaredType, initType, initLitVal, initFloatLit, true)) {
                         model.markZeroInitialized(init);
@@ -1823,8 +1823,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
         SemanticType valueType = visitExpression(yieldStatement.expression(), context.withoutCalleeAndExpectedType());
-        BigInteger litVal = extractIntLiteralValue(yieldStatement.expression());
-        context.yieldCollector().record(valueType, litVal);
+        IntLiteralRange litVal = extractIntLiteralRange(yieldStatement.expression());
+        FloatLiteralGroup floatLit = extractFloatLiteral(yieldStatement.expression());
+        context.yieldCollector().record(valueType, litVal, floatLit, yieldStatement.expression());
         return PrimitiveType.VOID;
     }
 
@@ -1842,7 +1843,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     @Override
     public SemanticType visitSwitchStatement(SwitchStatement switchStatement, AnalysisContext context) {
         SemanticType condType = visitExpression(switchStatement.condition(), context.withoutCalleeAndExpectedType());
-        BigInteger condLit = extractIntLiteralValue(switchStatement.condition());
+        IntLiteralRange condLit = extractIntLiteralRange(switchStatement.condition());
         Scope switchScope = new Scope(ScopeKind.SWITCH, context.scope());
         AnalysisContext switchCtx = context.enterSwitch(switchScope);
 
@@ -1878,7 +1879,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                                             + condType.displayName() + "')."
                             );
                         }
-                    } else if (!areEqualityCompatible(condType, condLit, caseType, extractIntLiteralValue(expr))) {
+                    } else if (!areEqualityCompatible(condType, condLit, caseType, extractIntLiteralRange(expr))) {
                         model.diagnostics().error(
                                 "E3092",
                                 expr.pos(),
@@ -1917,7 +1918,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     abf.recordReturn(PrimitiveType.VOID, null, returnStatement.pos());
                 } else {
                     SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType());
-                    abf.recordReturn(actual, extractIntLiteralValue(value), value.pos());
+                    abf.recordReturn(actual, extractIntLiteralRange(value), value.pos());
                 }
                 return PrimitiveType.VOID;
             }
@@ -1936,8 +1937,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             }
             SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType().withExpectedType(expectedAsyncRet));
             if (!actual.isError() && !expectedAsyncRet.isError()) {
-                BigInteger lit = extractIntLiteralValue(value);
-                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(value);
+                IntLiteralRange lit = extractIntLiteralRange(value);
+                FloatLiteralGroup flit = extractFloatLiteral(value);
                 if (!TypeCompatibility.isAssignable(expectedAsyncRet, actual, lit, flit, false)) {
                     model.diagnostics().error("E3094", value.pos(),
                             "Return value of type '" + actual.displayName() + "' is not assignable to '" + expectedAsyncRet.displayName() + "'.");
@@ -1953,7 +1954,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 context.lambdaFrame().recordReturn(PrimitiveType.VOID, null, returnStatement.pos());
             } else {
                 SemanticType actual = visitExpression(value, context.withoutCalleeAndExpectedType());
-                context.lambdaFrame().recordReturn(actual, extractIntLiteralValue(value), value.pos());
+                context.lambdaFrame().recordReturn(actual, extractIntLiteralRange(value), value.pos());
             }
             return PrimitiveType.VOID;
         }
@@ -1993,7 +1994,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return PrimitiveType.VOID;
         }
 
-        if (!TypeCompatibility.isAssignable(expectedReturn, actualReturn, extractIntLiteralValue(value), extractFloatLiteral(value), false)) {
+        if (!TypeCompatibility.isAssignable(expectedReturn, actualReturn, extractIntLiteralRange(value), extractFloatLiteral(value), false)) {
             model.diagnostics().error(
                     "E3094",
                     value.pos(),
@@ -2535,8 +2536,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return ErrorType.INSTANCE;
         }
 
-        BigInteger leftLit = extractIntLiteralValue(expr.left());
-        BigInteger rightLit = extractIntLiteralValue(expr.right());
+        IntLiteralRange leftLit = extractIntLiteralRange(expr.left());
+        IntLiteralRange rightLit = extractIntLiteralRange(expr.right());
 
         return switch (op) {
             case PLUS -> checkAdd(expr, leftType, leftLit, rightType, rightLit);
@@ -2778,8 +2779,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
             return targetType.isError() ? ErrorType.INSTANCE : targetType;
         }
 
-        BigInteger valueLit = extractIntLiteralValue(expr.value());
-        DecodedLiteral.FloatLiteral valueFloatLit = extractFloatLiteral(expr.value());
+        IntLiteralRange valueLit = extractIntLiteralRange(expr.value());
+        FloatLiteralGroup valueFloatLit = extractFloatLiteral(expr.value());
 
         if (op == TokenType.ASSIGN) {
             if (valueType == NullType.INSTANCE && TypeCompatibility.isAssignable(targetType, valueType, valueLit, valueFloatLit, true)) {
@@ -2853,7 +2854,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
 
         SemanticType effectiveValType = valueType;
-        if (valueFloatLit != null && targetType instanceof PrimitiveType tp && tp.isFloating() && tp.fitsFloat(valueFloatLit)) {
+        if (valueFloatLit != null && targetType instanceof PrimitiveType tp && tp.isFloating() && valueFloatLit.fitsFloat(tp)) {
             adaptFloatLiteralIfUntyped(expr.value(), tp);
             effectiveValType = tp;
         }
@@ -2934,8 +2935,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         return unifyBranchTypes(
                 expr.condition().pos(),
-                thenType, extractIntLiteralValue(expr.thenBranch()),
-                elseType, extractIntLiteralValue(expr.elseBranch())
+                thenType, extractIntLiteralRange(expr.thenBranch()),
+                elseType, extractIntLiteralRange(expr.elseBranch())
         );
     }
 
@@ -3166,8 +3167,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (indexType.isError()) {
             return ErrorType.INSTANCE;
         }
-        BigInteger indexLit = extractIntLiteralValue(expr.index());
-        DecodedLiteral.FloatLiteral floatLit = extractFloatLiteral(expr.index());
+        IntLiteralRange indexLit = extractIntLiteralRange(expr.index());
+        FloatLiteralGroup floatLit = extractFloatLiteral(expr.index());
 
         CompositeSemanticType matchedIface = null;
         int bestCost = Integer.MAX_VALUE;
@@ -3218,7 +3219,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         SemanticType keyType = matchedIface.genericTypeArguments().get(0);
         SemanticType valType = matchedIface.genericTypeArguments().get(1);
-        if (keyType == PrimitiveType.ULONG && indexLit != null && indexLit.signum() < 0) {
+        if (keyType == PrimitiveType.ULONG && indexLit != null && indexLit.min().signum() < 0) {
             model.diagnostics().error("E3051", expr.index().pos(), "Index expression cannot be negative.");
         }
         adaptFloatLiteralIfUntyped(expr.index(), keyType);
@@ -3360,11 +3361,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         List<AnalysisContext.YieldEntry> entries = collector.entries();
         SemanticType current = entries.getFirst().type();
-        BigInteger currentLit = entries.getFirst().intLiteralValue();
+        IntLiteralRange currentLit = entries.getFirst().intLiteralRange();
+        FloatLiteralGroup currentFloat = entries.getFirst().floatLiteralGroup();
+        List<Expression> yieldedExprs = new ArrayList<>(entries.size());
+        if (entries.getFirst().sourceExpr() != null) {
+            yieldedExprs.add(entries.getFirst().sourceExpr());
+        }
         for (int i = 1; i < entries.size(); i++) {
             AnalysisContext.YieldEntry next = entries.get(i);
-            current = unifyBranchTypes(expr.pos(), current, currentLit, next.type(), next.intLiteralValue());
-            currentLit = null;
+            current = unifyBranchTypes(expr.pos(), current, currentLit, next.type(), next.intLiteralRange());
+            currentLit = (currentLit != null && next.intLiteralRange() != null)
+                    ? IntLiteralRange.union(currentLit, next.intLiteralRange()) : null;
+            currentFloat = (currentFloat != null && next.floatLiteralGroup() != null)
+                    ? FloatLiteralGroup.union(currentFloat, next.floatLiteralGroup()) : null;
+            if (next.sourceExpr() != null) {
+                yieldedExprs.add(next.sourceExpr());
+            }
+        }
+        if (currentLit != null && !current.isError() && !current.isVoid()) {
+            model.recordLiteralRange(expr, currentLit);
+        }
+        if (currentFloat != null && !current.isError() && !current.isVoid()) {
+            model.recordFloatLiteralGroup(expr, currentFloat, yieldedExprs);
         }
         return current;
     }
@@ -3405,11 +3423,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
         List<AnalysisContext.YieldEntry> entries = collector.entries();
         SemanticType current = entries.getFirst().type();
-        BigInteger currentLit = entries.getFirst().intLiteralValue();
+        IntLiteralRange currentLit = entries.getFirst().intLiteralRange();
+        FloatLiteralGroup currentFloat = entries.getFirst().floatLiteralGroup();
+        List<Expression> yieldedExprs = new ArrayList<>(entries.size());
+        if (entries.getFirst().sourceExpr() != null) {
+            yieldedExprs.add(entries.getFirst().sourceExpr());
+        }
         for (int i = 1; i < entries.size(); i++) {
             AnalysisContext.YieldEntry next = entries.get(i);
-            current = unifyBranchTypes(expr.pos(), current, currentLit, next.type(), next.intLiteralValue());
-            currentLit = null;
+            current = unifyBranchTypes(expr.pos(), current, currentLit, next.type(), next.intLiteralRange());
+            currentLit = (currentLit != null && next.intLiteralRange() != null)
+                    ? IntLiteralRange.union(currentLit, next.intLiteralRange()) : null;
+            currentFloat = (currentFloat != null && next.floatLiteralGroup() != null)
+                    ? FloatLiteralGroup.union(currentFloat, next.floatLiteralGroup()) : null;
+            if (next.sourceExpr() != null) {
+                yieldedExprs.add(next.sourceExpr());
+            }
+        }
+        if (currentLit != null && !current.isError() && !current.isVoid()) {
+            model.recordLiteralRange(expr, currentLit);
+        }
+        if (currentFloat != null && !current.isError() && !current.isVoid()) {
+            model.recordFloatLiteralGroup(expr, currentFloat, yieldedExprs);
         }
         return current;
     }
@@ -3959,8 +3994,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 SemanticType bodyType = visitExpression(bodyExpr, bodyCtx);
                 if (expectedRetType != null) {
                     if (!bodyType.isError() && !expectedRetType.isError()) {
-                        BigInteger lit = extractIntLiteralValue(bodyExpr);
-                        DecodedLiteral.FloatLiteral flit = extractFloatLiteral(bodyExpr);
+                        IntLiteralRange lit = extractIntLiteralRange(bodyExpr);
+                        FloatLiteralGroup flit = extractFloatLiteral(bodyExpr);
                         if (!TypeCompatibility.isAssignable(expectedRetType, bodyType, lit, flit, false)) {
                             model.diagnostics().error(
                                     "E3094",
@@ -4006,11 +4041,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                         finalReturnType = ErrorType.INSTANCE;
                     } else {
                         SemanticType cur = rets.getFirst().type();
-                        BigInteger curLit = rets.getFirst().intLiteralValue();
+                        IntLiteralRange curLit = rets.getFirst().intLiteralRange();
                         for (int i = 1; i < rets.size(); i++) {
                             var nxt = rets.get(i);
-                            cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
-                            curLit = null;
+                            cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralRange());
+                            curLit = (curLit != null && nxt.intLiteralRange() != null)
+                                    ? IntLiteralRange.union(curLit, nxt.intLiteralRange()) : null;
                         }
                         if (!cur.isError() && !FlowValidator.definitelyReturns(model, expr.blockBody().statements())) {
                             model.diagnostics().error(
@@ -4144,11 +4180,12 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     finalLogicalRet = ErrorType.INSTANCE;
                 } else {
                     SemanticType cur = rets.getFirst().type();
-                    BigInteger curLit = rets.getFirst().intLiteralValue();
+                    IntLiteralRange curLit = rets.getFirst().intLiteralRange();
                     for (int i = 1; i < rets.size(); i++) {
                         var nxt = rets.get(i);
-                        cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralValue());
-                        curLit = null;
+                        cur = unifyBranchTypes(nxt.pos(), cur, curLit, nxt.type(), nxt.intLiteralRange());
+                        curLit = (curLit != null && nxt.intLiteralRange() != null)
+                                ? IntLiteralRange.union(curLit, nxt.intLiteralRange()) : null;
                     }
                     if (!cur.isError() && !FlowValidator.definitelyReturns(model, expr.body().statements())) {
                         model.diagnostics().error(
@@ -4217,8 +4254,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                     : swapCtx.withoutCalleeAndExpectedType();
             resultType = visitExpression(arrowExpr, arrowCtx);
             if (context.expectedType() != null && !resultType.isError() && !context.expectedType().isError()) {
-                BigInteger lit = extractIntLiteralValue(arrowExpr);
-                DecodedLiteral.FloatLiteral flit = extractFloatLiteral(arrowExpr);
+                IntLiteralRange lit = extractIntLiteralRange(arrowExpr);
+                FloatLiteralGroup flit = extractFloatLiteral(arrowExpr);
                 if (TypeCompatibility.isAssignable(context.expectedType(), resultType, lit, flit, false)) {
                     adaptFloatLiteralIfUntyped(arrowExpr, context.expectedType());
                 }
@@ -4246,11 +4283,28 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
                 }
                 List<AnalysisContext.YieldEntry> entries = collector.entries();
                 SemanticType cur = entries.getFirst().type();
-                BigInteger curLit = entries.getFirst().intLiteralValue();
+                IntLiteralRange curLit = entries.getFirst().intLiteralRange();
+                FloatLiteralGroup curFloat = entries.getFirst().floatLiteralGroup();
+                List<Expression> yieldedExprs = new ArrayList<>(entries.size());
+                if (entries.getFirst().sourceExpr() != null) {
+                    yieldedExprs.add(entries.getFirst().sourceExpr());
+                }
                 for (int i = 1; i < entries.size(); i++) {
                     AnalysisContext.YieldEntry next = entries.get(i);
-                    cur = unifyBranchTypes(expr.pos(), cur, curLit, next.type(), next.intLiteralValue());
-                    curLit = null;
+                    cur = unifyBranchTypes(expr.pos(), cur, curLit, next.type(), next.intLiteralRange());
+                    curLit = (curLit != null && next.intLiteralRange() != null)
+                            ? IntLiteralRange.union(curLit, next.intLiteralRange()) : null;
+                    curFloat = (curFloat != null && next.floatLiteralGroup() != null)
+                            ? FloatLiteralGroup.union(curFloat, next.floatLiteralGroup()) : null;
+                    if (next.sourceExpr() != null) {
+                        yieldedExprs.add(next.sourceExpr());
+                    }
+                }
+                if (curLit != null && !cur.isError() && !cur.isVoid()) {
+                    model.recordLiteralRange(expr, curLit);
+                }
+                if (curFloat != null && !cur.isError() && !cur.isVoid()) {
+                    model.recordFloatLiteralGroup(expr, curFloat, yieldedExprs);
                 }
                 resultType = cur;
             }
@@ -4657,7 +4711,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
     }
 
-    private SemanticType checkAdd(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkAdd(BinaryExpression expr, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         SemanticType result = checkAddTypes(expr.operator().pos(), left, leftLit, right, rightLit);
         adaptBinaryFloatLiterals(expr, result);
         if (result == StringSemanticType.INSTANCE) {
@@ -4670,7 +4724,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return result;
     }
 
-    private SemanticType checkAddTypes(Position opPos, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkAddTypes(Position opPos, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         if ((left == StringSemanticType.INSTANCE && !right.isVoid())
                 || (right == StringSemanticType.INSTANCE && !left.isVoid())) {
             return StringSemanticType.INSTANCE;
@@ -4701,13 +4755,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkSub(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkSub(BinaryExpression expr, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         SemanticType result = checkSubTypes(expr.operator().pos(), left, leftLit, right, rightLit);
         adaptBinaryFloatLiterals(expr, result);
         return result;
     }
 
-    private SemanticType checkSubTypes(Position opPos, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkSubTypes(Position opPos, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         if (left instanceof PointerSemanticType ptr && right.isInteger()) {
             if (!model.layout().isSized(ptr.pointee())) {
                 model.diagnostics().error("E3016", opPos, "Cannot perform pointer arithmetic on '" + left.displayName() + "'.");
@@ -4737,13 +4791,13 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkNumericBinary(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkNumericBinary(BinaryExpression expr, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         SemanticType result = checkNumericTypes(expr.operator(), left, leftLit, right, rightLit);
         adaptBinaryFloatLiterals(expr, result);
         return result;
     }
 
-    private SemanticType checkNumericTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkNumericTypes(Token op, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         Optional<PrimitiveType> common = resolveCommonNumericWithLiterals(left, leftLit, right, rightLit);
         if (common.isPresent()) {
             return common.get();
@@ -4756,11 +4810,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkBitwiseBinary(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkBitwiseBinary(BinaryExpression expr, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         return checkBitwiseTypes(expr.operator(), left, leftLit, right, rightLit);
     }
 
-    private SemanticType checkBitwiseTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkBitwiseTypes(Token op, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         boolean leftIntOrCharLit = left.isInteger() || (left.isChar() && leftLit != null);
         boolean rightIntOrCharLit = right.isInteger() || (right.isChar() && rightLit != null);
         if (leftIntOrCharLit && rightIntOrCharLit && (left.isInteger() || right.isInteger())) {
@@ -4777,11 +4831,11 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return ErrorType.INSTANCE;
     }
 
-    private SemanticType checkShiftBinary(BinaryExpression expr, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkShiftBinary(BinaryExpression expr, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         return checkShiftTypes(expr.operator(), left, leftLit, right, rightLit);
     }
 
-    private SemanticType checkShiftTypes(Token op, SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private SemanticType checkShiftTypes(Token op, SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         boolean leftIntOrCharLit = left.isInteger() || (left.isChar() && leftLit != null);
         boolean rightIntOrCharLit = right.isInteger() || (right.isChar() && rightLit != null);
         if (leftIntOrCharLit && rightIntOrCharLit && (left.isInteger() || right.isInteger())) {
@@ -4811,8 +4865,8 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         if (right == NullType.INSTANCE) {
             return left;
         }
-        BigInteger rightLit = extractIntLiteralValue(rightExpr);
-        DecodedLiteral.FloatLiteral rightFloatLit = extractFloatLiteral(rightExpr);
+        IntLiteralRange rightLit = extractIntLiteralRange(rightExpr);
+        FloatLiteralGroup rightFloatLit = extractFloatLiteral(rightExpr);
         if (left instanceof OptionalSemanticType(SemanticType leftInner)) {
             if (right instanceof OptionalSemanticType(SemanticType rightInner) && leftInner.equals(rightInner)) {
                 return left;
@@ -4845,18 +4899,18 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
 
     private Optional<PrimitiveType> resolveCommonNumericWithLiterals(
             SemanticType left,
-            BigInteger leftLit,
+            IntLiteralRange leftLit,
             SemanticType right,
-            BigInteger rightLit
+            IntLiteralRange rightLit
     ) {
         if (left instanceof PrimitiveType lp && lp.isFloating()
                 && right instanceof PrimitiveType rp && rp.isInteger()
-                && rightLit != null && lp.fitsExactIntegerInFloat(rightLit)) {
+                && rightLit != null && rightLit.fitsExactIntegerInFloat(lp)) {
             return Optional.of(lp);
         }
         if (right instanceof PrimitiveType rp && rp.isFloating()
                 && left instanceof PrimitiveType lp && lp.isInteger()
-                && leftLit != null && rp.fitsExactIntegerInFloat(leftLit)) {
+                && leftLit != null && leftLit.fitsExactIntegerInFloat(rp)) {
             return Optional.of(rp);
         }
         Optional<PrimitiveType> common = TypeCompatibility.commonNumericType(left, right);
@@ -4865,25 +4919,25 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         }
         if (left instanceof PrimitiveType lp && lp.isInteger()
                 && right instanceof PrimitiveType rp && rp.isInteger()) {
-            if (rightLit != null && lp.fitsIn(rightLit)) {
+            if (rightLit != null && rightLit.fitsIn(lp)) {
                 return Optional.of(lp);
             }
-            if (leftLit != null && rp.fitsIn(leftLit)) {
+            if (leftLit != null && leftLit.fitsIn(rp)) {
                 return Optional.of(rp);
             }
         }
         if (left instanceof PrimitiveType lp && lp.isChar() && leftLit != null
                 && right instanceof PrimitiveType rp && rp.isInteger()) {
-            return Optional.of(rp.fitsIn(leftLit) ? rp : PrimitiveType.INT);
+            return Optional.of(leftLit.fitsIn(rp) ? rp : PrimitiveType.INT);
         }
         if (right instanceof PrimitiveType rp && rp.isChar() && rightLit != null
                 && left instanceof PrimitiveType lp && lp.isInteger()) {
-            return Optional.of(lp.fitsIn(rightLit) ? lp : PrimitiveType.INT);
+            return Optional.of(rightLit.fitsIn(lp) ? lp : PrimitiveType.INT);
         }
         return Optional.empty();
     }
 
-    private boolean areEqualityCompatible(SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private boolean areEqualityCompatible(SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         if (left.isError() || right.isError()) {
             return true;
         }
@@ -4927,7 +4981,7 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return right instanceof PointerSemanticType && left.equals(TypeCompatibility.VOID_POINTER_TYPE);
     }
 
-    private boolean areRelationalCompatible(SemanticType left, BigInteger leftLit, SemanticType right, BigInteger rightLit) {
+    private boolean areRelationalCompatible(SemanticType left, IntLiteralRange leftLit, SemanticType right, IntLiteralRange rightLit) {
         if (left.isInteger() && right.isInteger()) {
             return true;
         }
@@ -4947,9 +5001,9 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
     private SemanticType unifyBranchTypes(
             Position pos,
             SemanticType left,
-            BigInteger leftLit,
+            IntLiteralRange leftLit,
             SemanticType right,
-            BigInteger rightLit
+            IntLiteralRange rightLit
     ) {
         if (left.isError() || right.isError()) {
             return ErrorType.INSTANCE;
@@ -5167,6 +5221,34 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return null;
     }
 
+    IntLiteralRange extractIntLiteralRange(Expression expr) {
+        BigInteger single = extractIntLiteralValue(expr);
+        if (single != null) {
+            return IntLiteralRange.single(single);
+        }
+        if (expr instanceof UnaryExpression(Token operator, Expression operand)
+                && (operator.type() == TokenType.DASH || operator.type() == TokenType.PLUS)) {
+            SemanticType opType = model.getExpressionType(operand).map(QualifiedSemanticType::unwrap).orElse(ErrorType.INSTANCE);
+            if (opType.isInteger()) {
+                IntLiteralRange inner = extractIntLiteralRange(operand);
+                if (inner != null) {
+                    return operator.type() == TokenType.DASH ? inner.negate() : inner;
+                }
+            }
+        }
+        if (expr instanceof TernaryExpression tern) {
+            IntLiteralRange thenRange = extractIntLiteralRange(tern.thenBranch());
+            IntLiteralRange elseRange = extractIntLiteralRange(tern.elseBranch());
+            if (thenRange != null && elseRange != null) {
+                return IntLiteralRange.union(thenRange, elseRange);
+            }
+        }
+        if (expr instanceof BlockExpression || expr instanceof SafetyBlockExpression || expr instanceof SwapExpression) {
+            return model.getLiteralRange(expr).orElse(null);
+        }
+        return null;
+    }
+
     private LiteralExpression unwrapUntypedFloatLiteralNode(Expression expr) {
         if (expr instanceof LiteralExpression lit
                 && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
@@ -5183,24 +5265,65 @@ public final class SemanticAnalyzer implements ASTVisitor<SemanticType, Analysis
         return null;
     }
 
-    DecodedLiteral.FloatLiteral extractFloatLiteral(Expression expr) {
+    FloatLiteralGroup extractFloatLiteral(Expression expr) {
         LiteralExpression lit = unwrapUntypedFloatLiteralNode(expr);
-        if (lit == null) {
-            return null;
+        if (lit != null) {
+            return model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl
+                    ? FloatLiteralGroup.single(fl) : null;
         }
-        return model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl ? fl : null;
+        if (expr instanceof UnaryExpression(Token operator, Expression operand)
+                && (operator.type() == TokenType.DASH || operator.type() == TokenType.PLUS)) {
+            return extractFloatLiteral(operand);
+        }
+        if (expr instanceof TernaryExpression tern) {
+            FloatLiteralGroup thenF = extractFloatLiteral(tern.thenBranch());
+            FloatLiteralGroup elseF = extractFloatLiteral(tern.elseBranch());
+            if (thenF != null && elseF != null) {
+                return FloatLiteralGroup.union(thenF, elseF);
+            }
+        }
+        if (expr instanceof BlockExpression || expr instanceof SafetyBlockExpression || expr instanceof SwapExpression) {
+            return model.getFloatLiteralGroup(expr).orElse(null);
+        }
+        return null;
     }
 
     void adaptFloatLiteralIfUntyped(Expression expr, SemanticType targetType) {
         if (!(targetType instanceof PrimitiveType tp) || !tp.isFloating()) {
             return;
         }
-        LiteralExpression lit = unwrapUntypedFloatLiteralNode(expr);
-        if (lit == null) {
+        FloatLiteralGroup group = extractFloatLiteral(expr);
+        if (group == null || !group.fitsFloat(tp)) {
             return;
         }
-        if (model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl && tp.fitsFloat(fl)) {
+        adaptFloatLiteralNodeRecursive(expr, tp);
+    }
+
+    private void adaptFloatLiteralNodeRecursive(Expression expr, PrimitiveType tp) {
+        if (expr instanceof LiteralExpression lit
+                && !LiteralDecoder.hasExplicitNumericSuffix(lit.token())
+                && model.getDecodedLiteral(lit).orElse(null) instanceof DecodedLiteral.FloatLiteral fl
+                && tp.fitsFloat(fl)) {
             model.recordAdaptedFloatLiteral(lit, tp);
+            return;
+        }
+        if (expr instanceof UnaryExpression(Token operator, Expression operand)
+                && (operator.type() == TokenType.DASH || operator.type() == TokenType.PLUS)) {
+            adaptFloatLiteralNodeRecursive(operand, tp);
+            model.recordExpressionType(expr, tp);
+            return;
+        }
+        if (expr instanceof TernaryExpression tern) {
+            adaptFloatLiteralNodeRecursive(tern.thenBranch(), tp);
+            adaptFloatLiteralNodeRecursive(tern.elseBranch(), tp);
+            model.recordExpressionType(tern, tp);
+            return;
+        }
+        if (expr instanceof BlockExpression || expr instanceof SafetyBlockExpression || expr instanceof SwapExpression) {
+            for (Expression yielded : model.getBlockYieldExpressions(expr)) {
+                adaptFloatLiteralNodeRecursive(yielded, tp);
+            }
+            model.recordExpressionType(expr, tp);
         }
     }
 

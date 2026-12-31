@@ -1,5 +1,6 @@
 package com.mar.compiler.codegen.llvm;
 
+import com.mar.compiler.ast.concrete.expression.CallExpression;
 import com.mar.compiler.codegen.llvm.IrModuleBuilder.FunctionBuilder;
 import com.mar.compiler.semantic.model.IntrinsicRegistry;
 import com.mar.compiler.semantic.model.IntrinsicRegistry.VectorShape;
@@ -21,7 +22,7 @@ final class LlvmIntrinsicCodegen {
         this.cg = cg;
     }
 
-    LlvmValue emitIntrinsicCall(FunctionSymbol target, List<LlvmValue> rawArgs, FunctionBuilder fn) {
+    LlvmValue emitIntrinsicCall(FunctionSymbol target, List<LlvmValue> rawArgs, CallExpression callNode, FunctionBuilder fn) {
         String name = target.intrinsicName();
         FunctionSemanticType sig = target.signature();
         List<SemanticType> paramTypes = sig.parameterTypes();
@@ -32,6 +33,12 @@ final class LlvmIntrinsicCodegen {
         SemanticType retType = QualifiedSemanticType.unwrap(sig.returnType());
 
         return switch (name) {
+            case "mar.is_unsafe" -> {
+                boolean unsafeCtx = callNode != null
+                        ? cg.model.getIsUnsafeCall(callNode).orElse(cg.isCurrentlyUnsafe())
+                        : cg.isCurrentlyUnsafe();
+                yield new LlvmValue("i1", unsafeCtx ? "true" : "false", PrimitiveType.BOOLEAN);
+            }
             case "llvm.bswap" -> emitUnaryBitIntrinsic("llvm.bswap", args.getFirst(), (PrimitiveType) retType, false, fn);
             case "llvm.bitreverse" -> emitUnaryBitIntrinsic("llvm.bitreverse", args.getFirst(), (PrimitiveType) retType, false, fn);
             case "llvm.ctpop" -> emitUnaryBitIntrinsic("llvm.ctpop", args.getFirst(), (PrimitiveType) retType, false, fn);

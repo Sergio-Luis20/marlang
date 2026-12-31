@@ -21,14 +21,14 @@ public final class TypeCompatibility {
             BigInteger intLiteralValue,
             boolean allowNullZeroInit
     ) {
-        return isAssignable(target, source, intLiteralValue, null, allowNullZeroInit);
+        return isAssignable(target, source, IntLiteralRange.ofNullable(intLiteralValue), null, allowNullZeroInit);
     }
 
     public static boolean isAssignable(
             SemanticType target,
             SemanticType source,
-            BigInteger intLiteralValue,
-            DecodedLiteral.FloatLiteral floatLiteral,
+            IntLiteralRange intLiteralRange,
+            FloatLiteralGroup floatLiteral,
             boolean allowNullZeroInit
     ) {
         if (target.isError() || source.isError()) {
@@ -47,16 +47,16 @@ public final class TypeCompatibility {
             return true;
         }
         if (target instanceof QualifiedSemanticType qt) {
-            return isAssignable(qt.innerType(), source, intLiteralValue, floatLiteral, allowNullZeroInit);
+            return isAssignable(qt.innerType(), source, intLiteralRange, floatLiteral, allowNullZeroInit);
         }
         if (source instanceof QualifiedSemanticType qs) {
-            return isAssignable(target, qs.innerType(), intLiteralValue, floatLiteral, allowNullZeroInit);
+            return isAssignable(target, qs.innerType(), intLiteralRange, floatLiteral, allowNullZeroInit);
         }
         if (target instanceof OptionalSemanticType(SemanticType tgtInner)) {
             if (source instanceof OptionalSemanticType(SemanticType srcInner)) {
                 return tgtInner.equals(srcInner);
             }
-            return isAssignable(tgtInner, source, intLiteralValue, floatLiteral, false);
+            return isAssignable(tgtInner, source, intLiteralRange, floatLiteral, false);
         }
         if (target instanceof PointerSemanticType(SemanticType tgtP)
                 && source instanceof PointerSemanticType(SemanticType srcP)) {
@@ -117,14 +117,14 @@ public final class TypeCompatibility {
             return false;
         }
         switch (target) {
-            case PrimitiveType tp when intLiteralValue != null && tp.isInteger() && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar()) -> {
-                return tp.fitsIn(intLiteralValue);
+            case PrimitiveType tp when intLiteralRange != null && tp.isInteger() && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar()) -> {
+                return intLiteralRange.fitsIn(tp);
             }
-            case PrimitiveType tp when intLiteralValue != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isInteger() -> {
-                return tp.fitsExactIntegerInFloat(intLiteralValue);
+            case PrimitiveType tp when intLiteralRange != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isInteger() -> {
+                return intLiteralRange.fitsExactIntegerInFloat(tp);
             }
             case PrimitiveType tp when floatLiteral != null && tp.isFloating() && source instanceof PrimitiveType sp && sp.isFloating() -> {
-                return tp.fitsFloat(floatLiteral);
+                return floatLiteral.fitsFloat(tp);
             }
             case PrimitiveType tp when source instanceof PrimitiveType sp -> {
                 return isImplicitPrimitiveWidening(tp, sp);

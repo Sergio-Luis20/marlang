@@ -111,6 +111,12 @@ public final class IntrinsicRegistry {
         SemanticType ret = QualifiedSemanticType.unwrap(sig.returnType());
 
         return switch (name) {
+            case "mar.is_unsafe" -> {
+                if (!params.isEmpty() || !ret.isBoolean()) {
+                    yield Optional.of("Intrinsic 'mar.is_unsafe' requires signature '() -> boolean'.");
+                }
+                yield Optional.empty();
+            }
             case "llvm.bswap" -> {
                 if (params.size() != 1) {
                     yield Optional.of("Intrinsic 'llvm.bswap' expects 1 parameter.");

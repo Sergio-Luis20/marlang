@@ -1,0 +1,14 @@
+import parent fmt;
+
+/**
+ * Thrown when a format pattern or format specifier is syntactically malformed,
+ * references an out-of-range argument index, or specifies a presentation type
+ * incompatible with the supplied argument.
+ *
+ * @since 0.1.7
+ */
+class FormatException extends IllegalArgumentException {
+  public FormatException(string message) {
+    super(message);
+  }
+}

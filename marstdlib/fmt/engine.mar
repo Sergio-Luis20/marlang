@@ -1,0 +1,719 @@
+import parent fmt;
+
+// ==================== Alignment, Sign, Grouping & Number Formatting ====================
+
+private void fmt_append_aligned(
+  StringBuilder dst,
+  string prefix,
+  string body,
+  FormatSpec spec,
+  boolean defaultRight
+) {
+  ulong prefixChars = char_count(prefix);
+  ulong bodyChars = char_count(body);
+  ulong totalChars = prefixChars + bodyChars;
+  if (spec.width <= totalChars) {
+    dst.append(prefix);
+    dst.append(body);
+    return;
+  }
+  ulong pad = spec.width - totalChars;
+  FormatAlign align = spec.align;
+  char fill = spec.fill;
+  if (align == FormatAlign.NONE) {
+    if (spec.zeroPad && defaultRight) {
+      align = FormatAlign.SIGN_AWARE;
+      fill = '0';
+    } else {
+      align = defaultRight ? FormatAlign.RIGHT : FormatAlign.LEFT;
+    }
+  }
+
+  if (align == FormatAlign.LEFT) {
+    dst.append(prefix);
+    dst.append(body);
+    dst.appendRepeat(fill, pad);
+  } else if (align == FormatAlign.RIGHT) {
+    dst.appendRepeat(fill, pad);
+    dst.append(prefix);
+    dst.append(body);
+  } else if (align == FormatAlign.SIGN_AWARE) {
+    dst.append(prefix);
+    dst.appendRepeat(fill, pad);
+    dst.append(body);
+  } else {
+    ulong leftPad = pad / 2ul;
+    ulong rightPad = pad - leftPad;
+    dst.appendRepeat(fill, leftPad);
+    dst.append(prefix);
+    dst.append(body);
+    dst.appendRepeat(fill, rightPad);
+  }
+}
+
+private string fmt_insert_grouping(string digits, ulong groupSize, char sep) {
+  ulong n = digits.length;
+  if (n <= groupSize) {
+    return digits;
+  }
+  StringBuilder sb = new StringBuilder(n + n / groupSize);
+  ulong rem = n % groupSize;
+  ulong pos = 0ul;
+  if (rem > 0ul) {
+    sb.appendBytes(digits.buffer, 0ul, rem);
+    pos = rem;
+  }
+  while (pos < n) {
+    if (pos > 0ul) {
+      sb.append(sep);
+    }
+    sb.appendBytes(digits.buffer, pos, groupSize);
+    pos += groupSize;
+  }
+  return sb.toString();
+}
+
+private string fmt_uint_radix(ulong mag, ulong radix, boolean upper) {
+  if (mag == 0ul) {
+    return "0";
+  }
+  StringBuilder rev = new StringBuilder(64ul);
+  ulong x = mag;
+  while (x > 0ul) {
+    ulong d = x % radix;
+    if (d < 10ul) {
+      rev.append((char) ('0' + (int) d));
+    } else {
+      rev.append((char) ((upper ? 'A' : 'a') + (int) (d - 10ul)));
+    }
+    x /= radix;
+  }
+  rev.reverse();
+  return rev.toString();
+}
+
+private string fmt_sign_str(boolean negative, FormatSign sign) {
+  if (negative) return "-";
+  if (sign == FormatSign.PLUS) return "+";
+  if (sign == FormatSign.SPACE) return " ";
+  return "";
+}
+
+private void fmt_format_int_mag(StringBuilder dst, boolean negative, ulong mag, FormatSpec spec) {
+  char tc = spec.typeChar == '\0' ? 'd' : spec.typeChar;
+  if (tc == 'f' || tc == 'F' || tc == 'e' || tc == 'E' || tc == 'g' || tc == 'G' || tc == '%') {
+    double dv = negative ? -((double) mag) : (double) mag;
+    fmt_format_double_into(dst, dv, spec);
+    return;
+  }
+  if (tc == 'c') {
+    if (negative || mag > 0x10FFFFul || !char.isValidCodePoint((uint) mag)) {
+      throw new FormatException("Integer value is not a valid Unicode scalar value for 'c'");
+    }
+    fmt_format_char_into(dst, (char) ((uint) mag), spec);
+    return;
+  }
+
+  ulong radix = 10ul;
+  boolean upper = false;
+  string altPrefix = "";
+  ulong groupSize = 3ul;
+  if (tc == 'd') {
+    radix = 10ul;
+  } else if (tc == 'b') {
+    radix = 2ul;
+    altPrefix = "0b";
+    groupSize = 4ul;
+  } else if (tc == 'o') {
+    radix = 8ul;
+    altPrefix = "0o";
+    groupSize = 4ul;
+  } else if (tc == 'x') {
+    radix = 16ul;
+    altPrefix = "0x";
+    groupSize = 4ul;
+  } else if (tc == 'X') {
+    radix = 16ul;
+    upper = true;
+    altPrefix = "0X";
+    groupSize = 4ul;
+  } else {
+    throw new FormatException("Format type '\{tc}' is incompatible with integer argument");
+  }
+
+  string signPfx = fmt_sign_str(negative, spec.sign);
+  string prefix = spec.alternate ? (signPfx + altPrefix) : signPfx;
+  string digits = fmt_uint_radix(mag, radix, upper);
+  if (spec.grouping) {
+    digits = fmt_insert_grouping(digits, groupSize, ',');
+  }
+  fmt_append_aligned(dst, prefix, digits, spec, true);
+}
+
+private boolean fmt_is_neg_zero(double x) {
+  return x == 0.0 && (1.0 / x) < 0.0;
+}
+
+private double fmt_pow10_pos(int exp) {
+  double res = 1.0;
+  double base = 10.0;
+  int e = exp;
+  while (e > 0) {
+    if ((e & 1) != 0) {
+      res *= base;
+    }
+    base *= base;
+    e >>= 1;
+  }
+  return res;
+}
+
+/**
+ * Extracts `sigDigits` rounded decimal digits (`'0'..'9'`) for a positive finite
+ * `val > 0.0`, writing the normalized base-10 exponent `exp10` such that
+ * `val ~= d[0].d[1]... * 10^exp10`.
+ */
+private ubyte[] fmt_extract_decimal_digits(double val, ulong sigDigits, int* outExp10) {
+  double x = val;
+  int exp10 = 0;
+
+  // Scale into [1.0, 10.0) using coarse-to-fine steps
+  while (x >= 1e64)  { x /= 1e64;  exp10 += 64; }
+  while (x >= 1e16)  { x /= 1e16;  exp10 += 16; }
+  while (x >= 1e4)   { x /= 1e4;   exp10 += 4;  }
+  while (x >= 10.0)  { x /= 10.0;  exp10 += 1;  }
+
+  while (x < 1e-64)  { x *= 1e64;  exp10 -= 64; }
+  while (x < 1e-16)  { x *= 1e16;  exp10 -= 16; }
+  while (x < 1e-4)   { x *= 1e4;   exp10 -= 4;  }
+  while (x < 1.0)    { x *= 10.0;  exp10 -= 1;  }
+
+  ulong count = sigDigits > 0ul ? sigDigits : 1ul;
+  ubyte[] digs = new ubyte[count + 1ul];
+  double rem = x;
+  for (ulong i = 0ul; i <= count; i++) {
+    int d = (int) rem;
+    if (d < 0) d = 0;
+    if (d > 9) d = 9;
+    digs[i] = (ubyte) d;
+    rem = (rem - (double) d) * 10.0;
+  }
+
+  // Round half-up using the extra guard digit at digs[count]
+  if (digs[count] >= 5u8) {
+    ulong k = count;
+    boolean carry = true;
+    while (k > 0ul && carry) {
+      k--;
+      ubyte nextD = digs[k] + 1u8;
+      if (nextD >= 10u8) {
+        digs[k] = 0u8;
+      } else {
+        digs[k] = nextD;
+        carry = false;
+      }
+    }
+    if (carry) {
+      // Shift right: e.g. 9.999 -> 10.00
+      for (ulong j = count - 1ul; j > 0ul; j--) {
+        digs[j] = digs[j - 1ul];
+      }
+      digs[0] = 1u8;
+      exp10++;
+    }
+  }
+
+  *outExp10 = exp10;
+  ubyte[] trimmed = new ubyte[count];
+  for (ulong i = 0ul; i < count; i++) {
+    trimmed[i] = digs[i];
+  }
+  return trimmed;
+}
+
+private string fmt_build_fixed(double absVal, ulong prec, boolean grouping, boolean alternate) {
+  if (absVal == 0.0) {
+    StringBuilder z = new StringBuilder(prec + 4ul);
+    z.append('0');
+    if (prec > 0ul || alternate) {
+      z.append('.');
+      z.appendRepeat('0', prec);
+    }
+    return z.toString();
+  }
+
+  // First find exp10 to know total significant digits needed: max(1, exp10 + 1 + prec)
+  int expEst = 0;
+  double tmp = absVal;
+  while (tmp >= 1e64) { tmp /= 1e64; expEst += 64; }
+  while (tmp >= 1e16) { tmp /= 1e16; expEst += 16; }
+  while (tmp >= 10.0) { tmp /= 10.0; expEst += 1;  }
+  while (tmp < 1e-64) { tmp *= 1e64; expEst -= 64; }
+  while (tmp < 1e-16) { tmp *= 1e16; expEst -= 16; }
+  while (tmp < 1.0)   { tmp *= 10.0; expEst -= 1;  }
+
+  long totalSigLong = (long) expEst + 1l + (long) prec;
+  if (totalSigLong <= 0l) {
+    // Check if value rounds up to 1 unit in the last place (0.5 * 10^-prec)
+    boolean roundUpLast = (totalSigLong == 0l) && (tmp >= 5.0);
+    StringBuilder z = new StringBuilder(prec + 4ul);
+    if (prec == 0ul) {
+      z.append(roundUpLast ? '1' : '0');
+      if (alternate) z.append('.');
+      return z.toString();
+    }
+    z.append("0.");
+    if (prec > 1ul) {
+      z.appendRepeat('0', prec - 1ul);
+    }
+    z.append(roundUpLast ? '1' : '0');
+    return z.toString();
+  }
+
+  ulong reqSig = (ulong) totalSigLong;
+  if (reqSig > 40ul) {
+    reqSig = 40ul;
+  }
+  int exp10 = 0;
+  ubyte[] digs = fmt_extract_decimal_digits(absVal, reqSig, &exp10);
+
+  StringBuilder intPart = new StringBuilder(32ul);
+  StringBuilder fracPart = new StringBuilder(prec + 2ul);
+
+  if (exp10 >= 0) {
+    ulong intLen = (ulong) exp10 + 1ul;
+    for (ulong i = 0ul; i < intLen; i++) {
+      ubyte d = i < digs.length ? digs[i] : 0u8;
+      intPart.append((char) ('0' + (int) d));
+    }
+    for (ulong j = 0ul; j < prec; j++) {
+      ulong idx = intLen + j;
+      ubyte d = idx < digs.length ? digs[idx] : 0u8;
+      fracPart.append((char) ('0' + (int) d));
+    }
+  } else {
+    intPart.append('0');
+    ulong leadZeros = (ulong) (-exp10 - 1);
+    for (ulong j = 0ul; j < prec; j++) {
+      if (j < leadZeros) {
+        fracPart.append('0');
+      } else {
+        ulong idx = j - leadZeros;
+        ubyte d = idx < digs.length ? digs[idx] : 0u8;
+        fracPart.append((char) ('0' + (int) d));
+      }
+    }
+  }
+
+  string ip = intPart.toString();
+  if (grouping) {
+    ip = fmt_insert_grouping(ip, 3ul, ',');
+  }
+  if (prec == 0ul && !alternate) {
+    return ip;
+  }
+  return ip + "." + fracPart.toString();
+}
+
+private string fmt_build_scientific(double absVal, ulong prec, boolean upper, boolean alternate, boolean trimTrailing) {
+  int exp10 = 0;
+  ubyte[] digs;
+  if (absVal == 0.0) {
+    digs = new ubyte[prec + 1ul];
+    for (ulong i = 0ul; i < digs.length; i++) digs[i] = 0u8;
+    exp10 = 0;
+  } else {
+    digs = fmt_extract_decimal_digits(absVal, prec + 1ul, &exp10);
+  }
+
+  ulong fracEnd = prec;
+  if (trimTrailing && !alternate) {
+    while (fracEnd > 0ul && digs[fracEnd] == 0u8) {
+      fracEnd--;
+    }
+  }
+
+  StringBuilder sb = new StringBuilder(prec + 12ul);
+  sb.append((char) ('0' + (int) digs[0]));
+  if (fracEnd > 0ul || alternate) {
+    sb.append('.');
+    for (ulong i = 1ul; i <= fracEnd; i++) {
+      sb.append((char) ('0' + (int) digs[i]));
+    }
+  }
+  sb.append(upper ? 'E' : 'e');
+  if (exp10 < 0) {
+    sb.append('-');
+    int ae = -exp10;
+    if (ae < 10) sb.append('0');
+    sb.append(ae);
+  } else {
+    sb.append('+');
+    if (exp10 < 10) sb.append('0');
+    sb.append(exp10);
+  }
+  return sb.toString();
+}
+
+private string fmt_trim_fixed_trailing(string s, boolean keepDot) {
+  // Trim trailing '0' after '.'
+  ulong dotPos = s.length;
+  for (ulong i = 0ul; i < s.length; i++) {
+    if (((const ubyte*) s.buffer)[i] == (ubyte) '.') {
+      dotPos = i;
+      break;
+    }
+  }
+  if (dotPos >= s.length) {
+    return s;
+  }
+  ulong end = s.length;
+  while (end > dotPos + 1ul && ((const ubyte*) s.buffer)[end - 1ul] == (ubyte) '0') {
+    end--;
+  }
+  if (end == dotPos + 1ul && !keepDot) {
+    end = dotPos;
+  }
+  StringBuilder sb = new StringBuilder(end);
+  sb.appendBytes(s.buffer, 0ul, end);
+  return sb.toString();
+}
+
+private void fmt_format_double_into(StringBuilder dst, double v, FormatSpec spec) {
+  char tc = spec.typeChar;
+  boolean upper = tc == 'F' || tc == 'E' || tc == 'G';
+
+  if (double.isNaN(v)) {
+    string prefix = fmt_sign_str(false, spec.sign);
+    string body = upper ? "NAN" : "nan";
+    FormatSpec s2 = spec;
+    s2.zeroPad = false;
+    fmt_append_aligned(dst, prefix, body, s2, true);
+    return;
+  }
+
+  boolean neg = v < 0.0 || fmt_is_neg_zero(v);
+  double absVal = neg ? -v : v;
+  string prefix = fmt_sign_str(neg, spec.sign);
+
+  if (double.isInfinite(absVal)) {
+    string body = upper ? "INF" : "inf";
+    FormatSpec s2 = spec;
+    s2.zeroPad = false;
+    fmt_append_aligned(dst, prefix, body, s2, true);
+    return;
+  }
+
+  ulong prec = spec.hasPrecision ? spec.precision : 6ul;
+  string body = "";
+
+  if (tc == '\0') {
+    if (spec.hasPrecision) {
+      body = fmt_build_fixed(absVal, prec, spec.grouping, spec.alternate);
+    } else {
+      body = "\{absVal}";
+      if (spec.grouping) {
+        // Group integer portion only if no exponent
+        boolean hasExp = false;
+        ulong dotIdx = body.length;
+        for (ulong i = 0ul; i < body.length; i++) {
+          ubyte b = ((const ubyte*) body.buffer)[i];
+          if (b == (ubyte) 'e' || b == (ubyte) 'E') hasExp = true;
+          if (b == (ubyte) '.' && dotIdx == body.length) dotIdx = i;
+        }
+        if (!hasExp) {
+          StringBuilder ip = new StringBuilder(dotIdx);
+          ip.appendBytes(body.buffer, 0ul, dotIdx);
+          StringBuilder rest = new StringBuilder(body.length - dotIdx);
+          rest.appendBytes(body.buffer, dotIdx, body.length - dotIdx);
+          body = fmt_insert_grouping(ip.toString(), 3ul, ',') + rest.toString();
+        }
+      }
+    }
+  } else if (tc == 'f' || tc == 'F') {
+    body = fmt_build_fixed(absVal, prec, spec.grouping, spec.alternate);
+  } else if (tc == 'e' || tc == 'E') {
+    body = fmt_build_scientific(absVal, prec, upper, spec.alternate, false);
+  } else if (tc == '%') {
+    body = fmt_build_fixed(absVal * 100.0, prec, spec.grouping, spec.alternate) + "%";
+  } else if (tc == 'g' || tc == 'G') {
+    ulong sigP = prec == 0ul ? 1ul : prec;
+    int exp10 = 0;
+    if (absVal != 0.0) {
+      fmt_extract_decimal_digits(absVal, sigP, &exp10);
+    }
+    if (exp10 < -4 || exp10 >= (int) sigP) {
+      body = fmt_build_scientific(absVal, sigP - 1ul, upper, spec.alternate, true);
+    } else {
+      ulong fPrec = (long) sigP - 1l - (long) exp10 > 0l ? (ulong) ((long) sigP - 1l - (long) exp10) : 0ul;
+      body = fmt_build_fixed(absVal, fPrec, spec.grouping, spec.alternate);
+      if (!spec.alternate) {
+        body = fmt_trim_fixed_trailing(body, false);
+      }
+    }
+  } else {
+    throw new FormatException("Format type '\{tc}' is incompatible with floating-point argument");
+  }
+
+  fmt_append_aligned(dst, prefix, body, spec, true);
+}
+
+private void fmt_format_str_into(StringBuilder dst, string s, FormatSpec spec) {
+  if (spec.typeChar != '\0' && spec.typeChar != 's') {
+    throw new FormatException("Format type '\{spec.typeChar}' is incompatible with string argument");
+  }
+  string effective = s;
+  if (spec.hasPrecision) {
+    char[] chars = to_chars(s);
+    if (spec.precision < chars.length) {
+      StringBuilder trunc = new StringBuilder(spec.precision * 2ul);
+      for (ulong i = 0ul; i < spec.precision; i++) {
+        trunc.append(chars[i]);
+      }
+      effective = trunc.toString();
+    }
+  }
+  fmt_append_aligned(dst, "", effective, spec, false);
+}
+
+private void fmt_format_char_into(StringBuilder dst, char c, FormatSpec spec) {
+  if (spec.typeChar != '\0' && spec.typeChar != 'c' && spec.typeChar != 's') {
+    fmt_format_int_mag(dst, false, (ulong) c.codePoint, spec);
+    return;
+  }
+  StringBuilder one = new StringBuilder(4ul);
+  one.append(c);
+  fmt_append_aligned(dst, "", one.toString(), spec, false);
+}
+
+private void fmt_format_bool_into(StringBuilder dst, boolean b, FormatSpec spec) {
+  if (spec.typeChar != '\0' && spec.typeChar != 's') {
+    fmt_format_int_mag(dst, false, b ? 1ul : 0ul, spec);
+    return;
+  }
+  fmt_append_aligned(dst, "", b ? "true" : "false", spec, false);
+}
+
+private void fmt_format_arg_into(StringBuilder dst, FormatArg a, FormatSpec spec) {
+  if (a.kind == FormatArgKind.SIGNED) {
+    boolean neg = a.signedVal < 0l;
+    ulong mag = neg ? (0ul - (ulong) a.signedVal) : (ulong) a.signedVal;
+    fmt_format_int_mag(dst, neg, mag, spec);
+  } else if (a.kind == FormatArgKind.UNSIGNED) {
+    fmt_format_int_mag(dst, false, a.unsignedVal, spec);
+  } else if (a.kind == FormatArgKind.FLOAT) {
+    fmt_format_double_into(dst, a.floatVal, spec);
+  } else if (a.kind == FormatArgKind.CHAR) {
+    fmt_format_char_into(dst, a.charVal, spec);
+  } else if (a.kind == FormatArgKind.BOOL) {
+    fmt_format_bool_into(dst, a.boolVal, spec);
+  } else {
+    fmt_format_str_into(dst, a.strVal, spec);
+  }
+}
+
+// ==================== Direct Typed Formatters ====================
+
+/** Formats a signed 64-bit integer according to `spec`. */
+string format_int(long value, FormatSpec spec) {
+  StringBuilder sb = new StringBuilder(32ul);
+  boolean neg = value < 0l;
+  ulong mag = neg ? (0ul - (ulong) value) : (ulong) value;
+  fmt_format_int_mag(sb, neg, mag, spec);
+  return sb.toString();
+}
+
+/** Formats a signed 64-bit integer using a specifier string (e.g. `"+08d"`, `"#x"`). */
+string format_int(long value, string spec) {
+  return format_int(value, parse_format_spec(spec));
+}
+
+/** Formats an unsigned 64-bit integer according to `spec`. */
+string format_uint(ulong value, FormatSpec spec) {
+  StringBuilder sb = new StringBuilder(32ul);
+  fmt_format_int_mag(sb, false, value, spec);
+  return sb.toString();
+}
+
+/** Formats an unsigned 64-bit integer using a specifier string (e.g. `"#010X"`, `"08b"`). */
+string format_uint(ulong value, string spec) {
+  return format_uint(value, parse_format_spec(spec));
+}
+
+/** Formats a `double` according to `spec`. */
+string format_double(double value, FormatSpec spec) {
+  StringBuilder sb = new StringBuilder(32ul);
+  fmt_format_double_into(sb, value, spec);
+  return sb.toString();
+}
+
+/** Formats a `double` using a specifier string (e.g. `".2f"`, `"+.3e"`, `".1%"`). */
+string format_double(double value, string spec) {
+  return format_double(value, parse_format_spec(spec));
+}
+
+/** Formats a `float` using a specifier string. */
+string format_float(float value, string spec) {
+  return format_double((double) value, parse_format_spec(spec));
+}
+
+/** Formats a `string` using a specifier string (e.g. `">10"`, `"*^12.5"`). */
+string format_str(string value, string spec) {
+  StringBuilder sb = new StringBuilder(value.length + 16ul);
+  fmt_format_str_into(sb, value, parse_format_spec(spec));
+  return sb.toString();
+}
+
+/** Formats a `char` using a specifier string. */
+string format_char(char value, string spec) {
+  StringBuilder sb = new StringBuilder(16ul);
+  fmt_format_char_into(sb, value, parse_format_spec(spec));
+  return sb.toString();
+}
+
+/** Formats a `boolean` using a specifier string. */
+string format_bool(boolean value, string spec) {
+  StringBuilder sb = new StringBuilder(16ul);
+  fmt_format_bool_into(sb, value, parse_format_spec(spec));
+  return sb.toString();
+}
+
+// ==================== Template Engine & Console Shortcuts ====================
+
+private void fmt_render_template(StringBuilder out, string pattern, Slice<const FormatArg> args) {
+  const ubyte* ptr = pattern.buffer;
+  ulong n = pattern.length;
+  ulong i = 0ul;
+  ulong autoIndex = 0ul;
+  boolean usedAuto = false;
+  boolean usedManual = false;
+
+  while (i < n) {
+    ubyte b = ptr[i];
+    if (b == (ubyte) '{') {
+      if (i + 1ul < n && ptr[i + 1ul] == (ubyte) '{') {
+        out.append('{');
+        i += 2ul;
+        continue;
+      }
+      ulong start = i + 1ul;
+      ulong close = start;
+      while (close < n && ptr[close] != (ubyte) '}') {
+        if (ptr[close] == (ubyte) '{') {
+          throw new FormatException("Unescaped '{' inside format placeholder");
+        }
+        close++;
+      }
+      if (close >= n) {
+        throw new FormatException("Unclosed '{' in format pattern");
+      }
+
+      // Split placeholder into [index] and optional [:spec]
+      ulong colon = start;
+      while (colon < close && ptr[colon] != (ubyte) ':') {
+        colon++;
+      }
+
+      ulong argIdx = 0ul;
+      if (colon == start) {
+        if (usedManual) {
+          throw new FormatException("Cannot switch from manual field numbering to automatic numbering");
+        }
+        usedAuto = true;
+        argIdx = autoIndex;
+        autoIndex++;
+      } else {
+        if (usedAuto) {
+          throw new FormatException("Cannot switch from automatic field numbering to manual numbering");
+        }
+        usedManual = true;
+        ulong idxVal = 0ul;
+        for (ulong k = start; k < colon; k++) {
+          ubyte d = ptr[k];
+          if (d < (ubyte) '0' || d > (ubyte) '9') {
+            throw new FormatException("Invalid argument index in format placeholder");
+          }
+          idxVal = idxVal * 10ul + (ulong) (d - (ubyte) '0');
+        }
+        argIdx = idxVal;
+      }
+
+      if (argIdx >= args.length) {
+        throw new FormatException("Format argument index \{argIdx} out of range (got \{args.length} argument(s))");
+      }
+
+      FormatSpec spec = FormatSpec();
+      if (colon < close) {
+        ulong specLen = close - (colon + 1ul);
+        if (specLen > 0ul) {
+          StringBuilder specBuf = new StringBuilder(specLen);
+          specBuf.appendBytes(ptr, colon + 1ul, specLen);
+          spec = parse_format_spec(specBuf.toString());
+        }
+      }
+      fmt_format_arg_into(out, args[argIdx], spec);
+      i = close + 1ul;
+    } else if (b == (ubyte) '}') {
+      if (i + 1ul < n && ptr[i + 1ul] == (ubyte) '}') {
+        out.append('}');
+        i += 2ul;
+        continue;
+      }
+      throw new FormatException("Single '}' encountered in format pattern");
+    } else {
+      ulong litStart = i;
+      while (i < n && ptr[i] != (ubyte) '{' && ptr[i] != (ubyte) '}') {
+        i++;
+      }
+      out.appendBytes(ptr, litStart, i - litStart);
+    }
+  }
+}
+
+/**
+ * Formats `pattern` using `args` and returns the resulting `string`.
+ *
+ * @throws FormatException If `pattern` is malformed or an argument index/type is invalid.
+ * @since 0.1.7
+ */
+string format(string pattern, FormatArg... args) {
+  StringBuilder sb = new StringBuilder(pattern.length + 32ul);
+  fmt_render_template(sb, pattern, args);
+  return sb.toString();
+}
+
+/**
+ * Formats `pattern` using `args` and writes the output directly into `sink`.
+ *
+ * @throws NullPointerException If `sink` is `null`.
+ * @throws FormatException If `pattern` is malformed or an argument index/type is invalid.
+ * @since 0.1.7
+ */
+void format_to(TextSink sink, string pattern, FormatArg... args) {
+  if (sink == null) {
+    throw new NullPointerException("sink must not be null.");
+  }
+  StringBuilder sb = new StringBuilder(pattern.length + 32ul);
+  fmt_render_template(sb, pattern, args);
+  sink.print(sb.toString());
+}
+
+/** Formats `pattern` with `args` and prints the result to `stdout`. */
+void printf(string pattern, FormatArg... args) {
+  format_to(stdout, pattern, args);
+}
+
+/** Formats `pattern` with `args` and prints the result followed by a newline to `stdout`. */
+void printlnf(string pattern, FormatArg... args) {
+  stdout.println(format(pattern, args));
+}
+
+/** Formats `pattern` with `args` and prints the result to `stderr`. */
+void eprintf(string pattern, FormatArg... args) {
+  format_to(stderr, pattern, args);
+}
+
+/** Formats `pattern` with `args` and prints the result followed by a newline to `stderr`. */
+void eprintlnf(string pattern, FormatArg... args) {
+  stderr.println(format(pattern, args));
+}

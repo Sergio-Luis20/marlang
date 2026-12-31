@@ -24,7 +24,11 @@
 import child collections.algorithms;
 import child collections.array_deque;
 import child collections.array_list;
+import bytes;
+import child collections.enum_map;
+import child collections.enum_set;
 import child collections.exceptions;
+import child collections.hash_bi_map;
 import child collections.hash_map;
 import child collections.hash_set;
 import child collections.interfaces;

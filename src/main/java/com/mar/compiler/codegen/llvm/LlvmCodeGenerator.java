@@ -3849,7 +3849,7 @@ public final class LlvmCodeGenerator implements ASTVisitor<LlvmValue, LlvmCodeGe
             FunctionBuilder fn
     ) {
         if (target.isIntrinsic()) {
-            return intrinsicGen.emitIntrinsicCall(target, args, fn);
+            return intrinsicGen.emitIntrinsicCall(target, args, callNode, fn);
         }
         if (target.isExtern()) {
             String extName = target.name();

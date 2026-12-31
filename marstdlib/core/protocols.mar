@@ -226,3 +226,34 @@ interface TextSink {
     println("\{value}");
   }
 }
+
+/**
+ * Base contract implicitly implemented by every Mar `enum` type.
+ *
+ * Enables generic bounds such as `<E extends Enum<E>>` (used by `EnumSet<E>`
+ * and `EnumMap<K, V>`) while guaranteeing `name()`, `ordinal()`, and
+ * declaration-order `Comparable<T>`.
+ *
+ * @see Comparable
+ * @since 0.1.7
+ */
+interface Enum<T extends Enum<T>> extends Comparable<T> {
+  /** Returns the exact declared identifier name of this enum variant. */
+  string name();
+
+  /** Returns the zero-based declaration index of this enum variant. */
+  int ordinal();
+}
+
+/**
+ * Returns `true` when evaluated inside a lexical `unsafe { ... }` block or
+ * `@UnsafeCall` function/method body, and `false` in a `safe` context.
+ *
+ * Evaluated at compile time; may be used inside `const if (is_unsafe())` to
+ * statically select unchecked or checked code paths with zero runtime overhead.
+ *
+ * @return `true` in an unsafe context, `false` in a safe context.
+ * @since 0.1.7
+ */
+@Intrinsic("mar.is_unsafe")
+boolean is_unsafe();

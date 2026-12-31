@@ -1,12 +1,15 @@
 package com.mar.compiler.semantic.pass;
 
 import com.mar.compiler.Position;
+import com.mar.compiler.ast.Expression;
 import com.mar.compiler.semantic.model.HasSetBinding;
 import java.util.LinkedHashSet;
 import com.mar.compiler.semantic.symbol.FunctionSymbol;
 import com.mar.compiler.semantic.symbol.Scope;
 import com.mar.compiler.semantic.symbol.VariableSymbol;
 import com.mar.compiler.semantic.type.CompositeSemanticType;
+import com.mar.compiler.semantic.type.FloatLiteralGroup;
+import com.mar.compiler.semantic.type.IntLiteralRange;
 import com.mar.compiler.semantic.type.SemanticType;
 
 import java.math.BigInteger;
@@ -19,7 +22,15 @@ import java.util.Optional;
 
 public final class AnalysisContext {
 
-    public record YieldEntry(SemanticType type, BigInteger intLiteralValue) {
+    public record YieldEntry(
+            SemanticType type,
+            IntLiteralRange intLiteralRange,
+            FloatLiteralGroup floatLiteralGroup,
+            Expression sourceExpr
+    ) {
+        public YieldEntry(SemanticType type, IntLiteralRange intLiteralRange) {
+            this(type, intLiteralRange, null, null);
+        }
     }
 
     public record HasSetKey(VariableSymbol receiver, String name) {
@@ -109,7 +120,7 @@ public final class AnalysisContext {
     }
 
     public static final class LambdaFrame {
-        public record ReturnEntry(SemanticType type, BigInteger intLiteralValue, Position pos) {
+        public record ReturnEntry(SemanticType type, IntLiteralRange intLiteralRange, Position pos) {
         }
 
         private final Scope lambdaScope;
@@ -132,8 +143,8 @@ public final class AnalysisContext {
         public boolean capturesThis() { return capturesThis; }
         public List<ReturnEntry> returnEntries() { return Collections.unmodifiableList(returnEntries); }
 
-        public void recordReturn(SemanticType type, BigInteger intLiteralValue, Position pos) {
-            returnEntries.add(new ReturnEntry(type, intLiteralValue, pos));
+        public void recordReturn(SemanticType type, IntLiteralRange intLiteralRange, Position pos) {
+            returnEntries.add(new ReturnEntry(type, intLiteralRange, pos));
         }
 
         public void markCapturesThis() {
@@ -171,8 +182,12 @@ public final class AnalysisContext {
     public static final class YieldCollector {
         private final List<YieldEntry> entries = new ArrayList<>();
 
-        public void record(SemanticType type, BigInteger intLiteralValue) {
-            entries.add(new YieldEntry(type, intLiteralValue));
+        public void record(SemanticType type, IntLiteralRange intLiteralRange) {
+            entries.add(new YieldEntry(type, intLiteralRange, null, null));
+        }
+
+        public void record(SemanticType type, IntLiteralRange intLiteralRange, FloatLiteralGroup floatLiteralGroup, Expression sourceExpr) {
+            entries.add(new YieldEntry(type, intLiteralRange, floatLiteralGroup, sourceExpr));
         }
 
         public List<YieldEntry> entries() {

@@ -1,0 +1,94 @@
+import fmt;
+import mario;
+import strings;
+import testing;
+
+void test_integer_formatting_specs() {
+  assert_equals("42", format_int(42l, ""));
+  assert_equals("+42", format_int(42l, "+d"));
+  assert_equals(" 42", format_int(42l, " d"));
+  assert_equals("-42", format_int(-42l, "+d"));
+
+  assert_equals("ff", format_uint(255ul, "x"));
+  assert_equals("FF", format_uint(255ul, "X"));
+  assert_equals("0x00ff", format_uint(255ul, "#06x"));
+  assert_equals("0X00FF", format_uint(255ul, "#06X"));
+  assert_equals("0b1010", format_uint(10ul, "#b"));
+  assert_equals("0o755", format_uint(493ul, "#o"));
+
+  assert_equals("-0042", format_int(-42l, "05d"));
+  assert_equals("+0042", format_int(42l, "+05d"));
+  assert_equals("1,234,567", format_int(1234567l, ",d"));
+  assert_equals("-1,234,567", format_int(-1234567l, ",d"));
+
+  // Min signed 64-bit integer without overflow
+  assert_equals("-9223372036854775808", format_int(long.MIN_VALUE, "d"));
+  assert_equals("18446744073709551615", format_uint(ulong.MAX_VALUE, "d"));
+}
+
+void test_floating_point_formatting_specs() {
+  assert_equals("3.14", format_double(3.14159, ".2f"));
+  assert_equals("+3.142", format_double(3.14159, "+.3f"));
+  assert_equals("0.00", format_double(0.0, ".2f"));
+  assert_equals("-0.00", format_double(-0.0, ".2f"));
+  assert_equals("1,234.50", format_double(1234.5, ",.2f"));
+  assert_equals("100", format_double(99.6, ".0f"));
+  assert_equals("100.", format_double(99.6, "#.0f"));
+
+  assert_equals("1.23e+03", format_double(1234.0, ".2e"));
+  assert_equals("1.23E-03", format_double(0.001234, ".2E"));
+  assert_equals("50.0%", format_double(0.5, ".1%"));
+
+  assert_equals("123.5", format_double(123.45, ".4g"));
+  assert_equals("0.00012", format_double(0.00012, ".4g"));
+  assert_equals("1.2e-05", format_double(0.000012, ".4g"));
+
+  assert_equals("nan", format_double(double.NAN, ".2f"));
+  assert_equals("NAN", format_double(double.NAN, ".2F"));
+  assert_equals("inf", format_double(double.POS_INF, ".2f"));
+  assert_equals("-INF", format_double(double.NEG_INF, ".2F"));
+}
+
+void test_alignment_utf8_and_templates() {
+  assert_equals("Mar     ", format_str("Mar", "<8"));
+  assert_equals("     Mar", format_str("Mar", ">8"));
+  assert_equals("..Mar...", format_str("Mar", ".^8"));
+  assert_equals("caf", format_str("café", ".3"));
+  assert_equals("  café", format_str("café", ">6")); // UTF-8 code-point width = 4, pad = 2
+
+  string out = format(
+    "User={} | ID={:#06x} | Score={:+.2f} | Flag={} | {{literal}}",
+    arg("Alice"), arg(42u32), arg(98.5), arg(true)
+  );
+  assert_equals("User=Alice | ID=0x002a | Score=+98.50 | Flag=true | {literal}", out);
+
+  // Explicit positional & repeated indices
+  assert_equals("B-A-B", format("{1}-{0}-{1}", arg("A"), arg("B")));
+
+  // format_to(TextSink) works with StringBuilder and Writer/OutputStream
+  StringBuilder sb = new StringBuilder();
+  format_to(sb, "[{:*^7}]", arg("hi"));
+  assert_equals("[**hi***]", sb.toString());
+
+  StringWriter sw = new StringWriter();
+  format_to(sw, "{:c}={:d}", arg('A'), arg('A'));
+  assert_equals("A=65", sw.toString());
+}
+
+void test_format_errors() {
+  assert_throws<FormatException>(() -> { format("{", arg(1)); });
+  assert_throws<FormatException>(() -> { format("}", arg(1)); });
+  assert_throws<FormatException>(() -> { format("{} {0}", arg(1), arg(2)); });
+  assert_throws<FormatException>(() -> { format("{2}", arg(1)); });
+  assert_throws<FormatException>(() -> { format("{:z}", arg(1)); });
+  assert_throws<FormatException>(() -> { format("{:x}", arg("not-an-int")); });
+}
+
+int main() {
+  test_integer_formatting_specs();
+  test_floating_point_formatting_specs();
+  test_alignment_utf8_and_templates();
+  test_format_errors();
+  stdout.println("ALL fmt tests passed!");
+  return 0;
+}

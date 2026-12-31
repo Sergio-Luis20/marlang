@@ -1,0 +1,268 @@
+import collections;
+import mario;
+import testing;
+
+enum Permission : ubyte {
+  READ = 1,
+  WRITE = 2,
+  EXEC = 4,
+  ADMIN = 8,
+  AUDIT = 16
+}
+
+enum LargeCode : ushort {
+  V0,
+  V1,
+  V2,
+  V3,
+  V4,
+  V5,
+  V6,
+  V7,
+  V8,
+  V9,
+  V10,
+  V11,
+  V12,
+  V13,
+  V14,
+  V15,
+  V16,
+  V17,
+  V18,
+  V19,
+  V20,
+  V21,
+  V22,
+  V23,
+  V24,
+  V25,
+  V26,
+  V27,
+  V28,
+  V29,
+  V30,
+  V31,
+  V32,
+  V33,
+  V34,
+  V35,
+  V36,
+  V37,
+  V38,
+  V39,
+  V40,
+  V41,
+  V42,
+  V43,
+  V44,
+  V45,
+  V46,
+  V47,
+  V48,
+  V49,
+  V50,
+  V51,
+  V52,
+  V53,
+  V54,
+  V55,
+  V56,
+  V57,
+  V58,
+  V59,
+  V60,
+  V61,
+  V62,
+  V63,
+  V64,
+  V65,
+  V66,
+  V67,
+  V68,
+  V69
+}
+
+void test_is_unsafe_and_implicit_enum_protocol() {
+  assert_false(is_unsafe());
+  boolean inUnsafe = false;
+  boolean inSafe = true;
+  unsafe {
+    inUnsafe = is_unsafe();
+    const if (is_unsafe()) {
+      int ok = 1;
+      assert_equals(1, ok);
+    } else {
+      int bad = "dead branch";
+    }
+    safe {
+      inSafe = is_unsafe();
+    }
+  }
+  assert_true(inUnsafe);
+  assert_false(inSafe);
+
+  // Implicit Enum<E> & Comparable<E> work with TreeSet / TreeMap directly!
+  TreeSet<Permission> sorted = new TreeSet<Permission>();
+  sorted.add(Permission.ADMIN);
+  sorted.add(Permission.READ);
+  sorted.add(Permission.EXEC);
+  Permission[] arr = sorted.toArray();
+  assert_equals(3ul, arr.length);
+  assert_equals(Permission.READ, arr[0]);
+  assert_equals(Permission.EXEC, arr[1]);
+  assert_equals(Permission.ADMIN, arr[2]);
+}
+
+void test_enum_set_small_and_large() {
+  // Small enum (single 64-bit word)
+  EnumSet<Permission> empty = EnumSet<Permission>.noneOf();
+  assert_true(empty.isEmpty());
+  assert_equals(0ul, empty.size());
+
+  EnumSet<Permission> rw = EnumSet<Permission>.of(Permission.WRITE, Permission.READ);
+  assert_equals(2ul, rw.size());
+  assert_true(rw.contains(Permission.READ));
+  assert_true(rw.contains(Permission.WRITE));
+  assert_false(rw.contains(Permission.EXEC));
+  assert_false(rw.add(Permission.READ)); // duplicate ignored
+
+  // Iteration is always in declaration order (READ before WRITE)
+  Permission[] ordered = rw.toArray();
+  assert_equals(Permission.READ, ordered[0]);
+  assert_equals(Permission.WRITE, ordered[1]);
+
+  EnumSet<Permission> mid = EnumSet<Permission>.range(Permission.WRITE, Permission.ADMIN);
+  assert_equals(3ul, mid.size());
+  assert_true(mid.contains(Permission.WRITE));
+  assert_true(mid.contains(Permission.EXEC));
+  assert_true(mid.contains(Permission.ADMIN));
+
+  EnumSet<Permission> u = rw.unite(mid);
+  assert_equals(4ul, u.size());
+  EnumSet<Permission> inter = rw.intersect(mid);
+  assert_equals(1ul, inter.size());
+  assert_true(inter.contains(Permission.WRITE));
+  EnumSet<Permission> diff = u.difference(mid);
+  assert_equals(1ul, diff.size());
+  assert_true(diff.contains(Permission.READ));
+
+  EnumSet<Permission> comp = u.complement();
+  assert_equals(1ul, comp.size());
+  assert_true(comp.contains(Permission.AUDIT));
+
+  EnumSet<Permission> all = EnumSet<Permission>.allOf();
+  assert_equals(5ul, all.size());
+
+  // Iterator remove & fail-fast CME
+  Iterator<Permission> it = all.iterator();
+  assert_equals(Permission.READ, it.next());
+  it.remove();
+  assert_equals(4ul, all.size());
+  assert_false(all.contains(Permission.READ));
+  all.add(Permission.READ);
+  assert_throws<ConcurrentModificationException>(() -> { it.hasNext(); });
+
+  // Large enum (> 64 variants -> multi-word bitset)
+  EnumSet<LargeCode> big = EnumSet<LargeCode>.of(LargeCode.V0, LargeCode.V63, LargeCode.V64, LargeCode.V69);
+  assert_equals(4ul, big.size());
+  assert_true(big.contains(LargeCode.V0));
+  assert_true(big.contains(LargeCode.V63));
+  assert_true(big.contains(LargeCode.V64));
+  assert_true(big.contains(LargeCode.V69));
+  assert_false(big.contains(LargeCode.V65));
+  LargeCode[] bigArr = big.toArray();
+  assert_equals(LargeCode.V0, bigArr[0]);
+  assert_equals(LargeCode.V63, bigArr[1]);
+  assert_equals(LargeCode.V64, bigArr[2]);
+  assert_equals(LargeCode.V69, bigArr[3]);
+
+  EnumSet<LargeCode> bigAll = EnumSet<LargeCode>.allOf();
+  assert_equals(70ul, bigAll.size());
+  assert_equals(66ul, big.complement().size());
+}
+
+void test_enum_map() {
+  EnumMap<Permission, string> labels = new EnumMap<Permission, string>();
+  assert_true(labels.isEmpty());
+  labels.put(Permission.ADMIN, "administrator");
+  labels.put(Permission.READ, "reader");
+  labels[Permission.EXEC] = "executor";
+  assert_equals(3ul, labels.size());
+  assert_equals("reader", labels[Permission.READ]);
+  assert_equals("executor", labels.get(Permission.EXEC));
+  assert_equals("none", labels.getOrDefault(Permission.AUDIT, "none"));
+  assert_true(labels.containsKey(Permission.ADMIN));
+  assert_true(labels.containsValue("administrator"));
+  assert_false(labels.containsValue("missing"));
+
+  // Declaration order
+  Permission[] ks = labels.keys();
+  assert_equals(3ul, ks.length);
+  assert_equals(Permission.READ, ks[0]);
+  assert_equals(Permission.EXEC, ks[1]);
+  assert_equals(Permission.ADMIN, ks[2]);
+
+  assert_false(labels.putIfAbsent(Permission.READ, "other"));
+  assert_true(labels.putIfAbsent(Permission.WRITE, "writer"));
+  assert_equals("writer", labels.remove(Permission.WRITE).unwrap());
+
+  EnumMap<Permission, string> cloned = labels.clone();
+  cloned.clear();
+  assert_true(cloned.isEmpty());
+  assert_equals(3ul, labels.size());
+}
+
+void test_hash_bimap_and_live_inverse() {
+  HashBiMap<string, int> codes = new HashBiMap<string, int>();
+  codes.put("OK", 200);
+  codes.put("NOT_FOUND", 404);
+  codes.put("ERROR", 500);
+
+  assert_equals(3ul, codes.size());
+  assert_equals(200, codes["OK"]);
+  assert_equals("NOT_FOUND", codes.getKey(404));
+  assert_true(codes.containsValue(500));
+  assert_false(codes.containsValue(403));
+
+  // Reject duplicate value with IllegalArgumentException
+  assert_throws<IllegalArgumentException>(() -> { codes.put("SUCCESS", 200); });
+  assert_equals("OK", codes.getKey(200));
+
+  // forcePut evicts the old key bound to 200
+  codes.forcePut("SUCCESS", 200);
+  assert_false(codes.containsKey("OK"));
+  assert_equals(200, codes["SUCCESS"]);
+  assert_equals("SUCCESS", codes.getKey(200));
+  assert_equals(3ul, codes.size());
+
+  // Live inverse view mutations propagate both ways!
+  BiMap<int, string> inv = codes.inverse();
+  assert_equals("NOT_FOUND", inv[404]);
+  inv.put(201, "CREATED");
+  assert_equals(201, codes["CREATED"]);
+  assert_equals(4ul, codes.size());
+
+  inv.remove(500);
+  assert_false(codes.containsKey("ERROR"));
+  assert_false(codes.containsValue(500));
+  assert_equals(3ul, codes.size());
+
+  // Inverse forcePut & removeByValue
+  inv.forcePut(404, "CREATED");
+  assert_false(codes.containsKey("NOT_FOUND"));
+  assert_equals(404, codes["CREATED"]);
+  assert_equals(2ul, codes.size());
+
+  assert_equals("CREATED", codes.removeByValue(404).unwrap());
+  assert_equals(1ul, codes.size());
+}
+
+int main() {
+  test_is_unsafe_and_implicit_enum_protocol();
+  test_enum_set_small_and_large();
+  test_enum_map();
+  test_hash_bimap_and_live_inverse();
+  stdout.println("ALL enum collections & BiMap tests passed!");
+  return 0;
+}

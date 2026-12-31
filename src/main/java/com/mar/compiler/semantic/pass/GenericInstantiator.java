@@ -862,7 +862,8 @@ public final class GenericInstantiator {
                     || (arg instanceof CompositeSemanticType ac && ac.isReferenceType());
         }
         if (upperBound instanceof CompositeSemanticType bc && arg instanceof CompositeSemanticType ac) {
-            return ac.isSubtypeOf(bc);
+            return ac.isSubtypeOf(bc)
+                    || (bc.isInterface() && BuiltinTypes.satisfiesBuiltInEnumProtocol(ac, bc));
         }
         if (upperBound instanceof CompositeSemanticType bc && bc.isInterface()
                 && arg instanceof ManagedRefSemanticType(SemanticType target)
@@ -1405,15 +1406,15 @@ public final class GenericInstantiator {
         if (expected.isError() || source.isError()) return 0;
         if (expected.equals(source)) return 0;
         if (source == NullType.INSTANCE) return expected.isNullable() ? 1 : -1;
-        if (arg.intLiteralValue() != null
+        if (arg.intLiteralRange() != null
                 && expected instanceof PrimitiveType tp && tp.isInteger()
-                && source instanceof PrimitiveType sp && sp.isInteger()) {
-            return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
+                && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar())) {
+            return arg.intLiteralRange().fitsIn(tp) ? 1 : -1;
         }
         if (arg.floatLiteral() != null
                 && expected instanceof PrimitiveType tp && tp.isFloating()
                 && source instanceof PrimitiveType sp && sp.isFloating()) {
-            return tp.fitsFloat(arg.floatLiteral()) ? 1 : -1;
+            return arg.floatLiteral().fitsFloat(tp) ? 1 : -1;
         }
         if (TypeCompatibility.isAssignable(expected, source, null, null, false)) return 2;
         return -1;

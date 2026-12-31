@@ -407,11 +407,11 @@ final class SemanticAnnotationValidator {
             return;
         }
         boolean compatible = TypeCompatibility.isAssignable(
-                expectedType, valType, sa.extractIntLiteralValue(valueExpr), sa.extractFloatLiteral(valueExpr), false
+                expectedType, valType, sa.extractIntLiteralRange(valueExpr), sa.extractFloatLiteral(valueExpr), false
         );
         if (!compatible && singleElemShorthand) {
             compatible = TypeCompatibility.isAssignable(
-                    checkTarget, valType, sa.extractIntLiteralValue(valueExpr), sa.extractFloatLiteral(valueExpr), false
+                    checkTarget, valType, sa.extractIntLiteralRange(valueExpr), sa.extractFloatLiteral(valueExpr), false
             );
         }
         if (!compatible) {

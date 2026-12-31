@@ -1,0 +1,25 @@
+/**module
+ * Structured text and numeric formatting library for Mar.
+ *
+ * Implements a Python/Rust-inspired format-specification mini-language:
+ * `{[index][:[[fill]align][sign][#][0][width][,][.precision][type]]}`
+ *
+ * Supports:
+ * - Alignment (`<`, `>`, `^`, `=`) with arbitrary UTF-8 fill characters;
+ * - Sign policies (`+`, `-`, space), alternate forms (`#`: `0x`, `0X`, `0b`, `0o`),
+ *   sign-aware zero-padding (`0`), and thousands grouping (`,`);
+ * - Integer bases (`d`, `b`, `o`, `x`, `X`), floating-point styles (`f`, `F`,
+ *   `e`, `E`, `g`, `G`, `%` with proper `NaN`/`Infinity`/`-0.0` handling),
+ *   UTF-8-aware string truncation (`.precision`), and character/boolean output;
+ * - Direct zero-boxing typed formatters (`format_int`, `format_uint`,
+ *   `format_double`, `format_float`, `format_str`, `format_char`, `format_bool`),
+ *   variadic template formatting (`format`, `format_to(TextSink, ...)`), and
+ *   console shortcuts (`printf`, `printlnf`, `eprintf`, `eprintlnf`).
+ *
+ * @since 0.1.7
+ */
+
+import mario;
+import strings;
+
+import child fmt.*;

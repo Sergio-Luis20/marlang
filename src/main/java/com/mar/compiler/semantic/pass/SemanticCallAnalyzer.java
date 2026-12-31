@@ -507,7 +507,7 @@ final class SemanticCallAnalyzer {
                     boolean matches = true;
                     for (int i = 0; i < callArgs.size(); i++) {
                         if (!TypeCompatibility.isAssignable(
-                                sig.parameterTypes().get(i), callArgs.get(i).type(), callArgs.get(i).intLiteralValue(), callArgs.get(i).floatLiteral(), false)) {
+                                sig.parameterTypes().get(i), callArgs.get(i).type(), callArgs.get(i).intLiteralRange(), callArgs.get(i).floatLiteral(), false)) {
                             matches = false;
                             break;
                         }
@@ -563,6 +563,7 @@ final class SemanticCallAnalyzer {
                 }
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                recordIntrinsicCallContext(call, target, context);
                 sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());
                 sa.adaptCallFloatArguments(rawArgs, target.signature());
                 if (isSuperCall) {
@@ -639,8 +640,8 @@ final class SemanticCallAnalyzer {
             );
             evaluatedArgTypes.add(argType);
             if (!argType.isError()) {
-                BigInteger lit = sa.extractIntLiteralValue(argExpr);
-                DecodedLiteral.FloatLiteral flit = sa.extractFloatLiteral(argExpr);
+                IntLiteralRange lit = sa.extractIntLiteralRange(argExpr);
+                FloatLiteralGroup flit = sa.extractFloatLiteral(argExpr);
                 if (!TypeCompatibility.isAssignable(expected, argType, lit, flit, false)) {
                     model.diagnostics().error(
                             "E3076",
@@ -1020,7 +1021,7 @@ final class SemanticCallAnalyzer {
             AnalysisContext context
     ) {
         List<OverloadResolver.CallArgument> callArgs = evalCallArguments(rawArgs, context);
-        return resolveFunctionWithCallArgs(call, calleeId, candidates, callArgs, rawArgs, call);
+        return resolveFunctionWithCallArgs(call, calleeId, candidates, callArgs, rawArgs, call, context);
     }
 
     private SemanticType resolveFunctionWithCallArgs(
@@ -1029,7 +1030,8 @@ final class SemanticCallAnalyzer {
             List<FunctionSymbol> candidates,
             List<OverloadResolver.CallArgument> callArgs,
             List<Expression> argExprs,
-            CallExpression callNodeForVarargs
+            CallExpression callNodeForVarargs,
+            AnalysisContext context
     ) {
         OverloadResolver.ResolutionResult result = OverloadResolver.resolve(candidates, callArgs);
         return switch (result) {
@@ -1038,6 +1040,7 @@ final class SemanticCallAnalyzer {
                 sa.checkDeprecated(target, "Function", target.name(), calleeId.pos());
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
+                recordIntrinsicCallContext(recordOwner, target, context);
                 model.recordExpressionType(calleeId, target.signature());
                 sa.excPass.checkUnhandledThrownExceptions(target, calleeId.pos());
                 sa.adaptCallFloatArguments(argExprs, target.signature());
@@ -1158,7 +1161,7 @@ final class SemanticCallAnalyzer {
             }
             for (int i = 0; i < fixedCount; i++) {
                 OverloadResolver.CallArgument arg = callArgs.get(i);
-                if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
+                if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralRange(), arg.floatLiteral(), false)) {
                     model.diagnostics().error(
                             "E3076", calleePos,
                             "Argument " + (i + 1) + " of type '" + arg.type().displayName()
@@ -1172,7 +1175,7 @@ final class SemanticCallAnalyzer {
             if (!directSlice) {
                 for (int i = fixedCount; i < callArgs.size(); i++) {
                     OverloadResolver.CallArgument arg = callArgs.get(i);
-                    if (!TypeCompatibility.isAssignable(elemType, arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
+                    if (!TypeCompatibility.isAssignable(elemType, arg.type(), arg.intLiteralRange(), arg.floatLiteral(), false)) {
                         model.diagnostics().error(
                                 "E3076", calleePos,
                                 "Variadic argument " + (i + 1) + " of type '" + arg.type().displayName()
@@ -1194,7 +1197,7 @@ final class SemanticCallAnalyzer {
 
         for (int i = 0; i < params.size(); i++) {
             OverloadResolver.CallArgument arg = callArgs.get(i);
-            if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralValue(), arg.floatLiteral(), false)) {
+            if (!TypeCompatibility.isAssignable(params.get(i), arg.type(), arg.intLiteralRange(), arg.floatLiteral(), false)) {
                 model.diagnostics().error(
                         "E3076", calleePos,
                         "Argument " + (i + 1) + " of type '" + arg.type().displayName()
@@ -1361,7 +1364,7 @@ final class SemanticCallAnalyzer {
     }
 
     OverloadResolver.CallArgument buildCallArgument(Expression arg, SemanticType argType) {
-        return new OverloadResolver.CallArgument(argType, sa.extractIntLiteralValue(arg), sa.extractFloatLiteral(arg));
+        return new OverloadResolver.CallArgument(argType, sa.extractIntLiteralRange(arg), sa.extractFloatLiteral(arg));
     }
 
     List<SemanticType> resolveExplicitTypeArguments(CallExpression call, AnalysisContext context) {
@@ -1642,6 +1645,7 @@ final class SemanticCallAnalyzer {
                 }
                 model.recordSymbol(call, target);
                 model.recordSymbol(mem, target);
+                recordIntrinsicCallContext(call, target, context);
                 sa.excPass.checkUnhandledThrownExceptions(target, mem.identifier().pos());
                 if (isSuperCall) {
                     model.markSuperCall(call);
@@ -1674,6 +1678,14 @@ final class SemanticCallAnalyzer {
         };
     }
 
+    private void recordIntrinsicCallContext(ASTNode owner, FunctionSymbol target, AnalysisContext context) {
+        if (owner instanceof CallExpression ce
+                && target.isIntrinsic()
+                && "mar.is_unsafe".equals(target.intrinsicName())) {
+            model.recordIsUnsafeCall(ce, context.isUnsafeContext());
+        }
+    }
+
     private SemanticType finishFunctionCallWithResult(
             Expression recordOwner,
             IdentifierExpression calleeId,
@@ -1704,6 +1716,7 @@ final class SemanticCallAnalyzer {
                 }
                 model.recordSymbol(calleeId, target);
                 model.recordSymbol(recordOwner, target);
+                recordIntrinsicCallContext(recordOwner, target, context);
                 model.recordExpressionType(calleeId, target.signature());
                 sa.excPass.checkUnhandledThrownExceptions(target, calleeId.pos());
                 if (callNodeForVarargs != null) {

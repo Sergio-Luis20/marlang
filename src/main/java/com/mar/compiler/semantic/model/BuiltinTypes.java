@@ -101,6 +101,7 @@ public final class BuiltinTypes {
     public static final CompositeSemanticType FLOATING_POINT;
 
     public static final GenericTypeTemplate COMPARABLE_TEMPLATE;
+    public static final GenericTypeTemplate ENUM_TEMPLATE;
     public static final GenericTypeTemplate COMPARATOR_TEMPLATE;
     public static final GenericTypeTemplate INDEXABLE_TEMPLATE;
     public static final GenericTypeTemplate WRITABLE_INDEXABLE_TEMPLATE;
@@ -120,6 +121,7 @@ public final class BuiltinTypes {
     private static final List<CompositeSemanticType> ALL_BUILTIN_TYPES;
     private static final List<GenericTypeTemplate> ALL_BUILTIN_GENERIC_TYPES;
     private static final List<GenericFunctionTemplate> ALL_BUILTIN_GENERIC_FUNCTIONS;
+    private static final List<FunctionSymbol> ALL_BUILTIN_FUNCTIONS;
 
     public static final ModuleId CORE_MODULE_ID = new ModuleId(List.of("core"), null);
 
@@ -160,6 +162,9 @@ public final class BuiltinTypes {
         new DeclarationCollector(coreModel).collect(mergedStatements);
         for (CompositeSemanticType type : coreModel.declaredTypes()) {
             type.markBuiltin();
+        }
+        for (GenericSpecialization.TypeSpecialization spec : coreModel.typeSpecializations()) {
+            spec.concreteType().markBuiltin();
         }
         for (GenericTypeTemplate tpl : coreModel.localGenericTypes()) {
             tpl.markBuiltin();
@@ -249,6 +254,7 @@ public final class BuiltinTypes {
         }
 
         COMPARABLE_TEMPLATE = requireGenericType(builtinGenMap, "Comparable", 1);
+        ENUM_TEMPLATE = requireGenericType(builtinGenMap, "Enum", 1);
         COMPARATOR_TEMPLATE = requireGenericType(builtinGenMap, "Comparator", 1);
         INDEXABLE_TEMPLATE = requireGenericType(builtinGenMap, "Indexable", 2);
         WRITABLE_INDEXABLE_TEMPLATE = requireGenericType(builtinGenMap, "WritableIndexable", 2);
@@ -289,6 +295,9 @@ public final class BuiltinTypes {
         ALL_BUILTIN_TYPES = List.copyOf(coreModel.declaredTypes());
         ALL_BUILTIN_GENERIC_TYPES = List.copyOf(builtinGenMap.values());
         ALL_BUILTIN_GENERIC_FUNCTIONS = List.copyOf(coreModel.localGenericFunctions());
+        ALL_BUILTIN_FUNCTIONS = coreModel.moduleScope().localFunctions().stream()
+                .filter(fn -> !fn.modifiers().contains(TokenType.KW_PRIVATE) && !fn.isExtern())
+                .toList();
     }
 
     private BuiltinTypes() {
@@ -544,6 +553,36 @@ public final class BuiltinTypes {
         return QualifiedSemanticType.unwrap(args.get(0)).equals(QualifiedSemanticType.unwrap(source));
     }
 
+    /**
+     * Returns {@code true} when {@code source} is an {@code enum} type and
+     * {@code targetIface} is {@code Enum<source>} (or {@code Comparable<source>}).
+     */
+    public static boolean satisfiesBuiltInEnumProtocol(SemanticType source, CompositeSemanticType targetIface) {
+        if (source == null || targetIface == null || !targetIface.isInterface()) {
+            return false;
+        }
+        SemanticType u = QualifiedSemanticType.unwrap(source);
+        if (!(u instanceof CompositeSemanticType sc) || !sc.isEnum()) {
+            return false;
+        }
+        Optional<GenericTypeTemplate> tplOpt = targetIface.genericTemplate();
+        if (tplOpt.isEmpty()) {
+            return false;
+        }
+        GenericTypeTemplate tpl = tplOpt.get();
+        boolean isEnumTpl = (ENUM_TEMPLATE != null)
+                ? (tpl == ENUM_TEMPLATE)
+                : ("Enum".equals(tpl.name()) && CORE_MODULE_ID.equals(tpl.ownerModule()));
+        boolean isCompTpl = (COMPARABLE_TEMPLATE != null)
+                ? (tpl == COMPARABLE_TEMPLATE)
+                : ("Comparable".equals(tpl.name()) && CORE_MODULE_ID.equals(tpl.ownerModule()));
+        if (!isEnumTpl && !isCompTpl) {
+            return false;
+        }
+        List<SemanticType> args = targetIface.genericTypeArguments();
+        return args.size() == 1 && QualifiedSemanticType.unwrap(args.get(0)).equals(sc);
+    }
+
     public static Optional<FunctionSymbol> findSamMethod(CompositeSemanticType iface) {
         if (iface == null || !iface.isInterface()) {
             return Optional.empty();
@@ -663,6 +702,11 @@ public final class BuiltinTypes {
         for (GenericFunctionTemplate fnTpl : ALL_BUILTIN_GENERIC_FUNCTIONS) {
             model.registerBuiltinGenericFunction(fnTpl);
             CORE_MODEL.getDocComment(fnTpl).ifPresent(doc -> model.recordDocComment(fnTpl, doc));
+        }
+        for (FunctionSymbol fn : ALL_BUILTIN_FUNCTIONS) {
+            builtinScope.declareFunction(fn);
+            model.registerExternalSymbol(fn, CORE_MODULE_ID);
+            CORE_MODEL.getDocComment(fn).ifPresent(doc -> model.recordDocComment(fn, doc));
         }
         for (CompositeSemanticType type : ALL_BUILTIN_TYPES) {
             TypeSymbol ts = new TypeSymbol(type);

@@ -122,6 +122,30 @@ class CharLiteralAndIntrinsicTest {
                     char emoji = char.fromCodePoint(0x1F600u32);
                     if (emoji.codePoint != 0x1F600u32 || emoji.utf8Length != 4ul || char.utf8Length(emoji) != 4ul) return 23;
                     if (char.tryFromCodePoint(0x110000u32) != null) return 24;
+
+                    // 8. Composite literal expressions (ternary, nested ternary, yield block) propagate literal ranges
+                    boolean useUpper = true;
+                    boolean useLower = false;
+                    int hexDigit = (useUpper ? 'A' : 'a') + 5;
+                    int hexDigitLow = (useLower ? 'A' : 'a') + 5;
+                    if (hexDigit != 'F' || hexDigitLow != 'f') return 25;
+                    ubyte condByte = useUpper ? 'A' : 'a';
+                    if (condByte != 65u8) return 26;
+                    ubyte nestedByte = useLower ? '0' : (useUpper ? 'A' : 'a');
+                    if (nestedByte != 65u8) return 27;
+                    ubyte intTernByte = useUpper ? 1 : 2;
+                    if (intTernByte != 1u8) return 28;
+                    ubyte[] ternArr = { useUpper ? 'A' : 'a', useLower ? 'X' : 'y' };
+                    if (ternArr[0] != 65u8 || ternArr[1] != 121u8) return 29;
+                    if (pick(useUpper ? 'A' : 'a') != 1) return 30; // exact char overload still wins!
+                    if (echoByte(useUpper ? 'A' : 'a') != 65u8) return 31;
+                    int blockChar = ({ if (useUpper) yield 'A'; else yield 'a'; }) + 2;
+                    if (blockChar != 'C') return 32;
+
+                    // 9. Composite untyped float literal propagation (ternary & yield block -> float / half)
+                    float fTern = useUpper ? 1.5 : 2.5;
+                    float fBlock = { if (useLower) yield 1.5; else yield 2.5; };
+                    if (fTern != 1.5f || fBlock != 2.5f) return 33;
                     return 0;
                 }
                 """;
@@ -145,6 +169,13 @@ class CharLiteralAndIntrinsicTest {
         // Char literal does not silently convert to floating-point
         SemanticModel m5 = check("void f() { double d = 'A'; }");
         assertTrue(m5.hasErrors());
+        // Composite ternary range still rejects out-of-range branches and variable char branches
+        SemanticModel m6 = check("void f(boolean u) { ubyte b = u ? 'A' : '€'; }");
+        assertTrue(m6.hasErrors());
+        SemanticModel m7 = check("void f(boolean u) { ubyte b = u ? -1 : 2; }");
+        assertTrue(m7.hasErrors());
+        SemanticModel m8 = check("void f(boolean u, char c) { int x = (u ? c : 'A') + 1; }");
+        assertTrue(m8.hasErrors());
     }
 
     @Test

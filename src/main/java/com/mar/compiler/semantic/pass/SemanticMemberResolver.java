@@ -984,8 +984,8 @@ final class SemanticMemberResolver {
             SemanticType expected = expectedParams.get(i);
             SemanticType argType = sa.visitExpression(argExpr, context.withoutCalleeAndExpectedType().withExpectedType(expected));
             if (!argType.isError()) {
-                BigInteger intLit = sa.extractIntLiteralValue(argExpr);
-                DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(argExpr);
+                IntLiteralRange intLit = sa.extractIntLiteralRange(argExpr);
+                FloatLiteralGroup floatLit = sa.extractFloatLiteral(argExpr);
                 if (!TypeCompatibility.isAssignable(expected, argType, intLit, floatLit, false)) {
                     model.diagnostics().error(
                             "E3076",
@@ -1053,8 +1053,8 @@ final class SemanticMemberResolver {
                 }
             }
             if (!lenType.isError()) {
-                BigInteger intLit = sa.extractIntLiteralValue(lenExpr);
-                DecodedLiteral.FloatLiteral floatLit = sa.extractFloatLiteral(lenExpr);
+                IntLiteralRange intLit = sa.extractIntLiteralRange(lenExpr);
+                FloatLiteralGroup floatLit = sa.extractFloatLiteral(lenExpr);
                 if (!TypeCompatibility.isAssignable(PrimitiveType.ULONG, lenType, intLit, floatLit, false)) {
                     model.diagnostics().error(
                             "E3076",

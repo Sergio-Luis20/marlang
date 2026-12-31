@@ -11,11 +11,11 @@ public final class OverloadResolver {
 
     public record CallArgument(
             SemanticType type,
-            BigInteger intLiteralValue,
-            DecodedLiteral.FloatLiteral floatLiteral
+            IntLiteralRange intLiteralRange,
+            FloatLiteralGroup floatLiteral
     ) {
         public CallArgument(SemanticType type, BigInteger intLiteralValue) {
-            this(type, intLiteralValue, null);
+            this(type, IntLiteralRange.ofNullable(intLiteralValue), null);
         }
     }
 
@@ -154,23 +154,23 @@ public final class OverloadResolver {
         if (source == NullType.INSTANCE) {
             return target.isNullable() ? 1 : -1;
         }
-        if (arg.intLiteralValue() != null
+        if (arg.intLiteralRange() != null
                 && target instanceof PrimitiveType tp && tp.isInteger()
                 && source instanceof PrimitiveType sp && (sp.isInteger() || sp.isChar())) {
-            return tp.fitsIn(arg.intLiteralValue()) ? 1 : -1;
+            return arg.intLiteralRange().fitsIn(tp) ? 1 : -1;
         }
         if (arg.floatLiteral() != null
                 && target instanceof PrimitiveType tp && tp.isFloating()
                 && source instanceof PrimitiveType sp && sp.isFloating()) {
-            return tp.fitsFloat(arg.floatLiteral()) ? 1 : -1;
+            return arg.floatLiteral().fitsFloat(tp) ? 1 : -1;
         }
         if (TypeCompatibility.isAssignable(target, source, null, null, false)) {
             return 2;
         }
-        if (arg.intLiteralValue() != null
+        if (arg.intLiteralRange() != null
                 && target instanceof PrimitiveType tp && tp.isFloating()
                 && source instanceof PrimitiveType sp && sp.isInteger()) {
-            return tp.fitsExactIntegerInFloat(arg.intLiteralValue()) ? 3 : -1;
+            return arg.intLiteralRange().fitsExactIntegerInFloat(tp) ? 3 : -1;
         }
         return -1;
     }

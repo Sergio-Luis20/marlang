@@ -67,6 +67,10 @@ public final class SemanticModel {
     private final Map<Object, String> constStringValues = new IdentityHashMap<>();
     private final Map<Object, ConstExpressionEvaluator.ConstValue> constValues = new IdentityHashMap<>();
     private final Map<IfStatement, Boolean> constIfDecisions = new IdentityHashMap<>();
+    private final Map<CallExpression, Boolean> isUnsafeCallResults = new IdentityHashMap<>();
+    private final Map<Expression, IntLiteralRange> literalRanges = new IdentityHashMap<>();
+    private final Map<Expression, FloatLiteralGroup> floatLiteralGroups = new IdentityHashMap<>();
+    private final Map<Expression, List<Expression>> blockYieldExpressions = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, TypeSymbol>> nestedTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, Map<String, GenericTypeTemplate>> nestedGenericTypes = new IdentityHashMap<>();
     private final Map<CompositeSemanticType, CompositeSemanticType> enclosingTypes = new IdentityHashMap<>();
@@ -676,6 +680,41 @@ public final class SemanticModel {
 
     public Optional<Boolean> getConstIfDecision(IfStatement stmt) {
         return Optional.ofNullable(constIfDecisions.get(stmt));
+    }
+
+    public void recordIsUnsafeCall(CallExpression call, boolean unsafeContext) {
+        isUnsafeCallResults.put(call, unsafeContext);
+    }
+
+    public Optional<Boolean> getIsUnsafeCall(CallExpression call) {
+        return Optional.ofNullable(isUnsafeCallResults.get(call));
+    }
+
+    public void recordLiteralRange(Expression expr, IntLiteralRange range) {
+        if (expr != null && range != null) {
+            literalRanges.put(expr, range);
+        }
+    }
+
+    public Optional<IntLiteralRange> getLiteralRange(Expression expr) {
+        return Optional.ofNullable(literalRanges.get(expr));
+    }
+
+    public void recordFloatLiteralGroup(Expression expr, FloatLiteralGroup group, List<Expression> yieldedExprs) {
+        if (expr != null && group != null) {
+            floatLiteralGroups.put(expr, group);
+            if (yieldedExprs != null && !yieldedExprs.isEmpty()) {
+                blockYieldExpressions.put(expr, List.copyOf(yieldedExprs));
+            }
+        }
+    }
+
+    public Optional<FloatLiteralGroup> getFloatLiteralGroup(Expression expr) {
+        return Optional.ofNullable(floatLiteralGroups.get(expr));
+    }
+
+    public List<Expression> getBlockYieldExpressions(Expression expr) {
+        return blockYieldExpressions.getOrDefault(expr, List.of());
     }
 
     public String allocateDeferId() { return "D" + (nextDeferId++); }
