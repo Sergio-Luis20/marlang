@@ -1,0 +1,277 @@
+import mario;
+import regex;
+import strings;
+import testing;
+
+extern long __mar_arc_live_count();
+
+void test_basic_literals_alternation_and_quantifiers() {
+  Regex r1 = Regex.compile("hello");
+  assert_true(r1.isMatch("say hello world"));
+  assert_false(r1.isMatch("say HELLO world"));
+  assert_false(r1.matches("say hello world"));
+  assert_true(r1.matches("hello"));
+
+  // Alternation & precedence
+  Regex rAlt = Regex.compile("cat|dog|bird");
+  Match m = rAlt.find("my dog ran");
+  assert_not_null(m);
+  assert_equals("dog", m.text);
+  assert_equals(3ul, m.start);
+  assert_equals(6ul, m.end);
+
+  // Greedy vs Lazy quantifiers
+  Regex greedy = Regex.compile("<.+>");
+  Match mg = greedy.find("<b>one</b><i>two</i>");
+  assert_not_null(mg);
+  assert_equals("<b>one</b><i>two</i>", mg.text);
+
+  Regex lazy = Regex.compile("<.+?>");
+  Match ml = lazy.find("<b>one</b><i>two</i>");
+  assert_not_null(ml);
+  assert_equals("<b>", ml.text);
+
+  // Bounded quantifiers {m}, {m,}, {m,n} and lazy {m,n}?
+  Regex rBound = Regex.compile("^a{2,4}$");
+  assert_false(rBound.isMatch("a"));
+  assert_true(rBound.isMatch("aa"));
+  assert_true(rBound.isMatch("aaaa"));
+  assert_false(rBound.isMatch("aaaaa"));
+
+  Regex rLazyBound = Regex.compile("a{2,4}?");
+  Match mlb = rLazyBound.find("aaaaa");
+  assert_not_null(mlb);
+  assert_equals("aa", mlb.text);
+
+  // Optional & zero-or-more
+  Regex rOpt = Regex.compile("colou?r");
+  assert_true(rOpt.matches("color"));
+  assert_true(rOpt.matches("colour"));
+  assert_false(rOpt.matches("colouur"));
+}
+
+void test_char_classes_escapes_and_unicode() {
+  Regex rHex = Regex.compile("^0x[0-9a-fA-F]+$");
+  assert_true(rHex.isMatch("0xDEADBEEF"));
+  assert_false(rHex.isMatch("0xGHIJ"));
+
+  // Negated class and literal '-' / ']'
+  Regex rNeg = Regex.compile("[^0-9]+");
+  Match mn = rNeg.find("123abc456");
+  assert_not_null(mn);
+  assert_equals("abc", mn.text);
+
+  Regex rLitClass = Regex.compile("[]a-]+");
+  assert_true(rLitClass.matches("a-]-a"));
+
+  // Shorthands \d \D \w \W \s \S
+  Regex rShort = Regex.compile("^\\w+\\s+\\d+$");
+  assert_true(rShort.isMatch("item_42   9001"));
+  assert_false(rShort.isMatch("item-42 9001"));
+
+  // Hex & Unicode scalar escapes + UTF-8 literals
+  Regex rUtf = Regex.compile("caf\\u00e9|\\u{1F600}");
+  assert_true(rUtf.isMatch("quero café agora"));
+  assert_true(rUtf.isMatch("smile 😀!"));
+
+  // Unicode property classes \p{...} and \P{...}
+  Regex rLetters = Regex.compile("^\\p{L}+$");
+  assert_true(rLetters.isMatch("Ação"));
+  assert_true(rLetters.isMatch("Привет"));
+  assert_true(rLetters.isMatch("日本語"));
+  assert_false(rLetters.isMatch("Ação123"));
+
+  Regex rUpper = Regex.compile("\\p{Lu}+");
+  Match mu = rUpper.find("olá ÉPOCA fim");
+  assert_not_null(mu);
+  assert_equals("ÉPOCA", mu.text);
+
+  // Case-insensitive flag (ASCII + Latin-1)
+  Regex rCi = Regex.compile("café", RegexFlags.CASE_INSENSITIVE);
+  assert_true(rCi.isMatch("CAFÉ"));
+  assert_true(rCi.isMatch("CaFé"));
+}
+
+void test_anchors_and_flags() {
+  // Multiline mode
+  string lines = "first\nsecond\nthird";
+  Regex noMl = Regex.compile("^second$");
+  assert_false(noMl.isMatch(lines));
+
+  Regex withMl = Regex.compile("^second$", RegexFlags.MULTILINE);
+  assert_true(withMl.isMatch(lines));
+
+  Regex inlineMl = Regex.compile("(?m)^second$");
+  assert_true(inlineMl.isMatch(lines));
+
+  // \A and \z ignore multiline
+  Regex rAz = Regex.compile("(?m)\\Asecond\\z");
+  assert_false(rAz.isMatch(lines));
+  assert_true(Regex.compile("(?m)\\Afirst").isMatch(lines));
+  assert_true(Regex.compile("(?m)third\\z").isMatch(lines));
+
+  // DotAll mode (?s)
+  assert_false(Regex.compile("a.b").isMatch("a\nb"));
+  assert_true(Regex.compile("(?s)a.b").isMatch("a\nb"));
+  assert_true(Regex.compile("a.b", RegexFlags.DOTALL).isMatch("a\nb"));
+
+  // Scoped inline flags (?i:...) and flag negation (?-i:...)
+  Regex rScoped = Regex.compile("(?i:mar)-lang");
+  assert_true(rScoped.matches("MAR-lang"));
+  assert_false(rScoped.matches("MAR-LANG"));
+
+  // Extended / verbose mode (?x)
+  Regex rExt = Regex.compile("(?x)\n  ^ (\\d{4}) - # year\n    (\\d{2}) - # month\n    (\\d{2}) $ # day\n");
+  Match md = rExt.find("2026-12-31");
+  assert_not_null(md);
+  assert_equals("2026", md.group(1ul).text);
+  assert_equals("12", md.group(2ul).text);
+  assert_equals("31", md.group(3ul).text);
+
+  // Word boundaries \b and \B
+  Regex rWord = Regex.compile("\\bcat\\b");
+  assert_true(rWord.isMatch("the cat sat"));
+  assert_false(rWord.isMatch("concatenate"));
+
+  Regex rNonWord = Regex.compile("\\Bcat\\B");
+  assert_true(rNonWord.isMatch("concatenate"));
+  assert_false(rNonWord.isMatch("the cat sat"));
+}
+
+void test_capture_groups_named_groups_and_find_all() {
+  Regex rDate = Regex.compile("(?<year>\\d{4})-(?<month>\\d{2})-(?<day>\\d{2})(?:T(?<hour>\\d{2}))?");
+  Match m1 = rDate.find("date=2026-07-15 ok");
+  assert_not_null(m1);
+  assert_equals("2026-07-15", m1.text);
+  assert_equals(5ul, m1.groupCount);
+  assert_equals("2026", m1.group("year").text);
+  assert_equals("07", m1.group("month").text);
+  assert_equals("15", m1.group("day").text);
+  assert_null(m1.group("hour"));
+  assert_true(m1.groupText("hour") == null);
+
+  Match m2 = rDate.find("ts=2026-07-15T22");
+  assert_not_null(m2);
+  assert_equals("22", m2.group("hour").text);
+  assert_equals("22", m2.groupText("hour")!);
+
+  // findAll & lazy findIter
+  Regex rNums = Regex.compile("\\d+");
+  Match[] all = rNums.findAll("a=10, b=250, c=3");
+  assert_equals(3ul, all.length);
+  assert_equals("10", all[0].text);
+  assert_equals("250", all[1].text);
+  assert_equals("3", all[2].text);
+
+  // Empty matches do not infinite-loop!
+  Regex rEmpty = Regex.compile("a*");
+  Match[] empties = rEmpty.findAll("ab");
+  assert_equals(3ul, empties.length);
+  assert_equals("a", empties[0].text);
+  assert_equals("", empties[1].text);
+  assert_equals("", empties[2].text);
+
+  // Nullable nested loop (a*)* does not hang!
+  Regex rNullLoop = Regex.compile("(a*)*b");
+  assert_true(rNullLoop.matches("aaaaab"));
+  assert_false(rNullLoop.matches("aaaaa"));
+}
+
+void test_replace_split_and_escape() {
+  // Template replacement with named & numbered groups + $$
+  Regex rSwap = Regex.compile("(?<first>[a-z]+)=(?<val>\\d+)");
+  string out1 = rSwap.replaceAll("x=10, y=20", "${val}:$$:$1");
+  assert_equals("10:$:x, 20:$:y", out1);
+
+  string outFirst = rSwap.replaceFirst("x=10, y=20", "$2");
+  assert_equals("10, y=20", outFirst);
+
+  // Callback replacement
+  Regex rWord = Regex.compile("[a-z]+");
+  string outCb = rWord.replaceAll("hi 123 mar", (Match m) -> "[\{m.text}]");
+  assert_equals("[hi] 123 [mar]", outCb);
+
+  // Split unlimited & limited
+  Regex rComma = Regex.compile("\\s*,\\s*");
+  string[] parts = rComma.split("a, b ,c,");
+  assert_equals(4ul, parts.length);
+  assert_equals("a", parts[0]);
+  assert_equals("b", parts[1]);
+  assert_equals("c", parts[2]);
+  assert_equals("", parts[3]);
+
+  string[] limited = rComma.split("a, b, c, d", 2ul);
+  assert_equals(2ul, limited.length);
+  assert_equals("a", limited[0]);
+  assert_equals("b, c, d", limited[1]);
+
+  // regex_escape
+  string lit = "price: $9.99 (a+b)*[0]?";
+  Regex rEsc = Regex.compile(regex_escape(lit));
+  assert_true(rEsc.matches(lit));
+  assert_false(rEsc.matches("price: $9X99 (a+b)*[0]?"));
+}
+
+void test_no_catastrophic_backtracking_and_arc_safety() {
+  long baseLive = __mar_arc_live_count();
+  {
+    // Classic catastrophic backtracking bomb: (a+)+b on 500 'a's + 'c'
+    // A backtracking engine would take 2^500 steps; our NFA/DFA finishes in < 1ms!
+    StringBuilder sb = new StringBuilder(512ul);
+    sb.appendRepeat('a', 500ul);
+    sb.append('c');
+    string bomb = sb.toString();
+
+    Regex rBomb = Regex.compile("(a+)+b");
+    assert_false(rBomb.isMatch(bomb));
+    assert_null(rBomb.find(bomb));
+
+    // Also test matching version at the end of a long prefix
+    sb.truncate(500ul);
+    sb.append('b');
+    string bombOk = sb.toString();
+    assert_true(rBomb.isMatch(bombOk));
+    Match m = rBomb.find(bombOk);
+    assert_not_null(m);
+    assert_equals(0ul, m.start);
+    assert_equals(501ul, m.end);
+
+    // SIMD literal prefix search on long text
+    StringBuilder big = new StringBuilder(2048ul);
+    big.appendRepeat('x', 1500ul);
+    big.append("NEEDLE_42");
+    big.appendRepeat('y', 500ul);
+    Regex rPref = Regex.compile("NEEDLE_(\\d+)");
+    assert_true(rPref.isMatch(big.toString()));
+    Match mp = rPref.find(big.toString());
+    assert_not_null(mp);
+    assert_equals(1500ul, mp.start);
+    assert_equals("42", mp.group(1ul).text);
+  }
+  assert_equals(baseLive, __mar_arc_live_count());
+}
+
+void test_syntax_errors() {
+  assert_throws<RegexException>(() -> { Regex.compile("(abc"); });
+  assert_throws<RegexException>(() -> { Regex.compile("abc)"); });
+  assert_throws<RegexException>(() -> { Regex.compile("[a-z"); });
+  assert_throws<RegexException>(() -> { Regex.compile("[z-a]"); });
+  assert_throws<RegexException>(() -> { Regex.compile("*abc"); });
+  assert_throws<RegexException>(() -> { Regex.compile("a{5,2}"); });
+  assert_throws<RegexException>(() -> { Regex.compile("abc\\"); });
+  assert_throws<RegexException>(() -> { Regex.compile("(?<x>a)(?<x>b)"); });
+  assert_throws<RegexException>(() -> { Regex.compile("\\p{NoSuchProp}"); });
+  assert_throws<RegexException>(() -> { Regex.compile("a", "z"); });
+}
+
+int main() {
+  test_basic_literals_alternation_and_quantifiers();
+  test_char_classes_escapes_and_unicode();
+  test_anchors_and_flags();
+  test_capture_groups_named_groups_and_find_all();
+  test_replace_split_and_escape();
+  test_no_catastrophic_backtracking_and_arc_safety();
+  test_syntax_errors();
+  stdout.println("ALL regex tests passed!");
+  return 0;
+}

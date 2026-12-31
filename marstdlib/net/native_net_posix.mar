@@ -358,6 +358,7 @@ private void posix_set_nb(int fd, boolean enabled) {
     posix_throw_net_error("socket", net_posix_errno());
   }
   posix_disable_sigpipe(fd);
+  posix_set_nb(fd, true);
   return (long) fd;
 }
 
@@ -433,7 +434,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
   ubyte[128] sa;
   uint saLen = posix_encode_sockaddr(addr, &sa[0]);
 
-  posix_set_nb(fd, true);
   try {
     int rc = connect(fd, (const void*) &sa[0], saLen);
     if (rc == 0) {
@@ -456,7 +456,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       throw new ConnectException("Failed to connect to \{addr} (errno \{soErr})", soErr);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -525,13 +524,13 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("accept", err);
     }
     posix_disable_sigpipe(cfd);
+    posix_set_nb(cfd, true);
     return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
   }
 
   check_interrupted();
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  posix_set_nb(fd, true);
   try {
     while (true) {
       check_interrupted();
@@ -540,6 +539,7 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       int cfd = accept(fd, (void*) &sa[0], &saLen);
       if (cfd >= 0) {
         posix_disable_sigpipe(cfd);
+        posix_set_nb(cfd, true);
         return NativeAcceptResult((long) cfd, posix_decode_sockaddr(&sa[0]), true);
       }
       int err = net_posix_errno();
@@ -563,7 +563,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("accept", err);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -575,7 +574,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
   int fd = (int) handle;
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  posix_set_nb(fd, true);
   try {
     while (true) {
       check_interrupted();
@@ -607,7 +605,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("recv", err);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -619,7 +616,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
   int fd = (int) handle;
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  posix_set_nb(fd, true);
   try {
     while (true) {
       check_interrupted();
@@ -648,7 +644,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("send", err);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -694,7 +689,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
   int fd = (int) handle;
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  posix_set_nb(fd, true);
   try {
     while (true) {
       check_interrupted();
@@ -723,7 +717,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("recvfrom", err);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -734,7 +727,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
   uint saLen = posix_encode_sockaddr(target, &sa[0]);
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  posix_set_nb(fd, true);
   try {
     while (true) {
       check_interrupted();
@@ -761,7 +753,6 @@ private boolean posix_wait_fd_interruptible(int fd, short events, long timeoutMi
       posix_throw_net_error("sendto", err);
     }
   } finally {
-    posix_set_nb(fd, false);
   }
 }
 
@@ -891,5 +882,9 @@ private PosixTimeval make_timeval(long timeoutMillis) {
 }
 
 @Actual internal void native_socket_set_nonblocking(long handle, boolean enabled) {
-  posix_set_nb((int) handle, enabled);
+  // All Mar sockets stay permanently non-blocking at the OS level so concurrent
+  // full-duplex I/O and IOPoller registrations never race on O_NONBLOCK.
+  if (enabled) {
+    posix_set_nb((int) handle, true);
+  }
 }

@@ -1,0 +1,519 @@
+import parent regex;
+
+// ==================== UTF-8 Scalar Decoding Helpers ====================
+
+internal const uint RX_REPLACEMENT_CP = 0xFFFDu32;
+
+/**
+ * Decodes one UTF-8 scalar code point at `buf[pos]` and writes the next byte
+ * offset to `*nextPos`. Always advances by at least 1 byte.
+ */
+@Inline(InlineMode.ALWAYS)
+internal uint rx_decode_utf8(const ubyte* buf, ulong len, ulong pos, ulong* nextPos) {
+  uint u0 = (uint) buf[pos];
+  if (u0 < 0x80u32) {
+    *nextPos = pos + 1ul;
+    return u0;
+  }
+  if ((u0 & 0xE0u32) == 0xC0u32) {
+    if (u0 < 0xC2u32 || pos + 1ul >= len) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    uint b1 = (uint) buf[pos + 1ul];
+    if ((b1 & 0xC0u32) != 0x80u32) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    *nextPos = pos + 2ul;
+    return ((u0 & 0x1Fu32) << 6u32) | (b1 & 0x3Fu32);
+  }
+  if ((u0 & 0xF0u32) == 0xE0u32) {
+    if (pos + 2ul >= len) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    uint b1 = (uint) buf[pos + 1ul];
+    uint b2 = (uint) buf[pos + 2ul];
+    if ((b1 & 0xC0u32) != 0x80u32 || (b2 & 0xC0u32) != 0x80u32) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    uint cp = ((u0 & 0x0Fu32) << 12u32) | ((b1 & 0x3Fu32) << 6u32) | (b2 & 0x3Fu32);
+    *nextPos = pos + 3ul;
+    if (cp < 0x800u32 || (cp >= 0xD800u32 && cp <= 0xDFFFu32)) {
+      return RX_REPLACEMENT_CP;
+    }
+    return cp;
+  }
+  if ((u0 & 0xF8u32) == 0xF0u32) {
+    if (u0 > 0xF4u32 || pos + 3ul >= len) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    uint b1 = (uint) buf[pos + 1ul];
+    uint b2 = (uint) buf[pos + 2ul];
+    uint b3 = (uint) buf[pos + 3ul];
+    if ((b1 & 0xC0u32) != 0x80u32 || (b2 & 0xC0u32) != 0x80u32 || (b3 & 0xC0u32) != 0x80u32) {
+      *nextPos = pos + 1ul;
+      return RX_REPLACEMENT_CP;
+    }
+    uint cp = ((u0 & 0x07u32) << 18u32) | ((b1 & 0x3Fu32) << 12u32) | ((b2 & 0x3Fu32) << 6u32) | (b3 & 0x3Fu32);
+    *nextPos = pos + 4ul;
+    if (cp < 0x10000u32 || cp > 0x10FFFFu32) {
+      return RX_REPLACEMENT_CP;
+    }
+    return cp;
+  }
+  *nextPos = pos + 1ul;
+  return RX_REPLACEMENT_CP;
+}
+
+/**
+ * Decodes the UTF-8 scalar immediately ending at byte offset `pos` (`pos > 0`).
+ */
+internal uint rx_decode_prev_utf8(const ubyte* buf, ulong len, ulong pos) {
+  ulong start = pos - 1ul;
+  ulong limit = pos > 4ul ? (pos - 4ul) : 0ul;
+  while (start > limit && (buf[start] & 0xC0u8) == 0x80u8) {
+    start--;
+  }
+  ulong next = 0ul;
+  return rx_decode_utf8(buf, len, start, &next);
+}
+
+// ==================== Case Folding & Character Classification ====================
+
+/** Simple 1-to-1 lowercase folding for ASCII, Latin-1 Supplement, Greek, and Cyrillic. */
+internal uint rx_fold_lower(uint cp) {
+  if (cp >= 0x41u32 && cp <= 0x5Au32) {
+    return cp + 32u32;
+  }
+  if (cp >= 0xC0u32 && cp <= 0xDEu32 && cp != 0xD7u32) {
+    return cp + 32u32;
+  }
+  if (cp >= 0x391u32 && cp <= 0x3ABu32 && cp != 0x3A2u32) {
+    return cp + 32u32;
+  }
+  if (cp >= 0x410u32 && cp <= 0x42Fu32) {
+    return cp + 32u32;
+  }
+  return cp;
+}
+
+/** Simple 1-to-1 uppercase folding for ASCII, Latin-1 Supplement, Greek, and Cyrillic. */
+internal uint rx_fold_upper(uint cp) {
+  if (cp >= 0x61u32 && cp <= 0x7Au32) {
+    return cp - 32u32;
+  }
+  if (cp >= 0xE0u32 && cp <= 0xFEu32 && cp != 0xF7u32) {
+    return cp - 32u32;
+  }
+  if (cp >= 0x3B1u32 && cp <= 0x3CBu32 && cp != 0x3C2u32) {
+    return cp - 32u32;
+  }
+  if (cp >= 0x430u32 && cp <= 0x44Fu32) {
+    return cp - 32u32;
+  }
+  return cp;
+}
+
+/** Returns `true` if `cp` is an ASCII/Unicode word character (`[0-9A-Za-z_]` + Latin/Greek/Cyrillic letters). */
+@Inline(InlineMode.ALWAYS)
+internal boolean rx_is_word_char(uint cp) {
+  if (cp < 0x80u32) {
+    return (cp >= 0x30u32 && cp <= 0x39u32)
+      || (cp >= 0x41u32 && cp <= 0x5Au32)
+      || (cp >= 0x61u32 && cp <= 0x7Au32)
+      || cp == 0x5Fu32;
+  }
+  return rx_is_unicode_letter(cp) || rx_is_unicode_digit(cp);
+}
+
+internal boolean rx_is_unicode_upper(uint cp) {
+  if (cp >= 0x41u32 && cp <= 0x5Au32) return true;
+  if (cp >= 0xC0u32 && cp <= 0xD6u32) return true;
+  if (cp >= 0xD8u32 && cp <= 0xDEu32) return true;
+  if (cp >= 0x391u32 && cp <= 0x3ABu32 && cp != 0x3A2u32) return true;
+  if (cp >= 0x410u32 && cp <= 0x42Fu32) return true;
+  return false;
+}
+
+internal boolean rx_is_unicode_lower(uint cp) {
+  if (cp >= 0x61u32 && cp <= 0x7Au32) return true;
+  if (cp >= 0xDFu32 && cp <= 0xF6u32) return true;
+  if (cp >= 0xF8u32 && cp <= 0xFFu32) return true;
+  if (cp >= 0x3B1u32 && cp <= 0x3CBu32 && cp != 0x3C2u32) return true;
+  if (cp >= 0x430u32 && cp <= 0x44Fu32) return true;
+  return false;
+}
+
+internal boolean rx_is_unicode_letter(uint cp) {
+  if (rx_is_unicode_upper(cp) || rx_is_unicode_lower(cp)) return true;
+  if (cp >= 0x100u32 && cp <= 0x24Fu32) return true;   // Latin Extended-A/B
+  if (cp >= 0x1E00u32 && cp <= 0x1EFFu32) return true; // Latin Extended Additional
+  if (cp >= 0x3041u32 && cp <= 0x3096u32) return true; // Hiragana
+  if (cp >= 0x30A1u32 && cp <= 0x30FAu32) return true; // Katakana
+  if (cp >= 0x4E00u32 && cp <= 0x9FFFu32) return true; // CJK Unified Ideographs
+  if (cp >= 0xAC00u32 && cp <= 0xD7A3u32) return true; // Hangul Syllables
+  return false;
+}
+
+internal boolean rx_is_unicode_digit(uint cp) {
+  return cp >= 0x30u32 && cp <= 0x39u32;
+}
+
+// ==================== Sorted Range-Set CharClass with O(1) ASCII Bitmap ====================
+
+/** Closed Unicode code-point interval `[lo, hi]`. */
+internal struct CharRange {
+  public uint lo;
+  public uint hi;
+
+  public CharRange(uint lo, uint hi) {
+    this.lo = lo;
+    this.hi = hi;
+  }
+}
+
+/**
+ * Compiled, immutable Unicode character class with an $O(1)$ 128-bit ASCII bitmap
+ * and sorted disjoint intervals for non-ASCII code points.
+ */
+internal class CharClass {
+  public ulong asciiLo;
+  public ulong asciiHi;
+  public CharRange[] ranges;
+  public boolean hasNonAscii;
+
+  public CharClass(ulong asciiLo, ulong asciiHi, CharRange[] ranges, boolean hasNonAscii) {
+    this.asciiLo = asciiLo;
+    this.asciiHi = asciiHi;
+    this.ranges = ranges;
+    this.hasNonAscii = hasNonAscii;
+  }
+
+  /** Tests whether code point `cp` belongs to this character class. */
+  @Inline(InlineMode.ALWAYS)
+  public boolean matches(uint cp) {
+    if (cp < 64u32) {
+      return ((asciiLo >> (ulong) cp) & 1ul) != 0ul;
+    }
+    if (cp < 128u32) {
+      return ((asciiHi >> (ulong) (cp - 64u32)) & 1ul) != 0ul;
+    }
+    if (!hasNonAscii) {
+      return false;
+    }
+    ulong lo = 0ul;
+    ulong hi = ranges.length;
+    while (lo < hi) {
+      ulong mid = lo + ((hi - lo) >> 1ul);
+      CharRange r = ranges[mid];
+      if (cp < r.lo) {
+        hi = mid;
+      } else if (cp > r.hi) {
+        lo = mid + 1ul;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+/** Mutable builder for normalizing, case-folding, and negating character classes. */
+internal class CharClassBuilder {
+  private ArrayList<CharRange> items;
+
+  public CharClassBuilder() {
+    this.items = new ArrayList<CharRange>();
+  }
+
+  public void addRange(uint lo, uint hi) {
+    if (lo <= hi) {
+      items.add(CharRange(lo, hi));
+    }
+  }
+
+  public void addSingle(uint cp) {
+    items.add(CharRange(cp, cp));
+  }
+
+  public void addDigit(boolean negated) {
+    if (!negated) {
+      addRange(0x30u32, 0x39u32);
+    } else {
+      addRange(0u32, 0x2Fu32);
+      addRange(0x3Au32, 0x10FFFFu32);
+    }
+  }
+
+  public void addSpace(boolean negated) {
+    if (!negated) {
+      addRange(0x09u32, 0x0Du32); // \t \n \v \f \r
+      addSingle(0x20u32);         // ' '
+      addSingle(0xA0u32);         // NBSP
+      addRange(0x2000u32, 0x200Au32);
+      addSingle(0x2028u32);
+      addSingle(0x2029u32);
+      addSingle(0x3000u32);
+    } else {
+      CharClassBuilder tmp = new CharClassBuilder();
+      tmp.addSpace(false);
+      addNegatedOf(tmp);
+    }
+  }
+
+  public void addWord(boolean negated) {
+    if (!negated) {
+      addRange(0x30u32, 0x39u32);
+      addRange(0x41u32, 0x5Au32);
+      addSingle(0x5Fu32);
+      addRange(0x61u32, 0x7Au32);
+    } else {
+      CharClassBuilder tmp = new CharClassBuilder();
+      tmp.addWord(false);
+      addNegatedOf(tmp);
+    }
+  }
+
+  public boolean addUnicodeProperty(string propName, boolean negated) {
+    CharClassBuilder sub = new CharClassBuilder();
+    if (propName == "ASCII") {
+      sub.addRange(0u32, 0x7Fu32);
+    } else if (propName == "L" || propName == "Letter" || propName == "Alpha") {
+      sub.addRange(0x41u32, 0x5Au32);
+      sub.addRange(0x61u32, 0x7Au32);
+      sub.addRange(0xC0u32, 0xD6u32);
+      sub.addRange(0xD8u32, 0xF6u32);
+      sub.addRange(0xF8u32, 0x24Fu32);
+      sub.addRange(0x391u32, 0x3A1u32);
+      sub.addRange(0x3A3u32, 0x3CBu32);
+      sub.addRange(0x410u32, 0x44Fu32);
+      sub.addRange(0x1E00u32, 0x1EFFu32);
+      sub.addRange(0x3041u32, 0x3096u32);
+      sub.addRange(0x30A1u32, 0x30FAu32);
+      sub.addRange(0x4E00u32, 0x9FFFu32);
+      sub.addRange(0xAC00u32, 0xD7A3u32);
+    } else if (propName == "Lu" || propName == "Upper") {
+      sub.addRange(0x41u32, 0x5Au32);
+      sub.addRange(0xC0u32, 0xD6u32);
+      sub.addRange(0xD8u32, 0xDEu32);
+      sub.addRange(0x391u32, 0x3A1u32);
+      sub.addRange(0x3A3u32, 0x3ABu32);
+      sub.addRange(0x410u32, 0x42Fu32);
+    } else if (propName == "Ll" || propName == "Lower") {
+      sub.addRange(0x61u32, 0x7Au32);
+      sub.addRange(0xDFu32, 0xF6u32);
+      sub.addRange(0xF8u32, 0xFFu32);
+      sub.addRange(0x3B1u32, 0x3C1u32);
+      sub.addRange(0x3C3u32, 0x3CBu32);
+      sub.addRange(0x430u32, 0x44Fu32);
+    } else if (propName == "N" || propName == "Nd" || propName == "Digit") {
+      sub.addRange(0x30u32, 0x39u32);
+    } else if (propName == "Alnum") {
+      sub.addUnicodeProperty("L", false);
+      sub.addRange(0x30u32, 0x39u32);
+    } else if (propName == "Word") {
+      sub.addUnicodeProperty("Alnum", false);
+      sub.addSingle(0x5Fu32);
+    } else if (propName == "XDigit") {
+      sub.addRange(0x30u32, 0x39u32);
+      sub.addRange(0x41u32, 0x46u32);
+      sub.addRange(0x61u32, 0x66u32);
+    } else if (propName == "Z" || propName == "Space") {
+      sub.addSpace(false);
+    } else if (propName == "Blank") {
+      sub.addSingle(0x09u32);
+      sub.addSingle(0x20u32);
+      sub.addSingle(0xA0u32);
+    } else if (propName == "P" || propName == "Punct") {
+      sub.addRange(0x21u32, 0x2Fu32);
+      sub.addRange(0x3Au32, 0x40u32);
+      sub.addRange(0x5Bu32, 0x60u32);
+      sub.addRange(0x7Bu32, 0x7Eu32);
+      sub.addRange(0x2010u32, 0x2027u32);
+      sub.addRange(0x2030u32, 0x205Eu32);
+    } else if (propName == "S" || propName == "Symbol") {
+      sub.addSingle(0x24u32);
+      sub.addSingle(0x2Bu32);
+      sub.addRange(0x3Cu32, 0x3Eu32);
+      sub.addSingle(0x5Eu32);
+      sub.addSingle(0x60u32);
+      sub.addSingle(0x7Cu32);
+      sub.addSingle(0x7Eu32);
+      sub.addRange(0xA2u32, 0xA9u32);
+      sub.addRange(0x20A0u32, 0x20CFu32);
+      sub.addRange(0x2190u32, 0x22FFu32);
+    } else if (propName == "C" || propName == "Cntrl") {
+      sub.addRange(0x00u32, 0x1Fu32);
+      sub.addRange(0x7Fu32, 0x9Fu32);
+    } else if (propName == "Print") {
+      sub.addRange(0x20u32, 0x7Eu32);
+    } else if (propName == "Graph") {
+      sub.addRange(0x21u32, 0x7Eu32);
+    } else {
+      return false;
+    }
+
+    if (!negated) {
+      for (ulong i = 0ul; i < sub.items.size(); i++) {
+        items.add(sub.items[i]);
+      }
+    } else {
+      addNegatedOf(sub);
+    }
+    return true;
+  }
+
+  private void addNegatedOf(CharClassBuilder other) {
+    ArrayList<CharRange> norm = other.normalizeRanges();
+    uint cur = 0u32;
+    for (ulong i = 0ul; i < norm.size(); i++) {
+      CharRange r = norm[i];
+      if (r.lo > cur) {
+        addRange(cur, r.lo - 1u32);
+      }
+      if (r.hi >= 0x10FFFFu32) {
+        return;
+      }
+      cur = r.hi + 1u32;
+    }
+    if (cur <= 0x10FFFFu32) {
+      addRange(cur, 0x10FFFFu32);
+    }
+  }
+
+  public void foldCase() {
+    ulong origCount = items.size();
+    for (ulong i = 0ul; i < origCount; i++) {
+      CharRange r = items[i];
+      // Fast range folds for ASCII, Latin-1, Greek, Cyrillic
+      if (r.lo <= 0x5Au32 && r.hi >= 0x41u32) {
+        uint a = r.lo < 0x41u32 ? 0x41u32 : r.lo;
+        uint b = r.hi > 0x5Au32 ? 0x5Au32 : r.hi;
+        addRange(a + 32u32, b + 32u32);
+      }
+      if (r.lo <= 0x7Au32 && r.hi >= 0x61u32) {
+        uint a = r.lo < 0x61u32 ? 0x61u32 : r.lo;
+        uint b = r.hi > 0x7Au32 ? 0x7Au32 : r.hi;
+        addRange(a - 32u32, b - 32u32);
+      }
+      if (r.lo <= 0xDEu32 && r.hi >= 0xC0u32) {
+        uint a = r.lo < 0xC0u32 ? 0xC0u32 : r.lo;
+        uint b = r.hi > 0xDEu32 ? 0xDEu32 : r.hi;
+        for (uint cp = a; cp <= b; cp++) {
+          if (cp != 0xD7u32) addSingle(cp + 32u32);
+        }
+      }
+      if (r.lo <= 0xFEu32 && r.hi >= 0xE0u32) {
+        uint a = r.lo < 0xE0u32 ? 0xE0u32 : r.lo;
+        uint b = r.hi > 0xFEu32 ? 0xFEu32 : r.hi;
+        for (uint cp = a; cp <= b; cp++) {
+          if (cp != 0xF7u32) addSingle(cp - 32u32);
+        }
+      }
+      if (r.lo <= 0x3CBu32 && r.hi >= 0x391u32) {
+        uint a = r.lo < 0x391u32 ? 0x391u32 : r.lo;
+        uint b = r.hi > 0x3CBu32 ? 0x3CBu32 : r.hi;
+        for (uint cp = a; cp <= b; cp++) {
+          uint loC = rx_fold_lower(cp);
+          uint hiC = rx_fold_upper(cp);
+          if (loC != cp) addSingle(loC);
+          if (hiC != cp) addSingle(hiC);
+        }
+      }
+      if (r.lo <= 0x44Fu32 && r.hi >= 0x410u32) {
+        uint a = r.lo < 0x410u32 ? 0x410u32 : r.lo;
+        uint b = r.hi > 0x44Fu32 ? 0x44Fu32 : r.hi;
+        for (uint cp = a; cp <= b; cp++) {
+          uint loC = rx_fold_lower(cp);
+          uint hiC = rx_fold_upper(cp);
+          if (loC != cp) addSingle(loC);
+          if (hiC != cp) addSingle(hiC);
+        }
+      }
+    }
+  }
+
+  private ArrayList<CharRange> normalizeRanges() {
+    ulong n = items.size();
+    ArrayList<CharRange> sorted = new ArrayList<CharRange>(n);
+    for (ulong i = 0ul; i < n; i++) {
+      sorted.add(items[i]);
+    }
+    // Insertion sort (character classes are typically tiny, < 32 intervals)
+    for (ulong i = 1ul; i < n; i++) {
+      CharRange key = sorted[i];
+      ulong j = i;
+      while (j > 0ul) {
+        CharRange prev = sorted[j - 1ul];
+        if (prev.lo < key.lo || (prev.lo == key.lo && prev.hi <= key.hi)) {
+          break;
+        }
+        sorted[j] = prev;
+        j--;
+      }
+      sorted[j] = key;
+    }
+
+    ArrayList<CharRange> merged = new ArrayList<CharRange>();
+    for (ulong i = 0ul; i < n; i++) {
+      CharRange r = sorted[i];
+      if (merged.isEmpty()) {
+        merged.add(r);
+      } else {
+        ulong lastIdx = merged.size() - 1ul;
+        CharRange prev = merged[lastIdx];
+        if (r.lo <= prev.hi + 1u32) {
+          if (r.hi > prev.hi) {
+            merged[lastIdx] = CharRange(prev.lo, r.hi);
+          }
+        } else {
+          merged.add(r);
+        }
+      }
+    }
+    return merged;
+  }
+
+  public CharClass build(boolean negated, boolean caseInsensitive) {
+    if (caseInsensitive) {
+      foldCase();
+    }
+    ArrayList<CharRange> finalRanges;
+    if (negated) {
+      CharClassBuilder inv = new CharClassBuilder();
+      inv.addNegatedOf(this);
+      finalRanges = inv.normalizeRanges();
+    } else {
+      finalRanges = normalizeRanges();
+    }
+
+    ulong loMask = 0ul;
+    ulong hiMask = 0ul;
+    ArrayList<CharRange> nonAscii = new ArrayList<CharRange>();
+
+    for (ulong i = 0ul; i < finalRanges.size(); i++) {
+      CharRange r = finalRanges[i];
+      if (r.lo < 128u32) {
+        uint asciiEnd = r.hi < 127u32 ? r.hi : 127u32;
+        for (uint c = r.lo; c <= asciiEnd; c++) {
+          if (c < 64u32) {
+            loMask |= (1ul << (ulong) c);
+          } else {
+            hiMask |= (1ul << (ulong) (c - 64u32));
+          }
+        }
+      }
+      if (r.hi >= 128u32) {
+        uint startCp = r.lo < 128u32 ? 128u32 : r.lo;
+        nonAscii.add(CharRange(startCp, r.hi));
+      }
+    }
+
+    CharRange[] arr = nonAscii.toArray();
+    return new CharClass(loMask, hiMask, arr, arr.length > 0ul);
+  }
+}

@@ -1,0 +1,1594 @@
+import parent net;
+
+// ==================== FTP Enums, Reply & Entry Models ====================
+
+/**
+ * FTP data representation type (`TYPE I` binary vs `TYPE A` ASCII).
+ *
+ * @since 0.1.7
+ */
+public enum FtpTransferMode : ubyte {
+  /** Binary image transfer (`TYPE I`) — exact byte-for-byte preservation (default). */
+  BINARY = 0u8,
+  /** Text transfer (`TYPE A`). */
+  ASCII = 1u8
+}
+
+/**
+ * Transport security mode for `FtpClient`.
+ *
+ * @since 0.1.7
+ */
+public enum FtpSecurityMode : ubyte {
+  /** Plaintext FTP (port 21). */
+  PLAIN = 0u8,
+  /** Explicit FTPS: connect in plaintext then upgrade via `AUTH TLS`, `PBSZ 0`, `PROT P` (RFC 4217). */
+  EXPLICIT_TLS = 1u8,
+  /** Implicit FTPS: negotiate TLS 1.3 immediately upon TCP connect (port 990). */
+  IMPLICIT_TLS = 2u8
+}
+
+/**
+ * Parsed single-line or multi-line RFC 959 FTP control reply.
+ *
+ * @since 0.1.7
+ */
+public class FtpReply {
+  /** Three-digit numeric reply code (`100..599`). */
+  public const int code;
+
+  /** Final line reply text (after the 3-digit code and space). */
+  public const string message;
+
+  /** All lines belonging to this reply (length 1 for single-line replies). */
+  public string[] lines;
+
+  public FtpReply(int code, string message, string[] lines) {
+    this.code = code;
+    this.message = message;
+    this.lines = lines;
+  }
+
+  public boolean isPreliminary => code >= 100 && code < 200;
+  public boolean isPositiveCompletion => code >= 200 && code < 300;
+  public boolean isPositiveIntermediate => code >= 300 && code < 400;
+  public boolean isTransientNegative => code >= 400 && code < 500;
+  public boolean isPermanentNegative => code >= 500 && code < 600;
+
+  @Override
+  public string toString() {
+    return "\{code} \{message}";
+  }
+}
+
+/**
+ * Parsed directory listing entry returned by `FtpClient.list(...)`.
+ *
+ * @since 0.1.7
+ */
+public class FtpEntry {
+  /** Entry filename (excluding parent path). */
+  public const string name;
+
+  /** `true` if this entry is a directory, `false` for regular files/other entries. */
+  public const boolean isDirectory;
+
+  /** Reported file size in bytes (`0` for directories or when unknown). */
+  public const ulong size;
+
+  /** Original unparsed listing line from the server. */
+  public const string rawLine;
+
+  public FtpEntry(string name, boolean isDirectory, ulong size, string rawLine) {
+    this.name = name;
+    this.isDirectory = isDirectory;
+    this.size = size;
+    this.rawLine = rawLine;
+  }
+
+  @Override
+  public string toString() {
+    return isDirectory ? "\{name}/" : "\{name} (\{size} B)";
+  }
+}
+
+/**
+ * Configuration for `FtpClient`.
+ *
+ * @since 0.1.7
+ */
+public class FtpClientConfig {
+  /** TCP connection timeout (default 15 seconds). */
+  public Duration connectTimeout;
+
+  /** Socket read/write timeout for control and data channels (default 30 seconds). */
+  public Duration readTimeout;
+
+  /** Transport security mode (`PLAIN`, `EXPLICIT_TLS`, or `IMPLICIT_TLS`). */
+  public FtpSecurityMode securityMode;
+
+  /** TLS 1.3 client configuration used for FTPS control and data channels. */
+  public TlsConfig tlsConfig;
+
+  /** Prefer RFC 2428 `EPSV` over legacy `PASV` with automatic fallback (default `true`). */
+  public boolean useEpsv;
+
+  /** Initial transfer mode negotiated upon login (default `FtpTransferMode.BINARY`). */
+  public FtpTransferMode transferMode;
+
+  /** Maximum bytes buffered in memory by `downloadBytes` / `list` (default `64 MiB`). */
+  public ulong maxMemoryTransferBytes;
+
+  public FtpClientConfig() {
+    this.connectTimeout = Duration.ofSeconds(15l);
+    this.readTimeout = Duration.ofSeconds(30l);
+    this.securityMode = FtpSecurityMode.PLAIN;
+    this.tlsConfig = TlsConfig.defaultConfig();
+    this.useEpsv = true;
+    this.transferMode = FtpTransferMode.BINARY;
+    this.maxMemoryTransferBytes = 64ul * 1024ul * 1024ul;
+  }
+
+  public static FtpClientConfig defaultConfig() {
+    return new FtpClientConfig();
+  }
+
+  public FtpClientConfig withConnectTimeout(Duration t) { this.connectTimeout = t; return this; }
+  public FtpClientConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
+  public FtpClientConfig withSecurityMode(FtpSecurityMode mode) { this.securityMode = mode; return this; }
+  public FtpClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
+  public FtpClientConfig withUseEpsv(boolean enabled) { this.useEpsv = enabled; return this; }
+  public FtpClientConfig withTransferMode(FtpTransferMode mode) { this.transferMode = mode; return this; }
+  public FtpClientConfig withMaxMemoryTransferBytes(ulong maxBytes) { this.maxMemoryTransferBytes = maxBytes; return this; }
+}
+
+// ==================== Shared FTP Wire & Parsing Helpers ====================
+
+private const ulong FTP_MAX_REPLY_LINES = 512ul;
+private const ulong FTP_MAX_LINE_BYTES = 8192ul;
+
+internal void ftp_validate_no_crlf(string value, string label) {
+  const ubyte* ptr = (const ubyte*) value.buffer;
+  for (ulong i = 0ul; i < value.length; i++) {
+    ubyte b = ptr[i];
+    if (b == 13u8 || b == 10u8 || b == 0u8) {
+      throw new FtpException("Forbidden CR/LF/NUL byte in FTP \{label}");
+    }
+  }
+}
+
+private boolean ftp_is_three_digits(string s) {
+  if (s.length < 3ul) {
+    return false;
+  }
+  const ubyte* p = (const ubyte*) s.buffer;
+  return p[0] >= (ubyte) '0' && p[0] <= (ubyte) '9'
+    && p[1] >= (ubyte) '0' && p[1] <= (ubyte) '9'
+    && p[2] >= (ubyte) '0' && p[2] <= (ubyte) '9';
+}
+
+private int ftp_parse_code3(string s) {
+  const ubyte* p = (const ubyte*) s.buffer;
+  return ((int) (p[0] - (ubyte) '0')) * 100
+    + ((int) (p[1] - (ubyte) '0')) * 10
+    + ((int) (p[2] - (ubyte) '0'));
+}
+
+internal ulong ftp_parse_ulong_strict(string s, string label) {
+  if (s.length == 0ul) {
+    throw new FtpException("Empty numeric field in \{label}");
+  }
+  const ubyte* p = (const ubyte*) s.buffer;
+  ulong v = 0ul;
+  for (ulong i = 0ul; i < s.length; i++) {
+    ubyte b = p[i];
+    if (b < (ubyte) '0' || b > (ubyte) '9') {
+      throw new FtpException("Invalid numeric value '\{s}' in \{label}");
+    }
+    ulong d = (ulong) (b - (ubyte) '0');
+    if (v > (ulong.MAX_VALUE - d) / 10ul) {
+      throw new FtpException("Numeric overflow in \{label}");
+    }
+    v = v * 10ul + d;
+  }
+  return v;
+}
+
+internal FtpReply ftp_read_reply(InputStream inS) {
+  string? firstOpt = http_read_line(inS, FTP_MAX_LINE_BYTES);
+  if (firstOpt == null) {
+    throw new FtpException("FTP server closed control connection unexpectedly");
+  }
+  string first = firstOpt!;
+  if (!ftp_is_three_digits(first)) {
+    throw new FtpException("Malformed FTP reply line: '\{first}'");
+  }
+  int code = ftp_parse_code3(first);
+  ArrayList<string> lines = new ArrayList<string>(4ul);
+  lines.add(first);
+
+  if (first.length == 3ul || ((const ubyte*) first.buffer)[3] == (ubyte) ' ') {
+    string msg = first.length > 4ul ? slice_bytes(first, 4ul, first.length) : "";
+    return new FtpReply(code, msg, lines.toArray());
+  }
+  if (((const ubyte*) first.buffer)[3] != (ubyte) '-') {
+    throw new FtpException("Invalid FTP reply separator in '\{first}'");
+  }
+
+  // Multi-line RFC 959 reply: read until line starting with "<code3> "
+  while (lines.size() < FTP_MAX_REPLY_LINES) {
+    string? nextOpt = http_read_line(inS, FTP_MAX_LINE_BYTES);
+    if (nextOpt == null) {
+      throw new FtpException("Unexpected EOF inside multi-line FTP reply");
+    }
+    string ln = nextOpt!;
+    lines.add(ln);
+    if (ftp_is_three_digits(ln) && ftp_parse_code3(ln) == code) {
+      if (ln.length == 3ul || ((const ubyte*) ln.buffer)[3] == (ubyte) ' ') {
+        string msg = ln.length > 4ul ? slice_bytes(ln, 4ul, ln.length) : "";
+        return new FtpReply(code, msg, lines.toArray());
+      }
+    }
+  }
+  throw new FtpException("FTP multi-line reply exceeded maximum line limit");
+}
+
+internal struct FtpPassiveEndpoint {
+  public string host;
+  public ushort port;
+
+  public FtpPassiveEndpoint(string host, ushort port) {
+    this.host = host;
+    this.port = port;
+  }
+}
+
+internal ushort ftp_parse_epsv_port(string msg) {
+  ulong? lp = index_of(msg, "(");
+  ulong? rp = index_of(msg, ")");
+  if (lp == null || rp == null || rp! <= lp! + 4ul) {
+    throw new FtpException("Malformed EPSV reply: '\{msg}'", 229);
+  }
+  string inside = slice_bytes(msg, lp! + 1ul, rp!);
+  const ubyte* p = (const ubyte*) inside.buffer;
+  ubyte delim = p[0];
+  if (inside.length < 5ul || p[1] != delim || p[2] != delim || p[inside.length - 1ul] != delim) {
+    throw new FtpException("Invalid EPSV delimiter tuple: '\{inside}'", 229);
+  }
+  string portStr = slice_bytes(inside, 3ul, inside.length - 1ul);
+  ulong portVal = ftp_parse_ulong_strict(portStr, "EPSV port");
+  if (portVal == 0ul || portVal > 65535ul) {
+    throw new FtpException("EPSV port out of range: \{portVal}", 229);
+  }
+  return (ushort) portVal;
+}
+
+internal FtpPassiveEndpoint ftp_parse_pasv_endpoint(string msg, string fallbackHost) {
+  ulong? lp = index_of(msg, "(");
+  ulong? rp = index_of(msg, ")");
+  if (lp == null || rp == null || rp! <= lp! + 1ul) {
+    throw new FtpException("Malformed PASV reply: '\{msg}'", 227);
+  }
+  string tuple = slice_bytes(msg, lp! + 1ul, rp!);
+  string[] parts = split(tuple, ",");
+  if (parts.length != 6ul) {
+    throw new FtpException("Invalid PASV address tuple: '\{tuple}'", 227);
+  }
+  ulong h1 = ftp_parse_ulong_strict(trim(parts[0]), "PASV h1");
+  ulong h2 = ftp_parse_ulong_strict(trim(parts[1]), "PASV h2");
+  ulong h3 = ftp_parse_ulong_strict(trim(parts[2]), "PASV h3");
+  ulong h4 = ftp_parse_ulong_strict(trim(parts[3]), "PASV h4");
+  ulong p1 = ftp_parse_ulong_strict(trim(parts[4]), "PASV p1");
+  ulong p2 = ftp_parse_ulong_strict(trim(parts[5]), "PASV p2");
+  if (h1 > 255ul || h2 > 255ul || h3 > 255ul || h4 > 255ul || p1 > 255ul || p2 > 255ul) {
+    throw new FtpException("PASV octet out of range in '\{tuple}'", 227);
+  }
+  ushort port = (ushort) ((p1 << 8ul) | p2);
+  if (port == 0u16) {
+    throw new FtpException("PASV port cannot be 0", 227);
+  }
+  string host = (h1 == 0ul && h2 == 0ul && h3 == 0ul && h4 == 0ul)
+    ? fallbackHost
+    : "\{h1}.\{h2}.\{h3}.\{h4}";
+  return FtpPassiveEndpoint(host, port);
+}
+
+internal string ftp_parse_pwd_reply(string msg) {
+  ulong? q1 = index_of(msg, "\"");
+  if (q1 == null) {
+    return trim(msg);
+  }
+  const ubyte* ptr = (const ubyte*) msg.buffer;
+  ulong i = q1! + 1ul;
+  StringBuilder sb = new StringBuilder(msg.length);
+  while (i < msg.length) {
+    if (ptr[i] == (ubyte) '"') {
+      if (i + 1ul < msg.length && ptr[i + 1ul] == (ubyte) '"') {
+        sb.append('"');
+        i += 2ul;
+        continue;
+      }
+      break;
+    }
+    sb.appendBytes(ptr, i, 1ul);
+    i++;
+  }
+  return sb.toString();
+}
+
+internal FtpEntry ftp_parse_list_line(string rawLine) {
+  string line = trim(rawLine);
+  if (line.length == 0ul) {
+    return null;
+  }
+  if (starts_with(line, "total ")) {
+    return null;
+  }
+  const ubyte* ptr = (const ubyte*) line.buffer;
+  ubyte first = ptr[0];
+
+  // Standard Unix `ls -l` format:
+  // drwxr-xr-x 1 owner group        0 Jan 01 00:00 dirname
+  // -rw-r--r-- 1 owner group     1234 Jan 01 00:00 filename with spaces
+  if ((first == (ubyte) 'd' || first == (ubyte) '-' || first == (ubyte) 'l') && line.length >= 10ul) {
+    boolean isDir = (first == (ubyte) 'd');
+    // Tokenize first 8 whitespace-separated columns, keeping remainder as filename (preserves spaces!)
+    ulong pos = 0ul;
+    ulong n = line.length;
+    ulong col = 0ul;
+    ulong sizeVal = 0ul;
+    ulong nameStart = 0ul;
+    while (pos < n && col < 8ul) {
+      while (pos < n && (ptr[pos] == (ubyte) ' ' || ptr[pos] == (ubyte) '\t')) {
+        pos++;
+      }
+      ulong tokStart = pos;
+      while (pos < n && ptr[pos] != (ubyte) ' ' && ptr[pos] != (ubyte) '\t') {
+        pos++;
+      }
+      if (col == 4ul && pos > tokStart) {
+        string szTok = slice_bytes(line, tokStart, pos);
+        boolean allDigits = true;
+        const ubyte* sp = (const ubyte*) szTok.buffer;
+        for (ulong k = 0ul; k < szTok.length; k++) {
+          if (sp[k] < (ubyte) '0' || sp[k] > (ubyte) '9') {
+            allDigits = false;
+            break;
+          }
+        }
+        if (allDigits) {
+          sizeVal = ftp_parse_ulong_strict(szTok, "LIST size");
+        }
+      }
+      col++;
+    }
+    while (pos < n && (ptr[pos] == (ubyte) ' ' || ptr[pos] == (ubyte) '\t')) {
+      pos++;
+    }
+    nameStart = pos;
+    if (col == 8ul && nameStart < n) {
+      string name = slice_bytes(line, nameStart, n);
+      return new FtpEntry(name, isDir, isDir ? 0ul : sizeVal, rawLine);
+    }
+  }
+
+  // Fallback: treat entire trimmed line as entry name
+  return new FtpEntry(line, false, 0ul, rawLine);
+}
+
+// ==================== FtpClient (RFC 959 / 2428 / 4217) ====================
+
+/**
+ * Pure-Mar FTP & FTPS client supporting passive transfers (`EPSV` with automatic
+ * `PASV` fallback), streaming uploads/downloads/appends via `mario.InputStream`
+ * / `mario.OutputStream`, and explicit (`AUTH TLS` + `PROT P`) or implicit TLS 1.3.
+ *
+ * @since 0.1.7
+ */
+public class FtpClient implements Closeable {
+  private string serverHost;
+  private ushort serverPort;
+  private FtpClientConfig config;
+  private TcpStream controlSock;
+  private TlsStream controlTls;
+  private BufferedInputStream inStream;
+  private BufferedOutputStream outStream;
+  private boolean dataProtected;
+  private boolean closedVal;
+  private FtpReply welcomeReplyVal;
+
+  private FtpClient(
+      string host,
+      ushort port,
+      FtpClientConfig config,
+      TcpStream controlSock,
+      TlsStream controlTls,
+      BufferedInputStream inStream,
+      BufferedOutputStream outStream,
+      boolean dataProtected
+  ) {
+    this.serverHost = host;
+    this.serverPort = port;
+    this.config = config;
+    this.controlSock = controlSock;
+    this.controlTls = controlTls;
+    this.inStream = inStream;
+    this.outStream = outStream;
+    this.dataProtected = dataProtected;
+    this.closedVal = false;
+    this.welcomeReplyVal = null;
+  }
+
+  /** Initial `220` greeting reply sent by the FTP server upon connect. */
+  public FtpReply welcomeReply => welcomeReplyVal;
+
+  /** Returns `true` if the control channel is encrypted with TLS 1.3. */
+  public boolean isTlsActive => controlTls != null;
+
+  /** Returns `true` if this client has been closed. */
+  public boolean isClosed => closedVal;
+
+  /** Connects to an FTP server on `host:port` using default plaintext settings. */
+  public static FtpClient connect(string host, ushort port) {
+    return connect(host, port, FtpClientConfig.defaultConfig());
+  }
+
+  /** Connects to an FTP/FTPS server on `host:port` with explicit `config`. */
+  public static FtpClient connect(string host, ushort port, FtpClientConfig config) {
+    FtpClientConfig cfg = config != null ? config : FtpClientConfig.defaultConfig();
+    TcpStream sock = TcpStream.connect(host, port, cfg.connectTimeout);
+    sock.setReadTimeout(cfg.readTimeout);
+    sock.setWriteTimeout(cfg.readTimeout);
+    sock.setNoDelay(true);
+
+    TlsStream tls = null;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+    boolean dataProt = false;
+
+    if (cfg.securityMode == FtpSecurityMode.IMPLICIT_TLS) {
+      try {
+        tls = TlsStream.wrapClient(sock, host, cfg.tlsConfig);
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+        dataProt = true;
+      } catch (Throwable ex) {
+        sock.close();
+        throw ex;
+      }
+    } else {
+      inS = new BufferedInputStream(sock.inputStream);
+      outS = new BufferedOutputStream(sock.outputStream);
+    }
+
+    FtpClient client = new FtpClient(host, port, cfg, sock, tls, inS, outS, dataProt);
+    try {
+      FtpReply greet = ftp_read_reply(client.inStream);
+      if (!greet.isPositiveCompletion) {
+        throw new FtpException("FTP server rejected connection: \{greet}", greet.code);
+      }
+      client.welcomeReplyVal = greet;
+
+      if (cfg.securityMode == FtpSecurityMode.EXPLICIT_TLS) {
+        client.upgradeToTls();
+      } else if (cfg.securityMode == FtpSecurityMode.IMPLICIT_TLS) {
+        client.negotiateDataProtection();
+      }
+      return client;
+    } catch (Throwable ex) {
+      client.close();
+      throw ex;
+    }
+  }
+
+  /**
+   * Connects using an `ftp://` or `ftps://` URL. If `url.username` is present,
+   * logs in automatically; if `ftps://` is used with a default `PLAIN` config,
+   * automatically switches to `IMPLICIT_TLS`.
+   */
+  public static FtpClient connect(Url url, FtpClientConfig config) {
+    if (url.scheme != "ftp" && url.scheme != "ftps") {
+      throw new FtpException("Unsupported scheme '\{url.scheme}' for FTP client");
+    }
+    FtpClientConfig cfg = config != null ? config : FtpClientConfig.defaultConfig();
+    if (url.scheme == "ftps" && cfg.securityMode == FtpSecurityMode.PLAIN) {
+      cfg = new FtpClientConfig()
+        .withConnectTimeout(cfg.connectTimeout)
+        .withReadTimeout(cfg.readTimeout)
+        .withSecurityMode(FtpSecurityMode.IMPLICIT_TLS)
+        .withTlsConfig(cfg.tlsConfig)
+        .withUseEpsv(cfg.useEpsv)
+        .withTransferMode(cfg.transferMode);
+    }
+    FtpClient client = connect(url.host, url.port, cfg);
+    try {
+      if (url.username.length > 0ul) {
+        client.login(url.username, url.password);
+      }
+      return client;
+    } catch (Throwable ex) {
+      client.close();
+      throw ex;
+    }
+  }
+
+  /** Connects using an `ftp://` or `ftps://` URL with default configuration. */
+  public static FtpClient connect(Url url) {
+    return connect(url, null);
+  }
+
+  /**
+   * Sends a raw FTP command line (without trailing `\r\n`) and returns the server's `FtpReply`.
+   *
+   * @throws FtpException If the command contains CR/LF/NUL or the connection is closed.
+   */
+  public synchronized FtpReply sendCommand(string command) {
+    if (closedVal) {
+      throw new FtpException("FTP client is closed");
+    }
+    ftp_validate_no_crlf(command, "command");
+    outStream.write(command);
+    outStream.write("\r\n");
+    outStream.flush();
+    return ftp_read_reply(inStream);
+  }
+
+  private void negotiateDataProtection() {
+    FtpReply pbsz = sendCommand("PBSZ 0");
+    if (!pbsz.isPositiveCompletion) {
+      throw new FtpException("FTP PBSZ 0 failed: \{pbsz}", pbsz.code);
+    }
+    FtpReply prot = sendCommand("PROT P");
+    if (!prot.isPositiveCompletion) {
+      throw new FtpException("FTP PROT P failed: \{prot}", prot.code);
+    }
+    dataProtected = true;
+  }
+
+  /**
+   * Upgrades an existing plaintext FTP session to FTPS using RFC 4217
+   * (`AUTH TLS`, TLS 1.3 handshake, `PBSZ 0`, `PROT P`).
+   */
+  public synchronized void upgradeToTls() {
+    if (controlTls != null) {
+      return;
+    }
+    FtpReply r = sendCommand("AUTH TLS");
+    if (r.code != 234) {
+      throw new FtpException("Server rejected AUTH TLS: \{r}", r.code);
+    }
+    controlTls = TlsStream.wrapClient(controlSock, serverHost, config.tlsConfig);
+    inStream = new BufferedInputStream(controlTls.inputStream);
+    outStream = new BufferedOutputStream(controlTls.outputStream);
+    negotiateDataProtection();
+  }
+
+  /** Authenticates with `USER` / `PASS` and sets the configured transfer mode. */
+  public void login(string username, string password) {
+    ftp_validate_no_crlf(username, "username");
+    ftp_validate_no_crlf(password, "password");
+    FtpReply uReply = sendCommand("USER \{username}");
+    if (uReply.isPositiveIntermediate) {
+      FtpReply pReply = sendCommand("PASS \{password}");
+      if (!pReply.isPositiveCompletion) {
+        throw new FtpException("FTP login failed: \{pReply}", pReply.code);
+      }
+    } else if (!uReply.isPositiveCompletion) {
+      throw new FtpException("FTP USER command rejected: \{uReply}", uReply.code);
+    }
+    setTransferMode(config.transferMode);
+  }
+
+  /** Authenticates as `"anonymous"` with password `"anonymous@mar.local"`. */
+  public void loginAnonymous() {
+    login("anonymous", "anonymous@mar.local");
+  }
+
+  /** Switches the data transfer representation (`TYPE I` or `TYPE A`). */
+  public void setTransferMode(FtpTransferMode mode) {
+    string code = mode == FtpTransferMode.BINARY ? "I" : "A";
+    FtpReply r = sendCommand("TYPE \{code}");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP TYPE \{code} failed: \{r}", r.code);
+    }
+  }
+
+  /** Sends `NOOP` to verify control channel liveness. */
+  public void noop() {
+    FtpReply r = sendCommand("NOOP");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP NOOP failed: \{r}", r.code);
+    }
+  }
+
+  /** Queries server system identification via `SYST`. */
+  public string syst() {
+    FtpReply r = sendCommand("SYST");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP SYST failed: \{r}", r.code);
+    }
+    return r.message;
+  }
+
+  /** Queries server extensions via `FEAT` (multi-line RFC 2389 reply). */
+  public string[] features() {
+    FtpReply r = sendCommand("FEAT");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP FEAT failed: \{r}", r.code);
+    }
+    if (r.lines.length <= 2ul) {
+      return new string[0];
+    }
+    ArrayList<string> feats = new ArrayList<string>(r.lines.length);
+    for (ulong i = 1ul; i + 1ul < r.lines.length; i++) {
+      string f = trim(r.lines[i]);
+      if (f.length > 0ul) {
+        feats.add(f);
+      }
+    }
+    return feats.toArray();
+  }
+
+  /** Returns the current remote working directory (`PWD`). */
+  public string pwd() {
+    FtpReply r = sendCommand("PWD");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP PWD failed: \{r}", r.code);
+    }
+    return ftp_parse_pwd_reply(r.message);
+  }
+
+  /** Changes the current remote working directory (`CWD`). */
+  public void cwd(string path) {
+    ftp_validate_no_crlf(path, "path");
+    FtpReply r = sendCommand("CWD \{path}");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP CWD '\{path}' failed: \{r}", r.code);
+    }
+  }
+
+  /** Moves up one directory level (`CDUP`). */
+  public void cdup() {
+    FtpReply r = sendCommand("CDUP");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP CDUP failed: \{r}", r.code);
+    }
+  }
+
+  /** Creates a remote directory (`MKD`). */
+  public void mkdir(string path) {
+    ftp_validate_no_crlf(path, "path");
+    FtpReply r = sendCommand("MKD \{path}");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP MKD '\{path}' failed: \{r}", r.code);
+    }
+  }
+
+  /** Removes an empty remote directory (`RMD`). */
+  public void rmdir(string path) {
+    ftp_validate_no_crlf(path, "path");
+    FtpReply r = sendCommand("RMD \{path}");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP RMD '\{path}' failed: \{r}", r.code);
+    }
+  }
+
+  /** Deletes a remote file (`DELE`). */
+  public void deleteFile(string path) {
+    ftp_validate_no_crlf(path, "path");
+    FtpReply r = sendCommand("DELE \{path}");
+    if (!r.isPositiveCompletion) {
+      throw new FtpException("FTP DELE '\{path}' failed: \{r}", r.code);
+    }
+  }
+
+  /** Renames a remote file or directory (`RNFR` + `RNTO`). */
+  public void rename(string fromPath, string toPath) {
+    ftp_validate_no_crlf(fromPath, "fromPath");
+    ftp_validate_no_crlf(toPath, "toPath");
+    FtpReply r1 = sendCommand("RNFR \{fromPath}");
+    if (!r1.isPositiveIntermediate) {
+      throw new FtpException("FTP RNFR '\{fromPath}' failed: \{r1}", r1.code);
+    }
+    FtpReply r2 = sendCommand("RNTO \{toPath}");
+    if (!r2.isPositiveCompletion) {
+      throw new FtpException("FTP RNTO '\{toPath}' failed: \{r2}", r2.code);
+    }
+  }
+
+  /** Queries the byte size of a remote file (`SIZE`, RFC 3659). */
+  public ulong fileSize(string path) {
+    ftp_validate_no_crlf(path, "path");
+    FtpReply r = sendCommand("SIZE \{path}");
+    if (r.code != 213) {
+      throw new FtpException("FTP SIZE '\{path}' failed: \{r}", r.code);
+    }
+    return ftp_parse_ulong_strict(trim(r.message), "SIZE reply");
+  }
+
+  // ==================== Passive Data Channel Helpers ====================
+
+  private TcpStream openPassiveSocket() {
+    if (config.useEpsv) {
+      FtpReply epsv = sendCommand("EPSV");
+      if (epsv.code == 229) {
+        ushort dataPort = ftp_parse_epsv_port(epsv.message);
+        TcpStream ds = TcpStream.connect(serverHost, dataPort, config.connectTimeout);
+        ds.setReadTimeout(config.readTimeout);
+        ds.setWriteTimeout(config.readTimeout);
+        return ds;
+      }
+      // Fall back to PASV when server does not support EPSV (500/502/522)
+      if (epsv.code != 500 && epsv.code != 502 && epsv.code != 522) {
+        throw new FtpException("FTP EPSV failed: \{epsv}", epsv.code);
+      }
+    }
+
+    FtpReply pasv = sendCommand("PASV");
+    if (pasv.code != 227) {
+      throw new FtpException("FTP PASV failed: \{pasv}", pasv.code);
+    }
+    FtpPassiveEndpoint ep = ftp_parse_pasv_endpoint(pasv.message, serverHost);
+    TcpStream ds = TcpStream.connect(ep.host, ep.port, config.connectTimeout);
+    ds.setReadTimeout(config.readTimeout);
+    ds.setWriteTimeout(config.readTimeout);
+    return ds;
+  }
+
+  private ulong readFromDataChannel(string command, OutputStream dest, ulong maxBytes) {
+    TcpStream rawData = openPassiveSocket();
+    TlsStream tlsData = null;
+    try {
+      FtpReply startReply = sendCommand(command);
+      if (!startReply.isPreliminary && !startReply.isPositiveCompletion) {
+        throw new FtpException("FTP '\{command}' rejected: \{startReply}", startReply.code);
+      }
+
+      InputStream dataIn;
+      if (dataProtected) {
+        tlsData = TlsStream.wrapClient(rawData, serverHost, config.tlsConfig);
+        dataIn = tlsData.inputStream;
+      } else {
+        dataIn = rawData.inputStream;
+      }
+
+      ubyte[] scratch = new ubyte[8192];
+      ulong total = 0ul;
+      while (true) {
+        ulong n = dataIn.read((byte*) scratch.buffer, 0ul, scratch.length);
+        if (n == 0ul) {
+          break;
+        }
+        if (maxBytes > 0ul && (n > maxBytes || total > maxBytes - n)) {
+          throw new FtpException("FTP download exceeded maximum allowed size \{maxBytes}");
+        }
+        dest.write((const byte*) scratch.buffer, 0ul, n);
+        total += n;
+      }
+      dest.flush();
+
+      if (tlsData != null) {
+        tlsData.close();
+        tlsData = null;
+      } else {
+        rawData.close();
+      }
+
+      if (startReply.isPreliminary) {
+        FtpReply doneReply = ftp_read_reply(inStream);
+        if (!doneReply.isPositiveCompletion) {
+          throw new FtpException("FTP '\{command}' transfer failed: \{doneReply}", doneReply.code);
+        }
+      }
+      return total;
+    } finally {
+      if (tlsData != null) {
+        tlsData.close();
+      } else if (!rawData.isClosed) {
+        rawData.close();
+      }
+    }
+  }
+
+  private ulong writeToDataChannel(string command, InputStream src) {
+    TcpStream rawData = openPassiveSocket();
+    TlsStream tlsData = null;
+    try {
+      FtpReply startReply = sendCommand(command);
+      if (!startReply.isPreliminary && !startReply.isPositiveCompletion) {
+        throw new FtpException("FTP '\{command}' rejected: \{startReply}", startReply.code);
+      }
+
+      OutputStream dataOut;
+      if (dataProtected) {
+        tlsData = TlsStream.wrapClient(rawData, serverHost, config.tlsConfig);
+        dataOut = tlsData.outputStream;
+      } else {
+        dataOut = rawData.outputStream;
+      }
+
+      ubyte[] scratch = new ubyte[8192];
+      ulong total = 0ul;
+      while (true) {
+        ulong n = src.read((byte*) scratch.buffer, 0ul, scratch.length);
+        if (n == 0ul) {
+          break;
+        }
+        dataOut.write((const byte*) scratch.buffer, 0ul, n);
+        total += n;
+      }
+      dataOut.flush();
+
+      // Close data channel to signal EOF to the server BEFORE reading 226 completion reply
+      if (tlsData != null) {
+        tlsData.close();
+        tlsData = null;
+      } else {
+        rawData.close();
+      }
+
+      if (startReply.isPreliminary) {
+        FtpReply doneReply = ftp_read_reply(inStream);
+        if (!doneReply.isPositiveCompletion) {
+          throw new FtpException("FTP '\{command}' upload failed: \{doneReply}", doneReply.code);
+        }
+      }
+      return total;
+    } finally {
+      if (tlsData != null) {
+        tlsData.close();
+      } else if (!rawData.isClosed) {
+        rawData.close();
+      }
+    }
+  }
+
+  // ==================== High-Level Transfers & Listings ====================
+
+  /** Lists entries in the current remote working directory (`LIST`). */
+  public FtpEntry[] list() {
+    return list("");
+  }
+
+  /** Lists entries in `path` (`LIST [path]`). */
+  public FtpEntry[] list(string path) {
+    ftp_validate_no_crlf(path, "path");
+    string cmd = path.length > 0ul ? "LIST \{path}" : "LIST";
+    ByteArrayOutputStream out = new ByteArrayOutputStream(512ul);
+    readFromDataChannel(cmd, out, config.maxMemoryTransferBytes);
+    string text = out.toString();
+    string[] rawLines = split_lines(text);
+    ArrayList<FtpEntry> entries = new ArrayList<FtpEntry>(rawLines.length);
+    for (ulong i = 0ul; i < rawLines.length; i++) {
+      FtpEntry e = ftp_parse_list_line(rawLines[i]);
+      if (e != null) {
+        entries.add(e);
+      }
+    }
+    return entries.toArray();
+  }
+
+  /** Lists raw entry names in the current directory (`NLST`). */
+  public string[] listNames() {
+    return listNames("");
+  }
+
+  /** Lists raw entry names in `path` (`NLST [path]`). */
+  public string[] listNames(string path) {
+    ftp_validate_no_crlf(path, "path");
+    string cmd = path.length > 0ul ? "NLST \{path}" : "NLST";
+    ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
+    readFromDataChannel(cmd, out, config.maxMemoryTransferBytes);
+    string[] rawLines = split_lines(out.toString());
+    ArrayList<string> names = new ArrayList<string>(rawLines.length);
+    for (ulong i = 0ul; i < rawLines.length; i++) {
+      string ln = trim(rawLines[i]);
+      if (ln.length > 0ul) {
+        names.add(ln);
+      }
+    }
+    return names.toArray();
+  }
+
+  /** Streams remote file `path` (`RETR`) directly into `dest`, returning total bytes transferred. */
+  public ulong downloadTo(string path, OutputStream dest) {
+    if (dest == null) {
+      throw new NullPointerException("dest must not be null.");
+    }
+    ftp_validate_no_crlf(path, "path");
+    return readFromDataChannel("RETR \{path}", dest, 0ul);
+  }
+
+  /** Downloads remote file `path` (`RETR`) completely into a `ubyte[]`. */
+  public ubyte[] downloadBytes(string path) {
+    ftp_validate_no_crlf(path, "path");
+    ByteArrayOutputStream out = new ByteArrayOutputStream(1024ul);
+    readFromDataChannel("RETR \{path}", out, config.maxMemoryTransferBytes);
+    return out.toByteArray();
+  }
+
+  /** Uploads bytes from `src` stream into remote file `path` (`STOR`), returning bytes sent. */
+  public ulong uploadFrom(string path, InputStream src) {
+    if (src == null) {
+      throw new NullPointerException("src must not be null.");
+    }
+    ftp_validate_no_crlf(path, "path");
+    return writeToDataChannel("STOR \{path}", src);
+  }
+
+  /** Uploads `data` into remote file `path` (`STOR`). */
+  public void uploadBytes(string path, ubyte[] data) {
+    ByteArrayInputStream src = new ByteArrayInputStream(data);
+    uploadFrom(path, src);
+  }
+
+  /** Appends bytes from `src` stream onto remote file `path` (`APPE`), returning bytes sent. */
+  public ulong appendFrom(string path, InputStream src) {
+    if (src == null) {
+      throw new NullPointerException("src must not be null.");
+    }
+    ftp_validate_no_crlf(path, "path");
+    return writeToDataChannel("APPE \{path}", src);
+  }
+
+  /** Appends `data` onto remote file `path` (`APPE`). */
+  public void appendBytes(string path, ubyte[] data) {
+    ByteArrayInputStream src = new ByteArrayInputStream(data);
+    appendFrom(path, src);
+  }
+
+  /** Sends `QUIT` cleanly and closes the control connection. */
+  public void quit() {
+    if (closedVal) {
+      return;
+    }
+    try {
+      sendCommand("QUIT");
+    } catch (Throwable ignored) {
+    } finally {
+      close();
+    }
+  }
+
+  @Override
+  public synchronized void close() {
+    if (closedVal) {
+      return;
+    }
+    closedVal = true;
+    try {
+      if (controlTls != null) {
+        controlTls.close();
+      } else if (controlSock != null) {
+        controlSock.close();
+      }
+    } catch (Throwable ignored) {
+    }
+  }
+}
+
+// ==================== Lightweight Embeddable FtpServer (RFC 959 / 2428 / 4217) ====================
+
+/**
+ * Functional authentication callback for `FtpServer`.
+ *
+ * @since 0.1.7
+ */
+public interface FtpAuthenticator {
+  /** Returns `true` if `(username, password)` is permitted to log in. */
+  boolean authenticate(string username, string password);
+}
+
+/**
+ * Configuration for `FtpServer`.
+ *
+ * @since 0.1.7
+ */
+public class FtpServerConfig {
+  /** Per-connection socket timeout (default 30 seconds). */
+  public Duration readTimeout;
+
+  /** Greeting banner sent on `220` connect. */
+  public string banner;
+
+  /** Optional authenticator (`null` accepts any username/password). */
+  public FtpAuthenticator authenticator;
+
+  /** Optional TLS 1.3 server configuration enabling FTPS (`AUTH TLS` or implicit FTPS). */
+  public TlsServerConfig tlsConfig;
+
+  /** If `true` and `tlsConfig != null`, negotiates TLS immediately on connect (implicit FTPS). */
+  public boolean implicitTls;
+
+  /** Whether to accept `EPSV` commands (default `true`). */
+  public boolean allowEpsv;
+
+  /** Whether to accept `PASV` commands (default `true`). */
+  public boolean allowPasv;
+
+  public FtpServerConfig() {
+    this.readTimeout = Duration.ofSeconds(30l);
+    this.banner = "Mar FTP/FTPS Server Ready";
+    this.authenticator = null;
+    this.tlsConfig = null;
+    this.implicitTls = false;
+    this.allowEpsv = true;
+    this.allowPasv = true;
+  }
+
+  public FtpServerConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
+  public FtpServerConfig withBanner(string b) { this.banner = b; return this; }
+  public FtpServerConfig withAuthenticator(FtpAuthenticator auth) { this.authenticator = auth; return this; }
+  public FtpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
+  public FtpServerConfig withImplicitTls(boolean enabled) { this.implicitTls = enabled; return this; }
+  public FtpServerConfig withAllowEpsv(boolean enabled) { this.allowEpsv = enabled; return this; }
+  public FtpServerConfig withAllowPasv(boolean enabled) { this.allowPasv = enabled; return this; }
+}
+
+/**
+ * Lightweight, multi-threaded FTP/FTPS server backed by any `mario.WritableFileSystem`
+ * (such as `MemoryFileSystem` or `OsFileSystem`).
+ *
+ * Supports `USER`/`PASS`, `AUTH TLS`/`PBSZ`/`PROT`, `FEAT`, `SYST`, `NOOP`, `TYPE`,
+ * `PWD`/`CWD`/`CDUP`/`MKD`/`RMD`/`DELE`/`RNFR`/`RNTO`/`SIZE`, `EPSV`/`PASV`,
+ * `LIST`/`NLST`, `RETR`/`STOR`/`APPE`, and `QUIT`.
+ *
+ * @since 0.1.7
+ */
+public class FtpServer implements Closeable {
+  private TcpListener listener;
+  private WritableFileSystem fs;
+  private FtpServerConfig config;
+  private AtomicBool running;
+  private JoinHandle<boolean> acceptThread;
+
+  private FtpServer(TcpListener listener, WritableFileSystem fs, FtpServerConfig config) {
+    this.listener = listener;
+    this.fs = fs;
+    this.config = config;
+    this.running = new AtomicBool(false);
+    this.acceptThread = null;
+  }
+
+  /** Binds a new `FtpServer` to `host:port` serving `fs` with default settings. */
+  public static FtpServer bind(string host, ushort port, WritableFileSystem fs) {
+    return bind(host, port, fs, new FtpServerConfig());
+  }
+
+  /** Binds a new `FtpServer` to `host:port` serving `fs` with explicit `config`. */
+  public static FtpServer bind(string host, ushort port, WritableFileSystem fs, FtpServerConfig config) {
+    if (fs == null) {
+      throw new NullPointerException("fs must not be null.");
+    }
+    TcpListener l = TcpListener.bind(host, port);
+    return new FtpServer(l, fs, config != null ? config : new FtpServerConfig());
+  }
+
+  /** Local bound socket address (useful with ephemeral port `0`). */
+  public SocketAddr localAddr => listener.localAddr;
+
+  /** Starts the background accept loop thread. */
+  public synchronized void start() {
+    if (running.load()) {
+      return;
+    }
+    running.store(true);
+    acceptThread = spawn_run("mar-ftp-accept", () -> {
+      while (running.load()) {
+        try {
+          TcpStream client = listener.accept();
+          spawn_run("mar-ftp-conn", () -> {
+            handleSession(client);
+          }).detach();
+        } catch (Throwable ex) {
+          if (!running.load()) {
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  /** Stops the server and closes the listening socket. */
+  public synchronized void stop() {
+    running.store(false);
+    try {
+      listener.close();
+    } catch (Throwable ignored) {
+    }
+    if (acceptThread != null) {
+      try {
+        acceptThread.joinTimeout(Duration.ofSeconds(2l));
+      } catch (Throwable ignored) {
+      }
+      acceptThread = null;
+    }
+  }
+
+  @Override
+  public void close() {
+    stop();
+  }
+
+  private static string ftp_resolve_virtual_path(string cwd, string rawArg) {
+    string combined = rawArg.length == 0ul
+      ? cwd
+      : (((const ubyte*) rawArg.buffer)[0] == (ubyte) '/'
+          ? rawArg
+          : (cwd == "/" ? "/\{rawArg}" : "\{cwd}/\{rawArg}"));
+
+    string[] segs = split(combined, "/");
+    ArrayList<string> stack = new ArrayList<string>();
+    for (ulong i = 0ul; i < segs.length; i++) {
+      string s = segs[i];
+      if (s.length == 0ul || s == ".") {
+        continue;
+      }
+      if (s == "..") {
+        if (!stack.isEmpty()) {
+          stack.removeLast();
+        }
+      } else {
+        stack.add(s);
+      }
+    }
+    if (stack.isEmpty()) {
+      return "/";
+    }
+    StringBuilder sb = new StringBuilder(combined.length);
+    for (ulong i = 0ul; i < stack.size(); i++) {
+      sb.append('/');
+      sb.append(stack[i]);
+    }
+    return sb.toString();
+  }
+
+  private static void ftp_send_line(OutputStream outS, string line) {
+    outS.write(line);
+    outS.write("\r\n");
+    outS.flush();
+  }
+
+  private void handleSession(TcpStream sock) {
+    sock.setReadTimeout(config.readTimeout);
+    sock.setWriteTimeout(config.readTimeout);
+    sock.setNoDelay(true);
+
+    TlsStream tls = null;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+    boolean tlsActive = false;
+    boolean dataPrivate = false;
+
+    if (config.implicitTls && config.tlsConfig != null) {
+      try {
+        tls = TlsStream.wrapServer(sock, config.tlsConfig);
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+        tlsActive = true;
+        dataPrivate = true;
+      } catch (Throwable ex) {
+        sock.close();
+        return;
+      }
+    } else {
+      inS = new BufferedInputStream(sock.inputStream);
+      outS = new BufferedOutputStream(sock.outputStream);
+    }
+
+    TcpListener passiveListener = null;
+    boolean loggedIn = false;
+    string pendingUser = "";
+    string cwd = "/";
+    string pendingRenameFrom = "";
+
+    try {
+      ftp_send_line(outS, "220 \{config.banner}");
+
+      while (true) {
+        string? lineOpt = http_read_line(inS, FTP_MAX_LINE_BYTES);
+        if (lineOpt == null) {
+          break;
+        }
+        string line = trim(lineOpt!);
+        if (line.length == 0ul) {
+          continue;
+        }
+
+        string cmd;
+        string arg = "";
+        ulong? sp = index_of(line, " ");
+        if (sp == null) {
+          cmd = to_upper_ascii(line);
+        } else {
+          cmd = to_upper_ascii(slice_bytes(line, 0ul, sp!));
+          arg = slice_bytes(line, sp! + 1ul, line.length);
+        }
+
+        if (cmd == "QUIT") {
+          ftp_send_line(outS, "221 Goodbye.");
+          break;
+        }
+        if (cmd == "NOOP") {
+          ftp_send_line(outS, "200 OK");
+          continue;
+        }
+        if (cmd == "SYST") {
+          ftp_send_line(outS, "215 UNIX Type: L8");
+          continue;
+        }
+        if (cmd == "FEAT") {
+          StringBuilder feat = new StringBuilder(128ul);
+          feat.append("211-Features:\r\n");
+          feat.append(" UTF8\r\n");
+          feat.append(" SIZE\r\n");
+          if (config.allowEpsv) feat.append(" EPSV\r\n");
+          if (config.allowPasv) feat.append(" PASV\r\n");
+          if (config.tlsConfig != null) {
+            feat.append(" AUTH TLS\r\n");
+            feat.append(" PBSZ\r\n");
+            feat.append(" PROT\r\n");
+          }
+          feat.append("211 End\r\n");
+          outS.write(feat.toString());
+          outS.flush();
+          continue;
+        }
+        if (cmd == "AUTH") {
+          if (config.tlsConfig == null) {
+            ftp_send_line(outS, "502 TLS not configured");
+            continue;
+          }
+          if (tlsActive) {
+            ftp_send_line(outS, "503 TLS already active");
+            continue;
+          }
+          string mech = to_upper_ascii(trim(arg));
+          if (mech != "TLS" && mech != "SSL") {
+            ftp_send_line(outS, "504 Unsupported AUTH mechanism");
+            continue;
+          }
+          ftp_send_line(outS, "234 Proceed with TLS negotiation");
+          tls = TlsStream.wrapServer(sock, config.tlsConfig);
+          inS = new BufferedInputStream(tls.inputStream);
+          outS = new BufferedOutputStream(tls.outputStream);
+          tlsActive = true;
+          continue;
+        }
+        if (cmd == "PBSZ") {
+          if (!tlsActive) {
+            ftp_send_line(outS, "503 TLS required before PBSZ");
+          } else {
+            ftp_send_line(outS, "200 PBSZ=0");
+          }
+          continue;
+        }
+        if (cmd == "PROT") {
+          if (!tlsActive) {
+            ftp_send_line(outS, "503 TLS required before PROT");
+            continue;
+          }
+          string level = to_upper_ascii(trim(arg));
+          if (level == "P") {
+            dataPrivate = true;
+            ftp_send_line(outS, "200 Protection level set to Private");
+          } else if (level == "C") {
+            dataPrivate = false;
+            ftp_send_line(outS, "200 Protection level set to Clear");
+          } else {
+            ftp_send_line(outS, "536 Unsupported PROT level");
+          }
+          continue;
+        }
+        if (cmd == "USER") {
+          pendingUser = arg;
+          loggedIn = false;
+          ftp_send_line(outS, "331 Password required for \{pendingUser}");
+          continue;
+        }
+        if (cmd == "PASS") {
+          boolean ok = config.authenticator == null || config.authenticator.authenticate(pendingUser, arg);
+          if (ok) {
+            loggedIn = true;
+            ftp_send_line(outS, "230 User \{pendingUser} logged in");
+          } else {
+            loggedIn = false;
+            ftp_send_line(outS, "530 Login incorrect");
+          }
+          continue;
+        }
+
+        if (!loggedIn) {
+          ftp_send_line(outS, "530 Please login with USER and PASS");
+          continue;
+        }
+
+        if (cmd == "TYPE") {
+          string t = to_upper_ascii(trim(arg));
+          if (t == "I" || t == "A" || t == "A N" || t == "L 8") {
+            ftp_send_line(outS, "200 Type set to \{t}");
+          } else {
+            ftp_send_line(outS, "504 Unsupported TYPE");
+          }
+          continue;
+        }
+        if (cmd == "PWD" || cmd == "XPWD") {
+          ftp_send_line(outS, "257 \"\{cwd}\" is current directory");
+          continue;
+        }
+        if (cmd == "CWD") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          if (fs.isDir(Path(target))) {
+            cwd = target;
+            ftp_send_line(outS, "250 Directory changed to \{cwd}");
+          } else {
+            ftp_send_line(outS, "550 Directory not found: \{target}");
+          }
+          continue;
+        }
+        if (cmd == "CDUP") {
+          cwd = ftp_resolve_virtual_path(cwd, "..");
+          ftp_send_line(outS, "250 Directory changed to \{cwd}");
+          continue;
+        }
+        if (cmd == "MKD" || cmd == "XMKD") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          try {
+            fs.mkdir(Path(target));
+            ftp_send_line(outS, "257 \"\{target}\" created");
+          } catch (Throwable ex) {
+            ftp_send_line(outS, "550 Failed to create directory: \{ex.message}");
+          }
+          continue;
+        }
+        if (cmd == "RMD" || cmd == "XRMD") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          try {
+            if (!fs.isDir(Path(target))) {
+              ftp_send_line(outS, "550 Not a directory");
+            } else {
+              fs.delete(Path(target));
+              ftp_send_line(outS, "250 Directory removed");
+            }
+          } catch (Throwable ex) {
+            ftp_send_line(outS, "550 Failed to remove directory: \{ex.message}");
+          }
+          continue;
+        }
+        if (cmd == "DELE") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          try {
+            if (!fs.isFile(Path(target))) {
+              ftp_send_line(outS, "550 File not found");
+            } else {
+              fs.delete(Path(target));
+              ftp_send_line(outS, "250 File deleted");
+            }
+          } catch (Throwable ex) {
+            ftp_send_line(outS, "550 Failed to delete file: \{ex.message}");
+          }
+          continue;
+        }
+        if (cmd == "RNFR") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          if (fs.exists(Path(target))) {
+            pendingRenameFrom = target;
+            ftp_send_line(outS, "350 Ready for destination name");
+          } else {
+            pendingRenameFrom = "";
+            ftp_send_line(outS, "550 Source path not found");
+          }
+          continue;
+        }
+        if (cmd == "RNTO") {
+          if (pendingRenameFrom.length == 0ul) {
+            ftp_send_line(outS, "503 RNFR required first");
+            continue;
+          }
+          string dst = ftp_resolve_virtual_path(cwd, arg);
+          try {
+            fs.rename(Path(pendingRenameFrom), Path(dst));
+            pendingRenameFrom = "";
+            ftp_send_line(outS, "250 Rename successful");
+          } catch (Throwable ex) {
+            pendingRenameFrom = "";
+            ftp_send_line(outS, "550 Rename failed: \{ex.message}");
+          }
+          continue;
+        }
+        if (cmd == "SIZE") {
+          string target = ftp_resolve_virtual_path(cwd, arg);
+          try {
+            FileStat st = fs.stat(Path(target));
+            if (st.isFile) {
+              ftp_send_line(outS, "213 \{st.size}");
+            } else {
+              ftp_send_line(outS, "550 Not a regular file");
+            }
+          } catch (Throwable ex) {
+            ftp_send_line(outS, "550 File not found");
+          }
+          continue;
+        }
+        if (cmd == "EPSV") {
+          if (!config.allowEpsv) {
+            ftp_send_line(outS, "502 EPSV disabled");
+            continue;
+          }
+          if (passiveListener != null) {
+            passiveListener.close();
+            passiveListener = null;
+          }
+          SocketAddr bindIp = SocketAddr.of(listener.localAddr.ip, 0u16);
+          passiveListener = TcpListener.bind(bindIp);
+          passiveListener.setAcceptTimeout(config.readTimeout);
+          ushort dPort = passiveListener.localAddr.port;
+          ftp_send_line(outS, "229 Entering Extended Passive Mode (|||\{dPort}|)");
+          continue;
+        }
+        if (cmd == "PASV") {
+          if (!config.allowPasv) {
+            ftp_send_line(outS, "502 PASV disabled");
+            continue;
+          }
+          if (passiveListener != null) {
+            passiveListener.close();
+            passiveListener = null;
+          }
+          SocketAddr bindIp = SocketAddr.of(Ipv4Addr.LOCALHOST, 0u16);
+          if (listener.localAddr.ip.isV4) {
+            bindIp = SocketAddr.of(listener.localAddr.ip, 0u16);
+          }
+          passiveListener = TcpListener.bind(bindIp);
+          passiveListener.setAcceptTimeout(config.readTimeout);
+          Ipv4Addr v4 = passiveListener.localAddr.ip.asV4();
+          ushort dPort = passiveListener.localAddr.port;
+          ubyte p1 = (ubyte) ((dPort >> 8u16) & 0xFFu16);
+          ubyte p2 = (ubyte) (dPort & 0xFFu16);
+          ftp_send_line(outS, "227 Entering Passive Mode (\{v4.a},\{v4.b},\{v4.c},\{v4.d},\{p1},\{p2})");
+          continue;
+        }
+
+        if (cmd == "LIST" || cmd == "NLST" || cmd == "RETR" || cmd == "STOR" || cmd == "APPE") {
+          if (passiveListener == null) {
+            ftp_send_line(outS, "425 Use EPSV or PASV first");
+            continue;
+          }
+          TcpListener dl = passiveListener;
+          passiveListener = null;
+          try {
+            handleDataCommand(cmd, arg, cwd, dl, outS, dataPrivate);
+          } finally {
+            dl.close();
+          }
+          continue;
+        }
+
+        ftp_send_line(outS, "502 Command not implemented: \{cmd}");
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      if (passiveListener != null) {
+        passiveListener.close();
+      }
+      if (tls != null) {
+        tls.close();
+      } else {
+        sock.close();
+      }
+    }
+  }
+
+  private void handleDataCommand(
+      string cmd,
+      string arg,
+      string cwd,
+      TcpListener dl,
+      OutputStream ctrlOut,
+      boolean dataPrivate
+  ) {
+    string target = ftp_resolve_virtual_path(cwd, arg);
+
+    // Pre-validate read targets before opening data stream
+    if (cmd == "LIST" || cmd == "NLST") {
+      if (!fs.isDir(Path(target))) {
+        ftp_send_line(ctrlOut, "550 Directory not found");
+        return;
+      }
+    } else if (cmd == "RETR") {
+      if (!fs.isFile(Path(target))) {
+        ftp_send_line(ctrlOut, "550 File not found");
+        return;
+      }
+    }
+
+    ftp_send_line(ctrlOut, "150 Opening data connection");
+    TcpStream dataSock = dl.accept();
+    dataSock.setReadTimeout(config.readTimeout);
+    dataSock.setWriteTimeout(config.readTimeout);
+    TlsStream dataTls = null;
+
+    try {
+      InputStream dIn;
+      OutputStream dOut;
+      if (dataPrivate && config.tlsConfig != null) {
+        dataTls = TlsStream.wrapServer(dataSock, config.tlsConfig);
+        dIn = dataTls.inputStream;
+        dOut = dataTls.outputStream;
+      } else {
+        dIn = dataSock.inputStream;
+        dOut = dataSock.outputStream;
+      }
+
+      if (cmd == "LIST") {
+        DirEntry[] entries = fs.list(Path(target));
+        StringBuilder sb = new StringBuilder(256ul);
+        for (ulong i = 0ul; i < entries.length; i++) {
+          DirEntry e = entries[i];
+          if (e.isDirectory) {
+            sb.append("drwxr-xr-x 1 mar mar 0 Jan 01 00:00 ");
+            sb.append(e.name);
+            sb.append("\r\n");
+          } else {
+            ulong sz = fs.stat(e.path).size;
+            sb.append("-rw-r--r-- 1 mar mar ");
+            sb.append("\{sz}");
+            sb.append(" Jan 01 00:00 ");
+            sb.append(e.name);
+            sb.append("\r\n");
+          }
+        }
+        string listing = sb.toString();
+        if (listing.length > 0ul) {
+          dOut.write(listing);
+        }
+        dOut.flush();
+      } else if (cmd == "NLST") {
+        DirEntry[] entries = fs.list(Path(target));
+        StringBuilder sb = new StringBuilder(128ul);
+        for (ulong i = 0ul; i < entries.length; i++) {
+          sb.append(entries[i].name);
+          sb.append("\r\n");
+        }
+        string names = sb.toString();
+        if (names.length > 0ul) {
+          dOut.write(names);
+        }
+        dOut.flush();
+      } else if (cmd == "RETR") {
+        try (InputStream fileIn = fs.openRead(Path(target))) {
+          fileIn.transferTo(dOut);
+          dOut.flush();
+        }
+      } else if (cmd == "STOR" || cmd == "APPE") {
+        FileOpenMode mode = cmd == "APPE" ? FileOpenMode.APPEND : FileOpenMode.TRUNCATE;
+        try (OutputStream fileOut = fs.openWrite(Path(target), mode)) {
+          ubyte[] scratch = new ubyte[8192];
+          while (true) {
+            ulong n = dIn.read((byte*) scratch.buffer, 0ul, scratch.length);
+            if (n == 0ul) {
+              break;
+            }
+            fileOut.write((const byte*) scratch.buffer, 0ul, n);
+          }
+          fileOut.flush();
+        }
+      }
+
+      if (dataTls != null) {
+        dataTls.close();
+        dataTls = null;
+      } else {
+        dataSock.close();
+      }
+      ftp_send_line(ctrlOut, "226 Transfer complete");
+    } catch (Throwable ex) {
+      if (dataTls != null) {
+        dataTls.close();
+      } else if (!dataSock.isClosed) {
+        dataSock.close();
+      }
+      ftp_send_line(ctrlOut, "451 Transfer aborted: \{ex.message}");
+    }
+  }
+}

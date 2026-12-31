@@ -245,3 +245,206 @@ public class ProxyException extends NetException {
     this.statusVal = statusCode;
   }
 }
+/**
+ * Thrown when parsing or resolving a malformed URL or URI.
+ *
+ * @since 0.1.7
+ */
+public class UrlException extends NetException {
+  /** Constructs a new `UrlException` with a diagnostic message. */
+  public UrlException(string message) {
+    super(message);
+  }
+}
+
+/**
+ * Thrown when an HTTP protocol violation, malformed message, limit overflow,
+ * redirect loop, or multipart framing error occurs.
+ *
+ * @since 0.1.7
+ */
+public class HttpException extends NetException {
+  private int statusVal;
+
+  /** Associated HTTP status code (e.g. `400`, `413`, `502`), or `0` if none. */
+  public int statusCode => statusVal;
+
+  /** Constructs a new `HttpException` with a diagnostic message. */
+  public HttpException(string message) {
+    super(message);
+    this.statusVal = 0;
+  }
+
+  /** Constructs a new `HttpException` with a message and HTTP status code. */
+  public HttpException(string message, int statusCode) {
+    super(message, statusCode);
+    this.statusVal = statusCode;
+  }
+
+  /** Constructs a new `HttpException` wrapping an underlying cause. */
+  public HttpException(string message, Throwable cause) {
+    super(message, cause);
+    this.statusVal = 0;
+  }
+}
+
+/**
+ * Thrown when a WebSocket handshake, frame header, masking rule, or protocol
+ * invariant fails (RFC 6455).
+ *
+ * @since 0.1.7
+ */
+public class WebSocketException extends NetException {
+  private ushort closeVal;
+
+  /** Associated RFC 6455 close status code (e.g. `1002`), or `0` if none. */
+  public ushort closeCode => closeVal;
+
+  /** Constructs a new `WebSocketException` with a diagnostic message. */
+  public WebSocketException(string message) {
+    super(message);
+    this.closeVal = 0u16;
+  }
+
+  /** Constructs a new `WebSocketException` with a message and RFC 6455 close code. */
+  public WebSocketException(string message, ushort closeCode) {
+    super(message, (int) closeCode);
+    this.closeVal = closeCode;
+  }
+}
+/**
+ * Thrown when HPACK header compression or decompression fails (RFC 7541),
+ * such as invalid Huffman codes, out-of-range indices, or header list overflow.
+ *
+ * @since 0.1.7
+ */
+public class HpackException extends HttpException {
+  /** Constructs a new `HpackException` with a diagnostic message. */
+  public HpackException(string message) {
+    super(message, 400);
+  }
+}
+
+/**
+ * Thrown when an HTTP/2 connection or stream error occurs (RFC 9113), carrying
+ * the RFC 9113 error code (`h2ErrorCode`) and optional `streamId`.
+ *
+ * @since 0.1.7
+ */
+public class Http2Exception extends HttpException {
+  private uint h2CodeVal;
+  private uint streamIdVal;
+
+  /** RFC 9113 32-bit HTTP/2 error code (e.g. `0x1` PROTOCOL_ERROR, `0x8` CANCEL). */
+  public uint h2ErrorCode => h2CodeVal;
+
+  /** Associated HTTP/2 stream identifier (`0` for connection-level errors). */
+  public uint streamId => streamIdVal;
+
+  /** Constructs a connection-level `Http2Exception`. */
+  public Http2Exception(string message, uint h2ErrorCode) {
+    super(message, (int) h2ErrorCode);
+    this.h2CodeVal = h2ErrorCode;
+    this.streamIdVal = 0u32;
+  }
+
+  /** Constructs a stream- or connection-level `Http2Exception`. */
+  public Http2Exception(string message, uint h2ErrorCode, uint streamId) {
+    super(message, (int) h2ErrorCode);
+    this.h2CodeVal = h2ErrorCode;
+    this.streamIdVal = streamId;
+  }
+}
+/**
+ * Thrown when an FTP or FTPS command fails, returns a negative 4xx/5xx reply,
+ * violates CRLF framing safety, or encounters a passive data channel error
+ * (RFC 959 / RFC 4217).
+ *
+ * @since 0.1.7
+ */
+public class FtpException extends NetException {
+  private int replyVal;
+
+  /** Three-digit RFC 959 FTP reply code (e.g. `530`, `550`, `425`), or `0` if none. */
+  public int replyCode => replyVal;
+
+  /** Constructs a new `FtpException` with a diagnostic message. */
+  public FtpException(string message) {
+    super(message);
+    this.replyVal = 0;
+  }
+
+  /** Constructs a new `FtpException` with a message and FTP reply code. */
+  public FtpException(string message, int replyCode) {
+    super(message, replyCode);
+    this.replyVal = replyCode;
+  }
+
+  /** Constructs a new `FtpException` wrapping an underlying cause. */
+  public FtpException(string message, Throwable cause) {
+    super(message, cause);
+    this.replyVal = 0;
+  }
+}
+/**
+ * Thrown when a QUIC v1 transport handshake, packet decryption, header
+ * protection, stream framing, or connection close error occurs (RFC 9000 / 9001).
+ *
+ * @since 0.1.7
+ */
+public class QuicException extends NetException {
+  private ulong qCodeVal;
+  private boolean appErrVal;
+
+  /** RFC 9000 62-bit QUIC transport or application error code. */
+  public ulong quicErrorCode => qCodeVal;
+
+  /** `true` if this error originated from the application layer (e.g. HTTP/3). */
+  public boolean isApplicationError => appErrVal;
+
+  public QuicException(string message) {
+    super(message);
+    this.qCodeVal = 0ul;
+    this.appErrVal = false;
+  }
+
+  public QuicException(string message, ulong errorCode) {
+    super(message, (int) errorCode);
+    this.qCodeVal = errorCode;
+    this.appErrVal = false;
+  }
+
+  public QuicException(string message, ulong errorCode, boolean isApplicationError) {
+    super(message, (int) errorCode);
+    this.qCodeVal = errorCode;
+    this.appErrVal = isApplicationError;
+  }
+}
+
+/**
+ * Thrown when an HTTP/3 or QPACK framing/protocol error occurs (RFC 9114 / 9204).
+ *
+ * @since 0.1.7
+ */
+public class Http3Exception extends HttpException {
+  private ulong h3CodeVal;
+  private ulong streamIdVal;
+
+  /** RFC 9114 HTTP/3 error code (e.g. `0x0100` H3_NO_ERROR, `0x0106` H3_FRAME_ERROR). */
+  public ulong h3ErrorCode => h3CodeVal;
+
+  /** Associated QUIC stream ID (`0` for connection-level errors). */
+  public ulong streamId => streamIdVal;
+
+  public Http3Exception(string message, ulong h3ErrorCode) {
+    super(message, (int) h3ErrorCode);
+    this.h3CodeVal = h3ErrorCode;
+    this.streamIdVal = 0ul;
+  }
+
+  public Http3Exception(string message, ulong h3ErrorCode, ulong streamId) {
+    super(message, (int) h3ErrorCode);
+    this.h3CodeVal = h3ErrorCode;
+    this.streamIdVal = streamId;
+  }
+}

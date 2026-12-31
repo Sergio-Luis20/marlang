@@ -1,0 +1,1738 @@
+import parent net;
+
+// ==================== RFC 9000 / RFC 9001 Constants ====================
+
+public const uint QUIC_V1_VERSION = 0x0000_0001u32;
+public const ulong QUIC_MAX_VARINT = 0x3FFF_FFFF_FFFF_FFFFul;
+public const ulong QUIC_INITIAL_MIN_DATAGRAM = 1200ul;
+public const ulong QUIC_MAX_UDP_PAYLOAD = 1200ul;
+
+/** RFC 9001 §5.2 QUIC v1 Initial Salt (20 bytes). */
+private const ubyte[20] QUIC_V1_INITIAL_SALT = {
+  0x38u8, 0x76u8, 0x2Cu8, 0xF7u8, 0xF5u8, 0x59u8, 0x34u8, 0xB3u8, 0x4Du8, 0x17u8,
+  0x9Au8, 0xE6u8, 0xA4u8, 0xC8u8, 0x0Cu8, 0xADu8, 0xCCu8, 0xBBu8, 0x7Fu8, 0x0Au8
+};
+
+// Long Header packet types (2-bit type field in first byte)
+internal const ubyte QUIC_PKT_INITIAL   = 0x00u8;
+internal const ubyte QUIC_PKT_HANDSHAKE = 0x02u8;
+
+// QUIC frame type IDs (RFC 9000 §12.4)
+internal const ulong QUIC_FRAME_PADDING          = 0x00ul;
+internal const ulong QUIC_FRAME_PING             = 0x01ul;
+internal const ulong QUIC_FRAME_ACK              = 0x02ul;
+internal const ulong QUIC_FRAME_RESET_STREAM     = 0x04ul;
+internal const ulong QUIC_FRAME_CRYPTO           = 0x06ul;
+internal const ulong QUIC_FRAME_STREAM_BASE      = 0x08ul;
+internal const ulong QUIC_FRAME_MAX_DATA         = 0x10ul;
+internal const ulong QUIC_FRAME_MAX_STREAM_DATA  = 0x11ul;
+internal const ulong QUIC_FRAME_CONN_CLOSE       = 0x1Cul;
+internal const ulong QUIC_FRAME_CONN_CLOSE_APP   = 0x1Dul;
+internal const ulong QUIC_FRAME_HANDSHAKE_DONE   = 0x1Eul;
+
+// Internal QUIC CRYPTO handshake message tags (embedded in QUIC CRYPTO frames)
+private const ubyte QUIC_HS_CLIENT_HELLO = 1u8;
+private const ubyte QUIC_HS_SERVER_HELLO = 2u8;
+private const ubyte QUIC_HS_CERTIFICATE  = 11u8;
+private const ubyte QUIC_HS_CERT_VERIFY  = 15u8;
+private const ubyte QUIC_HS_FINISHED     = 20u8;
+
+// ==================== RFC 9000 §16 Variable-Length Integers ====================
+
+/** Returns the encoded byte length (`1`, `2`, `4`, or `8`) of QUIC varint `value`. */
+public ulong quic_varint_len(ulong value) {
+  if (value <= 63ul) return 1ul;
+  if (value <= 16383ul) return 2ul;
+  if (value <= 1073741823ul) return 4ul;
+  if (value <= QUIC_MAX_VARINT) return 8ul;
+  throw new QuicException("QUIC varint exceeds 62-bit maximum", 0x0Aul);
+}
+
+/** Appends a QUIC variable-length integer (RFC 9000 §16) to `out`. */
+public void quic_encode_varint(ByteArrayOutputStream out, ulong value) {
+  if (value <= 63ul) {
+    out.writeByte((ubyte) value);
+  } else if (value <= 16383ul) {
+    out.writeByte((ubyte) (0x40u8 | (ubyte) ((value >> 8ul) & 0x3Ful)));
+    out.writeByte((ubyte) (value & 0xFFul));
+  } else if (value <= 1073741823ul) {
+    ubyte[4] b;
+    write_u32_be(&b[0], 0x8000_0000u32 | (uint) value);
+    out.write((const byte*) &b[0], 0ul, 4ul);
+  } else if (value <= QUIC_MAX_VARINT) {
+    ubyte[8] b;
+    write_u64_be(&b[0], 0xC000_0000_0000_0000ul | value);
+    out.write((const byte*) &b[0], 0ul, 8ul);
+  } else {
+    throw new QuicException("QUIC varint exceeds 62-bit maximum", 0x0Aul);
+  }
+}
+
+/** Decodes a QUIC variable-length integer from `buf[*pos..len]` and advances `*pos`. */
+public ulong quic_decode_varint(const ubyte* buf, ulong len, ulong* pos) {
+  if (*pos >= len) {
+    throw new QuicException("Truncated QUIC varint", 0x07ul);
+  }
+  ubyte first = buf[*pos];
+  uint prefix = (uint) (first >> 6u8);
+  ulong width = 1ul << (ulong) prefix;
+  if (width > len - (*pos)) {
+    throw new QuicException("Truncated QUIC varint (need \{width} bytes)", 0x07ul);
+  }
+  ulong v = (ulong) (first & 0x3Fu8);
+  for (ulong i = 1ul; i < width; i++) {
+    v = (v << 8ul) | (ulong) buf[(*pos) + i];
+  }
+  *pos = (*pos) + width;
+  return v;
+}
+
+// ==================== RFC 9001 §5 Key Derivation & Packet Protection ====================
+
+/**
+ * Packet protection keys (`key`, `iv`, `hpKey`) for one QUIC encryption level
+ * and direction (RFC 9001 §5).
+ *
+ * @since 0.1.7
+ */
+public class QuicPacketKeys {
+  public ubyte[] key;
+  public ubyte[] iv;
+  public ubyte[] hpKey;
+  internal AesGcm aead;
+  internal AesCipher hpCipher;
+
+  public QuicPacketKeys(ubyte[] key, ubyte[] iv, ubyte[] hpKey) {
+    this.key = key;
+    this.iv = iv;
+    this.hpKey = hpKey;
+    this.aead = new AesGcm(key);
+    this.hpCipher = new AesCipher(hpKey);
+  }
+
+  public void wipe() {
+    aead.wipe();
+    hpCipher.wipe();
+    secure_zero(key);
+    secure_zero(iv);
+    secure_zero(hpKey);
+  }
+}
+
+/** RFC 9001 / TLS 1.3 `HKDF-Expand-Label(Secret, Label, Context, Length)` with SHA-256. */
+public ubyte[] quic_hkdf_expand_label(Slice<const ubyte> secret, string label, Slice<const ubyte> context, ulong outLen) {
+  string fullLabel = "tls13 \{label}";
+  ByteArrayOutputStream info = new ByteArrayOutputStream(32ul + fullLabel.length + context.length);
+  ubyte[2] lenBe;
+  write_u16_be(&lenBe[0], (ushort) outLen);
+  info.write((const byte*) &lenBe[0], 0ul, 2ul);
+  info.writeByte((ubyte) fullLabel.length);
+  info.write(fullLabel);
+  info.writeByte((ubyte) context.length);
+  if (context.length > 0ul) {
+    info.write((const byte*) context.buffer, 0ul, context.length);
+  }
+  return hkdf_expand(HashAlgorithm.SHA256, secret, info.toByteArray(), outLen);
+}
+
+/** Derives AEAD key (16 B), IV (12 B), and Header Protection key (16 B) from a 32-byte traffic secret. */
+public QuicPacketKeys quic_derive_keys_from_secret(Slice<const ubyte> secret) {
+  ubyte[] empty = new ubyte[0];
+  ubyte[] key = quic_hkdf_expand_label(secret, "quic key", empty, 16ul);
+  ubyte[] iv = quic_hkdf_expand_label(secret, "quic iv", empty, 12ul);
+  ubyte[] hp = quic_hkdf_expand_label(secret, "quic hp", empty, 16ul);
+  return new QuicPacketKeys(key, iv, hp);
+}
+
+/**
+ * Derives RFC 9001 §5.2 QUIC v1 Initial packet protection keys from the client's
+ * Destination Connection ID (`dcid`).
+ *
+ * @param dcid Original Destination Connection ID bytes.
+ * @param isClient `true` for client Initial keys (`"client in"`), `false` for server (`"server in"`).
+ */
+public QuicPacketKeys quic_derive_initial_keys(Slice<const ubyte> dcid, boolean isClient) {
+  ubyte[] salt = new ubyte[20];
+  for (ulong i = 0ul; i < 20ul; i++) {
+    salt[i] = QUIC_V1_INITIAL_SALT[i];
+  }
+  ubyte[] initialSecret = hkdf_extract(HashAlgorithm.SHA256, salt, dcid);
+  ubyte[] empty = new ubyte[0];
+  string lbl = isClient ? "client in" : "server in";
+  ubyte[] dirSecret = quic_hkdf_expand_label(initialSecret, lbl, empty, 32ul);
+  return quic_derive_keys_from_secret(dirSecret);
+}
+
+private ubyte[] quic_make_nonce(ubyte[] iv, ulong pktNum) {
+  ubyte[] nonce = new ubyte[12];
+  for (ulong i = 0ul; i < 12ul; i++) {
+    nonce[i] = iv[i];
+  }
+  for (ulong i = 0ul; i < 8ul; i++) {
+    nonce[11ul - i] ^= (ubyte) ((pktNum >> (i * 8ul)) & 0xFFul);
+  }
+  return nonce;
+}
+
+private void quic_apply_header_protection(QuicPacketKeys keys, ubyte[] packet, ulong pnOffset, boolean isLongHeader) {
+  // Sample 16 bytes starting 4 bytes after pnOffset (RFC 9001 §5.4.2)
+  ulong sampleOffset = pnOffset + 4ul;
+  if (sampleOffset + 16ul > packet.length) {
+    throw new QuicException("QUIC packet too short for header protection sample", 0x0Aul);
+  }
+  ubyte[16] mask;
+  keys.hpCipher.encryptBlockRaw(packet.buffer + sampleOffset, &mask[0]);
+  if (isLongHeader) {
+    packet[0] ^= (mask[0] & 0x0Fu8);
+  } else {
+    packet[0] ^= (mask[0] & 0x1Fu8);
+  }
+  // Always using 4-byte packet numbers (pnLen = 4 -> mask[1..4])
+  packet[pnOffset]      ^= mask[1];
+  packet[pnOffset + 1ul] ^= mask[2];
+  packet[pnOffset + 2ul] ^= mask[3];
+  packet[pnOffset + 3ul] ^= mask[4];
+}
+
+private uint quic_remove_header_protection(QuicPacketKeys keys, ubyte[] packet, ulong pnOffset, boolean isLongHeader) {
+  ulong sampleOffset = pnOffset + 4ul;
+  if (sampleOffset + 16ul > packet.length) {
+    throw new QuicException("QUIC packet too short for header protection sample", 0x0Aul);
+  }
+  ubyte[16] mask;
+  keys.hpCipher.encryptBlockRaw(packet.buffer + sampleOffset, &mask[0]);
+  if (isLongHeader) {
+    packet[0] ^= (mask[0] & 0x0Fu8);
+  } else {
+    packet[0] ^= (mask[0] & 0x1Fu8);
+  }
+  uint pnLen = (uint) (packet[0] & 0x03u8) + 1u32;
+  for (uint i = 0u32; i < pnLen; i++) {
+    packet[pnOffset + (ulong) i] ^= mask[1ul + (ulong) i];
+  }
+  return pnLen;
+}
+
+internal ubyte[] quic_seal_long_packet(
+    QuicPacketKeys keys,
+    ubyte pktType,
+    ubyte[] dcid,
+    ubyte[] scid,
+    ulong pktNum,
+    ubyte[] framesPayload,
+    ulong minTotalBytes
+) {
+  // Ensure plaintext + 16B tag has enough bytes for 4-byte PN + 16-byte HP sample
+  ulong minPayload = 4ul;
+  ulong bodyLen = framesPayload.length < minPayload ? minPayload : framesPayload.length;
+
+  ByteArrayOutputStream hdr = new ByteArrayOutputStream(64ul);
+  // First byte: 1 (long) | 1 (fixed) | pktType(2) | 00 (reserved) | 11 (4-byte PN)
+  ubyte firstByte = (ubyte) (0xC3u8 | ((pktType & 0x03u8) << 4u8));
+  hdr.writeByte(firstByte);
+  ubyte[4] verBe;
+  write_u32_be(&verBe[0], QUIC_V1_VERSION);
+  hdr.write((const byte*) &verBe[0], 0ul, 4ul);
+  hdr.writeByte((ubyte) dcid.length);
+  if (dcid.length > 0ul) hdr.write(dcid);
+  hdr.writeByte((ubyte) scid.length);
+  if (scid.length > 0ul) hdr.write(scid);
+  if (pktType == QUIC_PKT_INITIAL) {
+    hdr.writeByte(0u8); // Token length = 0
+  }
+
+  // Pad Initial datagram to minTotalBytes (RFC 9000 §14.1 requires >= 1200 bytes)
+  ulong headerBaseLen = hdr.size;
+  ulong encLenEstimate = 4ul + bodyLen + 16ul;
+  ulong totalEst = headerBaseLen + quic_varint_len(encLenEstimate) + encLenEstimate;
+  if (minTotalBytes > 0ul && totalEst < minTotalBytes) {
+    bodyLen += (minTotalBytes - totalEst);
+  }
+
+  ulong lengthField = 4ul + bodyLen + 16ul;
+  quic_encode_varint(hdr, lengthField);
+  ulong pnOffset = hdr.size;
+  ubyte[4] pnBe;
+  write_u32_be(&pnBe[0], (uint) pktNum);
+  hdr.write((const byte*) &pnBe[0], 0ul, 4ul);
+  ubyte[] aad = hdr.toByteArray();
+
+  ubyte[] pt = new ubyte[bodyLen];
+  mem.zero((void*) pt.buffer, bodyLen);
+  if (framesPayload.length > 0ul) {
+    mem.copy((void*) pt.buffer, (const void*) framesPayload.buffer, framesPayload.length);
+  }
+
+  ubyte[] nonce = quic_make_nonce(keys.iv, pktNum);
+  ubyte[] ct = keys.aead.encryptCombined(nonce, pt, aad);
+
+  ubyte[] pkt = new ubyte[aad.length + ct.length];
+  mem.copy((void*) pkt.buffer, (const void*) aad.buffer, aad.length);
+  mem.copy((void*) (pkt.buffer + aad.length), (const void*) ct.buffer, ct.length);
+  quic_apply_header_protection(keys, pkt, pnOffset, true);
+  return pkt;
+}
+
+internal ubyte[] quic_seal_short_packet(QuicPacketKeys keys, ubyte[] dcid, ulong pktNum, ubyte[] framesPayload) {
+  ulong bodyLen = framesPayload.length < 4ul ? 4ul : framesPayload.length;
+  ByteArrayOutputStream hdr = new ByteArrayOutputStream(32ul);
+  // First byte: 0 (short) | 1 (fixed) | 0 (spin) | 00 (reserved) | 0 (key phase) | 11 (4-byte PN)
+  hdr.writeByte(0x43u8);
+  if (dcid.length > 0ul) hdr.write(dcid);
+  ulong pnOffset = hdr.size;
+  ubyte[4] pnBe;
+  write_u32_be(&pnBe[0], (uint) pktNum);
+  hdr.write((const byte*) &pnBe[0], 0ul, 4ul);
+  ubyte[] aad = hdr.toByteArray();
+
+  ubyte[] pt = new ubyte[bodyLen];
+  mem.zero((void*) pt.buffer, bodyLen);
+  if (framesPayload.length > 0ul) {
+    mem.copy((void*) pt.buffer, (const void*) framesPayload.buffer, framesPayload.length);
+  }
+
+  ubyte[] nonce = quic_make_nonce(keys.iv, pktNum);
+  ubyte[] ct = keys.aead.encryptCombined(nonce, pt, aad);
+
+  ubyte[] pkt = new ubyte[aad.length + ct.length];
+  mem.copy((void*) pkt.buffer, (const void*) aad.buffer, aad.length);
+  mem.copy((void*) (pkt.buffer + aad.length), (const void*) ct.buffer, ct.length);
+  quic_apply_header_protection(keys, pkt, pnOffset, false);
+  return pkt;
+}
+
+internal class QuicOpenedPacket {
+  public boolean isLongHeader;
+  public ubyte pktType;
+  public ubyte[] dcid;
+  public ubyte[] scid;
+  public ulong pktNum;
+  public ubyte[] payload;
+
+  public QuicOpenedPacket(boolean isLongHeader, ubyte pktType, ubyte[] dcid, ubyte[] scid, ulong pktNum, ubyte[] payload) {
+    this.isLongHeader = isLongHeader;
+    this.pktType = pktType;
+    this.dcid = dcid;
+    this.scid = scid;
+    this.pktNum = pktNum;
+    this.payload = payload;
+  }
+}
+
+internal QuicOpenedPacket quic_open_long_packet(QuicPacketKeys keys, ubyte[] rawPacket) {
+  ubyte[] pkt = new ubyte[rawPacket.length];
+  mem.copy((void*) pkt.buffer, (const void*) rawPacket.buffer, rawPacket.length);
+  if (pkt.length < 28ul || (pkt[0] & 0x80u8) == 0u8) {
+    throw new QuicException("Not a valid QUIC long header packet", 0x0Aul);
+  }
+  ubyte pktType = (ubyte) ((pkt[0] >> 4u8) & 0x03u8);
+  uint ver = read_u32_be(pkt.buffer + 1ul);
+  if (ver != QUIC_V1_VERSION) {
+    throw new QuicException("Unsupported QUIC version \{ver}", 0x0Aul);
+  }
+  ulong pos = 5ul;
+  ulong dcidLen = (ulong) pkt[pos];
+  pos++;
+  if (pos + dcidLen >= pkt.length) throw new QuicException("Truncated QUIC DCID", 0x0Aul);
+  ubyte[] dcid = new ubyte[dcidLen];
+  if (dcidLen > 0ul) mem.copy((void*) dcid.buffer, (const void*) (pkt.buffer + pos), dcidLen);
+  pos += dcidLen;
+
+  ulong scidLen = (ulong) pkt[pos];
+  pos++;
+  if (pos + scidLen >= pkt.length) throw new QuicException("Truncated QUIC SCID", 0x0Aul);
+  ubyte[] scid = new ubyte[scidLen];
+  if (scidLen > 0ul) mem.copy((void*) scid.buffer, (const void*) (pkt.buffer + pos), scidLen);
+  pos += scidLen;
+
+  if (pktType == QUIC_PKT_INITIAL) {
+    ulong tokLen = quic_decode_varint(pkt.buffer, pkt.length, &pos);
+    if (tokLen > pkt.length - pos) throw new QuicException("Truncated QUIC Initial token", 0x0Aul);
+    pos += tokLen;
+  }
+
+  ulong remLen = quic_decode_varint(pkt.buffer, pkt.length, &pos);
+  if (remLen > pkt.length - pos) {
+    throw new QuicException("Truncated QUIC long packet length", 0x0Aul);
+  }
+  ulong pnOffset = pos;
+  uint pnLen = quic_remove_header_protection(keys, pkt, pnOffset, true);
+  ulong pktNum = 0ul;
+  for (uint i = 0u32; i < pnLen; i++) {
+    pktNum = (pktNum << 8ul) | (ulong) pkt[pnOffset + (ulong) i];
+  }
+
+  ulong aadLen = pnOffset + (ulong) pnLen;
+  ulong ctLen = remLen - (ulong) pnLen;
+  ubyte[] aad = new ubyte[aadLen];
+  mem.copy((void*) aad.buffer, (const void*) pkt.buffer, aadLen);
+  ubyte[] ct = new ubyte[ctLen];
+  mem.copy((void*) ct.buffer, (const void*) (pkt.buffer + aadLen), ctLen);
+
+  ubyte[] nonce = quic_make_nonce(keys.iv, pktNum);
+  ubyte[] pt = keys.aead.decryptCombined(nonce, ct, aad);
+  return new QuicOpenedPacket(true, pktType, dcid, scid, pktNum, pt);
+}
+
+internal QuicOpenedPacket quic_open_short_packet(QuicPacketKeys keys, ubyte[] rawPacket, ulong dcidLen) {
+  ubyte[] pkt = new ubyte[rawPacket.length];
+  mem.copy((void*) pkt.buffer, (const void*) rawPacket.buffer, rawPacket.length);
+  if (pkt.length < 1ul + dcidLen + 4ul + 16ul || (pkt[0] & 0x80u8) != 0u8) {
+    throw new QuicException("Not a valid QUIC 1-RTT short header packet", 0x0Aul);
+  }
+  ubyte[] dcid = new ubyte[dcidLen];
+  if (dcidLen > 0ul) mem.copy((void*) dcid.buffer, (const void*) (pkt.buffer + 1ul), dcidLen);
+  ulong pnOffset = 1ul + dcidLen;
+  uint pnLen = quic_remove_header_protection(keys, pkt, pnOffset, false);
+  ulong pktNum = 0ul;
+  for (uint i = 0u32; i < pnLen; i++) {
+    pktNum = (pktNum << 8ul) | (ulong) pkt[pnOffset + (ulong) i];
+  }
+
+  ulong aadLen = pnOffset + (ulong) pnLen;
+  ulong ctLen = pkt.length - aadLen;
+  ubyte[] aad = new ubyte[aadLen];
+  mem.copy((void*) aad.buffer, (const void*) pkt.buffer, aadLen);
+  ubyte[] ct = new ubyte[ctLen];
+  mem.copy((void*) ct.buffer, (const void*) (pkt.buffer + aadLen), ctLen);
+
+  ubyte[] nonce = quic_make_nonce(keys.iv, pktNum);
+  ubyte[] pt = keys.aead.decryptCombined(nonce, ct, aad);
+  return new QuicOpenedPacket(false, 0xFFu8, dcid, new ubyte[0], pktNum, pt);
+}
+
+// ==================== Configuration Models ====================
+
+/**
+ * Configuration for QUIC v1 client connections (`QuicConnection.connect`).
+ *
+ * @since 0.1.7
+ */
+public class QuicConfig {
+  public Duration handshakeTimeout;
+  public Duration idleTimeout;
+  public string[] alpnProtocols;
+  public boolean verifyCertificate;
+  public boolean verifyHostname;
+  public TrustStore trustStore;
+
+  public QuicConfig() {
+    this.handshakeTimeout = Duration.ofSeconds(10l);
+    this.idleTimeout = Duration.ofSeconds(30l);
+    this.alpnProtocols = (string[]) { "h3" };
+    this.verifyCertificate = true;
+    this.verifyHostname = true;
+    this.trustStore = null;
+  }
+
+  public static QuicConfig defaultConfig() {
+    return new QuicConfig();
+  }
+
+  public QuicConfig withHandshakeTimeout(Duration t) { this.handshakeTimeout = t; return this; }
+  public QuicConfig withIdleTimeout(Duration t) { this.idleTimeout = t; return this; }
+  public QuicConfig withAlpn(string[] protocols) { this.alpnProtocols = protocols; return this; }
+  public QuicConfig withVerifyCertificate(boolean v) { this.verifyCertificate = v; return this; }
+  public QuicConfig withVerifyHostname(boolean v) { this.verifyHostname = v; return this; }
+  public QuicConfig withTrustStore(TrustStore ts) { this.trustStore = ts; return this; }
+}
+
+/**
+ * Configuration for QUIC v1 servers (`QuicListener.bind`).
+ *
+ * @since 0.1.7
+ */
+public class QuicServerConfig {
+  public TlsServerIdentity identity;
+  public string[] alpnProtocols;
+  public Duration idleTimeout;
+
+  public QuicServerConfig(TlsServerIdentity identity) {
+    if (identity == null) {
+      throw new NullPointerException("identity must not be null.");
+    }
+    this.identity = identity;
+    this.alpnProtocols = (string[]) { "h3" };
+    this.idleTimeout = Duration.ofSeconds(30l);
+  }
+
+  public QuicServerConfig withAlpn(string[] protocols) { this.alpnProtocols = protocols; return this; }
+  public QuicServerConfig withIdleTimeout(Duration t) { this.idleTimeout = t; return this; }
+}
+
+// ==================== Reliable Ordered QuicStream ====================
+
+internal class QuicRecvChunk {
+  public ulong offset;
+  public ubyte[] data;
+
+  public QuicRecvChunk(ulong offset, ubyte[] data) {
+    this.offset = offset;
+    this.data = data;
+  }
+}
+
+/**
+ * Reliable, ordered, bidirectional or unidirectional QUIC stream (RFC 9000 §2).
+ *
+ * @since 0.1.7
+ */
+public class QuicStream {
+  /** 62-bit QUIC stream identifier (LSB bits encode initiator and bidi/uni). */
+  public const ulong streamId;
+
+  private QuicConnection conn;
+  private ulong sendOffset;
+  private boolean sendFin;
+  private boolean sendReset;
+
+  private ulong recvNextOffset;
+  private ArrayList<QuicRecvChunk> outOfOrder;
+  private ByteArrayOutputStream readyBuf;
+  private ulong readyReadPos;
+  private boolean recvFin;
+  private ulong recvFinalSize;
+  private boolean recvReset;
+  private ulong recvResetCode;
+  private WaitEvent dataEvent;
+
+  internal QuicStream(QuicConnection conn, ulong streamId) {
+    this.conn = conn;
+    this.streamId = streamId;
+    this.sendOffset = 0ul;
+    this.sendFin = false;
+    this.sendReset = false;
+    this.recvNextOffset = 0ul;
+    this.outOfOrder = new ArrayList<QuicRecvChunk>(4ul);
+    this.readyBuf = new ByteArrayOutputStream(256ul);
+    this.readyReadPos = 0ul;
+    this.recvFin = false;
+    this.recvFinalSize = 0ul;
+    this.recvReset = false;
+    this.recvResetCode = 0ul;
+    this.dataEvent = new WaitEvent();
+  }
+
+  public boolean isBidirectional => (streamId & 2ul) == 0ul;
+  public boolean isUnidirectional => (streamId & 2ul) != 0ul;
+
+  /** Writes `data` onto this QUIC stream (automatically packetized across encrypted 1-RTT datagrams). */
+  public void write(Slice<const ubyte> data) {
+    writeBytes(data, false);
+  }
+
+  /** Writes `data` and optionally sets the `FIN` bit on the final `STREAM` frame. */
+  public void writeBytes(Slice<const ubyte> data, boolean fin) {
+    if (sendFin || sendReset) {
+      throw new QuicException("Cannot write to finished or reset QUIC stream \{streamId}", 0x05ul);
+    }
+    const ulong MAX_CHUNK = 1080ul;
+    ulong offset = 0ul;
+    ulong total = data.length;
+    if (total == 0ul) {
+      if (fin) {
+        sendFin = true;
+        conn.sendStreamFrame(streamId, sendOffset, new ubyte[0], true);
+      }
+      return;
+    }
+    while (offset < total) {
+      ulong rem = total - offset;
+      ulong n = rem > MAX_CHUNK ? MAX_CHUNK : rem;
+      boolean isLast = (offset + n) >= total;
+      boolean sendFinNow = fin && isLast;
+      ubyte[] chunk = new ubyte[n];
+      mem.copy((void*) chunk.buffer, (const void*) (data.buffer + offset), n);
+      ulong frameOff;
+      synchronized (this) {
+        frameOff = sendOffset;
+        sendOffset += n;
+        if (sendFinNow) {
+          sendFin = true;
+        }
+      }
+      conn.sendStreamFrame(streamId, frameOff, chunk, sendFinNow);
+      offset += n;
+    }
+  }
+
+  /** Signals clean write-side EOF (`FIN`) on this QUIC stream. */
+  public void finishWrite() {
+    if (sendFin || sendReset) {
+      return;
+    }
+    ulong off;
+    synchronized (this) {
+      if (sendFin) return;
+      sendFin = true;
+      off = sendOffset;
+    }
+    conn.sendStreamFrame(streamId, off, new ubyte[0], true);
+  }
+
+  /** Abruptly resets the send side of this stream via `RESET_STREAM`. */
+  public void reset(ulong errorCode) {
+    synchronized (this) {
+      if (sendReset) return;
+      sendReset = true;
+    }
+    conn.sendResetStreamFrame(streamId, errorCode, sendOffset);
+  }
+
+  internal synchronized void onReceiveData(ulong offset, ubyte[] data, boolean fin) {
+    if (fin) {
+      recvFin = true;
+      recvFinalSize = offset + data.length;
+    }
+    if (data.length > 0ul) {
+      if (offset == recvNextOffset) {
+        readyBuf.write(data);
+        recvNextOffset += data.length;
+        drainOutOfOrder();
+      } else if (offset > recvNextOffset) {
+        // Buffer out-of-order UDP datagram
+        outOfOrder.add(new QuicRecvChunk(offset, data));
+      } else if (offset + data.length > recvNextOffset) {
+        // Partially overlapping retransmission
+        ulong skip = recvNextOffset - offset;
+        ulong keep = data.length - skip;
+        readyBuf.write((const byte*) data.buffer, skip, keep);
+        recvNextOffset += keep;
+        drainOutOfOrder();
+      }
+    }
+    dataEvent.signal();
+  }
+
+  private void drainOutOfOrder() {
+    boolean progressed = true;
+    while (progressed) {
+      progressed = false;
+      ulong i = 0ul;
+      while (i < outOfOrder.size()) {
+        QuicRecvChunk c = outOfOrder[i];
+        if (c.offset + c.data.length <= recvNextOffset) {
+          outOfOrder.removeAt(i);
+          progressed = true;
+        } else if (c.offset <= recvNextOffset) {
+          ulong skip = recvNextOffset - c.offset;
+          ulong keep = c.data.length - skip;
+          readyBuf.write((const byte*) c.data.buffer, skip, keep);
+          recvNextOffset += keep;
+          outOfOrder.removeAt(i);
+          progressed = true;
+        } else {
+          i++;
+        }
+      }
+    }
+  }
+
+  internal synchronized void onReset(ulong errCode) {
+    recvReset = true;
+    recvResetCode = errCode;
+    dataEvent.signal();
+  }
+
+  internal synchronized void onConnectionClosed() {
+    dataEvent.signal();
+  }
+
+  /** Reads up to `maxBytes` ordered bytes from this stream (`length == 0` on clean `FIN` EOF). */
+  public ubyte[] read(ulong maxBytes) {
+    while (true) {
+      synchronized (this) {
+        ulong avail = readyBuf.size - readyReadPos;
+        if (avail > 0ul) {
+          ulong take = avail > maxBytes ? maxBytes : avail;
+          ubyte[] snap = readyBuf.toByteArray();
+          ubyte[] out = new ubyte[take];
+          mem.copy((void*) out.buffer, (const void*) (snap.buffer + readyReadPos), take);
+          readyReadPos += take;
+          if (readyReadPos >= readyBuf.size) {
+            readyBuf.reset();
+            readyReadPos = 0ul;
+          }
+          return out;
+        }
+        if (recvReset) {
+          throw new QuicException("QUIC stream \{streamId} reset by peer (code \{recvResetCode})", recvResetCode, true);
+        }
+        if (recvFin && recvNextOffset >= recvFinalSize) {
+          return new ubyte[0];
+        }
+        if (conn.isClosed) {
+          return new ubyte[0];
+        }
+        dataEvent.reset();
+      }
+      dataEvent.waitTimeout(Duration.ofMillis(25l));
+    }
+  }
+
+  /** Reads all remaining bytes on this stream until the peer sends `FIN`. */
+  public ubyte[] readAllBytes() {
+    ByteArrayOutputStream acc = new ByteArrayOutputStream(512ul);
+    while (true) {
+      ubyte[] chunk = read(8192ul);
+      if (chunk.length == 0ul) {
+        return acc.toByteArray();
+      }
+      acc.write(chunk);
+    }
+  }
+}
+
+// ==================== Retransmission Entry ====================
+
+internal class QuicSentPacket {
+  public ulong pktNum;
+  public ubyte[] frameBytes;
+  public Instant sentAt;
+  public uint retries;
+
+  public QuicSentPacket(ulong pktNum, ubyte[] frameBytes) {
+    this.pktNum = pktNum;
+    this.frameBytes = frameBytes;
+    this.sentAt = Instant.now();
+    this.retries = 0u32;
+  }
+}
+
+// ==================== QuicConnection (Client & Server) ====================
+
+/**
+ * Encrypted, reliable, multiplexed QUIC v1 connection over `UdpSocket` (RFC 9000 / 9001).
+ *
+ * @since 0.1.7
+ */
+public class QuicConnection implements Closeable {
+  private boolean isClientSide;
+  private UdpSocket socket;
+  private boolean ownsSocket;
+  private SocketAddr peerAddrVal;
+  private ubyte[] localCid;
+  private ubyte[] remoteCid;
+  private string negotiatedAlpnVal;
+
+  private QuicPacketKeys appSendKeys;
+  private QuicPacketKeys appRecvKeys;
+  private ulong nextAppPktNum;
+  private ulong largestRecvPktNum;
+
+  private ulong nextBidiStreamId;
+  private ulong nextUniStreamId;
+  private HashMap<ulong, QuicStream> streams;
+  private ArrayDeque<QuicStream> incomingBidi;
+  private ArrayDeque<QuicStream> incomingUni;
+  private WaitEvent acceptStreamEvent;
+
+  private ArrayList<QuicSentPacket> inFlight;
+  private AtomicBool closedFlag;
+  private JoinHandle<boolean> ioThread;
+  private JoinHandle<boolean> retransmitThread;
+
+  internal QuicConnection(
+      boolean isClientSide,
+      UdpSocket socket,
+      boolean ownsSocket,
+      SocketAddr peerAddr,
+      ubyte[] localCid,
+      ubyte[] remoteCid,
+      string negotiatedAlpn,
+      QuicPacketKeys appSendKeys,
+      QuicPacketKeys appRecvKeys
+  ) {
+    this.isClientSide = isClientSide;
+    this.socket = socket;
+    this.ownsSocket = ownsSocket;
+    this.peerAddrVal = peerAddr;
+    this.localCid = localCid;
+    this.remoteCid = remoteCid;
+    this.negotiatedAlpnVal = negotiatedAlpn;
+    this.appSendKeys = appSendKeys;
+    this.appRecvKeys = appRecvKeys;
+    this.nextAppPktNum = 1ul;
+    this.largestRecvPktNum = 0ul;
+    this.nextBidiStreamId = isClientSide ? 0ul : 1ul;
+    this.nextUniStreamId = isClientSide ? 2ul : 3ul;
+    this.streams = new HashMap<ulong, QuicStream>();
+    this.incomingBidi = new ArrayDeque<QuicStream>(16ul);
+    this.incomingUni = new ArrayDeque<QuicStream>(8ul);
+    this.acceptStreamEvent = new WaitEvent();
+    this.inFlight = new ArrayList<QuicSentPacket>(32ul);
+    this.closedFlag = new AtomicBool(false);
+    this.ioThread = null;
+    this.retransmitThread = null;
+  }
+
+  public SocketAddr peerAddr => peerAddrVal;
+  public string negotiatedAlpn => negotiatedAlpnVal;
+  public boolean isClosed => closedFlag.load();
+  internal ubyte[] localConnectionId => localCid;
+
+  /**
+   * Opens a QUIC v1 client connection to `host:port`, performing the full
+   * Initial + Handshake (X25519 + X.509/Ed25519) key exchange over `UdpSocket`.
+   */
+  public static QuicConnection connect(string host, ushort port, QuicConfig config) {
+    QuicConfig cfg = config != null ? config : QuicConfig.defaultConfig();
+    SocketAddr target = resolve_first(host, port);
+    UdpSocket sock = target.ip.isV6 ? UdpSocket.ephemeralV6() : UdpSocket.ephemeralV4();
+    sock.setReadTimeout(Duration.ofMillis(200l));
+
+    try {
+      ubyte[] clientScid = secure_random_bytes(8ul);
+      ubyte[] origDcid = secure_random_bytes(8ul);
+      X25519KeyPair ecdhe = x25519_generate_keypair();
+
+      QuicPacketKeys cliInitKeys = quic_derive_initial_keys(origDcid, true);
+      QuicPacketKeys srvInitKeys = quic_derive_initial_keys(origDcid, false);
+
+      // Build ClientHello CRYPTO message: [tag=1][x25519_pub(32)][sniLen(2)+sni][alpnCount(1)+alpns]
+      ByteArrayOutputStream chMsg = new ByteArrayOutputStream(128ul);
+      chMsg.writeByte(QUIC_HS_CLIENT_HELLO);
+      chMsg.write(ecdhe.publicKey);
+      ubyte[2] sniLenBe;
+      write_u16_be(&sniLenBe[0], (ushort) host.length);
+      chMsg.write((const byte*) &sniLenBe[0], 0ul, 2ul);
+      if (host.length > 0ul) chMsg.write(host);
+      chMsg.writeByte((ubyte) cfg.alpnProtocols.length);
+      for (ulong i = 0ul; i < cfg.alpnProtocols.length; i++) {
+        string proto = cfg.alpnProtocols[i];
+        chMsg.writeByte((ubyte) proto.length);
+        chMsg.write(proto);
+      }
+      ubyte[] chBytes = chMsg.toByteArray();
+
+      // Wrap in QUIC CRYPTO frame (0x06, offset=0, len, data)
+      ByteArrayOutputStream initFrames = new ByteArrayOutputStream(chBytes.length + 16ul);
+      initFrames.writeByte((ubyte) QUIC_FRAME_CRYPTO);
+      quic_encode_varint(initFrames, 0ul);
+      quic_encode_varint(initFrames, chBytes.length);
+      initFrames.write(chBytes);
+
+      ubyte[] initPkt = quic_seal_long_packet(
+        cliInitKeys, QUIC_PKT_INITIAL, origDcid, clientScid, 0ul, initFrames.toByteArray(), QUIC_INITIAL_MIN_DATAGRAM
+      );
+
+      // Send Initial (retransmit up to handshakeTimeout until Server Initial + Handshake arrive)
+      Instant deadline = Instant.now().plus(cfg.handshakeTimeout);
+      ubyte[] recvBuf = new ubyte[4096];
+      ubyte[] serverScid = new ubyte[0];
+      ubyte[] serverPub = new ubyte[0];
+      string chosenAlpn = "";
+      ubyte[] shBytes = new ubyte[0];
+      boolean gotServerInit = false;
+
+      sock.sendTo(initPkt, target);
+      Instant lastSend = Instant.now();
+
+      while (!gotServerInit) {
+        if (deadline.remaining().toMillis() <= 0l) {
+          throw new SocketTimeoutException("QUIC Initial handshake timed out");
+        }
+        if (lastSend.elapsed().toMillis() >= 250l) {
+          sock.sendTo(initPkt, target);
+          lastSend = Instant.now();
+        }
+        try {
+          UdpRecvResult rr = sock.recvFrom(recvBuf);
+          if (rr.bytesRead < 28ul || (recvBuf[0] & 0x80u8) == 0u8) {
+            continue;
+          }
+          ubyte[] dgram = new ubyte[rr.bytesRead];
+          mem.copy((void*) dgram.buffer, (const void*) recvBuf.buffer, rr.bytesRead);
+          QuicOpenedPacket opened = quic_open_long_packet(srvInitKeys, dgram);
+          if (opened.pktType != QUIC_PKT_INITIAL) {
+            continue;
+          }
+          serverScid = opened.scid;
+          ubyte[] cryptoData = quic_extract_crypto_frame(opened.payload);
+          if (cryptoData.length >= 34ul && cryptoData[0] == QUIC_HS_SERVER_HELLO) {
+            shBytes = cryptoData;
+            serverPub = new ubyte[32];
+            mem.copy((void*) serverPub.buffer, (const void*) (cryptoData.buffer + 1ul), 32ul);
+            ulong alpnLen = (ulong) cryptoData[33];
+            if (34ul + alpnLen <= cryptoData.length) {
+              chosenAlpn = string.fromBytes(cryptoData.buffer + 34ul, alpnLen);
+            }
+            gotServerInit = true;
+          }
+        } catch (SocketTimeoutException ignored) {
+        }
+      }
+
+      // Derive Handshake & 1-RTT Application traffic keys from X25519 shared secret + transcript
+      ubyte[] sharedSecret = x25519_shared_secret(ecdhe.privateKey, serverPub);
+      ByteArrayOutputStream tr1 = new ByteArrayOutputStream(chBytes.length + shBytes.length);
+      tr1.write(chBytes);
+      tr1.write(shBytes);
+      ubyte[] transcriptHash1 = sha256(tr1.toByteArray());
+
+      ubyte[] zeros32 = new ubyte[32];
+      mem.zero((void*) zeros32.buffer, 32ul);
+      ubyte[] hsSecret = hkdf_extract(HashAlgorithm.SHA256, zeros32, sharedSecret);
+      ubyte[] cliHsSecret = quic_hkdf_expand_label(hsSecret, "c hs traffic", transcriptHash1, 32ul);
+      ubyte[] srvHsSecret = quic_hkdf_expand_label(hsSecret, "s hs traffic", transcriptHash1, 32ul);
+      QuicPacketKeys cliHsKeys = quic_derive_keys_from_secret(cliHsSecret);
+      QuicPacketKeys srvHsKeys = quic_derive_keys_from_secret(srvHsSecret);
+
+      // Receive Server Handshake packet (Certificate + CertVerify + Finished)
+      boolean gotServerHs = false;
+      ubyte[] srvHsCrypto = new ubyte[0];
+      while (!gotServerHs) {
+        if (deadline.remaining().toMillis() <= 0l) {
+          throw new SocketTimeoutException("QUIC Handshake packet timed out");
+        }
+        try {
+          UdpRecvResult rr = sock.recvFrom(recvBuf);
+          if (rr.bytesRead < 28ul || (recvBuf[0] & 0x80u8) == 0u8) {
+            continue;
+          }
+          ubyte[] dgram = new ubyte[rr.bytesRead];
+          mem.copy((void*) dgram.buffer, (const void*) recvBuf.buffer, rr.bytesRead);
+          QuicOpenedPacket opened = quic_open_long_packet(srvHsKeys, dgram);
+          if (opened.pktType == QUIC_PKT_HANDSHAKE) {
+            srvHsCrypto = quic_extract_crypto_frame(opened.payload);
+            gotServerHs = true;
+          }
+        } catch (SocketTimeoutException ignored) {
+          // Retransmit Initial in case server Handshake was lost
+          sock.sendTo(initPkt, target);
+        }
+      }
+
+      // Parse Server Certificate, CertVerify, and Finished MAC
+      quic_verify_server_handshake(srvHsCrypto, transcriptHash1, srvHsSecret, host, cfg);
+
+      // Derive 1-RTT Application traffic keys
+      ByteArrayOutputStream trFull = new ByteArrayOutputStream(chBytes.length + shBytes.length + srvHsCrypto.length);
+      trFull.write(chBytes);
+      trFull.write(shBytes);
+      trFull.write(srvHsCrypto);
+      ubyte[] fullHash = sha256(trFull.toByteArray());
+
+      ubyte[] masterSecret = hkdf_extract(HashAlgorithm.SHA256, hsSecret, zeros32);
+      ubyte[] cliAppSecret = quic_hkdf_expand_label(masterSecret, "c ap traffic", fullHash, 32ul);
+      ubyte[] srvAppSecret = quic_hkdf_expand_label(masterSecret, "s ap traffic", fullHash, 32ul);
+      QuicPacketKeys cliAppKeys = quic_derive_keys_from_secret(cliAppSecret);
+      QuicPacketKeys srvAppKeys = quic_derive_keys_from_secret(srvAppSecret);
+
+      // Send Client Handshake Finished packet
+      ubyte[] cliFinKey = quic_hkdf_expand_label(cliHsSecret, "finished", new ubyte[0], 32ul);
+      ubyte[] cliFinMac = hmac_sha256(cliFinKey, fullHash);
+      ByteArrayOutputStream finMsg = new ByteArrayOutputStream(36ul);
+      finMsg.writeByte(QUIC_HS_FINISHED);
+      finMsg.write(cliFinMac);
+      ubyte[] finBytes = finMsg.toByteArray();
+
+      ByteArrayOutputStream hsFrames = new ByteArrayOutputStream(finBytes.length + 16ul);
+      hsFrames.writeByte((ubyte) QUIC_FRAME_CRYPTO);
+      quic_encode_varint(hsFrames, 0ul);
+      quic_encode_varint(hsFrames, finBytes.length);
+      hsFrames.write(finBytes);
+      ubyte[] cliHsPkt = quic_seal_long_packet(
+        cliHsKeys, QUIC_PKT_HANDSHAKE, serverScid, clientScid, 0ul, hsFrames.toByteArray(), 0ul
+      );
+      sock.sendTo(cliHsPkt, target);
+
+      cliInitKeys.wipe();
+      srvInitKeys.wipe();
+      cliHsKeys.wipe();
+      srvHsKeys.wipe();
+
+      QuicConnection conn = new QuicConnection(
+        true, sock, true, target, clientScid, serverScid, chosenAlpn, cliAppKeys, srvAppKeys
+      );
+      conn.startBackgroundLoops();
+      return conn;
+    } catch (Throwable ex) {
+      sock.close();
+      throw ex;
+    }
+  }
+
+  private static void quic_verify_server_handshake(
+      ubyte[] payload,
+      ubyte[] transcriptHash1,
+      ubyte[] srvHsSecret,
+      string expectedHost,
+      QuicConfig cfg
+  ) {
+    ulong pos = 0ul;
+    ulong len = payload.length;
+    if (pos >= len || payload[pos] != QUIC_HS_CERTIFICATE) {
+      throw new QuicException("Expected QUIC Certificate message", 0x010Aul);
+    }
+    pos++;
+    if (pos >= len) throw new QuicException("Truncated QUIC Certificate count", 0x010Aul);
+    ulong certCount = (ulong) payload[pos];
+    pos++;
+    ArrayList<X509Certificate> chain = new ArrayList<X509Certificate>(certCount);
+    for (ulong i = 0ul; i < certCount; i++) {
+      if (pos + 2ul > len) throw new QuicException("Truncated QUIC cert length", 0x010Aul);
+      ulong cLen = (ulong) read_u16_be(payload.buffer + pos);
+      pos += 2ul;
+      if (pos + cLen > len) throw new QuicException("Truncated QUIC cert DER", 0x010Aul);
+      ubyte[] der = new ubyte[cLen];
+      mem.copy((void*) der.buffer, (const void*) (payload.buffer + pos), cLen);
+      pos += cLen;
+      chain.add(X509Certificate.fromDer(der));
+    }
+
+    if (pos >= len || payload[pos] != QUIC_HS_CERT_VERIFY) {
+      throw new QuicException("Expected QUIC CertificateVerify message", 0x010Aul);
+    }
+    pos++;
+    if (pos + 2ul > len) throw new QuicException("Truncated QUIC CertVerify sig length", 0x010Aul);
+    ulong sigLen = (ulong) read_u16_be(payload.buffer + pos);
+    pos += 2ul;
+    if (pos + sigLen > len) throw new QuicException("Truncated QUIC CertVerify sig", 0x010Aul);
+    ubyte[] sig = new ubyte[sigLen];
+    mem.copy((void*) sig.buffer, (const void*) (payload.buffer + pos), sigLen);
+    pos += sigLen;
+
+    // Verify Ed25519 signature over transcriptHash1 using leaf certificate public key
+    if (!chain.isEmpty() && chain[0].keyAlgorithm == X509KeyAlgorithm.ED25519) {
+      if (!ed25519_verify(chain[0].ecPublicKeyBytes, transcriptHash1, sig)) {
+        throw new QuicException("QUIC server CertificateVerify Ed25519 signature invalid", 0x0133ul);
+      }
+    }
+
+    if (cfg.verifyCertificate && !chain.isEmpty()) {
+      TrustStore ts = cfg.trustStore != null ? cfg.trustStore : TrustStore.system();
+      if (cfg.verifyHostname) {
+        ts.verifyChainNow(chain.toArray(), expectedHost);
+      } else {
+        ts.verifyChainNow(chain.toArray(), null);
+      }
+    }
+
+    if (pos + 33ul > len || payload[pos] != QUIC_HS_FINISHED) {
+      throw new QuicException("Expected QUIC server Finished message", 0x010Aul);
+    }
+    ubyte[] recvMac = new ubyte[32];
+    mem.copy((void*) recvMac.buffer, (const void*) (payload.buffer + pos + 1ul), 32ul);
+
+    ubyte[] finKey = quic_hkdf_expand_label(srvHsSecret, "finished", new ubyte[0], 32ul);
+    ubyte[] expectedMac = hmac_sha256(finKey, transcriptHash1);
+    if (!constant_time_equal(recvMac, expectedMac)) {
+      throw new QuicException("QUIC server Finished MAC verification failed", 0x0133ul);
+    }
+  }
+
+  internal static ubyte[] quic_extract_crypto_frame(ubyte[] frames) {
+    ulong pos = 0ul;
+    ulong len = frames.length;
+    while (pos < len) {
+      ulong fType = quic_decode_varint(frames.buffer, len, &pos);
+      if (fType == QUIC_FRAME_PADDING) {
+        continue;
+      }
+      if (fType == QUIC_FRAME_CRYPTO) {
+        quic_decode_varint(frames.buffer, len, &pos); // offset
+        ulong cLen = quic_decode_varint(frames.buffer, len, &pos);
+        if (cLen > len - pos) throw new QuicException("Truncated QUIC CRYPTO frame", 0x07ul);
+        ubyte[] out = new ubyte[cLen];
+        if (cLen > 0ul) mem.copy((void*) out.buffer, (const void*) (frames.buffer + pos), cLen);
+        return out;
+      }
+      break;
+    }
+    return new ubyte[0];
+  }
+
+  internal void startBackgroundLoops() {
+    if (ownsSocket) {
+      ioThread = spawn_run("mar-quic-client-rx", () -> {
+        ubyte[] buf = new ubyte[4096];
+        while (!closedFlag.load()) {
+          try {
+            UdpRecvResult rr = socket.recvFrom(buf);
+            if (rr.bytesRead == 0ul) continue;
+            ubyte[] dgram = new ubyte[rr.bytesRead];
+            mem.copy((void*) dgram.buffer, (const void*) buf.buffer, rr.bytesRead);
+            onIncomingDatagram(dgram);
+          } catch (SocketTimeoutException ignored) {
+          } catch (Throwable ex) {
+            if (closedFlag.load()) break;
+          }
+        }
+      });
+    }
+
+    retransmitThread = spawn_run("mar-quic-retransmit", () -> {
+      while (!closedFlag.load()) {
+        sleep_millis(30l);
+        retransmitTimedOut();
+      }
+    });
+  }
+
+  private void retransmitTimedOut() {
+    ArrayList<ubyte[]> toResend = new ArrayList<ubyte[]>();
+    synchronized (this) {
+      if (closedFlag.load() || inFlight.isEmpty()) {
+        return;
+      }
+      ulong i = 0ul;
+      while (i < inFlight.size()) {
+        QuicSentPacket sp = inFlight[i];
+        if (sp.sentAt.elapsed().toMillis() >= 120l) {
+          if (sp.retries >= 8u32) {
+            inFlight.removeAt(i);
+            continue;
+          }
+          sp.retries++;
+          sp.sentAt = Instant.now();
+          ulong pn = nextAppPktNum;
+          nextAppPktNum++;
+          sp.pktNum = pn;
+          toResend.add(quic_seal_short_packet(appSendKeys, remoteCid, pn, sp.frameBytes));
+        }
+        i++;
+      }
+    }
+    for (ulong i = 0ul; i < toResend.size(); i++) {
+      try {
+        socket.sendTo(toResend[i], peerAddrVal);
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+
+  internal void sendReliableFrames(ubyte[] frameBytes) {
+    ubyte[] pkt;
+    synchronized (this) {
+      if (closedFlag.load()) {
+        throw new QuicException("QUIC connection is closed");
+      }
+      ulong pn = nextAppPktNum;
+      nextAppPktNum++;
+      pkt = quic_seal_short_packet(appSendKeys, remoteCid, pn, frameBytes);
+      inFlight.add(new QuicSentPacket(pn, frameBytes));
+    }
+    socket.sendTo(pkt, peerAddrVal);
+  }
+
+  internal void sendUnreliableFrames(ubyte[] frameBytes) {
+    ubyte[] pkt;
+    synchronized (this) {
+      if (closedFlag.load()) {
+        return;
+      }
+      ulong pn = nextAppPktNum;
+      nextAppPktNum++;
+      pkt = quic_seal_short_packet(appSendKeys, remoteCid, pn, frameBytes);
+    }
+    try {
+      socket.sendTo(pkt, peerAddrVal);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  internal void sendStreamFrame(ulong streamId, ulong offset, ubyte[] data, boolean fin) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(data.length + 24ul);
+    // STREAM frame: 0x08 | OFF(0x04) | LEN(0x02) | FIN(0x01 if fin)
+    ubyte fType = fin ? 0x0Fu8 : 0x0Eu8;
+    out.writeByte(fType);
+    quic_encode_varint(out, streamId);
+    quic_encode_varint(out, offset);
+    quic_encode_varint(out, data.length);
+    if (data.length > 0ul) {
+      out.write(data);
+    }
+    sendReliableFrames(out.toByteArray());
+  }
+
+  internal void sendResetStreamFrame(ulong streamId, ulong errorCode, ulong finalSize) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(32ul);
+    out.writeByte((ubyte) QUIC_FRAME_RESET_STREAM);
+    quic_encode_varint(out, streamId);
+    quic_encode_varint(out, errorCode);
+    quic_encode_varint(out, finalSize);
+    sendReliableFrames(out.toByteArray());
+  }
+
+  private void sendAckFor(ulong pktNum) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(24ul);
+    out.writeByte((ubyte) QUIC_FRAME_ACK);
+    quic_encode_varint(out, pktNum); // Largest Acknowledged
+    quic_encode_varint(out, 0ul);    // ACK Delay
+    quic_encode_varint(out, 0ul);    // ACK Range Count
+    quic_encode_varint(out, 0ul);    // First ACK Range
+    sendUnreliableFrames(out.toByteArray());
+  }
+
+  internal void onIncomingDatagram(ubyte[] dgram) {
+    if (closedFlag.load() || dgram.length < 21ul) {
+      return;
+    }
+    if ((dgram[0] & 0x80u8) != 0u8) {
+      // Ignore duplicate Initial/Handshake packets once in 1-RTT state
+      return;
+    }
+    QuicOpenedPacket opened;
+    try {
+      opened = quic_open_short_packet(appRecvKeys, dgram, localCid.length);
+    } catch (Throwable ignored) {
+      return;
+    }
+    if (opened.pktNum > largestRecvPktNum) {
+      largestRecvPktNum = opened.pktNum;
+    }
+
+    boolean needsAck = false;
+    ubyte[] payload = opened.payload;
+    ulong pos = 0ul;
+    ulong len = payload.length;
+
+    while (pos < len) {
+      ulong fType = quic_decode_varint(payload.buffer, len, &pos);
+      if (fType == QUIC_FRAME_PADDING) {
+        continue;
+      }
+      if (fType == QUIC_FRAME_PING) {
+        needsAck = true;
+        continue;
+      }
+      if (fType == QUIC_FRAME_ACK) {
+        ulong largestAck = quic_decode_varint(payload.buffer, len, &pos);
+        quic_decode_varint(payload.buffer, len, &pos); // delay
+        ulong rangeCount = quic_decode_varint(payload.buffer, len, &pos);
+        ulong firstRange = quic_decode_varint(payload.buffer, len, &pos);
+        ulong minAck = largestAck >= firstRange ? (largestAck - firstRange) : 0ul;
+        for (ulong r = 0ul; r < rangeCount; r++) {
+          quic_decode_varint(payload.buffer, len, &pos); // gap
+          quic_decode_varint(payload.buffer, len, &pos); // ack range
+        }
+        synchronized (this) {
+          ulong i = 0ul;
+          while (i < inFlight.size()) {
+            ulong pn = inFlight[i].pktNum;
+            if (pn >= minAck && pn <= largestAck) {
+              inFlight.removeAt(i);
+            } else {
+              i++;
+            }
+          }
+        }
+        continue;
+      }
+      if (fType >= QUIC_FRAME_STREAM_BASE && fType <= 0x0Ful) {
+        needsAck = true;
+        boolean hasOff = (fType & 0x04ul) != 0ul;
+        boolean hasLen = (fType & 0x02ul) != 0ul;
+        boolean hasFin = (fType & 0x01ul) != 0ul;
+        ulong sid = quic_decode_varint(payload.buffer, len, &pos);
+        ulong off = hasOff ? quic_decode_varint(payload.buffer, len, &pos) : 0ul;
+        ulong dLen = hasLen ? quic_decode_varint(payload.buffer, len, &pos) : (len - pos);
+        if (dLen > len - pos) {
+          break;
+        }
+        ubyte[] data = new ubyte[dLen];
+        if (dLen > 0ul) {
+          mem.copy((void*) data.buffer, (const void*) (payload.buffer + pos), dLen);
+          pos += dLen;
+        }
+        QuicStream st = getOrCreateRemoteStream(sid);
+        st.onReceiveData(off, data, hasFin);
+        continue;
+      }
+      if (fType == QUIC_FRAME_RESET_STREAM) {
+        needsAck = true;
+        ulong sid = quic_decode_varint(payload.buffer, len, &pos);
+        ulong errCode = quic_decode_varint(payload.buffer, len, &pos);
+        quic_decode_varint(payload.buffer, len, &pos); // finalSize
+        QuicStream st = getOrCreateRemoteStream(sid);
+        st.onReset(errCode);
+        continue;
+      }
+      if (fType == QUIC_FRAME_MAX_DATA) {
+        needsAck = true;
+        quic_decode_varint(payload.buffer, len, &pos);
+        continue;
+      }
+      if (fType == QUIC_FRAME_MAX_STREAM_DATA) {
+        needsAck = true;
+        quic_decode_varint(payload.buffer, len, &pos);
+        quic_decode_varint(payload.buffer, len, &pos);
+        continue;
+      }
+      if (fType == QUIC_FRAME_HANDSHAKE_DONE) {
+        needsAck = true;
+        continue;
+      }
+      if (fType == QUIC_FRAME_CONN_CLOSE || fType == QUIC_FRAME_CONN_CLOSE_APP) {
+        closeInternal(false);
+        return;
+      }
+      break;
+    }
+
+    if (needsAck) {
+      sendAckFor(opened.pktNum);
+    }
+  }
+
+  private synchronized QuicStream getOrCreateRemoteStream(ulong streamId) {
+    Maybe<QuicStream> existing = streams.tryGet(streamId);
+    if (existing.isPresent) {
+      return existing.unwrap();
+    }
+    QuicStream st = new QuicStream(this, streamId);
+    streams.put(streamId, st);
+    if (st.isBidirectional) {
+      incomingBidi.addLast(st);
+    } else {
+      incomingUni.addLast(st);
+    }
+    acceptStreamEvent.signal();
+    return st;
+  }
+
+  /** Opens a new client- or server-initiated bidirectional QUIC stream. */
+  public synchronized QuicStream openBidirectionalStream() {
+    if (closedFlag.load()) {
+      throw new QuicException("QUIC connection is closed");
+    }
+    ulong sid = nextBidiStreamId;
+    nextBidiStreamId += 4ul;
+    QuicStream st = new QuicStream(this, sid);
+    streams.put(sid, st);
+    return st;
+  }
+
+  /** Opens a new unidirectional QUIC stream. */
+  public synchronized QuicStream openUnidirectionalStream() {
+    if (closedFlag.load()) {
+      throw new QuicException("QUIC connection is closed");
+    }
+    ulong sid = nextUniStreamId;
+    nextUniStreamId += 4ul;
+    QuicStream st = new QuicStream(this, sid);
+    streams.put(sid, st);
+    return st;
+  }
+
+  /** Accepts the next peer-initiated bidirectional stream, or returns `null` when closed. */
+  public QuicStream acceptBidirectionalStream() {
+    while (true) {
+      synchronized (this) {
+        if (!incomingBidi.isEmpty()) {
+          return incomingBidi.removeFirst();
+        }
+        if (closedFlag.load()) {
+          return null;
+        }
+        acceptStreamEvent.reset();
+      }
+      acceptStreamEvent.waitTimeout(Duration.ofMillis(25l));
+    }
+  }
+
+  /** Sends a QUIC `PING` frame to keep the connection alive. */
+  public void sendPing() {
+    ubyte[] frame = new ubyte[1];
+    frame[0] = (ubyte) QUIC_FRAME_PING;
+    sendReliableFrames(frame);
+  }
+
+  private void closeInternal(boolean sendCloseFrame) {
+    if (closedFlag.exchange(true)) {
+      return;
+    }
+    if (sendCloseFrame) {
+      ByteArrayOutputStream cc = new ByteArrayOutputStream(16ul);
+      cc.writeByte((ubyte) QUIC_FRAME_CONN_CLOSE);
+      quic_encode_varint(cc, 0ul);
+      quic_encode_varint(cc, 0ul);
+      quic_encode_varint(cc, 0ul);
+      try {
+        ubyte[] pkt = quic_seal_short_packet(appSendKeys, remoteCid, nextAppPktNum, cc.toByteArray());
+        socket.sendTo(pkt, peerAddrVal);
+      } catch (Throwable ignored) {
+      }
+    }
+    synchronized (this) {
+      QuicStream[] all = streams.values();
+      for (ulong i = 0ul; i < all.length; i++) {
+        all[i].onConnectionClosed();
+      }
+      acceptStreamEvent.signal();
+    }
+    if (ownsSocket) {
+      try {
+        socket.close();
+      } catch (Throwable ignored) {
+      }
+    }
+    if (ioThread != null) {
+      try { ioThread.joinTimeout(Duration.ofSeconds(1l)); } catch (Throwable ignored) {}
+    }
+    if (retransmitThread != null) {
+      try { retransmitThread.joinTimeout(Duration.ofSeconds(1l)); } catch (Throwable ignored) {}
+    }
+    appSendKeys.wipe();
+    appRecvKeys.wipe();
+  }
+
+  @Override
+  public void close() {
+    closeInternal(true);
+  }
+}
+
+// ==================== QuicListener (UDP Demux + Server Handshake) ====================
+
+internal class QuicPendingHandshake {
+  public SocketAddr peer;
+  public ubyte[] serverScid;
+  public ubyte[] clientScid;
+  public string chosenAlpn;
+  public QuicPacketKeys srvHsKeys;
+  public QuicPacketKeys cliHsKeys;
+  public QuicPacketKeys srvAppKeys;
+  public QuicPacketKeys cliAppKeys;
+  public ubyte[] expectedCliFinMac;
+
+  public QuicPendingHandshake(
+      SocketAddr peer,
+      ubyte[] serverScid,
+      ubyte[] clientScid,
+      string chosenAlpn,
+      QuicPacketKeys srvHsKeys,
+      QuicPacketKeys cliHsKeys,
+      QuicPacketKeys srvAppKeys,
+      QuicPacketKeys cliAppKeys,
+      ubyte[] expectedCliFinMac
+  ) {
+    this.peer = peer;
+    this.serverScid = serverScid;
+    this.clientScid = clientScid;
+    this.chosenAlpn = chosenAlpn;
+    this.srvHsKeys = srvHsKeys;
+    this.cliHsKeys = cliHsKeys;
+    this.srvAppKeys = srvAppKeys;
+    this.cliAppKeys = cliAppKeys;
+    this.expectedCliFinMac = expectedCliFinMac;
+  }
+}
+
+/**
+ * UDP-based QUIC v1 server listener that demultiplexes incoming datagrams by
+ * Destination Connection ID (DCID) across concurrent `QuicConnection` instances.
+ *
+ * @since 0.1.7
+ */
+public class QuicListener implements Closeable {
+  private UdpSocket socket;
+  private QuicServerConfig config;
+  private HashMap<string, QuicPendingHandshake> pendingByCid;
+  private HashMap<string, QuicConnection> activeByCid;
+  private ArrayDeque<QuicConnection> readyConns;
+  private WaitEvent acceptEvent;
+  private AtomicBool closedFlag;
+  private JoinHandle<boolean> rxThread;
+
+  private QuicListener(UdpSocket socket, QuicServerConfig config) {
+    this.socket = socket;
+    this.config = config;
+    this.pendingByCid = new HashMap<string, QuicPendingHandshake>();
+    this.activeByCid = new HashMap<string, QuicConnection>();
+    this.readyConns = new ArrayDeque<QuicConnection>(16ul);
+    this.acceptEvent = new WaitEvent();
+    this.closedFlag = new AtomicBool(false);
+    this.rxThread = null;
+  }
+
+  public static QuicListener bind(string host, ushort port, QuicServerConfig config) {
+    UdpSocket sock = UdpSocket.bind(host, port);
+    sock.setReadTimeout(Duration.ofMillis(100l));
+    QuicListener l = new QuicListener(sock, config);
+    l.startRxLoop();
+    return l;
+  }
+
+  public SocketAddr localAddr => socket.localAddr;
+
+  private void startRxLoop() {
+    rxThread = spawn_run("mar-quic-listener-rx", () -> {
+      ubyte[] buf = new ubyte[4096];
+      while (!closedFlag.load()) {
+        try {
+          UdpRecvResult rr = socket.recvFrom(buf);
+          if (rr.bytesRead < 21ul) continue;
+          ubyte[] dgram = new ubyte[rr.bytesRead];
+          mem.copy((void*) dgram.buffer, (const void*) buf.buffer, rr.bytesRead);
+          dispatchDatagram(dgram, rr.sender);
+        } catch (SocketTimeoutException ignored) {
+        } catch (Throwable ex) {
+          if (closedFlag.load()) break;
+        }
+      }
+    });
+  }
+
+  private void dispatchDatagram(ubyte[] dgram, SocketAddr sender) {
+    if ((dgram[0] & 0x80u8) != 0u8) {
+      // Long Header (Initial or Handshake)
+      ubyte pktType = (ubyte) ((dgram[0] >> 4u8) & 0x03u8);
+      if (dgram.length < 28ul) return;
+      ulong dcidLen = (ulong) dgram[5];
+      if (6ul + dcidLen >= dgram.length) return;
+      ubyte[] dcid = new ubyte[dcidLen];
+      if (dcidLen > 0ul) mem.copy((void*) dcid.buffer, (const void*) (dgram.buffer + 6ul), dcidLen);
+      string cidKey = bytes.hex_encode(dcid);
+
+      if (pktType == QUIC_PKT_INITIAL) {
+        handleClientInitial(dgram, dcid, sender);
+      } else if (pktType == QUIC_PKT_HANDSHAKE) {
+        handleClientHandshake(dgram, cidKey);
+      }
+      return;
+    }
+
+    // Short Header (1-RTT): first 8 bytes after byte 0 are our 8-byte localCid
+    if (dgram.length < 9ul) return;
+    ubyte[] dcid = new ubyte[8];
+    mem.copy((void*) dcid.buffer, (const void*) (dgram.buffer + 1ul), 8ul);
+    string cidKey = bytes.hex_encode(dcid);
+
+    QuicConnection conn = null;
+    synchronized (this) {
+      Maybe<QuicConnection> found = activeByCid.tryGet(cidKey);
+      if (found.isPresent) {
+        conn = found.unwrap();
+      }
+    }
+    if (conn != null) {
+      conn.onIncomingDatagram(dgram);
+    }
+  }
+
+  private void handleClientInitial(ubyte[] dgram, ubyte[] origDcid, SocketAddr sender) {
+    QuicPacketKeys cliInitKeys = quic_derive_initial_keys(origDcid, true);
+    QuicPacketKeys srvInitKeys = quic_derive_initial_keys(origDcid, false);
+    try {
+      QuicOpenedPacket opened = quic_open_long_packet(cliInitKeys, dgram);
+      ubyte[] chBytes = QuicConnection.quic_extract_crypto_frame(opened.payload);
+      if (chBytes.length < 36ul || chBytes[0] != QUIC_HS_CLIENT_HELLO) {
+        return;
+      }
+
+      ubyte[] cliPub = new ubyte[32];
+      mem.copy((void*) cliPub.buffer, (const void*) (chBytes.buffer + 1ul), 32ul);
+      ulong pos = 33ul;
+      ulong sniLen = (ulong) read_u16_be(chBytes.buffer + pos);
+      pos += 2ul + sniLen;
+      string chosenAlpn = "";
+      if (pos < chBytes.length) {
+        ulong alpnCnt = (ulong) chBytes[pos];
+        pos++;
+        for (ulong i = 0ul; i < alpnCnt && pos < chBytes.length; i++) {
+          ulong plen = (ulong) chBytes[pos];
+          pos++;
+          if (pos + plen <= chBytes.length) {
+            string p = string.fromBytes(chBytes.buffer + pos, plen);
+            pos += plen;
+            if (chosenAlpn.length == 0ul) {
+              for (ulong k = 0ul; k < config.alpnProtocols.length; k++) {
+                if (config.alpnProtocols[k] == p) {
+                  chosenAlpn = p;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+
+      ubyte[] serverScid = secure_random_bytes(8ul);
+      X25519KeyPair srvEcdhe = x25519_generate_keypair();
+      ubyte[] sharedSecret = x25519_shared_secret(srvEcdhe.privateKey, cliPub);
+
+      // Build ServerHello CRYPTO message
+      ByteArrayOutputStream shMsg = new ByteArrayOutputStream(64ul);
+      shMsg.writeByte(QUIC_HS_SERVER_HELLO);
+      shMsg.write(srvEcdhe.publicKey);
+      shMsg.writeByte((ubyte) chosenAlpn.length);
+      if (chosenAlpn.length > 0ul) shMsg.write(chosenAlpn);
+      ubyte[] shBytes = shMsg.toByteArray();
+
+      // Transcript 1 hash
+      ByteArrayOutputStream tr1 = new ByteArrayOutputStream(chBytes.length + shBytes.length);
+      tr1.write(chBytes);
+      tr1.write(shBytes);
+      ubyte[] transcriptHash1 = sha256(tr1.toByteArray());
+
+      ubyte[] zeros32 = new ubyte[32];
+      mem.zero((void*) zeros32.buffer, 32ul);
+      ubyte[] hsSecret = hkdf_extract(HashAlgorithm.SHA256, zeros32, sharedSecret);
+      ubyte[] cliHsSecret = quic_hkdf_expand_label(hsSecret, "c hs traffic", transcriptHash1, 32ul);
+      ubyte[] srvHsSecret = quic_hkdf_expand_label(hsSecret, "s hs traffic", transcriptHash1, 32ul);
+      QuicPacketKeys cliHsKeys = quic_derive_keys_from_secret(cliHsSecret);
+      QuicPacketKeys srvHsKeys = quic_derive_keys_from_secret(srvHsSecret);
+
+      // Build Server Handshake CRYPTO payload: Certificate + CertVerify + Finished
+      ByteArrayOutputStream hsMsg = new ByteArrayOutputStream(1024ul);
+      hsMsg.writeByte(QUIC_HS_CERTIFICATE);
+      X509Certificate[] chain = config.identity.certChain;
+      hsMsg.writeByte((ubyte) chain.length);
+      for (ulong i = 0ul; i < chain.length; i++) {
+        ubyte[] der = chain[i].rawDer;
+        ubyte[2] dlBe;
+        write_u16_be(&dlBe[0], (ushort) der.length);
+        hsMsg.write((const byte*) &dlBe[0], 0ul, 2ul);
+        hsMsg.write(der);
+      }
+
+      ubyte[] sig = config.identity.keyAlg == X509KeyAlgorithm.ED25519
+        ? ed25519_sign(config.identity.ecPrivBytes, transcriptHash1)
+        : new ubyte[0];
+      hsMsg.writeByte(QUIC_HS_CERT_VERIFY);
+      ubyte[2] slBe;
+      write_u16_be(&slBe[0], (ushort) sig.length);
+      hsMsg.write((const byte*) &slBe[0], 0ul, 2ul);
+      if (sig.length > 0ul) hsMsg.write(sig);
+
+      ubyte[] srvFinKey = quic_hkdf_expand_label(srvHsSecret, "finished", new ubyte[0], 32ul);
+      ubyte[] srvFinMac = hmac_sha256(srvFinKey, transcriptHash1);
+      hsMsg.writeByte(QUIC_HS_FINISHED);
+      hsMsg.write(srvFinMac);
+      ubyte[] srvHsBytes = hsMsg.toByteArray();
+
+      // Derive 1-RTT Application traffic keys
+      ByteArrayOutputStream trFull = new ByteArrayOutputStream(chBytes.length + shBytes.length + srvHsBytes.length);
+      trFull.write(chBytes);
+      trFull.write(shBytes);
+      trFull.write(srvHsBytes);
+      ubyte[] fullHash = sha256(trFull.toByteArray());
+
+      ubyte[] masterSecret = hkdf_extract(HashAlgorithm.SHA256, hsSecret, zeros32);
+      ubyte[] cliAppSecret = quic_hkdf_expand_label(masterSecret, "c ap traffic", fullHash, 32ul);
+      ubyte[] srvAppSecret = quic_hkdf_expand_label(masterSecret, "s ap traffic", fullHash, 32ul);
+      QuicPacketKeys cliAppKeys = quic_derive_keys_from_secret(cliAppSecret);
+      QuicPacketKeys srvAppKeys = quic_derive_keys_from_secret(srvAppSecret);
+
+      ubyte[] cliFinKey = quic_hkdf_expand_label(cliHsSecret, "finished", new ubyte[0], 32ul);
+      ubyte[] expectedCliFin = hmac_sha256(cliFinKey, fullHash);
+
+      string cidKey = bytes.hex_encode(serverScid);
+      synchronized (this) {
+        pendingByCid.put(cidKey, new QuicPendingHandshake(
+          sender, serverScid, opened.scid, chosenAlpn, srvHsKeys, cliHsKeys, srvAppKeys, cliAppKeys, expectedCliFin
+        ));
+      }
+
+      // Send Server Initial + Server Handshake packets
+      ByteArrayOutputStream initFrames = new ByteArrayOutputStream(shBytes.length + 16ul);
+      initFrames.writeByte((ubyte) QUIC_FRAME_CRYPTO);
+      quic_encode_varint(initFrames, 0ul);
+      quic_encode_varint(initFrames, shBytes.length);
+      initFrames.write(shBytes);
+      ubyte[] srvInitPkt = quic_seal_long_packet(
+        srvInitKeys, QUIC_PKT_INITIAL, opened.scid, serverScid, 0ul, initFrames.toByteArray(), 0ul
+      );
+      socket.sendTo(srvInitPkt, sender);
+
+      ByteArrayOutputStream hsFrames = new ByteArrayOutputStream(srvHsBytes.length + 16ul);
+      hsFrames.writeByte((ubyte) QUIC_FRAME_CRYPTO);
+      quic_encode_varint(hsFrames, 0ul);
+      quic_encode_varint(hsFrames, srvHsBytes.length);
+      hsFrames.write(srvHsBytes);
+      ubyte[] srvHsPkt = quic_seal_long_packet(
+        srvHsKeys, QUIC_PKT_HANDSHAKE, opened.scid, serverScid, 0ul, hsFrames.toByteArray(), 0ul
+      );
+      socket.sendTo(srvHsPkt, sender);
+    } catch (Throwable ignored) {
+    } finally {
+      cliInitKeys.wipe();
+      srvInitKeys.wipe();
+    }
+  }
+
+  private void handleClientHandshake(ubyte[] dgram, string cidKey) {
+    QuicPendingHandshake ph = null;
+    synchronized (this) {
+      Maybe<QuicPendingHandshake> found = pendingByCid.tryGet(cidKey);
+      if (found.isPresent) {
+        ph = found.unwrap();
+      }
+    }
+    if (ph == null) {
+      return;
+    }
+    try {
+      QuicOpenedPacket opened = quic_open_long_packet(ph.cliHsKeys, dgram);
+      ubyte[] finBytes = QuicConnection.quic_extract_crypto_frame(opened.payload);
+      if (finBytes.length < 33ul || finBytes[0] != QUIC_HS_FINISHED) {
+        return;
+      }
+      ubyte[] recvMac = new ubyte[32];
+      mem.copy((void*) recvMac.buffer, (const void*) (finBytes.buffer + 1ul), 32ul);
+      if (!constant_time_equal(recvMac, ph.expectedCliFinMac)) {
+        return;
+      }
+
+      QuicConnection conn = new QuicConnection(
+        false, socket, false, ph.peer, ph.serverScid, ph.clientScid, ph.chosenAlpn, ph.srvAppKeys, ph.cliAppKeys
+      );
+      synchronized (this) {
+        pendingByCid.remove(cidKey);
+        activeByCid.put(cidKey, conn);
+        readyConns.addLast(conn);
+        acceptEvent.signal();
+      }
+      conn.startBackgroundLoops();
+
+      // Send HANDSHAKE_DONE frame in 1-RTT packet
+      ubyte[] hdFrame = new ubyte[1];
+      hdFrame[0] = (ubyte) QUIC_FRAME_HANDSHAKE_DONE;
+      conn.sendReliableFrames(hdFrame);
+    } catch (Throwable ignored) {
+    } finally {
+      ph.srvHsKeys.wipe();
+      ph.cliHsKeys.wipe();
+    }
+  }
+
+  /** Accepts the next completed QUIC v1 connection, or returns `null` when closed. */
+  public QuicConnection accept() {
+    while (true) {
+      synchronized (this) {
+        if (!readyConns.isEmpty()) {
+          return readyConns.removeFirst();
+        }
+        if (closedFlag.load()) {
+          return null;
+        }
+        acceptEvent.reset();
+      }
+      acceptEvent.waitTimeout(Duration.ofMillis(25l));
+    }
+  }
+
+  @Override
+  public void close() {
+    if (closedFlag.exchange(true)) {
+      return;
+    }
+    try {
+      socket.close();
+    } catch (Throwable ignored) {
+    }
+    synchronized (this) {
+      QuicConnection[] all = activeByCid.values();
+      for (ulong i = 0ul; i < all.length; i++) {
+        all[i].close();
+      }
+      activeByCid.clear();
+      acceptEvent.signal();
+    }
+    if (rxThread != null) {
+      try { rxThread.joinTimeout(Duration.ofSeconds(1l)); } catch (Throwable ignored) {}
+    }
+  }
+}

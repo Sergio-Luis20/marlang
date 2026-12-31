@@ -1,0 +1,652 @@
+import parent regex;
+
+internal const ulong RX_NO_SLOT = ulong.MAX_VALUE;
+
+// ==================== Shared Zero-Width Assertion Evaluation ====================
+
+@Inline(InlineMode.ALWAYS)
+internal boolean rx_eval_assert(RxAssertKind kind, const ubyte* buf, ulong len, ulong pos) {
+  if (kind == RxAssertKind.START_TEXT) {
+    return pos == 0ul;
+  }
+  if (kind == RxAssertKind.END_TEXT) {
+    return pos == len;
+  }
+  if (kind == RxAssertKind.END_TEXT_OPT_NL) {
+    return pos == len || (pos + 1ul == len && buf[pos] == 0x0Au8);
+  }
+  if (kind == RxAssertKind.START_LINE) {
+    return pos == 0ul || buf[pos - 1ul] == 0x0Au8;
+  }
+  if (kind == RxAssertKind.END_LINE) {
+    return pos == len || buf[pos] == 0x0Au8;
+  }
+  boolean leftWord = pos > 0ul && rx_is_word_char(rx_decode_prev_utf8(buf, len, pos));
+  boolean rightWord = false;
+  if (pos < len) {
+    ulong nextP = 0ul;
+    rightWord = rx_is_word_char(rx_decode_utf8(buf, len, pos, &nextP));
+  }
+  if (kind == RxAssertKind.WORD_BOUNDARY) {
+    return leftWord != rightWord;
+  }
+  return leftWord == rightWord;
+}
+
+@Inline(InlineMode.ALWAYS)
+internal boolean rx_inst_matches_cp(NfaInst inst, CharClass[] classes, uint cp) {
+  if (inst.op == NfaOp.CHAR) {
+    return cp == inst.cp1;
+  }
+  if (inst.op == NfaOp.CHAR_PAIR) {
+    return cp == inst.cp1 || cp == inst.cp2;
+  }
+  if (inst.op == NfaOp.CLASS) {
+    return classes[(ulong) inst.cp1].matches(cp);
+  }
+  if (inst.op == NfaOp.ANY) {
+    return cp != 0x0Au32;
+  }
+  if (inst.op == NfaOp.ANY_NL) {
+    return true;
+  }
+  return false;
+}
+
+// ==================== SIMD Literal Prefix Skipping ====================
+
+internal ulong? rx_find_candidate_offset(CompiledProgram prog, const ubyte* buf, ulong len, ulong fromPos) {
+  if (fromPos > len) {
+    return null;
+  }
+  ubyte[] pref = prog.literalPrefix;
+  if (pref.length > 0ul) {
+    if (pref.length > len - fromPos) {
+      return null;
+    }
+    ubyte first = pref[0];
+    ulong limit = len - pref.length;
+    ulong pos = fromPos;
+    while (pos <= limit) {
+      ulong? hit = simd_find_byte(buf + pos, limit - pos + 1ul, first);
+      if (hit == null) {
+        return null;
+      }
+      ulong cand = pos + hit!;
+      if (pref.length == 1ul || simd_equal_bytes(buf + cand + 1ul, pref.buffer + 1ul, pref.length - 1ul)) {
+        return cand;
+      }
+      pos = cand + 1ul;
+    }
+    return null;
+  }
+  if (prog.hasFirstBytePair) {
+    if (fromPos >= len) {
+      return null;
+    }
+    const ubyte* p = buf + fromPos;
+    ulong remLen = len - fromPos;
+    ubyte a = prog.firstByte1;
+    ubyte b = prog.firstByte2;
+    ulong i = 0ul;
+    unsafe {
+      if (remLen >= 16ul) {
+        U8x16 va = U8x16.splat(a);
+        U8x16 vb = U8x16.splat(b);
+        while (i + 16ul <= remLen) {
+          U8x16 chunk = U8x16.load(p + i);
+          SimdMask m = chunk.eq(va).or(chunk.eq(vb));
+          if (m.any) {
+            return fromPos + i + m.firstSet()!;
+          }
+          i += 16ul;
+        }
+      }
+      while (i < remLen) {
+        ubyte c = p[i];
+        if (c == a || c == b) {
+          return fromPos + i;
+        }
+        i++;
+      }
+    }
+    return null;
+  }
+  return fromPos;
+}
+
+// ==================== Lazy ASCII DFA Fast-Path (128-State Bitset, Bounded Cache) ====================
+
+internal int rx_try_ascii_dfa_is_match(CompiledProgram prog, const ubyte* buf, ulong len, ulong startPos, boolean fullMatch) {
+  // Returns: 1 = matched, 0 = not matched, -1 = fallback to full Unicode Thompson NFA
+  if (!prog.canUseAsciiDfa || prog.insts.length > 128ul) {
+    return -1;
+  }
+  NfaInst[] insts = prog.insts;
+  CharClass[] classes = prog.classes;
+  ulong numInsts = insts.length;
+
+  // Compute start NFA closure at startPos
+  ulong startLo = 0ul;
+  ulong startHi = 0ul;
+  ulong[] stack = new ulong[numInsts];
+  boolean startMatchMid = rx_dfa_add_closure(insts, stack, 0ul, startPos == 0ul, false, &startLo, &startHi);
+  if (!fullMatch && startMatchMid) {
+    return 1;
+  }
+  if (startPos == len) {
+    ulong endLo = 0ul;
+    ulong endHi = 0ul;
+    boolean endHit = rx_dfa_add_closure(insts, stack, 0ul, startPos == 0ul, true, &endLo, &endHi);
+    return endHit ? 1 : 0;
+  }
+
+  // Unanchored self-loop seed (after pos > 0, START_TEXT is false)
+  ulong seedLo = 0ul;
+  ulong seedHi = 0ul;
+  boolean seedMatchMid = false;
+  if (!fullMatch && !prog.anchoredStart) {
+    seedMatchMid = rx_dfa_add_closure(insts, stack, 0ul, false, false, &seedLo, &seedHi);
+    if (seedMatchMid) {
+      return 1;
+    }
+  }
+
+  // Bounded 128-state local DFA cache (stack/local only -> Regex remains 100% thread-safe!)
+  const ulong MAX_STATES = 128ul;
+  ulong[] stLo = new ulong[MAX_STATES];
+  ulong[] stHi = new ulong[MAX_STATES];
+  ubyte[] stMatch = new ubyte[MAX_STATES];
+  int[] trans = new int[MAX_STATES * 128ul];
+  for (ulong i = 0ul; i < trans.length; i++) {
+    trans[i] = -1;
+  }
+
+  ulong stateCount = 1ul;
+  stLo[0] = startLo;
+  stHi[0] = startHi;
+  stMatch[0] = startMatchMid ? 1u8 : 0u8;
+
+  int curState = 0;
+  ulong pos = startPos;
+
+  while (pos < len) {
+    // SIMD fast-skip when unanchored and currently back at empty/seed state
+    if (!fullMatch && !prog.anchoredStart && stLo[(ulong) curState] == seedLo && stHi[(ulong) curState] == seedHi
+        && (prog.literalPrefix.length > 0ul || prog.hasFirstBytePair)) {
+      ulong? nextCand = rx_find_candidate_offset(prog, buf, len, pos);
+      if (nextCand == null) {
+        return 0;
+      }
+      pos = nextCand!;
+    }
+
+    ubyte b = buf[pos];
+    if (b >= 128u8) {
+      return -1; // Non-ASCII byte -> fall back seamlessly to full Unicode Thompson NFA
+    }
+
+    ulong tIdx = ((ulong) curState) * 128ul + (ulong) b;
+    int nextState = trans[tIdx];
+    if (nextState == -1) {
+      // Compute DFA transition lazily
+      ulong curLo = stLo[(ulong) curState];
+      ulong curHi = stHi[(ulong) curState];
+      ulong nxtLo = 0ul;
+      ulong nxtHi = 0ul;
+      boolean hitMatch = false;
+      uint cp = (uint) b;
+
+      for (ulong pc = 0ul; pc < numInsts; pc++) {
+        boolean active = pc < 64ul
+          ? (((curLo >> pc) & 1ul) != 0ul)
+          : (((curHi >> (pc - 64ul)) & 1ul) != 0ul);
+        if (!active) {
+          continue;
+        }
+        NfaInst inst = insts[pc];
+        if (rx_inst_matches_cp(inst, classes, cp)) {
+          if (rx_dfa_add_closure(insts, stack, inst.out1, false, false, &nxtLo, &nxtHi)) {
+            hitMatch = true;
+          }
+        }
+      }
+
+      if (!fullMatch && !prog.anchoredStart) {
+        nxtLo |= seedLo;
+        nxtHi |= seedHi;
+      }
+
+      if (nxtLo == 0ul && nxtHi == 0ul) {
+        nextState = -2; // Dead state
+      } else {
+        // Find existing state or allocate new
+        int found = -1;
+        for (ulong s = 0ul; s < stateCount; s++) {
+          if (stLo[s] == nxtLo && stHi[s] == nxtHi) {
+            found = (int) s;
+            break;
+          }
+        }
+        if (found >= 0) {
+          nextState = found;
+        } else {
+          if (stateCount >= MAX_STATES) {
+            return -1; // Cache full -> fall back to Thompson NFA
+          }
+          nextState = (int) stateCount;
+          stLo[stateCount] = nxtLo;
+          stHi[stateCount] = nxtHi;
+          stMatch[stateCount] = hitMatch ? 1u8 : 0u8;
+          stateCount++;
+        }
+      }
+      trans[tIdx] = nextState;
+    }
+
+    if (nextState == -2) {
+      return 0;
+    }
+    if (!fullMatch && stMatch[(ulong) nextState] != 0u8) {
+      return 1;
+    }
+    curState = nextState;
+    pos++;
+  }
+
+  // Reached end of text (`pos == len`): check if MATCH is reachable with END_TEXT = true
+  if (stMatch[(ulong) curState] != 0u8) {
+    return 1;
+  }
+  ulong endLo = stLo[(ulong) curState];
+  ulong endHi = stHi[(ulong) curState];
+  for (ulong pc = 0ul; pc < numInsts; pc++) {
+    boolean active = pc < 64ul
+      ? (((endLo >> pc) & 1ul) != 0ul)
+      : (((endHi >> (pc - 64ul)) & 1ul) != 0ul);
+    if (active && rx_dfa_can_reach_match_at_end(insts, stack, pc)) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+internal boolean rx_dfa_add_closure(
+    NfaInst[] insts,
+    ulong[] stack,
+    ulong startPc,
+    boolean atStart,
+    boolean atEnd,
+    ulong* outLo,
+    ulong* outHi
+) {
+  ulong sp = 0ul;
+  stack[sp] = startPc;
+  sp++;
+  boolean matched = false;
+  while (sp > 0ul) {
+    sp--;
+    ulong pc = stack[sp];
+    if (pc < 64ul) {
+      if ((((*outLo) >> pc) & 1ul) != 0ul) {
+        continue;
+      }
+      *outLo = (*outLo) | (1ul << pc);
+    } else {
+      ulong bit = pc - 64ul;
+      if ((((*outHi) >> bit) & 1ul) != 0ul) {
+        continue;
+      }
+      *outHi = (*outHi) | (1ul << bit);
+    }
+
+    NfaInst inst = insts[pc];
+    if (inst.op == NfaOp.MATCH) {
+      matched = true;
+    } else if (inst.op == NfaOp.JMP || inst.op == NfaOp.SAVE) {
+      stack[sp] = inst.out1;
+      sp++;
+    } else if (inst.op == NfaOp.SPLIT) {
+      stack[sp] = inst.out2;
+      sp++;
+      stack[sp] = inst.out1;
+      sp++;
+    } else if (inst.op == NfaOp.ASSERT) {
+      boolean ok = (inst.assertKind == RxAssertKind.START_TEXT && atStart)
+        || (inst.assertKind == RxAssertKind.END_TEXT && atEnd);
+      if (ok) {
+        stack[sp] = inst.out1;
+        sp++;
+      }
+    }
+  }
+  return matched;
+}
+
+internal boolean rx_dfa_can_reach_match_at_end(NfaInst[] insts, ulong[] stack, ulong startPc) {
+  ulong lo = 0ul;
+  ulong hi = 0ul;
+  return rx_dfa_add_closure(insts, stack, startPc, false, true, &lo, &hi);
+}
+
+// ==================== Full Unicode Thompson NFA Boolean Engine ====================
+
+internal boolean rx_thompson_is_match(CompiledProgram prog, const ubyte* buf, ulong len, ulong startPos, boolean fullMatch) {
+  // Fast-path Lazy ASCII DFA when eligible
+  int dfaRes = rx_try_ascii_dfa_is_match(prog, buf, len, startPos, fullMatch);
+  if (dfaRes >= 0) {
+    return dfaRes == 1;
+  }
+
+  NfaInst[] insts = prog.insts;
+  CharClass[] classes = prog.classes;
+  ulong numInsts = insts.length;
+
+  ulong[] currList = new ulong[numInsts];
+  ulong[] nextList = new ulong[numInsts];
+  ulong[] stack = new ulong[numInsts];
+  ulong[] visGen = new ulong[numInsts];
+  for (ulong i = 0ul; i < numInsts; i++) {
+    visGen[i] = 0ul;
+  }
+  ulong gen = 1ul;
+  ulong currCount = 0ul;
+  ulong pos = startPos;
+
+  while (true) {
+    // Seed new match attempt at `pos` when unanchored (or at startPos only when anchored/fullMatch)
+    boolean shouldSeed = (pos == startPos) || (!fullMatch && !prog.anchoredStart);
+    if (shouldSeed) {
+      // SIMD skip when no active threads are running and we can prefilter
+      if (currCount == 0ul && !fullMatch && !prog.anchoredStart && (prog.literalPrefix.length > 0ul || prog.hasFirstBytePair)) {
+        ulong? cand = rx_find_candidate_offset(prog, buf, len, pos);
+        if (cand == null) {
+          return false;
+        }
+        pos = cand!;
+      }
+      if (rx_nfa_add_state(insts, stack, visGen, gen, currList, &currCount, 0ul, buf, len, pos)) {
+        if (!fullMatch || pos == len) {
+          return true;
+        }
+      }
+    }
+
+    if (pos >= len) {
+      return false;
+    }
+
+    if (currCount == 0ul) {
+      if (fullMatch || prog.anchoredStart) {
+        return false;
+      }
+      ulong nextP = 0ul;
+      rx_decode_utf8(buf, len, pos, &nextP);
+      pos = nextP;
+      gen++;
+      continue;
+    }
+
+    ulong nextPos = 0ul;
+    uint cp = rx_decode_utf8(buf, len, pos, &nextPos);
+    gen++;
+    ulong nextCount = 0ul;
+
+    for (ulong i = 0ul; i < currCount; i++) {
+      NfaInst inst = insts[currList[i]];
+      if (rx_inst_matches_cp(inst, classes, cp)) {
+        if (rx_nfa_add_state(insts, stack, visGen, gen, nextList, &nextCount, inst.out1, buf, len, nextPos)) {
+          if (!fullMatch || nextPos == len) {
+            return true;
+          }
+        }
+      }
+    }
+
+    ulong[] tmp = currList;
+    currList = nextList;
+    nextList = tmp;
+    currCount = nextCount;
+    pos = nextPos;
+  }
+}
+
+internal boolean rx_nfa_add_state(
+    NfaInst[] insts,
+    ulong[] stack,
+    ulong[] visGen,
+    ulong gen,
+    ulong[] list,
+    ulong* listCount,
+    ulong startPc,
+    const ubyte* buf,
+    ulong len,
+    ulong pos
+) {
+  ulong sp = 0ul;
+  stack[sp] = startPc;
+  sp++;
+  boolean matched = false;
+  while (sp > 0ul) {
+    sp--;
+    ulong pc = stack[sp];
+    if (visGen[pc] == gen) {
+      continue;
+    }
+    visGen[pc] = gen;
+    NfaInst inst = insts[pc];
+    if (inst.op == NfaOp.MATCH) {
+      matched = true;
+    } else if (inst.op == NfaOp.JMP || inst.op == NfaOp.SAVE) {
+      stack[sp] = inst.out1;
+      sp++;
+    } else if (inst.op == NfaOp.SPLIT) {
+      stack[sp] = inst.out2;
+      sp++;
+      stack[sp] = inst.out1;
+      sp++;
+    } else if (inst.op == NfaOp.ASSERT) {
+      if (rx_eval_assert(inst.assertKind, buf, len, pos)) {
+        stack[sp] = inst.out1;
+        sp++;
+      }
+    } else {
+      list[*listCount] = pc;
+      *listCount = (*listCount) + 1ul;
+    }
+  }
+  return matched;
+}
+
+// ==================== PikeVM (Linear-Time Leftmost-First Capture Engine) ====================
+
+internal class PikeThread {
+  public ulong pc;
+  public ulong[] slots;
+
+  public PikeThread(ulong pc, ulong[] slots) {
+    this.pc = pc;
+    this.slots = slots;
+  }
+}
+
+internal ulong[] rx_clone_slots(ulong[] src) {
+  ulong n = src.length;
+  ulong[] dst = new ulong[n];
+  for (ulong i = 0ul; i < n; i++) {
+    dst[i] = src[i];
+  }
+  return dst;
+}
+
+internal void rx_copy_slots(ulong[] dst, ulong[] src) {
+  for (ulong i = 0ul; i < dst.length; i++) {
+    dst[i] = src[i];
+  }
+}
+
+internal ulong[] rx_empty_slots(ulong numSlots) {
+  ulong[] s = new ulong[numSlots];
+  for (ulong i = 0ul; i < numSlots; i++) {
+    s[i] = RX_NO_SLOT;
+  }
+  return s;
+}
+
+/**
+ * Runs PikeVM over `buf[0..len]` starting search from `startPos`.
+ *
+ * On match, writes `[start, end]` byte offsets (`RX_NO_SLOT` for unmatched optional groups)
+ * into `outSlots` (`outSlots.length == prog.groupCount * 2`) and returns `true`;
+ * returns `false` if no match exists.
+ */
+internal boolean rx_pike_find(
+    CompiledProgram prog,
+    const ubyte* buf,
+    ulong len,
+    ulong startPos,
+    boolean fullMatch,
+    ulong[] outSlots
+) {
+  if (startPos > len) {
+    return false;
+  }
+  if (prog.anchoredStart && startPos > 0ul) {
+    return false;
+  }
+
+  NfaInst[] insts = prog.insts;
+  CharClass[] classes = prog.classes;
+  ulong numInsts = insts.length;
+  ulong numSlots = prog.groupCount * 2ul;
+
+  ArrayList<PikeThread> curr = new ArrayList<PikeThread>();
+  ArrayList<PikeThread> next = new ArrayList<PikeThread>();
+  ulong[] visGen = new ulong[numInsts];
+  for (ulong i = 0ul; i < numInsts; i++) {
+    visGen[i] = 0ul;
+  }
+  ulong gen = 1ul;
+
+  boolean matched = false;
+  ulong pos = startPos;
+
+  while (true) {
+    // Only seed new start threads if we haven't found a match yet!
+    // (Any new thread starting later would have lower leftmost priority.)
+    if (!matched) {
+      boolean shouldSeed = (pos == startPos) || (!fullMatch && !prog.anchoredStart);
+      if (shouldSeed) {
+        // SIMD fast-skip when no active threads are alive
+        if (curr.isEmpty() && !fullMatch && !prog.anchoredStart
+            && (prog.literalPrefix.length > 0ul || prog.hasFirstBytePair)) {
+          ulong? cand = rx_find_candidate_offset(prog, buf, len, pos);
+          if (cand == null) {
+            return false;
+          }
+          pos = cand!;
+        }
+        ulong[] initSlots = rx_empty_slots(numSlots);
+        if (rx_pike_add_thread(insts, visGen, gen, curr, 0ul, initSlots, buf, len, pos, fullMatch, outSlots)) {
+          matched = true;
+        }
+      }
+    }
+
+    if (pos >= len) {
+      break;
+    }
+
+    if (curr.isEmpty()) {
+      if (matched || fullMatch || prog.anchoredStart) {
+        break;
+      }
+      ulong nextP = 0ul;
+      rx_decode_utf8(buf, len, pos, &nextP);
+      pos = nextP;
+      gen++;
+      continue;
+    }
+
+    ulong nextPos = 0ul;
+    uint cp = rx_decode_utf8(buf, len, pos, &nextPos);
+    gen++;
+    next.clear();
+
+    for (ulong i = 0ul; i < curr.size(); i++) {
+      PikeThread th = curr[i];
+      NfaInst inst = insts[th.pc];
+      if (rx_inst_matches_cp(inst, classes, cp)) {
+        if (rx_pike_add_thread(insts, visGen, gen, next, inst.out1, th.slots, buf, len, nextPos, fullMatch, outSlots)) {
+          // Higher-priority thread matched! Record it and drop all lower-priority threads in `curr`.
+          matched = true;
+          break;
+        }
+      }
+    }
+
+    ArrayList<PikeThread> tmp = curr;
+    curr = next;
+    next = tmp;
+    pos = nextPos;
+  }
+
+  return matched;
+}
+
+/**
+ * Recursively follows epsilon transitions in strict priority order (`out1` before `out2`),
+ * keeping only the highest-priority thread per `pc` at the current step `gen`.
+ * Writes winning capture slots into `outSlots` and returns `true` immediately if `MATCH` is reached.
+ */
+internal boolean rx_pike_add_thread(
+    NfaInst[] insts,
+    ulong[] visGen,
+    ulong gen,
+    ArrayList<PikeThread> list,
+    ulong pc,
+    ulong[] slots,
+    const ubyte* buf,
+    ulong len,
+    ulong pos,
+    boolean fullMatch,
+    ulong[] outSlots
+) {
+  if (visGen[pc] == gen) {
+    return false;
+  }
+  visGen[pc] = gen;
+
+  NfaInst inst = insts[pc];
+  if (inst.op == NfaOp.MATCH) {
+    if (!fullMatch || pos == len) {
+      rx_copy_slots(outSlots, slots);
+      return true;
+    }
+    return false;
+  }
+  if (inst.op == NfaOp.JMP) {
+    return rx_pike_add_thread(insts, visGen, gen, list, inst.out1, slots, buf, len, pos, fullMatch, outSlots);
+  }
+  if (inst.op == NfaOp.SPLIT) {
+    ulong[] slotsCopy = rx_clone_slots(slots);
+    if (rx_pike_add_thread(insts, visGen, gen, list, inst.out1, slots, buf, len, pos, fullMatch, outSlots)) {
+      return true;
+    }
+    return rx_pike_add_thread(insts, visGen, gen, list, inst.out2, slotsCopy, buf, len, pos, fullMatch, outSlots);
+  }
+  if (inst.op == NfaOp.SAVE) {
+    ulong slotIdx = (ulong) inst.cp1;
+    slots[slotIdx] = pos;
+    return rx_pike_add_thread(insts, visGen, gen, list, inst.out1, slots, buf, len, pos, fullMatch, outSlots);
+  }
+  if (inst.op == NfaOp.ASSERT) {
+    if (rx_eval_assert(inst.assertKind, buf, len, pos)) {
+      return rx_pike_add_thread(insts, visGen, gen, list, inst.out1, slots, buf, len, pos, fullMatch, outSlots);
+    }
+    return false;
+  }
+
+  list.add(new PikeThread(pc, rx_clone_slots(slots)));
+  return false;
+}

@@ -1,0 +1,216 @@
+import collections;
+import concurrent;
+import mario;
+import math;
+import net;
+import security;
+import strings;
+import testing;
+import time;
+
+private X509Certificate ftp_test_make_ed25519_cert(Ed25519KeyPair kp) {
+  Asn1Writer algW = new Asn1Writer();
+  algW.writeOid(OID_ED25519);
+  ubyte[] edAlgSeq = new Asn1Writer().writeSequence(algW.toBytes()).toBytes();
+
+  Asn1Writer atvW = new Asn1Writer();
+  atvW.writeOid(OID_CN).writeUtf8String("localhost");
+  ubyte[] rdnSeq = new Asn1Writer().writeSequence(atvW.toBytes()).toBytes();
+  ubyte[] rdnSet = new Asn1Writer().writeSet(rdnSeq).toBytes();
+  ubyte[] nameSeq = new Asn1Writer().writeSequence(rdnSet).toBytes();
+
+  Asn1Writer valW = new Asn1Writer();
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "200101000000Z".toBytes());
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "350101000000Z".toBytes());
+  ubyte[] valSeq = new Asn1Writer().writeSequence(valW.toBytes()).toBytes();
+
+  Asn1Writer spkiW = new Asn1Writer();
+  spkiW.writeRaw(edAlgSeq).writeBitString(kp.publicKey);
+  ubyte[] spkiSeq = new Asn1Writer().writeSequence(spkiW.toBytes()).toBytes();
+
+  Asn1Writer tbsBody = new Asn1Writer();
+  tbsBody.writeContextExplicit(0u8, new Asn1Writer().writeInteger(BigInt.of(2l)).toBytes());
+  tbsBody.writeInteger(BigInt.of(1l));
+  tbsBody.writeRaw(edAlgSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(valSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(spkiSeq);
+  ubyte[] tbsSeq = new Asn1Writer().writeSequence(tbsBody.toBytes()).toBytes();
+
+  ubyte[] sig = ed25519_sign(kp.seed, tbsSeq);
+
+  Asn1Writer certBody = new Asn1Writer();
+  certBody.writeRaw(tbsSeq).writeRaw(edAlgSeq).writeBitString(sig);
+  ubyte[] der = new Asn1Writer().writeSequence(certBody.toBytes()).toBytes();
+  return X509Certificate.fromDer(der);
+}
+
+void test_ftp_plain_epsv_pasv_crud_and_streaming() {
+  MemoryFileSystem fs = new MemoryFileSystem();
+  FtpServerConfig srvCfg = new FtpServerConfig()
+    .withAuthenticator((string user, string pass) -> user == "alice" && pass == "secret");
+  FtpServer server = FtpServer.bind("127.0.0.1", 0u16, fs, srvCfg);
+  server.start();
+  ushort port = server.localAddr.port;
+
+  try {
+    // 1. Auth rejection (530) & CRLF injection protection
+    FtpClient badCli = FtpClient.connect("127.0.0.1", port);
+    try {
+      assert_equals(220, badCli.welcomeReply.code);
+      assert_throws<FtpException>(() -> { badCli.login("alice", "wrong"); });
+      assert_throws<FtpException>(() -> { badCli.sendCommand("NOOP\r\nDELE /x"); });
+    } finally {
+      badCli.close();
+    }
+
+    // 2. Connect via ftp:// URL with credentials, EPSV mode
+    FtpClient cli = FtpClient.connect(Url.parse("ftp://alice:secret@127.0.0.1:\{port}/"));
+    try {
+      cli.noop();
+      assert_true(index_of(cli.syst(), "UNIX") != null);
+
+      // Multi-line FEAT response parsing
+      string[] feats = cli.features();
+      assert_true(feats.length >= 3ul);
+
+      // Directory CRUD + PWD/CWD/CDUP
+      assert_equals("/", cli.pwd());
+      cli.mkdir("docs");
+      cli.cwd("docs");
+      assert_equals("/docs", cli.pwd());
+
+      // Binary upload & download (with NUL and CR/LF bytes)
+      ubyte[] payload = new ubyte[20000];
+      for (ulong i = 0ul; i < payload.length; i++) {
+        payload[i] = (ubyte) ((i * 37ul + 13ul) & 0xFFul);
+      }
+      cli.uploadBytes("blob.bin", payload);
+      assert_equals(20000ul, cli.fileSize("blob.bin"));
+
+      ubyte[] downloaded = cli.downloadBytes("blob.bin");
+      assert_equals(20000ul, downloaded.length);
+      for (ulong i = 0ul; i < 20000ul; i++) {
+        assert_equals(payload[i], downloaded[i]);
+      }
+
+      // Streaming uploadFrom / appendBytes / downloadTo
+      cli.uploadFrom("notes.txt", new ByteArrayInputStream("hello ".toBytes()));
+      cli.appendBytes("notes.txt", "mar ftp!".toBytes());
+      ByteArrayOutputStream sink = new ByteArrayOutputStream(32ul);
+      ulong gotLen = cli.downloadTo("notes.txt", sink);
+      assert_equals(14ul, gotLen);
+      assert_equals("hello mar ftp!", sink.toString());
+
+      // LIST & NLST
+      FtpEntry[] entries = cli.list();
+      assert_equals(2ul, entries.length);
+      string[] names = cli.listNames();
+      assert_equals(2ul, names.length);
+
+      // Rename + delete + rmdir
+      cli.rename("notes.txt", "readme.txt");
+      assert_equals("hello mar ftp!", string.fromBytes(cli.downloadBytes("readme.txt")));
+      cli.deleteFile("readme.txt");
+      cli.deleteFile("blob.bin");
+      assert_throws<FtpException>(() -> { cli.downloadBytes("missing.txt"); });
+
+      cli.cdup();
+      assert_equals("/", cli.pwd());
+      cli.rmdir("docs");
+      cli.quit();
+    } finally {
+      cli.close();
+    }
+
+    // 3. Explicit PASV mode (disabling EPSV on server to force automatic PASV fallback!)
+    FtpServerConfig pasvOnlyCfg = new FtpServerConfig().withAllowEpsv(false);
+    FtpServer pasvServer = FtpServer.bind("127.0.0.1", 0u16, fs, pasvOnlyCfg);
+    pasvServer.start();
+    try {
+      FtpClient pasvCli = FtpClient.connect("127.0.0.1", pasvServer.localAddr.port);
+      try {
+        pasvCli.loginAnonymous();
+        pasvCli.uploadBytes("pasv.txt", "fallback-to-pasv-ok".toBytes());
+        assert_equals("fallback-to-pasv-ok", string.fromBytes(pasvCli.downloadBytes("pasv.txt")));
+        pasvCli.quit();
+      } finally {
+        pasvCli.close();
+      }
+    } finally {
+      pasvServer.stop();
+    }
+  } finally {
+    server.stop();
+  }
+}
+
+void test_ftps_explicit_and_implicit_tls13() {
+  Ed25519KeyPair kp = ed25519_generate_keypair();
+  X509Certificate cert = ftp_test_make_ed25519_cert(kp);
+  X509Certificate[] chain = (X509Certificate[]) { cert };
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519(chain, kp.seed);
+  TlsServerConfig tlsSrv = new TlsServerConfig(id);
+  TlsConfig tlsCli = TlsConfig.defaultConfig()
+    .withVerifyCertificate(false)
+    .withVerifyHostname(false);
+
+  // 1. Explicit FTPS (AUTH TLS + PBSZ 0 + PROT P)
+  MemoryFileSystem fsExplicit = new MemoryFileSystem();
+  FtpServerConfig expSrvCfg = new FtpServerConfig()
+    .withTlsConfig(tlsSrv)
+    .withImplicitTls(false);
+  FtpServer expServer = FtpServer.bind("127.0.0.1", 0u16, fsExplicit, expSrvCfg);
+  expServer.start();
+  try {
+    FtpClientConfig expCliCfg = FtpClientConfig.defaultConfig()
+      .withSecurityMode(FtpSecurityMode.EXPLICIT_TLS)
+      .withTlsConfig(tlsCli);
+    FtpClient cli = FtpClient.connect("127.0.0.1", expServer.localAddr.port, expCliCfg);
+    try {
+      assert_true(cli.isTlsActive);
+      cli.login("bob", "pass");
+      cli.uploadBytes("secret.txt", "encrypted-explicit-ftps-payload".toBytes());
+      assert_equals("encrypted-explicit-ftps-payload", string.fromBytes(cli.downloadBytes("secret.txt")));
+      FtpEntry[] ls = cli.list();
+      assert_equals(1ul, ls.length);
+      assert_equals("secret.txt", ls[0].name);
+      assert_equals(31ul, ls[0].size);
+      cli.quit();
+    } finally {
+      cli.close();
+    }
+  } finally {
+    expServer.stop();
+  }
+
+  // 2. Implicit FTPS (ftps:// URL auto-negotiates TLS immediately on connect)
+  MemoryFileSystem fsImplicit = new MemoryFileSystem();
+  FtpServerConfig impSrvCfg = new FtpServerConfig()
+    .withTlsConfig(tlsSrv)
+    .withImplicitTls(true);
+  FtpServer impServer = FtpServer.bind("127.0.0.1", 0u16, fsImplicit, impSrvCfg);
+  impServer.start();
+  try {
+    FtpClientConfig impCliCfg = FtpClientConfig.defaultConfig().withTlsConfig(tlsCli);
+    FtpClient cli = FtpClient.connect(Url.parse("ftps://carol:pw@127.0.0.1:\{impServer.localAddr.port}/"), impCliCfg);
+    try {
+      assert_true(cli.isTlsActive);
+      cli.uploadBytes("imp.bin", "implicit-ftps-tls13".toBytes());
+      assert_equals("implicit-ftps-tls13", string.fromBytes(cli.downloadBytes("imp.bin")));
+      cli.quit();
+    } finally {
+      cli.close();
+    }
+  } finally {
+    impServer.stop();
+  }
+}
+
+int main() {
+  test_ftp_plain_epsv_pasv_crud_and_streaming();
+  test_ftps_explicit_and_implicit_tls13();
+  stdout.println("ALL FTP & FTPS tests passed!");
+  return 0;
+}

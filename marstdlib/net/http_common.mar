@@ -1,0 +1,786 @@
+import parent net;
+
+// ==================== HTTP Status Codes & Reason Phrases ====================
+
+public const int HTTP_CONTINUE = 100;
+public const int HTTP_SWITCHING_PROTOCOLS = 101;
+public const int HTTP_OK = 200;
+public const int HTTP_CREATED = 201;
+public const int HTTP_ACCEPTED = 202;
+public const int HTTP_NO_CONTENT = 204;
+public const int HTTP_PARTIAL_CONTENT = 206;
+public const int HTTP_MOVED_PERMANENTLY = 301;
+public const int HTTP_FOUND = 302;
+public const int HTTP_SEE_OTHER = 303;
+public const int HTTP_NOT_MODIFIED = 304;
+public const int HTTP_TEMPORARY_REDIRECT = 307;
+public const int HTTP_PERMANENT_REDIRECT = 308;
+public const int HTTP_BAD_REQUEST = 400;
+public const int HTTP_UNAUTHORIZED = 401;
+public const int HTTP_FORBIDDEN = 403;
+public const int HTTP_NOT_FOUND = 404;
+public const int HTTP_METHOD_NOT_ALLOWED = 405;
+public const int HTTP_REQUEST_TIMEOUT = 408;
+public const int HTTP_CONFLICT = 409;
+public const int HTTP_GONE = 410;
+public const int HTTP_LENGTH_REQUIRED = 411;
+public const int HTTP_PAYLOAD_TOO_LARGE = 413;
+public const int HTTP_URI_TOO_LONG = 414;
+public const int HTTP_UNSUPPORTED_MEDIA_TYPE = 415;
+public const int HTTP_TOO_MANY_REQUESTS = 429;
+public const int HTTP_INTERNAL_SERVER_ERROR = 500;
+public const int HTTP_NOT_IMPLEMENTED = 501;
+public const int HTTP_BAD_GATEWAY = 502;
+public const int HTTP_SERVICE_UNAVAILABLE = 503;
+public const int HTTP_GATEWAY_TIMEOUT = 504;
+
+/** Returns the standard RFC 9110 reason phrase for an HTTP status code. */
+public string http_reason_phrase(int statusCode) {
+  if (statusCode == 100) return "Continue";
+  if (statusCode == 101) return "Switching Protocols";
+  if (statusCode == 200) return "OK";
+  if (statusCode == 201) return "Created";
+  if (statusCode == 202) return "Accepted";
+  if (statusCode == 204) return "No Content";
+  if (statusCode == 206) return "Partial Content";
+  if (statusCode == 301) return "Moved Permanently";
+  if (statusCode == 302) return "Found";
+  if (statusCode == 303) return "See Other";
+  if (statusCode == 304) return "Not Modified";
+  if (statusCode == 307) return "Temporary Redirect";
+  if (statusCode == 308) return "Permanent Redirect";
+  if (statusCode == 400) return "Bad Request";
+  if (statusCode == 401) return "Unauthorized";
+  if (statusCode == 403) return "Forbidden";
+  if (statusCode == 404) return "Not Found";
+  if (statusCode == 405) return "Method Not Allowed";
+  if (statusCode == 408) return "Request Timeout";
+  if (statusCode == 409) return "Conflict";
+  if (statusCode == 410) return "Gone";
+  if (statusCode == 411) return "Length Required";
+  if (statusCode == 413) return "Content Too Large";
+  if (statusCode == 414) return "URI Too Long";
+  if (statusCode == 415) return "Unsupported Media Type";
+  if (statusCode == 429) return "Too Many Requests";
+  if (statusCode == 500) return "Internal Server Error";
+  if (statusCode == 501) return "Not Implemented";
+  if (statusCode == 502) return "Bad Gateway";
+  if (statusCode == 503) return "Service Unavailable";
+  if (statusCode == 504) return "Gateway Timeout";
+  return "Unknown";
+}
+
+// ==================== HttpMethod ====================
+
+/**
+ * Standard HTTP/1.1 request methods (RFC 9110).
+ *
+ * @since 0.1.7
+ */
+public enum HttpMethod : ubyte {
+  GET,
+  HEAD,
+  POST,
+  PUT,
+  DELETE,
+  PATCH,
+  OPTIONS,
+  TRACE,
+  CONNECT
+}
+
+/** Returns the uppercase wire token for an `HttpMethod`. */
+public string http_method_name(HttpMethod method) {
+  if (method == HttpMethod.GET) return "GET";
+  if (method == HttpMethod.HEAD) return "HEAD";
+  if (method == HttpMethod.POST) return "POST";
+  if (method == HttpMethod.PUT) return "PUT";
+  if (method == HttpMethod.DELETE) return "DELETE";
+  if (method == HttpMethod.PATCH) return "PATCH";
+  if (method == HttpMethod.OPTIONS) return "OPTIONS";
+  if (method == HttpMethod.TRACE) return "TRACE";
+  return "CONNECT";
+}
+
+/** Parses an uppercase HTTP method token, or throws `HttpException(405)` if unknown. */
+public HttpMethod http_method_parse(string token) {
+  if (token == "GET") return HttpMethod.GET;
+  if (token == "HEAD") return HttpMethod.HEAD;
+  if (token == "POST") return HttpMethod.POST;
+  if (token == "PUT") return HttpMethod.PUT;
+  if (token == "DELETE") return HttpMethod.DELETE;
+  if (token == "PATCH") return HttpMethod.PATCH;
+  if (token == "OPTIONS") return HttpMethod.OPTIONS;
+  if (token == "TRACE") return HttpMethod.TRACE;
+  if (token == "CONNECT") return HttpMethod.CONNECT;
+  throw new HttpException("Unsupported HTTP method '\{token}'", HTTP_METHOD_NOT_ALLOWED);
+}
+
+// ==================== HttpHeader & HttpHeaders ====================
+
+/** Single HTTP header name-value pair. */
+public struct HttpHeader {
+  /** Header field name (preserved as provided). */
+  public string name;
+
+  /** Header field value. */
+  public string value;
+
+  /** Creates an `HttpHeader`. */
+  public HttpHeader(string name, string value) {
+    this.name = name;
+    this.value = value;
+  }
+
+  @Override
+  public string toString() {
+    return "\{name}: \{value}";
+  }
+}
+
+private void http_validate_header_token(string name, string value) {
+  if (name.length == 0ul) {
+    throw new HttpException("HTTP header name cannot be empty", HTTP_BAD_REQUEST);
+  }
+  const ubyte* nPtr = (const ubyte*) name.buffer;
+  for (ulong i = 0ul; i < name.length; i++) {
+    ubyte b = nPtr[i];
+    if (b <= 32u8 || b >= 127u8 || b == (ubyte) ':') {
+      throw new HttpException("Invalid character in HTTP header name '\{name}'", HTTP_BAD_REQUEST);
+    }
+  }
+  const ubyte* vPtr = (const ubyte*) value.buffer;
+  for (ulong i = 0ul; i < value.length; i++) {
+    ubyte b = vPtr[i];
+    if (b == 13u8 || b == 10u8 || b == 0u8) {
+      throw new HttpException("Forbidden CR/LF/NUL byte in HTTP header value for '\{name}'", HTTP_BAD_REQUEST);
+    }
+  }
+}
+
+/**
+ * Case-insensitive, order-preserving HTTP header collection supporting multiple
+ * values per header name (such as `Set-Cookie`) and CRLF injection protection.
+ *
+ * @since 0.1.7
+ */
+public class HttpHeaders implements Cloneable {
+  /** Default anti-DoS cap on total header count per message (`128`). */
+  public static const ulong DEFAULT_MAX_HEADERS = 128ul;
+
+  /** Default anti-DoS cap on total header block bytes (`64 KiB`). */
+  public static const ulong DEFAULT_MAX_HEADER_BYTES = 65536ul;
+
+  private ArrayList<HttpHeader> list;
+
+  /** Creates an empty `HttpHeaders` collection. */
+  public HttpHeaders() {
+    this.list = new ArrayList<HttpHeader>(8ul);
+  }
+
+  /** Number of header entries stored. */
+  public ulong size() {
+    return list.size();
+  }
+
+  /** Returns `true` if no headers are present. */
+  public boolean isEmpty() {
+    return list.isEmpty();
+  }
+
+  /**
+   * Appends a header entry without replacing existing headers with the same name.
+   *
+   * @throws HttpException If `name` or `value` contains invalid characters or CR/LF.
+   */
+  public HttpHeaders add(string name, string value) {
+    http_validate_header_token(name, value);
+    list.add(HttpHeader(name, value));
+    return this;
+  }
+
+  /**
+   * Replaces all existing headers matching `name` (case-insensitively) with a
+   * single `name: value` entry.
+   *
+   * @throws HttpException If `name` or `value` contains invalid characters or CR/LF.
+   */
+  public HttpHeaders set(string name, string value) {
+    http_validate_header_token(name, value);
+    remove(name);
+    list.add(HttpHeader(name, value));
+    return this;
+  }
+
+  /** Returns the first value matching `name` (ASCII case-insensitive), or `null`. */
+  public string? get(string name) {
+    for (ulong i = 0ul; i < list.size(); i++) {
+      if (equals_ignore_case_ascii(list[i].name, name)) {
+        return list[i].value;
+      }
+    }
+    return null;
+  }
+
+  /** Returns all values matching `name` (ASCII case-insensitive) in insertion order. */
+  public string[] getAll(string name) {
+    ArrayList<string> out = new ArrayList<string>();
+    for (ulong i = 0ul; i < list.size(); i++) {
+      if (equals_ignore_case_ascii(list[i].name, name)) {
+        out.add(list[i].value);
+      }
+    }
+    return out.toArray();
+  }
+
+  /** Returns `true` if at least one header matches `name` (ASCII case-insensitive). */
+  public boolean contains(string name) {
+    return get(name) != null;
+  }
+
+  /** Removes all headers matching `name` (ASCII case-insensitive), returning `true` if any were removed. */
+  public boolean remove(string name) {
+    boolean removed = false;
+    ulong i = 0ul;
+    while (i < list.size()) {
+      if (equals_ignore_case_ascii(list[i].name, name)) {
+        list.removeAt(i);
+        removed = true;
+      } else {
+        i++;
+      }
+    }
+    return removed;
+  }
+
+  /** Returns a copy of all header entries in insertion order. */
+  public HttpHeader[] entries() {
+    return list.toArray();
+  }
+
+  /** Parses and returns the `Content-Length` header value, or `null` if absent. */
+  public ulong? contentLength() {
+    string? raw = get("Content-Length");
+    if (raw == null) {
+      return null;
+    }
+    return http_parse_decimal_ulong(trim(raw!), "Content-Length");
+  }
+
+  /** Returns the `Content-Type` header value, or `null` if absent. */
+  public string? contentType() {
+    return get("Content-Type");
+  }
+
+  /** Serializes all headers as `Name: Value\r\n` lines into `sb`. */
+  public void writeTo(StringBuilder sb) {
+    for (ulong i = 0ul; i < list.size(); i++) {
+      HttpHeader h = list[i];
+      sb.append(h.name);
+      sb.append(": ");
+      sb.append(h.value);
+      sb.append("\r\n");
+    }
+  }
+
+  /** Returns a deep copy of this `HttpHeaders` collection. */
+  @Override
+  public HttpHeaders clone() {
+    HttpHeaders copy = new HttpHeaders();
+    for (ulong i = 0ul; i < list.size(); i++) {
+      copy.list.add(list[i]);
+    }
+    return copy;
+  }
+}
+
+// ==================== HttpRequest & HttpResponse ====================
+
+/**
+ * HTTP/1.1 request message usable for both client construction and server handling.
+ *
+ * @since 0.1.7
+ */
+public class HttpRequest {
+  /** HTTP request method (`GET`, `POST`, etc.). */
+  public HttpMethod method;
+
+  /** Request target (e.g. `"/api/items?page=1"` or full URL when constructed on client). */
+  public string target;
+
+  /** Parsed URL (populated on client requests and optional on server requests). */
+  public Url url;
+
+  /** HTTP protocol version string (default `"HTTP/1.1"`). */
+  public string version;
+
+  /** Case-insensitive HTTP headers. */
+  public HttpHeaders headers;
+
+  /** Raw request payload bytes (`length == 0` when empty). */
+  public ubyte[] body;
+
+  /** Creates an `HttpRequest` for `method` and `target`. */
+  public HttpRequest(HttpMethod method, string target) {
+    this.method = method;
+    this.target = target;
+    this.url = null;
+    this.version = "HTTP/1.1";
+    this.headers = new HttpHeaders();
+    this.body = new ubyte[0];
+  }
+
+  /** Creates an `HttpRequest` for `method` targeting a parsed `Url`. */
+  public HttpRequest(HttpMethod method, Url url) {
+    this.method = method;
+    this.target = url.requestTarget();
+    this.url = url;
+    this.version = "HTTP/1.1";
+    this.headers = new HttpHeaders();
+    this.body = new ubyte[0];
+  }
+
+  /** Creates a `GET` request for `urlText`. */
+  public static HttpRequest get(string urlText) {
+    return new HttpRequest(HttpMethod.GET, Url.parse(urlText));
+  }
+
+  /** Creates a `HEAD` request for `urlText`. */
+  public static HttpRequest head(string urlText) {
+    return new HttpRequest(HttpMethod.HEAD, Url.parse(urlText));
+  }
+
+  /** Creates a `POST` request for `urlText`. */
+  public static HttpRequest post(string urlText) {
+    return new HttpRequest(HttpMethod.POST, Url.parse(urlText));
+  }
+
+  /** Creates a `PUT` request for `urlText`. */
+  public static HttpRequest put(string urlText) {
+    return new HttpRequest(HttpMethod.PUT, Url.parse(urlText));
+  }
+
+  /** Creates a `DELETE` request for `urlText`. */
+  public static HttpRequest deleteReq(string urlText) {
+    return new HttpRequest(HttpMethod.DELETE, Url.parse(urlText));
+  }
+
+  /** Creates a `PATCH` request for `urlText`. */
+  public static HttpRequest patch(string urlText) {
+    return new HttpRequest(HttpMethod.PATCH, Url.parse(urlText));
+  }
+
+  /** Sets header `name` to `value` and returns `this`. */
+  public HttpRequest withHeader(string name, string value) {
+    headers.set(name, value);
+    return this;
+  }
+
+  /** Appends header `name: value` and returns `this`. */
+  public HttpRequest addHeader(string name, string value) {
+    headers.add(name, value);
+    return this;
+  }
+
+  /** Sets the raw byte payload and `Content-Type`, returning `this`. */
+  public HttpRequest withBody(ubyte[] data, string contentType) {
+    this.body = data;
+    if (contentType.length > 0ul) {
+      headers.set("Content-Type", contentType);
+    }
+    return this;
+  }
+
+  /** Sets a UTF-8 text payload and `Content-Type`, returning `this`. */
+  public HttpRequest withTextBody(string text, string contentType) {
+    return withBody(text.toBytes(), contentType);
+  }
+
+  /** Sets a JSON payload (`application/json; charset=utf-8`), returning `this`. */
+  public HttpRequest withJsonBody(string json) {
+    return withBody(json.toBytes(), "application/json; charset=utf-8");
+  }
+
+  /** Sets an `application/x-www-form-urlencoded` body from `fields`, returning `this`. */
+  public HttpRequest withFormBody(QueryParam[] fields) {
+    return withBody(encode_query_string(fields).toBytes(), "application/x-www-form-urlencoded");
+  }
+
+  /** Serializes a `MultipartForm` into the request body and sets `Content-Type` with boundary. */
+  public HttpRequest withMultipartBody(MultipartForm form) {
+    this.body = form.encode();
+    headers.set("Content-Type", form.contentTypeHeader());
+    return this;
+  }
+
+  /** Returns the request path portion without query string (e.g. `"/users"`). */
+  public string path() {
+    ulong? q = index_of(target, "?");
+    if (q == null) {
+      return target;
+    }
+    return slice_bytes(target, 0ul, q!);
+  }
+
+  /** Returns the raw query string without leading `'?'`, or `""`. */
+  public string queryString() {
+    ulong? q = index_of(target, "?");
+    if (q == null) {
+      return "";
+    }
+    return slice_bytes(target, q! + 1ul, target.length);
+  }
+
+  /** Parses all query parameters from `target`. */
+  public QueryParam[] queryParams() {
+    return parse_query_string(queryString());
+  }
+
+  /** Returns the first decoded value of query parameter `name`, or `null`. */
+  public string? queryParam(string name) {
+    QueryParam[] all = queryParams();
+    for (ulong i = 0ul; i < all.length; i++) {
+      if (all[i].name == name) {
+        return all[i].value;
+      }
+    }
+    return null;
+  }
+
+  /** Decodes `body` as a UTF-8 `string`. */
+  public string bodyText() {
+    return string.fromBytes(body);
+  }
+
+  /**
+   * Parses the request body as `multipart/form-data` using its `Content-Type` header.
+   *
+   * @throws HttpException If `Content-Type` is missing, not multipart, or malformed.
+   */
+  public MultipartPart[] parseMultipart() {
+    string? ct = headers.contentType();
+    if (ct == null) {
+      throw new HttpException("Missing Content-Type header for multipart request", HTTP_BAD_REQUEST);
+    }
+    return multipart_parse_content_type(body, ct!);
+  }
+}
+
+/**
+ * HTTP/1.1 response message returned by `HttpClient` or produced by `HttpServer` handlers.
+ *
+ * @since 0.1.7
+ */
+public class HttpResponse {
+  /** Numeric HTTP status code (e.g. `200`, `404`). */
+  public int statusCode;
+
+  /** HTTP reason phrase (e.g. `"OK"`). */
+  public string reasonPhrase;
+
+  /** HTTP protocol version string (default `"HTTP/1.1"`). */
+  public string version;
+
+  /** Case-insensitive HTTP headers. */
+  public HttpHeaders headers;
+
+  /** Raw response body bytes. */
+  public ubyte[] body;
+
+  /** Creates an `HttpResponse` with `statusCode` and standard reason phrase. */
+  public HttpResponse(int statusCode) {
+    this(statusCode, http_reason_phrase(statusCode));
+  }
+
+  /** Creates an `HttpResponse` with explicit `statusCode` and `reasonPhrase`. */
+  public HttpResponse(int statusCode, string reasonPhrase) {
+    this.statusCode = statusCode;
+    this.reasonPhrase = reasonPhrase;
+    this.version = "HTTP/1.1";
+    this.headers = new HttpHeaders();
+    this.body = new ubyte[0];
+  }
+
+  /** Returns `true` if `statusCode` is in `200..299`. */
+  public boolean isSuccess => statusCode >= 200 && statusCode < 300;
+
+  /** Returns `true` if `statusCode` is in `300..399`. */
+  public boolean isRedirect => statusCode >= 300 && statusCode < 400;
+
+  /** Sets header `name` to `value` and returns `this`. */
+  public HttpResponse withHeader(string name, string value) {
+    headers.set(name, value);
+    return this;
+  }
+
+  /** Appends header `name: value` and returns `this`. */
+  public HttpResponse addHeader(string name, string value) {
+    headers.add(name, value);
+    return this;
+  }
+
+  /** Sets raw byte payload and `Content-Type`, returning `this`. */
+  public HttpResponse withBytes(ubyte[] data, string contentType) {
+    this.body = data;
+    if (contentType.length > 0ul) {
+      headers.set("Content-Type", contentType);
+    }
+    return this;
+  }
+
+  /** Sets UTF-8 text payload and `Content-Type`, returning `this`. */
+  public HttpResponse withText(string text, string contentType) {
+    return withBytes(text.toBytes(), contentType);
+  }
+
+  /** Decodes `body` as a UTF-8 `string`. */
+  public string bodyText() {
+    return string.fromBytes(body);
+  }
+
+  /** Factory for `200 OK` plain text (`text/plain; charset=utf-8`). */
+  public static HttpResponse ok(string text) {
+    return new HttpResponse(HTTP_OK).withText(text, "text/plain; charset=utf-8");
+  }
+
+  /** Factory for `200 OK` JSON (`application/json; charset=utf-8`). */
+  public static HttpResponse json(string jsonBody) {
+    return new HttpResponse(HTTP_OK).withText(jsonBody, "application/json; charset=utf-8");
+  }
+
+  /** Factory for `200 OK` binary bytes. */
+  public static HttpResponse bytes(ubyte[] data, string contentType) {
+    return new HttpResponse(HTTP_OK).withBytes(data, contentType);
+  }
+
+  /** Factory for `204 No Content`. */
+  public static HttpResponse noContent() {
+    return new HttpResponse(HTTP_NO_CONTENT);
+  }
+
+  /** Factory for redirect response with `Location` header. */
+  public static HttpResponse redirect(string location, int statusCode) {
+    return new HttpResponse(statusCode).withHeader("Location", location);
+  }
+
+  /** Factory for `400 Bad Request`. */
+  public static HttpResponse badRequest(string message) {
+    return new HttpResponse(HTTP_BAD_REQUEST).withText(message, "text/plain; charset=utf-8");
+  }
+
+  /** Factory for `404 Not Found`. */
+  public static HttpResponse notFound(string message) {
+    return new HttpResponse(HTTP_NOT_FOUND).withText(message, "text/plain; charset=utf-8");
+  }
+
+  /** Factory for `500 Internal Server Error`. */
+  public static HttpResponse internalError(string message) {
+    return new HttpResponse(HTTP_INTERNAL_SERVER_ERROR).withText(message, "text/plain; charset=utf-8");
+  }
+}
+
+// ==================== Shared Wire Parsing & Framing Helpers ====================
+
+internal ulong http_parse_decimal_ulong(string text, string fieldName) {
+  if (text.length == 0ul) {
+    throw new HttpException("Empty numeric value for \{fieldName}", HTTP_BAD_REQUEST);
+  }
+  const ubyte* ptr = (const ubyte*) text.buffer;
+  ulong val = 0ul;
+  for (ulong i = 0ul; i < text.length; i++) {
+    ubyte b = ptr[i];
+    if (b < (ubyte) '0' || b > (ubyte) '9') {
+      throw new HttpException("Invalid decimal value '\{text}' for \{fieldName}", HTTP_BAD_REQUEST);
+    }
+    ulong d = (ulong) (b - (ubyte) '0');
+    if (val > (ulong.MAX_VALUE - d) / 10ul) {
+      throw new HttpException("Numeric overflow in \{fieldName}", HTTP_BAD_REQUEST);
+    }
+    val = val * 10ul + d;
+  }
+  return val;
+}
+
+internal ulong http_parse_hex_ulong(string text) {
+  if (text.length == 0ul) {
+    throw new HttpException("Empty hexadecimal chunk size", HTTP_BAD_REQUEST);
+  }
+  const ubyte* ptr = (const ubyte*) text.buffer;
+  ulong val = 0ul;
+  for (ulong i = 0ul; i < text.length; i++) {
+    int d = url_hex_value(ptr[i]);
+    if (d < 0) {
+      throw new HttpException("Invalid hexadecimal chunk size '\{text}'", HTTP_BAD_REQUEST);
+    }
+    if (val > (ulong.MAX_VALUE >> 4ul)) {
+      throw new HttpException("Chunk size overflow", HTTP_PAYLOAD_TOO_LARGE);
+    }
+    val = (val << 4ul) | (ulong) d;
+  }
+  return val;
+}
+
+/**
+ * Reads one line terminated by `\r\n` (or `\n`) from `in`.
+ * Returns `null` only on clean EOF before any bytes are read.
+ */
+internal string? http_read_line(InputStream in, ulong maxBytes) {
+  ByteArrayOutputStream buf = new ByteArrayOutputStream(64ul);
+  while (true) {
+    ubyte? bOpt = in.readByte();
+    if (bOpt == null) {
+      if (buf.size == 0ul) {
+        return null;
+      }
+      throw new HttpException("Unexpected EOF while reading HTTP line", HTTP_BAD_REQUEST);
+    }
+    ubyte b = bOpt!;
+    if (b == 10u8) {
+      ubyte[] raw = buf.toByteArray();
+      ulong n = raw.length;
+      if (n > 0ul && raw[n - 1ul] == 13u8) {
+        n--;
+      }
+      return string.fromBytes(raw.buffer, n);
+    }
+    if (buf.size >= maxBytes) {
+      throw new HttpException("HTTP header line exceeds maximum length", HTTP_URI_TOO_LONG);
+    }
+    buf.writeByte(b);
+  }
+}
+
+/** Reads HTTP headers until the blank terminator line, enforcing anti-DoS limits. */
+internal HttpHeaders http_read_headers(InputStream in, ulong maxHeaders, ulong maxHeaderBytes) {
+  HttpHeaders headers = new HttpHeaders();
+  ulong totalBytes = 0ul;
+  while (true) {
+    string? lineOpt = http_read_line(in, 8192ul);
+    if (lineOpt == null) {
+      throw new HttpException("Unexpected EOF while reading HTTP headers", HTTP_BAD_REQUEST);
+    }
+    string line = lineOpt!;
+    if (line.length == 0ul) {
+      return headers;
+    }
+    totalBytes += line.length + 2ul;
+    if (totalBytes > maxHeaderBytes) {
+      throw new HttpException("HTTP header block exceeds maximum size limit", HTTP_BAD_REQUEST);
+    }
+    if (headers.size() >= maxHeaders) {
+      throw new HttpException("HTTP header count exceeds maximum limit", HTTP_BAD_REQUEST);
+    }
+    ulong? colon = index_of(line, ":");
+    if (colon == null || colon! == 0ul) {
+      throw new HttpException("Malformed HTTP header line: '\{line}'", HTTP_BAD_REQUEST);
+    }
+    string name = slice_bytes(line, 0ul, colon!);
+    string val = trim(slice_bytes(line, colon! + 1ul, line.length));
+    headers.add(name, val);
+  }
+}
+
+internal ubyte[] http_read_exact_bytes(InputStream in, ulong length, ulong maxBodyBytes) {
+  if (length > maxBodyBytes) {
+    throw new HttpException("HTTP payload size \{length} exceeds limit \{maxBodyBytes}", HTTP_PAYLOAD_TOO_LARGE);
+  }
+  if (length == 0ul) {
+    return new ubyte[0];
+  }
+  ubyte[] out = new ubyte[length];
+  ulong got = 0ul;
+  while (got < length) {
+    ulong n = in.read((byte*) out.buffer, got, length - got);
+    if (n == 0ul) {
+      throw new HttpException("Unexpected EOF reading HTTP body (got \{got} of \{length} bytes)", HTTP_BAD_REQUEST);
+    }
+    got += n;
+  }
+  return out;
+}
+
+internal ubyte[] http_read_chunked_body(InputStream in, ulong maxBodyBytes) {
+  ByteArrayOutputStream out = new ByteArrayOutputStream(256ul);
+  while (true) {
+    string? sizeLineOpt = http_read_line(in, 4096ul);
+    if (sizeLineOpt == null) {
+      throw new HttpException("Unexpected EOF reading chunked size line", HTTP_BAD_REQUEST);
+    }
+    string sizeLine = sizeLineOpt!;
+    // Strip optional chunk extensions (;ext=val)
+    ulong? semi = index_of(sizeLine, ";");
+    string hexPart = trim(semi != null ? slice_bytes(sizeLine, 0ul, semi!) : sizeLine);
+    ulong chunkSize = http_parse_hex_ulong(hexPart);
+
+    if (chunkSize == 0ul) {
+      // Consume optional trailer headers until empty line
+      while (true) {
+        string? tr = http_read_line(in, 4096ul);
+        if (tr == null || tr!.length == 0ul) {
+          break;
+        }
+      }
+      return out.toByteArray();
+    }
+
+    if (chunkSize > maxBodyBytes || out.size > maxBodyBytes - chunkSize) {
+      throw new HttpException("Chunked HTTP body exceeds maximum allowed size", HTTP_PAYLOAD_TOO_LARGE);
+    }
+
+    ubyte[] chunk = http_read_exact_bytes(in, chunkSize, maxBodyBytes);
+    out.write(chunk);
+
+    // Expect trailing CRLF after chunk payload
+    string? crlf = http_read_line(in, 16ul);
+    if (crlf == null || crlf!.length != 0ul) {
+      throw new HttpException("Malformed chunk terminator in chunked body", HTTP_BAD_REQUEST);
+    }
+  }
+}
+
+internal ubyte[] http_read_until_eof(InputStream in, ulong maxBodyBytes) {
+  ByteArrayOutputStream out = new ByteArrayOutputStream(512ul);
+  ubyte[] scratch = new ubyte[8192];
+  while (true) {
+    ulong n = in.read((byte*) scratch.buffer, 0ul, scratch.length);
+    if (n == 0ul) {
+      return out.toByteArray();
+    }
+    if (n > maxBodyBytes || out.size > maxBodyBytes - n) {
+      throw new HttpException("HTTP response body exceeds maximum allowed size", HTTP_PAYLOAD_TOO_LARGE);
+    }
+    out.write((const byte*) scratch.buffer, 0ul, n);
+  }
+}
+
+internal boolean http_header_has_token(HttpHeaders headers, string headerName, string token) {
+  string[] vals = headers.getAll(headerName);
+  for (ulong i = 0ul; i < vals.length; i++) {
+    string[] parts = split(vals[i], ",");
+    for (ulong j = 0ul; j < parts.length; j++) {
+      if (equals_ignore_case_ascii(trim(parts[j]), token)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+internal ubyte[] http_decompress_body(ubyte[] raw, string contentEncoding, ulong maxBodyBytes) {
+  string enc = to_lower_ascii(trim(contentEncoding));
+  if (enc.length == 0ul || enc == "identity") {
+    return raw;
+  }
+  if (enc == "gzip" || enc == "x-gzip") {
+    return gzip_decompress(raw, maxBodyBytes);
+  }
+  if (enc == "deflate") {
+    // RFC 9110 specifies zlib wrapper for HTTP deflate, though some servers emit raw DEFLATE
+    try {
+      return zlib_decompress(raw, maxBodyBytes);
+    } catch (CompressionException ex) {
+      return inflate(raw, maxBodyBytes);
+    }
+  }
+  return raw;
+}

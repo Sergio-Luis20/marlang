@@ -1,0 +1,509 @@
+import parent net;
+
+// ==================== RFC 9114 HTTP/3 Constants ====================
+
+public const ulong H3_FRAME_DATA        = 0x00ul;
+public const ulong H3_FRAME_HEADERS     = 0x01ul;
+public const ulong H3_FRAME_CANCEL_PUSH = 0x03ul;
+public const ulong H3_FRAME_SETTINGS    = 0x04ul;
+public const ulong H3_FRAME_PUSH_PROMISE = 0x05ul;
+public const ulong H3_FRAME_GOAWAY      = 0x07ul;
+
+public const ulong H3_STREAM_CONTROL       = 0x00ul;
+public const ulong H3_STREAM_QPACK_ENCODER = 0x02ul;
+public const ulong H3_STREAM_QPACK_DECODER = 0x03ul;
+
+public const ulong H3_ERR_NO_ERROR             = 0x0100ul;
+public const ulong H3_ERR_GENERAL_PROTOCOL     = 0x0101ul;
+public const ulong H3_ERR_INTERNAL             = 0x0102ul;
+public const ulong H3_ERR_FRAME_UNEXPECTED     = 0x0105ul;
+public const ulong H3_ERR_FRAME_ERROR          = 0x0106ul;
+public const ulong H3_ERR_MESSAGE_ERROR        = 0x010Eul;
+public const ulong H3_ERR_REQUEST_CANCELLED    = 0x010Cul;
+
+internal void h3_write_frame(ByteArrayOutputStream out, ulong frameType, Slice<const ubyte> payload) {
+  quic_encode_varint(out, frameType);
+  quic_encode_varint(out, payload.length);
+  if (payload.length > 0ul) {
+    out.write((const byte*) payload.buffer, 0ul, payload.length);
+  }
+}
+
+internal ubyte[] h3_encode_settings_stream() {
+  ByteArrayOutputStream body = new ByteArrayOutputStream(16ul);
+  // SETTINGS_QPACK_MAX_TABLE_CAPACITY (0x01) = 0
+  quic_encode_varint(body, 0x01ul);
+  quic_encode_varint(body, 0ul);
+  // SETTINGS_MAX_FIELD_SECTION_SIZE (0x06) = 65536
+  quic_encode_varint(body, 0x06ul);
+  quic_encode_varint(body, 65536ul);
+
+  ByteArrayOutputStream streamBuf = new ByteArrayOutputStream(32ul);
+  quic_encode_varint(streamBuf, H3_STREAM_CONTROL);
+  h3_write_frame(streamBuf, H3_FRAME_SETTINGS, body.toByteArray());
+  return streamBuf.toByteArray();
+}
+
+// ==================== Http3ClientConfig, Http3Connection & Http3Client ====================
+
+/**
+ * Configuration for `Http3Client` and `Http3Connection`.
+ *
+ * @since 0.1.7
+ */
+public class Http3ClientConfig {
+  public QuicConfig quicConfig;
+  public boolean autoDecompress;
+  public boolean useHuffman;
+  public ulong maxResponseBytes;
+  public string userAgent;
+
+  public Http3ClientConfig() {
+    this.quicConfig = QuicConfig.defaultConfig().withAlpn((string[]) { "h3" });
+    this.autoDecompress = true;
+    this.useHuffman = true;
+    this.maxResponseBytes = 64ul * 1024ul * 1024ul;
+    this.userAgent = "Mar-Http3/0.1.7";
+  }
+
+  public static Http3ClientConfig defaultConfig() {
+    return new Http3ClientConfig();
+  }
+
+  public Http3ClientConfig withQuicConfig(QuicConfig cfg) { this.quicConfig = cfg; return this; }
+  public Http3ClientConfig withAutoDecompress(boolean v) { this.autoDecompress = v; return this; }
+  public Http3ClientConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  public Http3ClientConfig withMaxResponseBytes(ulong maxB) { this.maxResponseBytes = maxB; return this; }
+  public Http3ClientConfig withUserAgent(string ua) { this.userAgent = ua; return this; }
+}
+
+/**
+ * Multiplexed HTTP/3 client connection over a single `QuicConnection` (RFC 9114).
+ *
+ * @since 0.1.7
+ */
+public class Http3Connection implements Closeable {
+  private string originKeyVal;
+  private string defaultScheme;
+  private string defaultAuthority;
+  private Http3ClientConfig config;
+  private QuicConnection quic;
+  private QpackEncoder qpackEnc;
+  private QpackDecoder qpackDec;
+
+  private Http3Connection(
+      string originKey,
+      string scheme,
+      string authority,
+      Http3ClientConfig config,
+      QuicConnection quic
+  ) {
+    this.originKeyVal = originKey;
+    this.defaultScheme = scheme;
+    this.defaultAuthority = authority;
+    this.config = config;
+    this.quic = quic;
+    this.qpackEnc = new QpackEncoder(config.useHuffman);
+    this.qpackDec = new QpackDecoder();
+
+    // Open client unidirectional Control stream and send initial SETTINGS frame (RFC 9114 §6.2.1)
+    QuicStream ctrl = quic.openUnidirectionalStream();
+    ctrl.write(h3_encode_settings_stream());
+  }
+
+  public string originKey => originKeyVal;
+  public string negotiatedAlpn => quic.negotiatedAlpn;
+  public boolean isClosed => quic.isClosed;
+
+  /** Establishes a QUIC v1 + HTTP/3 (`h3`) connection to `url`. */
+  public static Http3Connection connect(Url url, Http3ClientConfig config) {
+    Http3ClientConfig cfg = config != null ? config : Http3ClientConfig.defaultConfig();
+    QuicConnection q = QuicConnection.connect(url.host, url.port, cfg.quicConfig);
+    return new Http3Connection(url.originKey(), url.scheme, url.hostHeader(), cfg, q);
+  }
+
+  /**
+   * Sends an `HttpRequest` on a dedicated bidirectional QUIC stream and returns
+   * its decoded `HttpResponse`. Safe to invoke concurrently across threads/fibers.
+   */
+  public HttpResponse send(HttpRequest request) {
+    if (request == null) {
+      throw new NullPointerException("request must not be null.");
+    }
+    Url url = request.url != null
+      ? request.url
+      : Url.parse("\{defaultScheme}://\{defaultAuthority}\{request.target}");
+
+    boolean addedAe = config.autoDecompress && !request.headers.contains("Accept-Encoding");
+    HttpHeader[] hdrs = h2_request_to_headers(
+      request.method, url, request.headers, request.body, config.userAgent, config.autoDecompress
+    );
+    ubyte[] qpackBlock = qpackEnc.encode(hdrs);
+
+    ByteArrayOutputStream reqFrames = new ByteArrayOutputStream(qpackBlock.length + request.body.length + 32ul);
+    h3_write_frame(reqFrames, H3_FRAME_HEADERS, qpackBlock);
+    if (request.body.length > 0ul) {
+      h3_write_frame(reqFrames, H3_FRAME_DATA, request.body);
+    }
+
+    QuicStream stream = quic.openBidirectionalStream();
+    stream.writeBytes(reqFrames.toByteArray(), true);
+
+    ubyte[] rawResp = stream.readAllBytes();
+    if (rawResp.length == 0ul) {
+      throw new Http3Exception("HTTP/3 server closed stream \{stream.streamId} without response", H3_ERR_MESSAGE_ERROR, stream.streamId);
+    }
+
+    int statusCode = 0;
+    HttpHeaders respHeaders = new HttpHeaders();
+    ByteArrayOutputStream respBody = new ByteArrayOutputStream(256ul);
+    ulong pos = 0ul;
+    ulong len = rawResp.length;
+
+    while (pos < len) {
+      ulong fType = quic_decode_varint(rawResp.buffer, len, &pos);
+      ulong fLen = quic_decode_varint(rawResp.buffer, len, &pos);
+      if (fLen > len - pos) {
+        throw new Http3Exception("Truncated HTTP/3 response frame", H3_ERR_FRAME_ERROR, stream.streamId);
+      }
+      if (fType == H3_FRAME_HEADERS) {
+        ubyte[] block = new ubyte[fLen];
+        if (fLen > 0ul) mem.copy((void*) block.buffer, (const void*) (rawResp.buffer + pos), fLen);
+        HttpHeader[] decoded = qpackDec.decode(block);
+        for (ulong i = 0ul; i < decoded.length; i++) {
+          string k = decoded[i].name;
+          string v = decoded[i].value;
+          if (k == ":status") {
+            statusCode = (int) http_parse_decimal_ulong(v, ":status");
+          } else if (k.length > 0ul && ((const ubyte*) k.buffer)[0] != (ubyte) ':') {
+            respHeaders.add(k, v);
+          }
+        }
+      } else if (fType == H3_FRAME_DATA) {
+        if (fLen > config.maxResponseBytes || respBody.size > config.maxResponseBytes - fLen) {
+          throw new Http3Exception("HTTP/3 response exceeds maxResponseBytes", H3_ERR_MESSAGE_ERROR, stream.streamId);
+        }
+        if (fLen > 0ul) {
+          respBody.write((const byte*) rawResp.buffer, pos, fLen);
+        }
+      }
+      pos += fLen;
+    }
+
+    ubyte[] bodyBytes = respBody.toByteArray();
+    if (config.autoDecompress && addedAe && bodyBytes.length > 0ul) {
+      string? ce = respHeaders.get("content-encoding");
+      if (ce != null) {
+        string ceNorm = to_lower_ascii(trim(ce!));
+        if (ceNorm == "gzip" || ceNorm == "x-gzip" || ceNorm == "deflate") {
+          bodyBytes = http_decompress_body(bodyBytes, ceNorm, config.maxResponseBytes);
+          respHeaders.remove("content-encoding");
+          respHeaders.set("content-length", "\{bodyBytes.length}");
+        }
+      }
+    }
+
+    HttpResponse resp = new HttpResponse(statusCode, http_reason_phrase(statusCode));
+    resp.version = "HTTP/3";
+    resp.headers = respHeaders;
+    resp.body = bodyBytes;
+    return resp;
+  }
+
+  @Override
+  public void close() {
+    quic.close();
+  }
+}
+
+/**
+ * Pooled HTTP/3 client transparently sharing multiplexed `Http3Connection`
+ * instances per origin over QUIC/UDP.
+ *
+ * @since 0.1.7
+ */
+public class Http3Client implements Closeable {
+  private Http3ClientConfig config;
+  private HashMap<string, Http3Connection> connections;
+  private boolean closed;
+
+  public Http3Client() {
+    this(Http3ClientConfig.defaultConfig());
+  }
+
+  public Http3Client(Http3ClientConfig config) {
+    this.config = config != null ? config : Http3ClientConfig.defaultConfig();
+    this.connections = new HashMap<string, Http3Connection>();
+    this.closed = false;
+  }
+
+  public synchronized Http3Connection getConnection(Url url) {
+    if (closed) {
+      throw new IllegalStateException("Http3Client is closed");
+    }
+    string key = url.originKey();
+    Maybe<Http3Connection> existing = connections.tryGet(key);
+    if (existing.isPresent) {
+      Http3Connection c = existing.unwrap();
+      if (!c.isClosed) {
+        return c;
+      }
+      connections.remove(key);
+    }
+    Http3Connection fresh = Http3Connection.connect(url, config);
+    connections.put(key, fresh);
+    return fresh;
+  }
+
+  public HttpResponse send(HttpRequest request) {
+    Url url = request.url != null ? request.url : Url.parse(request.target);
+    return getConnection(url).send(request);
+  }
+
+  public HttpResponse get(string url) { return send(HttpRequest.get(url)); }
+  public HttpResponse head(string url) { return send(HttpRequest.head(url)); }
+  public HttpResponse post(string url, string body, string contentType) { return send(HttpRequest.post(url).withTextBody(body, contentType)); }
+  public HttpResponse postJson(string url, string json) { return send(HttpRequest.post(url).withJsonBody(json)); }
+  public HttpResponse postMultipart(string url, MultipartForm form) { return send(HttpRequest.post(url).withMultipartBody(form)); }
+  public HttpResponse deleteUrl(string url) { return send(HttpRequest.deleteReq(url)); }
+
+  @Override
+  public synchronized void close() {
+    if (closed) return;
+    closed = true;
+    Http3Connection[] all = connections.values();
+    for (ulong i = 0ul; i < all.length; i++) {
+      all[i].close();
+    }
+    connections.clear();
+  }
+}
+
+// ==================== Http3Server (RFC 9114 over QuicListener) ====================
+
+/**
+ * Configuration for `Http3Server`.
+ *
+ * @since 0.1.7
+ */
+public class Http3ServerConfig {
+  public QuicServerConfig quicConfig;
+  public ulong maxBodyBytes;
+  public boolean useHuffman;
+
+  public Http3ServerConfig(TlsServerIdentity identity) {
+    this.quicConfig = new QuicServerConfig(identity).withAlpn((string[]) { "h3" });
+    this.maxBodyBytes = 16ul * 1024ul * 1024ul;
+    this.useHuffman = true;
+  }
+
+  public Http3ServerConfig withMaxBodyBytes(ulong maxB) { this.maxBodyBytes = maxB; return this; }
+  public Http3ServerConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+}
+
+/**
+ * Lightweight, multiplexed HTTP/3 server (RFC 9114) over QUIC v1 / UDP,
+ * reusing `HttpHandler`, `HttpRequest`, `HttpResponse`, and `MultipartForm`.
+ *
+ * @since 0.1.7
+ */
+public class Http3Server implements Closeable {
+  private QuicListener listener;
+  private Http3ServerConfig config;
+  private ArrayList<HttpRouteEntry> routes;
+  private HttpHandler fallbackHandler;
+  private AtomicBool running;
+  private JoinHandle<boolean> acceptThread;
+
+  private Http3Server(QuicListener listener, Http3ServerConfig config) {
+    this.listener = listener;
+    this.config = config;
+    this.routes = new ArrayList<HttpRouteEntry>();
+    this.fallbackHandler = null;
+    this.running = new AtomicBool(false);
+    this.acceptThread = null;
+  }
+
+  public static Http3Server bind(string host, ushort port, Http3ServerConfig config) {
+    QuicListener l = QuicListener.bind(host, port, config.quicConfig);
+    return new Http3Server(l, config);
+  }
+
+  public SocketAddr localAddr => listener.localAddr;
+
+  public Http3Server route(HttpMethod method, string path, HttpHandler handler) {
+    if (handler == null) {
+      throw new NullPointerException("handler must not be null.");
+    }
+    routes.add(new HttpRouteEntry(method, path, handler));
+    return this;
+  }
+
+  public Http3Server get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
+  public Http3Server post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
+  public Http3Server put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
+  public Http3Server deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
+  public Http3Server patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
+
+  public Http3Server setFallbackHandler(HttpHandler handler) {
+    this.fallbackHandler = handler;
+    return this;
+  }
+
+  public synchronized void start() {
+    if (running.load()) return;
+    running.store(true);
+    acceptThread = spawn_run("mar-h3-accept", () -> {
+      while (running.load()) {
+        QuicConnection conn = listener.accept();
+        if (conn == null) {
+          break;
+        }
+        spawn_run("mar-h3-conn", () -> {
+          serveConnection(conn);
+        }).detach();
+      }
+    });
+  }
+
+  public synchronized void stop() {
+    running.store(false);
+    listener.close();
+    if (acceptThread != null) {
+      try { acceptThread.joinTimeout(Duration.ofSeconds(2l)); } catch (Throwable ignored) {}
+      acceptThread = null;
+    }
+  }
+
+  @Override
+  public void close() {
+    stop();
+  }
+
+  private HttpHandler findHandler(HttpMethod method, string reqPath, boolean* matchedOther) {
+    *matchedOther = false;
+    for (ulong i = 0ul; i < routes.size(); i++) {
+      HttpRouteEntry r = routes[i];
+      if (r.path == reqPath) {
+        if (r.method == method || (method == HttpMethod.HEAD && r.method == HttpMethod.GET)) {
+          return r.handler;
+        }
+        *matchedOther = true;
+      }
+    }
+    return fallbackHandler;
+  }
+
+  private void serveConnection(QuicConnection conn) {
+    try {
+      // Send server Control stream SETTINGS
+      QuicStream ctrl = conn.openUnidirectionalStream();
+      ctrl.write(h3_encode_settings_stream());
+
+      while (!conn.isClosed && running.load()) {
+        QuicStream reqStream = conn.acceptBidirectionalStream();
+        if (reqStream == null) {
+          break;
+        }
+        spawn_run("mar-h3-stream", () -> {
+          handleRequestStream(reqStream);
+        }).detach();
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      conn.close();
+    }
+  }
+
+  private void handleRequestStream(QuicStream stream) {
+    QpackDecoder dec = new QpackDecoder();
+    QpackEncoder enc = new QpackEncoder(config.useHuffman);
+    try {
+      ubyte[] rawReq = stream.readAllBytes();
+      if (rawReq.length == 0ul) {
+        return;
+      }
+
+      HttpMethod method = HttpMethod.GET;
+      string target = "/";
+      HttpHeaders headers = new HttpHeaders();
+      ByteArrayOutputStream bodyBuf = new ByteArrayOutputStream(128ul);
+
+      ulong pos = 0ul;
+      ulong len = rawReq.length;
+      while (pos < len) {
+        ulong fType = quic_decode_varint(rawReq.buffer, len, &pos);
+        ulong fLen = quic_decode_varint(rawReq.buffer, len, &pos);
+        if (fLen > len - pos) {
+          stream.reset(H3_ERR_FRAME_ERROR);
+          return;
+        }
+        if (fType == H3_FRAME_HEADERS) {
+          ubyte[] block = new ubyte[fLen];
+          if (fLen > 0ul) mem.copy((void*) block.buffer, (const void*) (rawReq.buffer + pos), fLen);
+          HttpHeader[] decoded = dec.decode(block);
+          for (ulong i = 0ul; i < decoded.length; i++) {
+            string k = decoded[i].name;
+            string v = decoded[i].value;
+            if (k == ":method") {
+              method = http_method_parse(v);
+            } else if (k == ":path") {
+              target = v;
+            } else if (k == ":authority") {
+              headers.set("Host", v);
+            } else if (k.length > 0ul && ((const ubyte*) k.buffer)[0] != (ubyte) ':') {
+              headers.add(k, v);
+            }
+          }
+        } else if (fType == H3_FRAME_DATA) {
+          if (fLen > config.maxBodyBytes || bodyBuf.size > config.maxBodyBytes - fLen) {
+            stream.reset(H3_ERR_MESSAGE_ERROR);
+            return;
+          }
+          if (fLen > 0ul) {
+            bodyBuf.write((const byte*) rawReq.buffer, pos, fLen);
+          }
+        }
+        pos += fLen;
+      }
+
+      HttpRequest req = new HttpRequest(method, target);
+      req.version = "HTTP/3";
+      req.headers = headers;
+      req.body = bodyBuf.toByteArray();
+
+      boolean matchedOther = false;
+      HttpHandler handler = findHandler(req.method, req.path(), &matchedOther);
+      HttpResponse resp;
+      if (handler != null) {
+        try {
+          resp = handler.handle(req);
+          if (resp == null) resp = HttpResponse.noContent();
+        } catch (Throwable ex) {
+          resp = HttpResponse.internalError("Internal Server Error: \{ex.message}");
+        }
+      } else if (matchedOther) {
+        resp = new HttpResponse(HTTP_METHOD_NOT_ALLOWED).withText("Method Not Allowed", "text/plain; charset=utf-8");
+      } else {
+        resp = HttpResponse.notFound("Not Found");
+      }
+
+      HttpHeader[] respHdrs = h2_response_to_headers(resp);
+      ubyte[] qBlock = enc.encode(respHdrs);
+      boolean noBody = req.method == HttpMethod.HEAD
+        || (resp.statusCode >= 100 && resp.statusCode < 200)
+        || resp.statusCode == HTTP_NO_CONTENT
+        || resp.statusCode == HTTP_NOT_MODIFIED
+        || resp.body.length == 0ul;
+
+      ByteArrayOutputStream respFrames = new ByteArrayOutputStream(qBlock.length + (noBody ? 16ul : resp.body.length + 32ul));
+      h3_write_frame(respFrames, H3_FRAME_HEADERS, qBlock);
+      if (!noBody) {
+        h3_write_frame(respFrames, H3_FRAME_DATA, resp.body);
+      }
+      stream.writeBytes(respFrames.toByteArray(), true);
+    } catch (Throwable ignored) {
+      stream.reset(H3_ERR_INTERNAL);
+    }
+  }
+}

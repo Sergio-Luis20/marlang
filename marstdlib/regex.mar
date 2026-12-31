@@ -1,0 +1,31 @@
+/**module
+ * Linear-time pure-Mar regular expression engine (`regex`).
+ *
+ * Guarantees $O(n \cdot m)$ worst-case matching time with zero risk of
+ * catastrophic backtracking (Thompson NFA + PikeVM + lazy ASCII DFA fast-path
+ * + SIMD literal prefix scanning via `simd_find_byte` / `simd_equal_bytes`).
+ *
+ * Supports:
+ * - Full UTF-8 code-point matching and Unicode character properties (`\p{L}`,
+ *   `\p{Lu}`, `\p{Ll}`, `\p{N}`, `\p{P}`, `\p{S}`, `\p{Z}`, `\p{ASCII}`, etc.);
+ * - Character classes (`[...]`, `[^...]`, ranges, shorthands `\d \D \w \W \s \S`);
+ * - Alternation (`|`), greedy and lazy quantifiers (`*`, `+`, `?`, `{m}`, `{m,}`,
+ *   `{m,n}`, `*?`, `+?`, `??`, `{m,n}?`);
+ * - Numbered groups `(...)`, non-capturing groups `(?:...)`, named groups
+ *   `(?<name>...)` / `(?P<name>...)`, and inline flags `(?imsx)` / `(?-imsx)` / `(?i:...)`;
+ * - Anchors `^`, `$`, `\A`, `\z`, `\Z`, `\b`, `\B`;
+ * - Flags `RegexFlags` (`CASE_INSENSITIVE`, `MULTILINE`, `DOTALL`, `EXTENDED`);
+ * - `isMatch`, `matches`, `find`, `findFrom`, `findAll`, `findIter`,
+ *   `replaceFirst`, `replaceAll` (template `$0`/`$1`/`${name}`/`$$` and callback),
+ *   `split`, and `regex_escape`.
+ *
+ * Compiled `Regex` instances are immutable and safe to share across threads and fibers.
+ *
+ * @since 0.1.7
+ */
+
+import collections;
+import simd;
+import strings;
+
+import child regex.*;

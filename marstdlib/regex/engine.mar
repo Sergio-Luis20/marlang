@@ -1,0 +1,607 @@
+import parent regex;
+
+// ==================== CaptureGroup & Match ====================
+
+/**
+ * Represents a single matched capture group slice inside the input text.
+ *
+ * @since 0.1.7
+ */
+class CaptureGroup {
+  /** Zero-based inclusive start byte offset in the input string. */
+  public const ulong start;
+
+  /** Zero-based exclusive end byte offset in the input string. */
+  public const ulong end;
+
+  /** Captured UTF-8 substring. */
+  public const string text;
+
+  /** Creates a `CaptureGroup` with explicit offsets and text. */
+  public CaptureGroup(ulong start, ulong end, string text) {
+    this.start = start;
+    this.end = end;
+    this.text = text;
+  }
+
+  /** Byte length of this captured substring (`end - start`). */
+  public ulong length => end - start;
+
+  @Override
+  public string toString() {
+    return text;
+  }
+
+  @Override
+  public boolean equals(object other) {
+    if (other is CaptureGroup cg) {
+      return start == cg.start && end == cg.end && text == cg.text;
+    }
+    return false;
+  }
+
+  @Override
+  public long hashCode() {
+    SipHasher h = SipHasher.seeded();
+    h.writeULong(start);
+    h.writeULong(end);
+    h.writeString(text);
+    return h.finish();
+  }
+}
+
+/**
+ * Result of a successful regular expression match, including byte bounds and
+ * numbered/named capture groups.
+ *
+ * Group `0` always corresponds to the entire match; groups `1..groupCount - 1`
+ * correspond to parenthesized capturing groups in declaration order.
+ *
+ * @since 0.1.7
+ */
+class Match {
+  /** Zero-based inclusive start byte offset of the full match. */
+  public const ulong start;
+
+  /** Zero-based exclusive end byte offset of the full match. */
+  public const ulong end;
+
+  /** Matched UTF-8 substring (`source[start..end]`). */
+  public const string text;
+
+  private CaptureGroup[] captureGroups;
+  private HashMap<string, ulong> namedGroups;
+
+  internal Match(ulong start, ulong end, string text, CaptureGroup[] captureGroups, HashMap<string, ulong> namedGroups) {
+    this.start = start;
+    this.end = end;
+    this.text = text;
+    this.captureGroups = captureGroups;
+    this.namedGroups = namedGroups;
+  }
+
+  /** Byte length of the full match (`end - start`). */
+  public ulong length => end - start;
+
+  /** Total number of capture slots including group `0`. */
+  public ulong groupCount => captureGroups.length;
+
+  /**
+   * Returns capture group `index` (`0` is the full match), or `null` if the
+   * group did not participate in the match or `index >= groupCount`.
+   */
+  public CaptureGroup group(ulong index) {
+    if (index >= captureGroups.length) {
+      return null;
+    }
+    return captureGroups[index];
+  }
+
+  /**
+   * Returns the named capture group `name`, or `null` if unknown or unmatched.
+   */
+  public CaptureGroup group(string name) {
+    Maybe<ulong> idxOpt = namedGroups.tryGet(name);
+    if (!idxOpt.isPresent) {
+      return null;
+    }
+    return group(idxOpt.unwrap());
+  }
+
+  /**
+   * Returns the text of capture group `index`, or `null` if unmatched/out of range.
+   */
+  public string? groupText(ulong index) {
+    CaptureGroup g = group(index);
+    if (g == null) {
+      return null;
+    }
+    return g.text;
+  }
+
+  /**
+   * Returns the text of named capture group `name`, or `null` if unknown or unmatched.
+   */
+  public string? groupText(string name) {
+    CaptureGroup g = group(name);
+    if (g == null) {
+      return null;
+    }
+    return g.text;
+  }
+
+  /** Returns a shallow copy of all capture groups (`null` entries denote unmatched optional groups). */
+  public CaptureGroup[] groups() {
+    ulong n = captureGroups.length;
+    CaptureGroup[] copy = new CaptureGroup[n];
+    for (ulong i = 0ul; i < n; i++) {
+      copy[i] = captureGroups[i];
+    }
+    return copy;
+  }
+
+  @Override
+  public string toString() {
+    return text;
+  }
+}
+
+// ==================== Lazy Non-Overlapping Match Iterator ====================
+
+/**
+ * Lazy forward iterator yielding successive non-overlapping `Match` results.
+ *
+ * @since 0.1.7
+ */
+class MatchIterator implements ReadOnlyIterator<Match> {
+  private Regex regex;
+  private string text;
+  private ulong searchPos;
+  private boolean done;
+  private Match pending;
+
+  internal MatchIterator(Regex regex, string text) {
+    this.regex = regex;
+    this.text = text;
+    this.searchPos = 0ul;
+    this.done = false;
+    this.pending = null;
+    advance();
+  }
+
+  private void advance() {
+    if (done) {
+      return;
+    }
+    if (searchPos > text.length) {
+      done = true;
+      pending = null;
+      return;
+    }
+    Match m = regex.findFrom(text, searchPos);
+    if (m == null) {
+      done = true;
+      pending = null;
+      return;
+    }
+    pending = m;
+    if (m.end > m.start) {
+      searchPos = m.end;
+    } else if (m.end >= text.length) {
+      done = true;
+    } else {
+      ulong nextP = 0ul;
+      rx_decode_utf8((const ubyte*) text.buffer, text.length, m.end, &nextP);
+      searchPos = nextP;
+    }
+  }
+
+  @Override
+  public boolean hasNext() {
+    return pending != null;
+  }
+
+  @Override
+  public Match next() {
+    if (pending == null) {
+      throw new NoSuchElementException("MatchIterator exhausted");
+    }
+    Match result = pending;
+    pending = null;
+    advance();
+    return result;
+  }
+}
+
+// ==================== Regex Public API ====================
+
+/**
+ * Compiled, immutable, linear-time regular expression.
+ *
+ * Safe to share concurrently across threads and fibers without synchronization.
+ *
+ * @see RegexFlags
+ * @see Match
+ * @see RegexException
+ * @since 0.1.7
+ */
+class Regex {
+  /** Original pattern string from which this regex was compiled. */
+  public const string pattern;
+
+  /** Compilation flags active at the root of this regex. */
+  public const RegexFlags flags;
+
+  private CompiledProgram program;
+
+  private Regex(string pattern, RegexFlags flags, CompiledProgram program) {
+    this.pattern = pattern;
+    this.flags = flags;
+    this.program = program;
+  }
+
+  /**
+   * Compiles `pattern` with default flags (`RegexFlags.NONE`).
+   *
+   * @throws RegexException If `pattern` has invalid syntax or exceeds safety limits.
+   */
+  public static Regex compile(string pattern) {
+    return compile(pattern, RegexFlags.NONE);
+  }
+
+  /**
+   * Compiles `pattern` with the specified `flags`.
+   *
+   * @throws RegexException If `pattern` has invalid syntax or exceeds safety limits.
+   */
+  public static Regex compile(string pattern, RegexFlags flags) {
+    RxParser parser = new RxParser(pattern, flags);
+    RxParseResult parsed = parser.parse();
+    RxCompiler compiler = new RxCompiler(pattern);
+    CompiledProgram compiled = compiler.compile(parsed);
+    return new Regex(pattern, flags, compiled);
+  }
+
+  /**
+   * Compiles `pattern` using flag letters from `flagChars` (subset of `"imsx"`).
+   *
+   * @throws RegexException If `pattern` or `flagChars` is invalid.
+   */
+  public static Regex compile(string pattern, string flagChars) {
+    return compile(pattern, RegexFlags.fromString(flagChars));
+  }
+
+  /** Total number of capture groups in this regex (including group `0`). */
+  public ulong groupCount => program.groupCount;
+
+  /**
+   * Returns `true` if this regex matches anywhere inside `text`.
+   *
+   * Uses the lazy ASCII DFA fast-path and SIMD literal prefix skipping when applicable.
+   */
+  public boolean isMatch(string text) {
+    return rx_thompson_is_match(program, (const ubyte*) text.buffer, text.length, 0ul, false);
+  }
+
+  /**
+   * Returns `true` if this regex matches the **entire** `text` from byte `0` to `text.length`.
+   */
+  public boolean matches(string text) {
+    return rx_thompson_is_match(program, (const ubyte*) text.buffer, text.length, 0ul, true);
+  }
+
+  /**
+   * Finds the first (leftmost-first) match in `text`, or returns `null` if none exists.
+   */
+  public Match find(string text) {
+    return findFrom(text, 0ul);
+  }
+
+  /**
+   * Finds the first match in `text` starting at or after byte offset `startOffset`,
+   * or returns `null` if none exists.
+   *
+   * @throws IndexOutOfBoundsException If `startOffset > text.length`.
+   */
+  public Match findFrom(string text, ulong startOffset) {
+    if (startOffset > text.length) {
+      throw new IndexOutOfBoundsException("startOffset \{startOffset} exceeds text length \{text.length}");
+    }
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    ulong[] slots = new ulong[program.groupCount * 2ul];
+    if (!rx_pike_find(program, ptr, text.length, startOffset, false, slots)) {
+      return null;
+    }
+    return buildMatch(text, slots);
+  }
+
+  /**
+   * Matches the **entire** `text` and returns the resulting `Match` (with capture groups),
+   * or `null` if the entire string does not match.
+   */
+  public Match fullMatch(string text) {
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    ulong[] slots = new ulong[program.groupCount * 2ul];
+    if (!rx_pike_find(program, ptr, text.length, 0ul, true, slots)) {
+      return null;
+    }
+    return buildMatch(text, slots);
+  }
+
+  /**
+   * Returns a lazy iterator over all non-overlapping matches in `text`.
+   */
+  public MatchIterator findIter(string text) {
+    return new MatchIterator(this, text);
+  }
+
+  /**
+   * Finds all non-overlapping matches in `text` and returns them as a `Match[]`.
+   */
+  public Match[] findAll(string text) {
+    ArrayList<Match> results = new ArrayList<Match>();
+    MatchIterator it = findIter(text);
+    while (it.hasNext()) {
+      results.add(it.next());
+    }
+    return results.toArray();
+  }
+
+  /**
+   * Replaces the first match in `text` using a replacement template supporting
+   * `$0`/`$&` (full match), `$1..$N` (numbered group), `${name}` / `${N}`, and `$$` (literal `$`).
+   */
+  public string replaceFirst(string text, string replacement) {
+    Match m = find(text);
+    if (m == null) {
+      return text;
+    }
+    StringBuilder sb = new StringBuilder(text.length + replacement.length);
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    if (m.start > 0ul) {
+      sb.appendBytes(ptr, 0ul, m.start);
+    }
+    expandReplacement(sb, replacement, m);
+    if (m.end < text.length) {
+      sb.appendBytes(ptr, m.end, text.length - m.end);
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Replaces the first match in `text` using the callback `replacer`.
+   */
+  public string replaceFirst(string text, Function<Match, string> replacer) {
+    if (replacer == null) {
+      throw new NullPointerException("replacer must not be null.");
+    }
+    Match m = find(text);
+    if (m == null) {
+      return text;
+    }
+    StringBuilder sb = new StringBuilder(text.length);
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    if (m.start > 0ul) {
+      sb.appendBytes(ptr, 0ul, m.start);
+    }
+    sb.append(replacer.apply(m));
+    if (m.end < text.length) {
+      sb.appendBytes(ptr, m.end, text.length - m.end);
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Replaces all non-overlapping matches in `text` using a replacement template supporting
+   * `$0`/`$&`, `$1..$N`, `${name}` / `${N}`, and `$$`.
+   */
+  public string replaceAll(string text, string replacement) {
+    MatchIterator it = findIter(text);
+    if (!it.hasNext()) {
+      return text;
+    }
+    StringBuilder sb = new StringBuilder(text.length);
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    ulong lastEnd = 0ul;
+    while (it.hasNext()) {
+      Match m = it.next();
+      if (m.start > lastEnd) {
+        sb.appendBytes(ptr, lastEnd, m.start - lastEnd);
+      }
+      expandReplacement(sb, replacement, m);
+      lastEnd = m.end;
+    }
+    if (lastEnd < text.length) {
+      sb.appendBytes(ptr, lastEnd, text.length - lastEnd);
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Replaces all non-overlapping matches in `text` using the callback `replacer`.
+   */
+  public string replaceAll(string text, Function<Match, string> replacer) {
+    if (replacer == null) {
+      throw new NullPointerException("replacer must not be null.");
+    }
+    MatchIterator it = findIter(text);
+    if (!it.hasNext()) {
+      return text;
+    }
+    StringBuilder sb = new StringBuilder(text.length);
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    ulong lastEnd = 0ul;
+    while (it.hasNext()) {
+      Match m = it.next();
+      if (m.start > lastEnd) {
+        sb.appendBytes(ptr, lastEnd, m.start - lastEnd);
+      }
+      sb.append(replacer.apply(m));
+      lastEnd = m.end;
+    }
+    if (lastEnd < text.length) {
+      sb.appendBytes(ptr, lastEnd, text.length - lastEnd);
+    }
+    return sb.toString();
+  }
+
+  /**
+   * Splits `text` around all non-overlapping matches of this regex.
+   */
+  public string[] split(string text) {
+    return split(text, 0ul);
+  }
+
+  /**
+   * Splits `text` into at most `limit` parts (`limit == 0` means unlimited).
+   */
+  public string[] split(string text, ulong limit) {
+    ArrayList<string> parts = new ArrayList<string>();
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    if (limit == 1ul) {
+      parts.add(text);
+      return parts.toArray();
+    }
+    ulong lastEnd = 0ul;
+    MatchIterator it = findIter(text);
+    while (it.hasNext()) {
+      if (limit > 0ul && parts.size() + 1ul >= limit) {
+        break;
+      }
+      Match m = it.next();
+      parts.add(string.fromBytes(ptr + lastEnd, m.start - lastEnd));
+      lastEnd = m.end;
+    }
+    parts.add(string.fromBytes(ptr + lastEnd, text.length - lastEnd));
+    return parts.toArray();
+  }
+
+  private Match buildMatch(string text, ulong[] slots) {
+    const ubyte* ptr = (const ubyte*) text.buffer;
+    ulong gc = program.groupCount;
+    CaptureGroup[] groups = new CaptureGroup[gc];
+    for (ulong g = 0ul; g < gc; g++) {
+      ulong s = slots[g * 2ul];
+      ulong e = slots[g * 2ul + 1ul];
+      if (s != RX_NO_SLOT && e != RX_NO_SLOT && e >= s && e <= text.length) {
+        groups[g] = new CaptureGroup(s, e, string.fromBytes(ptr + s, e - s));
+      } else {
+        groups[g] = null;
+      }
+    }
+    CaptureGroup full = groups[0];
+    ulong mStart = full != null ? full.start : 0ul;
+    ulong mEnd = full != null ? full.end : 0ul;
+    string mText = full != null ? full.text : "";
+    return new Match(mStart, mEnd, mText, groups, program.namedGroups);
+  }
+
+  private static void expandReplacement(StringBuilder sb, string tmpl, Match m) {
+    const ubyte* ptr = (const ubyte*) tmpl.buffer;
+    ulong n = tmpl.length;
+    ulong i = 0ul;
+    while (i < n) {
+      if (ptr[i] != (ubyte) '$' || i + 1ul >= n) {
+        sb.appendBytes(ptr, i, 1ul);
+        i++;
+        continue;
+      }
+      ubyte nxt = ptr[i + 1ul];
+      if (nxt == (ubyte) '$') {
+        sb.append('$');
+        i += 2ul;
+        continue;
+      }
+      if (nxt == (ubyte) '&') {
+        sb.append(m.text);
+        i += 2ul;
+        continue;
+      }
+      if (nxt == (ubyte) '{') {
+        ulong j = i + 2ul;
+        while (j < n && ptr[j] != (ubyte) '}') {
+          j++;
+        }
+        if (j < n && j > i + 2ul) {
+          string key = string.fromBytes(ptr + i + 2ul, j - (i + 2ul));
+          CaptureGroup g = resolveReplacementGroup(key, m);
+          if (g != null) {
+            sb.append(g.text);
+          }
+          i = j + 1ul;
+          continue;
+        }
+        sb.appendBytes(ptr, i, 1ul);
+        i++;
+        continue;
+      }
+      if (nxt >= (ubyte) '0' && nxt <= (ubyte) '9') {
+        ulong j = i + 1ul;
+        ulong idx = 0ul;
+        while (j < n && ptr[j] >= (ubyte) '0' && ptr[j] <= (ubyte) '9') {
+          ulong cand = idx * 10ul + (ulong) (ptr[j] - (ubyte) '0');
+          if (cand >= m.groupCount && j > i + 1ul) {
+            break;
+          }
+          idx = cand;
+          j++;
+        }
+        CaptureGroup g = m.group(idx);
+        if (g != null) {
+          sb.append(g.text);
+        }
+        i = j;
+        continue;
+      }
+      sb.appendBytes(ptr, i, 1ul);
+      i++;
+    }
+  }
+
+  private static CaptureGroup resolveReplacementGroup(string key, Match m) {
+    // Check if key is purely decimal digits
+    const ubyte* ptr = (const ubyte*) key.buffer;
+    boolean allDigits = key.length > 0ul;
+    ulong num = 0ul;
+    for (ulong i = 0ul; i < key.length; i++) {
+      if (ptr[i] < (ubyte) '0' || ptr[i] > (ubyte) '9') {
+        allDigits = false;
+        break;
+      }
+      num = num * 10ul + (ulong) (ptr[i] - (ubyte) '0');
+    }
+    if (allDigits) {
+      return m.group(num);
+    }
+    return m.group(key);
+  }
+
+  @Override
+  public string toString() {
+    return pattern;
+  }
+}
+
+/**
+ * Escapes all regular expression metacharacters in `literal` so that the
+ * returned pattern matches `literal` verbatim.
+ *
+ * @since 0.1.7
+ */
+string regex_escape(string literal) {
+  const ubyte* ptr = (const ubyte*) literal.buffer;
+  ulong n = literal.length;
+  StringBuilder sb = new StringBuilder(n + 8ul);
+  for (ulong i = 0ul; i < n; i++) {
+    ubyte b = ptr[i];
+    boolean meta = b == (ubyte) '\\' || b == (ubyte) '.' || b == (ubyte) '+' || b == (ubyte) '*'
+      || b == (ubyte) '?' || b == (ubyte) '(' || b == (ubyte) ')' || b == (ubyte) '|'
+      || b == (ubyte) '[' || b == (ubyte) ']' || b == (ubyte) '{' || b == (ubyte) '}'
+      || b == (ubyte) '^' || b == (ubyte) '$' || b == (ubyte) '#';
+    if (meta) {
+      sb.append('\\');
+    }
+    sb.appendBytes(ptr, i, 1ul);
+  }
+  return sb.toString();
+}

@@ -1,0 +1,250 @@
+import bytes;
+import collections;
+import compression;
+import concurrent;
+import mario;
+import math;
+import net;
+import security;
+import strings;
+import testing;
+import time;
+
+private X509Certificate h3_test_make_ed25519_cert(Ed25519KeyPair kp) {
+  Asn1Writer algW = new Asn1Writer();
+  algW.writeOid(OID_ED25519);
+  ubyte[] edAlgSeq = new Asn1Writer().writeSequence(algW.toBytes()).toBytes();
+
+  Asn1Writer atvW = new Asn1Writer();
+  atvW.writeOid(OID_CN).writeUtf8String("localhost");
+  ubyte[] rdnSeq = new Asn1Writer().writeSequence(atvW.toBytes()).toBytes();
+  ubyte[] rdnSet = new Asn1Writer().writeSet(rdnSeq).toBytes();
+  ubyte[] nameSeq = new Asn1Writer().writeSequence(rdnSet).toBytes();
+
+  Asn1Writer valW = new Asn1Writer();
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "200101000000Z".toBytes());
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "350101000000Z".toBytes());
+  ubyte[] valSeq = new Asn1Writer().writeSequence(valW.toBytes()).toBytes();
+
+  Asn1Writer spkiW = new Asn1Writer();
+  spkiW.writeRaw(edAlgSeq).writeBitString(kp.publicKey);
+  ubyte[] spkiSeq = new Asn1Writer().writeSequence(spkiW.toBytes()).toBytes();
+
+  Asn1Writer tbsBody = new Asn1Writer();
+  tbsBody.writeContextExplicit(0u8, new Asn1Writer().writeInteger(BigInt.of(2l)).toBytes());
+  tbsBody.writeInteger(BigInt.of(1l));
+  tbsBody.writeRaw(edAlgSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(valSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(spkiSeq);
+  ubyte[] tbsSeq = new Asn1Writer().writeSequence(tbsBody.toBytes()).toBytes();
+
+  ubyte[] sig = ed25519_sign(kp.seed, tbsSeq);
+
+  Asn1Writer certBody = new Asn1Writer();
+  certBody.writeRaw(tbsSeq).writeRaw(edAlgSeq).writeBitString(sig);
+  ubyte[] der = new Asn1Writer().writeSequence(certBody.toBytes()).toBytes();
+  return X509Certificate.fromDer(der);
+}
+
+// ==================== 1. RFC 9000 Varints, RFC 9001 Keys, RFC 9204 QPACK ====================
+
+void test_quic_varints_rfc9001_keys_and_qpack() {
+  // RFC 9000 §A.1 official varint test vectors
+  ulong[5] vals = { 37ul, 15293ul, 494878333ul, 151288809941952652ul, QUIC_MAX_VARINT };
+  string[5] hexes = { "25", "7bbd", "9d7f3e7d", "c2197c5eff14e88c", "ffffffffffffffff" };
+
+  for (ulong i = 0ul; i < 5ul; i++) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(8ul);
+    quic_encode_varint(out, vals[i]);
+    ubyte[] enc = out.toByteArray();
+    assert_equals(hexes[i], bytes.hex_encode(enc));
+    ulong pos = 0ul;
+    ulong dec = quic_decode_varint(enc.buffer, enc.length, &pos);
+    assert_equals(vals[i], dec);
+    assert_equals(enc.length, pos);
+  }
+
+  // RFC 9001 Appendix A.1 official Initial key derivation vectors (DCID = 8394c8f03e515708)
+  ubyte[] dcid = bytes.hex_decode("8394c8f03e515708");
+  QuicPacketKeys cliInit = quic_derive_initial_keys(dcid, true);
+  assert_equals("1f369613dd76d5467730efcbe3b1a22d", bytes.hex_encode(cliInit.key));
+  assert_equals("fa044b2f42a3fd3b46fb255c", bytes.hex_encode(cliInit.iv));
+  assert_equals("9f50449e04a0e810283a1e9933adedd2", bytes.hex_encode(cliInit.hpKey));
+  cliInit.wipe();
+
+  QuicPacketKeys srvInit = quic_derive_initial_keys(dcid, false);
+  assert_equals("cf3a5331653c364c88f0f379b6067e37", bytes.hex_encode(srvInit.key));
+  assert_equals("0ac1493ca1905853b0bba03e", bytes.hex_encode(srvInit.iv));
+  assert_equals("c206b8d9b9f0f37644430b490eeaa314", bytes.hex_encode(srvInit.hpKey));
+  srvInit.wipe();
+
+  // RFC 9204 QPACK static table + Huffman round-trip
+  QpackEncoder qenc = new QpackEncoder(true);
+  QpackDecoder qdec = new QpackDecoder();
+  HttpHeader[] hdrs = (HttpHeader[]) {
+    HttpHeader(":method", "POST"),
+    HttpHeader(":scheme", "https"),
+    HttpHeader(":authority", "quic.mar.dev"),
+    HttpHeader(":path", "/v3/data"),
+    HttpHeader("content-type", "application/json"),
+    HttpHeader("x-mar-trace", "quic-9000-h3-9114"),
+    HttpHeader("authorization", "Bearer secret-h3")
+  };
+  ubyte[] encoded = qenc.encode(hdrs);
+  HttpHeader[] decoded = qdec.decode(encoded);
+  assert_equals(hdrs.length, decoded.length);
+  for (ulong i = 0ul; i < hdrs.length; i++) {
+    assert_equals(hdrs[i].name, decoded[i].name);
+    assert_equals(hdrs[i].value, decoded[i].value);
+  }
+}
+
+// ==================== 2. Raw QUIC v1 Transport + Multiplexed Streams ====================
+
+void test_quic_transport_handshake_and_streams() {
+  Ed25519KeyPair kp = ed25519_generate_keypair();
+  X509Certificate cert = h3_test_make_ed25519_cert(kp);
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519((X509Certificate[]) { cert }, kp.seed);
+
+  QuicServerConfig srvCfg = new QuicServerConfig(id).withAlpn((string[]) { "mar-echo" });
+  QuicListener listener = QuicListener.bind("127.0.0.1", 0u16, srvCfg);
+  ushort port = listener.localAddr.port;
+
+  JoinHandle<boolean> srvTask = spawn_run("quic-echo-srv", () -> {
+    QuicConnection conn = listener.accept();
+    if (conn == null) return;
+    try {
+      QuicStream st = conn.acceptBidirectionalStream();
+      if (st != null) {
+        ubyte[] req = st.readAllBytes();
+        st.writeBytes("quic-echo:\{string.fromBytes(req)}".toBytes(), true);
+      }
+      sleep_millis(80l);
+    } finally {
+      conn.close();
+    }
+  });
+
+  QuicConfig cliCfg = QuicConfig.defaultConfig()
+    .withAlpn((string[]) { "mar-echo" })
+    .withVerifyCertificate(false)
+    .withVerifyHostname(false);
+  QuicConnection cli = QuicConnection.connect("127.0.0.1", port, cliCfg);
+  try {
+    assert_equals("mar-echo", cli.negotiatedAlpn);
+    cli.sendPing();
+    QuicStream st = cli.openBidirectionalStream();
+    st.writeBytes("hello-udp-quic-v1".toBytes(), true);
+    string reply = string.fromBytes(st.readAllBytes());
+    assert_equals("quic-echo:hello-udp-quic-v1", reply);
+  } finally {
+    cli.close();
+    listener.close();
+    srvTask.joinTimeout(Duration.ofSeconds(2l));
+  }
+}
+
+// ==================== 3. HTTP/3 Server + Client over QUIC/UDP ====================
+
+void test_http3_multiplexing_large_payload_gzip_and_multipart() {
+  Ed25519KeyPair kp = ed25519_generate_keypair();
+  X509Certificate cert = h3_test_make_ed25519_cert(kp);
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519((X509Certificate[]) { cert }, kp.seed);
+
+  Http3ServerConfig srvCfg = new Http3ServerConfig(id);
+  Http3Server server = Http3Server.bind("127.0.0.1", 0u16, srvCfg);
+
+  server.get("/hello", (HttpRequest req) -> {
+    string? who = req.queryParam("id");
+    string v = who != null ? who! : "world";
+    return HttpResponse.ok("h3-stream-\{v}");
+  });
+
+  server.post("/big-echo", (HttpRequest req) -> {
+    return HttpResponse.bytes(req.body, "application/octet-stream");
+  });
+
+  server.get("/gzip", (HttpRequest req) -> {
+    string txt = "HTTP/3 over QUIC gzip compressed payload repeated repeated repeated!";
+    return HttpResponse.bytes(gzip_compress(txt), "text/plain; charset=utf-8")
+      .withHeader("Content-Encoding", "gzip");
+  });
+
+  server.post("/upload", (HttpRequest req) -> {
+    MultipartPart[] parts = req.parseMultipart();
+    return HttpResponse.ok("h3-parts=\{parts.length};val=\{parts[0].text()}");
+  });
+
+  server.start();
+  ushort port = server.localAddr.port;
+  string base = "https://127.0.0.1:\{port}";
+
+  QuicConfig qCfg = QuicConfig.defaultConfig()
+    .withAlpn((string[]) { "h3" })
+    .withVerifyCertificate(false)
+    .withVerifyHostname(false);
+  Http3ClientConfig cliCfg = Http3ClientConfig.defaultConfig().withQuicConfig(qCfg);
+  Http3Client client = new Http3Client(cliCfg);
+  try {
+    // 1. Verify ALPN "h3" negotiation
+    Http3Connection conn = client.getConnection(Url.parse("\{base}/hello"));
+    assert_equals("h3", conn.negotiatedAlpn);
+
+    // 2. Multiplex 6 concurrent HTTP/3 requests on the SINGLE QUIC/UDP connection
+    ArrayList<JoinHandle<string>> tasks = new ArrayList<JoinHandle<string>>(6ul);
+    for (int i = 0; i < 6; i++) {
+      int idx = i;
+      tasks.add(spawn(() -> {
+        HttpResponse r = client.get("\{base}/hello?id=\{idx}");
+        assert_equals(200, r.statusCode);
+        assert_equals("HTTP/3", r.version);
+        return r.bodyText();
+      }));
+    }
+    for (int i = 0; i < 6; i++) {
+      assert_equals("h3-stream-\{i}", tasks[(ulong) i].join());
+    }
+
+    // 3. 32 KiB binary POST/response echo (fragmented across ~30 encrypted 1-RTT UDP datagrams!)
+    ulong bigLen = 32ul * 1024ul;
+    ubyte[] bigData = new ubyte[bigLen];
+    for (ulong i = 0ul; i < bigLen; i++) {
+      bigData[i] = (ubyte) ((i * 29ul + 5ul) & 0xFFul);
+    }
+    HttpResponse rBig = client.send(HttpRequest.post("\{base}/big-echo").withBody(bigData, "application/octet-stream"));
+    assert_equals(200, rBig.statusCode);
+    assert_equals(bigLen, rBig.body.length);
+    for (ulong i = 0ul; i < bigLen; i++) {
+      assert_equals(bigData[i], rBig.body[i]);
+    }
+
+    // 4. Gzip auto-decompression over HTTP/3
+    HttpResponse rGz = client.get("\{base}/gzip");
+    assert_equals(200, rGz.statusCode);
+    assert_equals("HTTP/3 over QUIC gzip compressed payload repeated repeated repeated!", rGz.bodyText());
+
+    // 5. Multipart upload over HTTP/3
+    MultipartForm form = new MultipartForm();
+    form.addField("proto", "http3-quic");
+    HttpResponse rMp = client.postMultipart("\{base}/upload", form);
+    assert_equals(200, rMp.statusCode);
+    assert_equals("h3-parts=1;val=http3-quic", rMp.bodyText());
+
+    // 6. 404 & 405
+    assert_equals(404, client.get("\{base}/unknown").statusCode);
+    assert_equals(405, client.deleteUrl("\{base}/hello").statusCode);
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+int main() {
+  test_quic_varints_rfc9001_keys_and_qpack();
+  test_quic_transport_handshake_and_streams();
+  test_http3_multiplexing_large_payload_gzip_and_multipart();
+  stdout.println("ALL QUIC v1, QPACK & HTTP/3 tests passed!");
+  return 0;
+}

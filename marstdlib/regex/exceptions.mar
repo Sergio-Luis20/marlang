@@ -1,0 +1,35 @@
+import parent regex;
+
+/**
+ * Thrown when a regular expression pattern contains invalid syntax or exceeds
+ * safety compilation limits.
+ *
+ * @since 0.1.7
+ */
+class RegexException extends Exception {
+  /** The source regular expression pattern that failed to compile. */
+  public const string pattern;
+
+  /** Zero-based byte offset in `pattern` where the error occurred. */
+  public const ulong position;
+
+  /**
+   * Creates a `RegexException` with a diagnostic message, pattern, and byte offset.
+   *
+   * @param message Human-readable error description.
+   * @param pattern Original pattern string.
+   * @param position Zero-based byte offset within `pattern`.
+   */
+  public RegexException(string message, string pattern, ulong position) {
+    super("\{message} at offset \{position} in pattern '\{pattern}'");
+    this.pattern = pattern;
+    this.position = position;
+  }
+
+  /**
+   * Creates a `RegexException` with a message and pattern (offset `0`).
+   */
+  public RegexException(string message, string pattern) {
+    this(message, pattern, 0ul);
+  }
+}

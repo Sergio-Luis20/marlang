@@ -1,0 +1,261 @@
+import parent net;
+
+// ==================== RFC 9204 Appendix A: 99-Entry Static Table ====================
+
+public const ulong QPACK_STATIC_COUNT = 99ul;
+
+private const string[99] QPACK_STATIC_NAMES = {
+  ":authority", ":path", "age", "content-disposition",
+  "content-length", "cookie", "date", "etag",
+  "if-modified-since", "if-none-match", "last-modified", "link",
+  "location", "referer", "set-cookie", ":method",
+  ":method", ":method", ":method", ":method",
+  ":method", ":method", ":scheme", ":scheme",
+  ":status", ":status", ":status", ":status",
+  ":status", "accept", "accept", "accept-encoding",
+  "accept-ranges", "access-control-allow-headers", "access-control-allow-headers", "access-control-allow-origin",
+  "cache-control", "cache-control", "cache-control", "cache-control",
+  "cache-control", "cache-control", "content-encoding", "content-encoding",
+  "content-type", "content-type", "content-type", "content-type",
+  "content-type", "content-type", "content-type", "content-type",
+  "content-type", "content-type", "content-type", "range",
+  "strict-transport-security", "strict-transport-security", "strict-transport-security", "vary",
+  "vary", "x-content-type-options", "x-xss-protection", ":status",
+  ":status", ":status", ":status", ":status",
+  ":status", ":status", ":status", ":status",
+  "accept-language", "access-control-allow-credentials", "access-control-allow-credentials", "access-control-allow-headers",
+  "access-control-allow-methods", "access-control-allow-methods", "access-control-allow-methods", "access-control-expose-headers",
+  "access-control-request-headers", "access-control-request-method", "access-control-request-method", "alt-svc",
+  "authorization", "content-security-policy", "early-data", "expect-ct",
+  "forwarded", "if-range", "origin", "purpose",
+  "server", "timing-allow-origin", "upgrade-insecure-requests", "user-agent",
+  "x-forwarded-for", "x-frame-options", "x-frame-options"
+};
+
+private const string[99] QPACK_STATIC_VALUES = {
+  "", "/", "0", "",
+  "0", "", "", "",
+  "", "", "", "",
+  "", "", "", "CONNECT",
+  "DELETE", "GET", "HEAD", "OPTIONS",
+  "POST", "PUT", "http", "https",
+  "103", "200", "304", "404",
+  "503", "*/*", "application/dns-message", "gzip, deflate, br",
+  "bytes", "cache-control", "content-type", "*",
+  "max-age=0", "max-age=2592000", "max-age=604800", "no-cache",
+  "no-store", "public, max-age=31536000", "br", "gzip",
+  "application/dns-message", "application/javascript", "application/json", "application/x-www-form-urlencoded",
+  "image/gif", "image/jpeg", "image/png", "text/css",
+  "text/html; charset=utf-8", "text/plain", "text/plain;charset=utf-8", "bytes=0-",
+  "max-age=31536000", "max-age=31536000; includesubdomains", "max-age=31536000; includesubdomains; preload", "accept-encoding",
+  "origin", "nosniff", "1; mode=block", "100",
+  "204", "206", "302", "400",
+  "403", "421", "425", "500",
+  "", "FALSE", "TRUE", "*",
+  "get", "get, post, options", "options", "content-length",
+  "content-type", "get", "post", "clear",
+  "", "script-src 'none'; object-src 'none'; base-uri 'none'", "1", "",
+  "", "", "", "prefetch",
+  "", "*", "1", "",
+  "", "deny", "sameorigin"
+};
+
+/**
+ * RFC 9204 QPACK header block encoder (static table + Huffman-compressed literals,
+ * compatible with `SETTINGS_QPACK_MAX_TABLE_CAPACITY = 0` for zero head-of-line blocking).
+ *
+ * @since 0.1.7
+ */
+public class QpackEncoder {
+  private boolean useHuffman;
+
+  /** Creates a `QpackEncoder` with Huffman compression enabled. */
+  public QpackEncoder() {
+    this(true);
+  }
+
+  /** Creates a `QpackEncoder` with explicit `useHuffman` toggle. */
+  public QpackEncoder(boolean useHuffman) {
+    this.useHuffman = useHuffman;
+  }
+
+  private static int findExactStatic(string name, string value) {
+    for (ulong i = 0ul; i < QPACK_STATIC_COUNT; i++) {
+      if (QPACK_STATIC_NAMES[i] == name && QPACK_STATIC_VALUES[i] == value) {
+        return (int) i;
+      }
+    }
+    return -1;
+  }
+
+  private static int findNameStatic(string name) {
+    for (ulong i = 0ul; i < QPACK_STATIC_COUNT; i++) {
+      if (QPACK_STATIC_NAMES[i] == name) {
+        return (int) i;
+      }
+    }
+    return -1;
+  }
+
+  private static boolean isNeverIndexed(string lowerName) {
+    return lowerName == "authorization" || lowerName == "proxy-authorization" || lowerName == "cookie";
+  }
+
+  private void encodePrefixedString(ByteArrayOutputStream out, string text, uint prefixBits, ubyte baseMask, ubyte huffBit) {
+    ubyte[] raw = text.toBytes();
+    if (useHuffman && raw.length > 0ul) {
+      ulong hLen = hpack_huffman_encoded_length(raw);
+      if (hLen < raw.length) {
+        ubyte[] enc = hpack_huffman_encode(raw);
+        hpack_encode_int(out, enc.length, prefixBits, (ubyte) (baseMask | huffBit));
+        out.write(enc);
+        return;
+      }
+    }
+    hpack_encode_int(out, raw.length, prefixBits, baseMask);
+    if (raw.length > 0ul) {
+      out.write(raw);
+    }
+  }
+
+  /** Encodes `headers` into an RFC 9204 Encoded Field Section (`Required Insert Count = 0`). */
+  public ubyte[] encode(HttpHeader[] headers) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(128ul);
+    // Encoded Field Section Prefix (RFC 9204 §4.5.1): Required Insert Count = 0, S=0, Delta Base = 0
+    out.writeByte(0x00u8);
+    out.writeByte(0x00u8);
+
+    for (ulong i = 0ul; i < headers.length; i++) {
+      string name = to_lower_ascii(headers[i].name);
+      string val = headers[i].value;
+      boolean neverIdx = isNeverIndexed(name);
+
+      if (!neverIdx) {
+        int exactIdx = findExactStatic(name, val);
+        if (exactIdx >= 0) {
+          // Indexed Field Line, Static (11xxxxxx, 6-bit prefix)
+          hpack_encode_int(out, (ulong) exactIdx, 6u32, 0xC0u8);
+          continue;
+        }
+      }
+
+      int nameIdx = findNameStatic(name);
+      if (nameIdx >= 0) {
+        // Literal Field Line with Static Name Reference (01NTxxxx: T=1, 4-bit prefix)
+        ubyte prefix = neverIdx ? 0x70u8 : 0x50u8;
+        hpack_encode_int(out, (ulong) nameIdx, 4u32, prefix);
+        hpack_encode_string(out, val, useHuffman);
+      } else {
+        // Literal Field Line with Literal Name (001NHxxx: 3-bit name len prefix, H=bit 3)
+        ubyte baseMask = neverIdx ? 0x30u8 : 0x20u8;
+        encodePrefixedString(out, name, 3u32, baseMask, 0x08u8);
+        hpack_encode_string(out, val, useHuffman);
+      }
+    }
+    return out.toByteArray();
+  }
+}
+
+/**
+ * RFC 9204 QPACK header block decoder with strict bounds checks.
+ *
+ * @since 0.1.7
+ */
+public class QpackDecoder {
+  private ulong maxHeaders;
+  private ulong maxHeaderListSize;
+
+  public QpackDecoder() {
+    this(HttpHeaders.DEFAULT_MAX_HEADERS, HpackDecoder.DEFAULT_MAX_HEADER_LIST_SIZE);
+  }
+
+  public QpackDecoder(ulong maxHeaders, ulong maxHeaderListSize) {
+    this.maxHeaders = maxHeaders;
+    this.maxHeaderListSize = maxHeaderListSize;
+  }
+
+  private string decodePrefixedString(const ubyte* buf, ulong len, ulong* pos, uint prefixBits, ubyte huffMask) {
+    if (*pos >= len) {
+      throw new Http3Exception("Truncated QPACK string literal", 0x0200ul);
+    }
+    boolean huffman = (buf[*pos] & huffMask) != 0u8;
+    ulong strLen = hpack_decode_int(buf, len, pos, prefixBits);
+    if (strLen > len - (*pos)) {
+      throw new Http3Exception("QPACK string length exceeds remaining bytes", 0x0200ul);
+    }
+    if (strLen > maxHeaderListSize) {
+      throw new Http3Exception("QPACK string exceeds maxHeaderListSize", 0x0200ul);
+    }
+    ulong start = *pos;
+    *pos = start + strLen;
+    if (strLen == 0ul) {
+      return "";
+    }
+    ubyte[] raw = new ubyte[strLen];
+    mem.copy((void*) raw.buffer, (const void*) (buf + start), strLen);
+    if (huffman) {
+      return string.fromBytes(hpack_huffman_decode(raw));
+    }
+    return string.fromBytes(raw);
+  }
+
+  /** Decodes an RFC 9204 Encoded Field Section into `HttpHeader[]`. */
+  public HttpHeader[] decode(Slice<const ubyte> block) {
+    const ubyte* buf = block.buffer;
+    ulong len = block.length;
+    ulong pos = 0ul;
+
+    ulong reqInsertCount = hpack_decode_int(buf, len, &pos, 8u32);
+    if (reqInsertCount != 0ul) {
+      throw new Http3Exception("QPACK dynamic table references not enabled (Required Insert Count != 0)", 0x0200ul);
+    }
+    // Delta Base (7-bit prefix, S bit ignored when RIC == 0)
+    hpack_decode_int(buf, len, &pos, 7u32);
+
+    ArrayList<HttpHeader> out = new ArrayList<HttpHeader>(16ul);
+    ulong runningSize = 0ul;
+
+    while (pos < len) {
+      ubyte b = buf[pos];
+      string name;
+      string val;
+
+      if ((b & 0x80u8) != 0u8) {
+        // Indexed Field Line (1Txxxxxx)
+        boolean isStatic = (b & 0x40u8) != 0u8;
+        ulong idx = hpack_decode_int(buf, len, &pos, 6u32);
+        if (!isStatic || idx >= QPACK_STATIC_COUNT) {
+          throw new Http3Exception("Invalid QPACK static table index \{idx}", 0x0200ul);
+        }
+        name = QPACK_STATIC_NAMES[idx];
+        val = QPACK_STATIC_VALUES[idx];
+      } else if ((b & 0x40u8) != 0u8) {
+        // Literal Field Line with Name Reference (01NTxxxx)
+        boolean isStatic = (b & 0x10u8) != 0u8;
+        ulong idx = hpack_decode_int(buf, len, &pos, 4u32);
+        if (!isStatic || idx >= QPACK_STATIC_COUNT) {
+          throw new Http3Exception("Invalid QPACK static name index \{idx}", 0x0200ul);
+        }
+        name = QPACK_STATIC_NAMES[idx];
+        val = hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+      } else if ((b & 0x20u8) != 0u8) {
+        // Literal Field Line with Literal Name (001NHxxx)
+        name = decodePrefixedString(buf, len, &pos, 3u32, 0x08u8);
+        val = hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+      } else {
+        throw new Http3Exception("Unsupported QPACK dynamic-table representation byte \{b}", 0x0200ul);
+      }
+
+      if (out.size() >= maxHeaders) {
+        throw new Http3Exception("QPACK decoded header count exceeds limit", 0x0200ul);
+      }
+      ulong inc = name.length + val.length + 32ul;
+      if (inc > maxHeaderListSize || runningSize > maxHeaderListSize - inc) {
+        throw new Http3Exception("QPACK decoded header list exceeds size limit", 0x0200ul);
+      }
+      runningSize += inc;
+      out.add(HttpHeader(name, val));
+    }
+    return out.toArray();
+  }
+}

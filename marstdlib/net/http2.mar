@@ -1,0 +1,1632 @@
+import parent net;
+
+// ==================== RFC 9113 Protocol Constants ====================
+
+/** Exact 24-byte HTTP/2 client connection preface (`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`). */
+public const string H2_CLIENT_PREFACE = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+public const ulong H2_FRAME_HEADER_SIZE = 9ul;
+public const uint H2_DEFAULT_WINDOW_SIZE = 65535u32;
+public const uint H2_DEFAULT_MAX_FRAME_SIZE = 16384u32;
+public const uint H2_MAX_ALLOWED_FRAME_SIZE = 16777215u32;
+
+public const ubyte H2_FLAG_END_STREAM  = 0x01u8;
+public const ubyte H2_FLAG_ACK         = 0x01u8;
+public const ubyte H2_FLAG_END_HEADERS = 0x04u8;
+public const ubyte H2_FLAG_PADDED      = 0x08u8;
+public const ubyte H2_FLAG_PRIORITY    = 0x20u8;
+
+/** RFC 9113 §6 HTTP/2 frame type identifiers. */
+public enum H2FrameType : ubyte {
+  DATA = 0x0u8,
+  HEADERS = 0x1u8,
+  PRIORITY = 0x2u8,
+  RST_STREAM = 0x3u8,
+  SETTINGS = 0x4u8,
+  PUSH_PROMISE = 0x5u8,
+  PING = 0x6u8,
+  GOAWAY = 0x7u8,
+  WINDOW_UPDATE = 0x8u8,
+  CONTINUATION = 0x9u8
+}
+
+/** RFC 9113 §7 HTTP/2 error codes. */
+public enum H2ErrorCode : uint {
+  NO_ERROR = 0x0u32,
+  PROTOCOL_ERROR = 0x1u32,
+  INTERNAL_ERROR = 0x2u32,
+  FLOW_CONTROL_ERROR = 0x3u32,
+  SETTINGS_TIMEOUT = 0x4u32,
+  STREAM_CLOSED = 0x5u32,
+  FRAME_SIZE_ERROR = 0x6u32,
+  REFUSED_STREAM = 0x7u32,
+  CANCEL = 0x8u32,
+  COMPRESSION_ERROR = 0x9u32,
+  CONNECT_ERROR = 0xAu32,
+  ENHANCE_YOUR_CALM = 0xBu32,
+  INADEQUATE_SECURITY = 0xCu32,
+  HTTP_1_1_REQUIRED = 0xDu32
+}
+
+/** RFC 9113 §6.5.2 HTTP/2 SETTINGS parameter identifiers. */
+public enum H2SettingId : ushort {
+  HEADER_TABLE_SIZE = 0x1u16,
+  ENABLE_PUSH = 0x2u16,
+  MAX_CONCURRENT_STREAMS = 0x3u16,
+  INITIAL_WINDOW_SIZE = 0x4u16,
+  MAX_FRAME_SIZE = 0x5u16,
+  MAX_HEADER_LIST_SIZE = 0x6u16
+}
+
+/**
+ * Snapshot of HTTP/2 connection settings (RFC 9113 §6.5.2).
+ *
+ * @since 0.1.7
+ */
+public struct H2Settings {
+  public uint headerTableSize;
+  public boolean enablePush;
+  public uint maxConcurrentStreams;
+  public uint initialWindowSize;
+  public uint maxFrameSize;
+  public uint maxHeaderListSize;
+
+  /** Constructs RFC 9113 default settings. */
+  public H2Settings() {
+    this.headerTableSize = 4096u32;
+    this.enablePush = false;
+    this.maxConcurrentStreams = 128u32;
+    this.initialWindowSize = H2_DEFAULT_WINDOW_SIZE;
+    this.maxFrameSize = H2_DEFAULT_MAX_FRAME_SIZE;
+    this.maxHeaderListSize = 65536u32;
+  }
+}
+
+/**
+ * Raw decoded HTTP/2 wire frame.
+ *
+ * @since 0.1.7
+ */
+public class H2Frame {
+  /** Frame type byte (matches `H2FrameType`). */
+  public const ubyte frameType;
+
+  /** Frame flags bitmask. */
+  public const ubyte flags;
+
+  /** 31-bit stream identifier (`0` for connection-level frames). */
+  public const uint streamId;
+
+  /** Raw frame payload bytes. */
+  public ubyte[] payload;
+
+  public H2Frame(ubyte frameType, ubyte flags, uint streamId, ubyte[] payload) {
+    this.frameType = frameType;
+    this.flags = flags;
+    this.streamId = streamId;
+    this.payload = payload;
+  }
+
+  public boolean hasFlag(ubyte flag) {
+    return (flags & flag) != 0u8;
+  }
+}
+
+// ==================== Low-Level Frame Codec ====================
+
+internal H2Frame h2_read_frame(InputStream inS, uint maxFrameSize) {
+  ubyte[9] hdr;
+  ulong got = 0ul;
+  while (got < 9ul) {
+    ulong n = inS.read((byte*) &hdr[0], got, 9ul - got);
+    if (n == 0ul) {
+      if (got == 0ul) {
+        return null;
+      }
+      throw new Http2Exception("Truncated HTTP/2 frame header", H2ErrorCode.FRAME_SIZE_ERROR.value());
+    }
+    got += n;
+  }
+  uint length = (((uint) hdr[0]) << 16u32) | (((uint) hdr[1]) << 8u32) | ((uint) hdr[2]);
+  ubyte ftype = hdr[3];
+  ubyte fflags = hdr[4];
+  uint streamId = read_u32_be(&hdr[5]) & 0x7FFF_FFFFu32;
+
+  if (length > maxFrameSize) {
+    throw new Http2Exception(
+      "HTTP/2 frame payload length \{length} exceeds MAX_FRAME_SIZE \{maxFrameSize}",
+      H2ErrorCode.FRAME_SIZE_ERROR.value(),
+      streamId
+    );
+  }
+  ubyte[] payload = length > 0u32
+    ? http_read_exact_bytes(inS, (ulong) length, (ulong) maxFrameSize)
+    : new ubyte[0];
+  return new H2Frame(ftype, fflags, streamId, payload);
+}
+
+internal void h2_write_frame(OutputStream outS, ubyte frameType, ubyte flags, uint streamId, ubyte[] payload) {
+  ulong len = payload.length;
+  if (len > (ulong) H2_MAX_ALLOWED_FRAME_SIZE) {
+    throw new Http2Exception("HTTP/2 frame exceeds 24-bit maximum length", H2ErrorCode.FRAME_SIZE_ERROR.value(), streamId);
+  }
+  ubyte[9] hdr;
+  hdr[0] = (ubyte) ((len >> 16ul) & 0xFFul);
+  hdr[1] = (ubyte) ((len >> 8ul) & 0xFFul);
+  hdr[2] = (ubyte) (len & 0xFFul);
+  hdr[3] = frameType;
+  hdr[4] = flags;
+  write_u32_be(&hdr[5], streamId & 0x7FFF_FFFFu32);
+  outS.write((const byte*) &hdr[0], 0ul, 9ul);
+  if (len > 0ul) {
+    outS.write(payload);
+  }
+}
+
+internal ubyte[] h2_encode_settings_payload(H2Settings s) {
+  ubyte[] buf = new ubyte[30];
+  write_u16_be(buf.buffer, H2SettingId.HEADER_TABLE_SIZE.value());
+  write_u32_be(buf.buffer + 2ul, s.headerTableSize);
+  write_u16_be(buf.buffer + 6ul, H2SettingId.ENABLE_PUSH.value());
+  write_u32_be(buf.buffer + 8ul, s.enablePush ? 1u32 : 0u32);
+  write_u16_be(buf.buffer + 12ul, H2SettingId.MAX_CONCURRENT_STREAMS.value());
+  write_u32_be(buf.buffer + 14ul, s.maxConcurrentStreams);
+  write_u16_be(buf.buffer + 18ul, H2SettingId.INITIAL_WINDOW_SIZE.value());
+  write_u32_be(buf.buffer + 20ul, s.initialWindowSize);
+  write_u16_be(buf.buffer + 24ul, H2SettingId.MAX_FRAME_SIZE.value());
+  write_u32_be(buf.buffer + 26ul, s.maxFrameSize);
+  return buf;
+}
+
+internal ubyte[] h2_strip_padding_and_priority(H2Frame frame, boolean hasPriorityField) {
+  ulong offset = 0ul;
+  ulong end = frame.payload.length;
+  if (frame.hasFlag(H2_FLAG_PADDED)) {
+    if (end < 1ul) {
+      throw new Http2Exception("Padded HTTP/2 frame missing pad length", H2ErrorCode.PROTOCOL_ERROR.value(), frame.streamId);
+    }
+    ulong padLen = (ulong) frame.payload[0];
+    offset = 1ul;
+    if (padLen > end - offset) {
+      throw new Http2Exception("HTTP/2 pad length exceeds frame payload", H2ErrorCode.PROTOCOL_ERROR.value(), frame.streamId);
+    }
+    end -= padLen;
+  }
+  if (hasPriorityField && frame.hasFlag(H2_FLAG_PRIORITY)) {
+    if (end - offset < 5ul) {
+      throw new Http2Exception("HEADERS frame with PRIORITY flag too short", H2ErrorCode.FRAME_SIZE_ERROR.value(), frame.streamId);
+    }
+    offset += 5ul;
+  }
+  ulong sliceLen = end - offset;
+  if (offset == 0ul && sliceLen == frame.payload.length) {
+    return frame.payload;
+  }
+  ubyte[] out = new ubyte[sliceLen];
+  if (sliceLen > 0ul) {
+    mem.copy((void*) out.buffer, (const void*) (frame.payload.buffer + offset), sliceLen);
+  }
+  return out;
+}
+
+private boolean h2_is_forbidden_conn_header(string lowerName) {
+  return lowerName == "connection"
+    || lowerName == "keep-alive"
+    || lowerName == "proxy-connection"
+    || lowerName == "transfer-encoding"
+    || lowerName == "upgrade"
+    || lowerName == "host";
+}
+
+internal HttpHeader[] h2_request_to_headers(HttpMethod method, Url url, HttpHeaders headers, ubyte[] body, string userAgent, boolean autoDecompress) {
+  ArrayList<HttpHeader> out = new ArrayList<HttpHeader>(12ul);
+  out.add(HttpHeader(":method", http_method_name(method)));
+  out.add(HttpHeader(":scheme", url.scheme));
+  out.add(HttpHeader(":authority", url.hostHeader()));
+  out.add(HttpHeader(":path", url.requestTarget()));
+
+  boolean hasUa = false;
+  boolean hasAe = false;
+  boolean hasCl = false;
+
+  HttpHeader[] raw = headers.entries();
+  for (ulong i = 0ul; i < raw.length; i++) {
+    string ln = to_lower_ascii(raw[i].name);
+    if (h2_is_forbidden_conn_header(ln)) {
+      continue;
+    }
+    if (ln == "user-agent") hasUa = true;
+    if (ln == "accept-encoding") hasAe = true;
+    if (ln == "content-length") hasCl = true;
+    out.add(HttpHeader(ln, raw[i].value));
+  }
+
+  if (!hasUa && userAgent.length > 0ul) {
+    out.add(HttpHeader("user-agent", userAgent));
+  }
+  if (autoDecompress && !hasAe) {
+    out.add(HttpHeader("accept-encoding", "gzip, deflate"));
+  }
+  if (!hasCl && (body.length > 0ul || method == HttpMethod.POST || method == HttpMethod.PUT || method == HttpMethod.PATCH)) {
+    out.add(HttpHeader("content-length", "\{body.length}"));
+  }
+  return out.toArray();
+}
+
+internal HttpHeader[] h2_response_to_headers(HttpResponse resp) {
+  ArrayList<HttpHeader> out = new ArrayList<HttpHeader>(8ul);
+  out.add(HttpHeader(":status", "\{resp.statusCode}"));
+  boolean hasCl = false;
+  HttpHeader[] raw = resp.headers.entries();
+  for (ulong i = 0ul; i < raw.length; i++) {
+    string ln = to_lower_ascii(raw[i].name);
+    if (h2_is_forbidden_conn_header(ln)) {
+      continue;
+    }
+    if (ln == "content-length") hasCl = true;
+    out.add(HttpHeader(ln, raw[i].value));
+  }
+  boolean noBody = (resp.statusCode >= 100 && resp.statusCode < 200)
+    || resp.statusCode == HTTP_NO_CONTENT
+    || resp.statusCode == HTTP_NOT_MODIFIED;
+  if (!hasCl && !noBody) {
+    out.add(HttpHeader("content-length", "\{resp.body.length}"));
+  }
+  return out.toArray();
+}
+
+// ==================== Client Configuration & Multiplexed Connection ====================
+
+/**
+ * Configuration for `Http2Connection` and `Http2Client`.
+ *
+ * @since 0.1.7
+ */
+public class Http2ClientConfig {
+  public Duration connectTimeout;
+  public Duration requestTimeout;
+  public boolean autoDecompress;
+  public boolean useHuffman;
+  public H2Settings localSettings;
+  public ulong maxResponseBytes;
+  public TlsConfig tlsConfig;
+  public ProxyConfig proxy;
+  public string userAgent;
+
+  public Http2ClientConfig() {
+    this.connectTimeout = Duration.ofSeconds(15l);
+    this.requestTimeout = Duration.ofSeconds(30l);
+    this.autoDecompress = true;
+    this.useHuffman = true;
+    this.localSettings = H2Settings();
+    this.maxResponseBytes = 64ul * 1024ul * 1024ul;
+    this.tlsConfig = TlsConfig.defaultConfig().withAlpn((string[]) { "h2" });
+    this.proxy = null;
+    this.userAgent = "Mar-Http2/0.1.7";
+  }
+
+  public static Http2ClientConfig defaultConfig() {
+    return new Http2ClientConfig();
+  }
+
+  public Http2ClientConfig withConnectTimeout(Duration t) { this.connectTimeout = t; return this; }
+  public Http2ClientConfig withRequestTimeout(Duration t) { this.requestTimeout = t; return this; }
+  public Http2ClientConfig withAutoDecompress(boolean v) { this.autoDecompress = v; return this; }
+  public Http2ClientConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  public Http2ClientConfig withMaxResponseBytes(ulong maxB) { this.maxResponseBytes = maxB; return this; }
+  public Http2ClientConfig withTlsConfig(TlsConfig cfg) { this.tlsConfig = cfg; return this; }
+  public Http2ClientConfig withProxy(ProxyConfig p) { this.proxy = p; return this; }
+  public Http2ClientConfig withLocalSettings(H2Settings s) { this.localSettings = s; return this; }
+}
+
+internal class H2ClientStream {
+  public uint streamId;
+  public long sendWindow;
+  public int statusCode;
+  public HttpHeaders respHeaders;
+  public ByteArrayOutputStream respBody;
+  public boolean headersReceived;
+  public boolean completed;
+  public boolean failed;
+  public uint errorCode;
+  public string errorMsg;
+  public WaitEvent doneEvent;
+  public boolean addedAcceptEnc;
+
+  public H2ClientStream(uint streamId, long initialSendWindow, boolean addedAcceptEnc) {
+    this.streamId = streamId;
+    this.sendWindow = initialSendWindow;
+    this.statusCode = 0;
+    this.respHeaders = new HttpHeaders();
+    this.respBody = new ByteArrayOutputStream(256ul);
+    this.headersReceived = false;
+    this.completed = false;
+    this.failed = false;
+    this.errorCode = 0u32;
+    this.errorMsg = "";
+    this.doneEvent = new WaitEvent();
+    this.addedAcceptEnc = addedAcceptEnc;
+  }
+}
+
+internal class H2PendingPing {
+  public ubyte[] expected;
+  public boolean acked;
+  public WaitEvent event;
+
+  public H2PendingPing(ubyte[] expected) {
+    this.expected = expected;
+    this.acked = false;
+    this.event = new WaitEvent();
+  }
+}
+
+/**
+ * Full-duplex multiplexed HTTP/2 client connection (RFC 9113) supporting both
+ * `h2` (TLS 1.3 + ALPN) and `h2c` (cleartext prior-knowledge).
+ *
+ * Multiple threads/fibers may concurrently invoke `send(...)` and `ping(...)`
+ * on the same `Http2Connection`.
+ *
+ * @since 0.1.7
+ */
+public class Http2Connection implements Closeable {
+  private string originKeyVal;
+  private string defaultScheme;
+  private string defaultAuthority;
+  private Http2ClientConfig config;
+  private Closeable transport;
+  private BufferedInputStream inStream;
+  private BufferedOutputStream outStream;
+  private HpackEncoder encoder;
+  private HpackDecoder decoder;
+  private H2Settings remoteSettings;
+  private long connSendWindow;
+  private uint nextStreamId;
+  private HashMap<uint, H2ClientStream> streams;
+  private ArrayList<H2PendingPing> pendingPings;
+  private WaitEvent windowEvent;
+  private AtomicBool closedFlag;
+  private boolean goAwayReceived;
+  private uint lastServerStreamId;
+  private uint goAwayErrorCode;
+  private JoinHandle<boolean> readerThread;
+  private string negotiatedAlpnVal;
+
+  private Http2Connection(
+      string originKey,
+      string scheme,
+      string authority,
+      Http2ClientConfig config,
+      Closeable transport,
+      BufferedInputStream inStream,
+      BufferedOutputStream outStream,
+      string negotiatedAlpn
+  ) {
+    this.originKeyVal = originKey;
+    this.defaultScheme = scheme;
+    this.defaultAuthority = authority;
+    this.config = config;
+    this.transport = transport;
+    this.inStream = inStream;
+    this.outStream = outStream;
+    this.encoder = new HpackEncoder((ulong) config.localSettings.headerTableSize, config.useHuffman);
+    this.decoder = new HpackDecoder((ulong) config.localSettings.headerTableSize, HttpHeaders.DEFAULT_MAX_HEADERS, (ulong) config.localSettings.maxHeaderListSize);
+    this.remoteSettings = H2Settings();
+    this.connSendWindow = (long) H2_DEFAULT_WINDOW_SIZE;
+    this.nextStreamId = 1u32;
+    this.streams = new HashMap<uint, H2ClientStream>();
+    this.pendingPings = new ArrayList<H2PendingPing>();
+    this.windowEvent = new WaitEvent();
+    this.closedFlag = new AtomicBool(false);
+    this.goAwayReceived = false;
+    this.lastServerStreamId = 0u32;
+    this.goAwayErrorCode = 0u32;
+    this.readerThread = null;
+    this.negotiatedAlpnVal = negotiatedAlpn;
+  }
+
+  public string originKey => originKeyVal;
+  public string negotiatedAlpn => negotiatedAlpnVal;
+  public boolean isClosed => closedFlag.load() || goAwayReceived;
+
+  public static Http2Connection connect(Url url, Http2ClientConfig config) {
+    Http2ClientConfig cfg = config != null ? config : Http2ClientConfig.defaultConfig();
+    if (url.scheme != "http" && url.scheme != "https") {
+      throw new Http2Exception("Unsupported scheme '\{url.scheme}' for HTTP/2", H2ErrorCode.PROTOCOL_ERROR.value());
+    }
+
+    TcpStream sock = null;
+    TlsStream tls = null;
+    Closeable transport;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+    string alpn = "";
+
+    if (cfg.proxy != null) {
+      if (url.isSecure) {
+        tls = cfg.proxy.connectTls(url.host, url.port, cfg.tlsConfig);
+        transport = tls;
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+        alpn = tls.negotiatedAlpn;
+      } else {
+        sock = cfg.proxy.connect(url.host, url.port);
+        sock.setNoDelay(true);
+        transport = sock;
+        inS = new BufferedInputStream(sock.inputStream);
+        outS = new BufferedOutputStream(sock.outputStream);
+      }
+    } else {
+      sock = TcpStream.connect(url.host, url.port, cfg.connectTimeout);
+      sock.setNoDelay(true);
+      if (url.isSecure) {
+        try {
+          tls = TlsStream.wrapClient(sock, url.host, cfg.tlsConfig);
+          transport = tls;
+          inS = new BufferedInputStream(tls.inputStream);
+          outS = new BufferedOutputStream(tls.outputStream);
+          alpn = tls.negotiatedAlpn;
+        } catch (Throwable ex) {
+          sock.close();
+          throw ex;
+        }
+      } else {
+        transport = sock;
+        inS = new BufferedInputStream(sock.inputStream);
+        outS = new BufferedOutputStream(sock.outputStream);
+      }
+    }
+
+    Http2Connection conn = new Http2Connection(
+      url.originKey(),
+      url.scheme,
+      url.hostHeader(),
+      cfg,
+      transport,
+      inS,
+      outS,
+      alpn
+    );
+    try {
+      conn.startHandshake();
+      return conn;
+    } catch (Throwable ex) {
+      conn.close();
+      throw ex;
+    }
+  }
+
+  public static Http2Connection connectH2c(string host, ushort port) {
+    return connect(Url.parse("http://\{host}:\{port}/"), Http2ClientConfig.defaultConfig());
+  }
+
+  public static Http2Connection connectH2(string host, ushort port, Http2ClientConfig config) {
+    return connect(Url.parse("https://\{host}:\{port}/"), config);
+  }
+
+  private void startHandshake() {
+    synchronized (this) {
+      outStream.write(H2_CLIENT_PREFACE);
+      ubyte[] settingsPayload = h2_encode_settings_payload(config.localSettings);
+      h2_write_frame(outStream, H2FrameType.SETTINGS.value(), 0u8, 0u32, settingsPayload);
+      outStream.flush();
+    }
+
+    readerThread = spawn_run("mar-h2-client-reader", () -> {
+      readerLoop();
+    });
+  }
+
+  private synchronized void sendFrameSync(ubyte frameType, ubyte flags, uint streamId, ubyte[] payload) {
+    if (closedFlag.load()) {
+      throw new Http2Exception("HTTP/2 connection is closed", H2ErrorCode.CONNECT_ERROR.value(), streamId);
+    }
+    h2_write_frame(outStream, frameType, flags, streamId, payload);
+    outStream.flush();
+  }
+
+  private synchronized void sendHeaderBlockSync(uint streamId, HttpHeader[] headers, boolean endStream) {
+    if (closedFlag.load()) {
+      throw new Http2Exception("HTTP/2 connection is closed", H2ErrorCode.CONNECT_ERROR.value(), streamId);
+    }
+    ubyte[] block = encoder.encode(headers);
+    ulong maxSz = (ulong) remoteSettings.maxFrameSize;
+    if (maxSz < (ulong) H2_DEFAULT_MAX_FRAME_SIZE) {
+      maxSz = (ulong) H2_DEFAULT_MAX_FRAME_SIZE;
+    }
+
+    ulong offset = 0ul;
+    boolean first = true;
+    while (offset < block.length || first) {
+      ulong rem = block.length - offset;
+      ulong chunkLen = rem > maxSz ? maxSz : rem;
+      boolean isLast = (offset + chunkLen) >= block.length;
+      ubyte[] chunk = new ubyte[chunkLen];
+      if (chunkLen > 0ul) {
+        mem.copy((void*) chunk.buffer, (const void*) (block.buffer + offset), chunkLen);
+      }
+      ubyte flags = isLast ? H2_FLAG_END_HEADERS : 0u8;
+      if (first) {
+        if (endStream) {
+          flags |= H2_FLAG_END_STREAM;
+        }
+        h2_write_frame(outStream, H2FrameType.HEADERS.value(), flags, streamId, chunk);
+        first = false;
+      } else {
+        h2_write_frame(outStream, H2FrameType.CONTINUATION.value(), flags, streamId, chunk);
+      }
+      offset += chunkLen;
+    }
+    outStream.flush();
+  }
+
+  private synchronized long claimSendBudget(H2ClientStream st, ulong remaining) {
+    if (closedFlag.load() || st.failed) {
+      return -1l;
+    }
+    long avail = connSendWindow < st.sendWindow ? connSendWindow : st.sendWindow;
+    if (avail <= 0l) {
+      windowEvent.reset();
+      return 0l;
+    }
+    ulong maxF = (ulong) remoteSettings.maxFrameSize;
+    ulong toSend = remaining;
+    if (toSend > maxF) {
+      toSend = maxF;
+    }
+    if (toSend > (ulong) avail) {
+      toSend = (ulong) avail;
+    }
+    connSendWindow -= (long) toSend;
+    st.sendWindow -= (long) toSend;
+    return (long) toSend;
+  }
+
+  private void sendDataBody(H2ClientStream st, ubyte[] body) {
+    ulong offset = 0ul;
+    ulong total = body.length;
+    while (offset < total) {
+      long budget = claimSendBudget(st, total - offset);
+      if (budget < 0l) {
+        throw new Http2Exception(
+          st.errorMsg.length > 0ul ? st.errorMsg : "HTTP/2 stream aborted while sending DATA",
+          st.errorCode > 0u32 ? st.errorCode : H2ErrorCode.CANCEL.value(),
+          st.streamId
+        );
+      }
+      if (budget == 0l) {
+        windowEvent.waitTimeout(Duration.ofMillis(20l));
+        continue;
+      }
+      ulong chunkLen = (ulong) budget;
+      boolean isLast = (offset + chunkLen) >= total;
+      ubyte[] chunk = new ubyte[chunkLen];
+      mem.copy((void*) chunk.buffer, (const void*) (body.buffer + offset), chunkLen);
+      sendFrameSync(H2FrameType.DATA.value(), isLast ? H2_FLAG_END_STREAM : 0u8, st.streamId, chunk);
+      offset += chunkLen;
+    }
+  }
+
+  public HttpResponse send(HttpRequest request) {
+    if (request == null) {
+      throw new NullPointerException("request must not be null.");
+    }
+    Url url = request.url != null
+      ? request.url
+      : Url.parse("\{defaultScheme}://\{defaultAuthority}\{request.target}");
+
+    boolean addedAe = config.autoDecompress && !request.headers.contains("Accept-Encoding");
+    HttpHeader[] h2Headers = h2_request_to_headers(
+      request.method, url, request.headers, request.body, config.userAgent, config.autoDecompress
+    );
+
+    H2ClientStream st;
+    synchronized (this) {
+      if (closedFlag.load() || goAwayReceived) {
+        throw new Http2Exception("HTTP/2 connection is closed or shutting down", H2ErrorCode.REFUSED_STREAM.value());
+      }
+      uint sid = nextStreamId;
+      nextStreamId += 2u32;
+      st = new H2ClientStream(sid, (long) remoteSettings.initialWindowSize, addedAe);
+      streams.put(sid, st);
+      sendHeaderBlockSync(sid, h2Headers, request.body.length == 0ul);
+    }
+
+    if (request.body.length > 0ul) {
+      sendDataBody(st, request.body);
+    }
+
+    boolean finished = st.doneEvent.waitTimeout(config.requestTimeout);
+    synchronized (this) {
+      streams.remove(st.streamId);
+    }
+    if (!finished) {
+      try {
+        resetStream(st.streamId, H2ErrorCode.CANCEL);
+      } catch (Throwable ignored) {
+      }
+      throw new SocketTimeoutException("HTTP/2 stream \{st.streamId} timed out waiting for response");
+    }
+    if (st.failed) {
+      throw new Http2Exception(
+        st.errorMsg.length > 0ul ? st.errorMsg : "HTTP/2 stream reset by peer",
+        st.errorCode,
+        st.streamId
+      );
+    }
+
+    ubyte[] respBody = st.respBody.toByteArray();
+    HttpHeaders respHeaders = st.respHeaders;
+    if (config.autoDecompress && st.addedAcceptEnc && respBody.length > 0ul) {
+      string? ce = respHeaders.get("content-encoding");
+      if (ce != null) {
+        string ceNorm = to_lower_ascii(trim(ce!));
+        if (ceNorm == "gzip" || ceNorm == "x-gzip" || ceNorm == "deflate") {
+          respBody = http_decompress_body(respBody, ceNorm, config.maxResponseBytes);
+          respHeaders.remove("content-encoding");
+          respHeaders.set("content-length", "\{respBody.length}");
+        }
+      }
+    }
+
+    HttpResponse resp = new HttpResponse(st.statusCode, http_reason_phrase(st.statusCode));
+    resp.version = "HTTP/2";
+    resp.headers = respHeaders;
+    resp.body = respBody;
+    return resp;
+  }
+
+  public boolean ping(ubyte[] opaque8) {
+    if (opaque8.length != 8ul) {
+      throw new IllegalArgumentException("HTTP/2 PING payload must be exactly 8 bytes");
+    }
+    H2PendingPing pending = new H2PendingPing(opaque8);
+    synchronized (this) {
+      if (closedFlag.load()) {
+        return false;
+      }
+      pendingPings.add(pending);
+      h2_write_frame(outStream, H2FrameType.PING.value(), 0u8, 0u32, opaque8);
+      outStream.flush();
+    }
+    boolean ok = pending.event.waitTimeout(config.requestTimeout);
+    return ok && pending.acked;
+  }
+
+  public void resetStream(uint streamId, H2ErrorCode errorCode) {
+    ubyte[] payload = new ubyte[4];
+    write_u32_be(payload.buffer, errorCode.value());
+    sendFrameSync(H2FrameType.RST_STREAM.value(), 0u8, streamId, payload);
+  }
+
+  public void goAway(H2ErrorCode errorCode) {
+    ubyte[] payload = new ubyte[8];
+    write_u32_be(payload.buffer, lastServerStreamId & 0x7FFF_FFFFu32);
+    write_u32_be(payload.buffer + 4ul, errorCode.value());
+    try {
+      sendFrameSync(H2FrameType.GOAWAY.value(), 0u8, 0u32, payload);
+    } catch (Throwable ignored) {
+    }
+  }
+
+  private void sendWindowUpdate(uint streamId, uint increment) {
+    if (increment == 0u32) {
+      return;
+    }
+    ubyte[] payload = new ubyte[4];
+    write_u32_be(payload.buffer, increment & 0x7FFF_FFFFu32);
+    sendFrameSync(H2FrameType.WINDOW_UPDATE.value(), 0u8, streamId, payload);
+  }
+
+  private void failAllStreams(uint errCode, string msg) {
+    synchronized (this) {
+      H2ClientStream[] all = streams.values();
+      for (ulong i = 0ul; i < all.length; i++) {
+        H2ClientStream st = all[i];
+        if (!st.completed && !st.failed) {
+          st.failed = true;
+          st.errorCode = errCode;
+          st.errorMsg = msg;
+          st.doneEvent.signal();
+        }
+      }
+      for (ulong i = 0ul; i < pendingPings.size(); i++) {
+        pendingPings[i].event.signal();
+      }
+      pendingPings.clear();
+      windowEvent.signal();
+    }
+  }
+
+  private void readerLoop() {
+    uint contStreamId = 0u32;
+    boolean contEndStream = false;
+    ByteArrayOutputStream contBuf = null;
+
+    try {
+      while (!closedFlag.load()) {
+        H2Frame frame = h2_read_frame(inStream, config.localSettings.maxFrameSize);
+        if (frame == null) {
+          break;
+        }
+
+        if (contStreamId != 0u32) {
+          if (frame.frameType != H2FrameType.CONTINUATION.value() || frame.streamId != contStreamId) {
+            throw new Http2Exception("Expected CONTINUATION frame for stream \{contStreamId}", H2ErrorCode.PROTOCOL_ERROR.value());
+          }
+          if (frame.payload.length > 0ul) {
+            contBuf.write(frame.payload);
+          }
+          if (frame.hasFlag(H2_FLAG_END_HEADERS)) {
+            ubyte[] fullBlock = contBuf.toByteArray();
+            uint sid = contStreamId;
+            boolean es = contEndStream;
+            contStreamId = 0u32;
+            contBuf = null;
+            handleDecodedHeaders(sid, fullBlock, es);
+          }
+          continue;
+        }
+
+        if (frame.frameType == H2FrameType.SETTINGS.value()) {
+          handleSettingsFrame(frame);
+        } else if (frame.frameType == H2FrameType.PING.value()) {
+          handlePingFrame(frame);
+        } else if (frame.frameType == H2FrameType.WINDOW_UPDATE.value()) {
+          handleWindowUpdateFrame(frame);
+        } else if (frame.frameType == H2FrameType.HEADERS.value()) {
+          ubyte[] frag = h2_strip_padding_and_priority(frame, true);
+          boolean es = frame.hasFlag(H2_FLAG_END_STREAM);
+          if (frame.hasFlag(H2_FLAG_END_HEADERS)) {
+            handleDecodedHeaders(frame.streamId, frag, es);
+          } else {
+            contStreamId = frame.streamId;
+            contEndStream = es;
+            contBuf = new ByteArrayOutputStream(frag.length * 2ul + 64ul);
+            if (frag.length > 0ul) {
+              contBuf.write(frag);
+            }
+          }
+        } else if (frame.frameType == H2FrameType.DATA.value()) {
+          handleDataFrame(frame);
+        } else if (frame.frameType == H2FrameType.RST_STREAM.value()) {
+          if (frame.payload.length != 4ul) {
+            throw new Http2Exception("Invalid RST_STREAM payload length", H2ErrorCode.FRAME_SIZE_ERROR.value());
+          }
+          uint err = read_u32_be(frame.payload.buffer);
+          synchronized (this) {
+            Maybe<H2ClientStream> stOpt = streams.tryGet(frame.streamId);
+            if (stOpt.isPresent) {
+              H2ClientStream st = stOpt.unwrap();
+              st.failed = true;
+              st.errorCode = err;
+              st.errorMsg = "Stream \{frame.streamId} reset by server (code \{err})";
+              st.doneEvent.signal();
+            }
+            windowEvent.signal();
+          }
+        } else if (frame.frameType == H2FrameType.GOAWAY.value()) {
+          if (frame.payload.length < 8ul) {
+            throw new Http2Exception("Invalid GOAWAY frame length", H2ErrorCode.FRAME_SIZE_ERROR.value());
+          }
+          uint lastSid = read_u32_be(frame.payload.buffer) & 0x7FFF_FFFFu32;
+          uint err = read_u32_be(frame.payload.buffer + 4ul);
+          synchronized (this) {
+            goAwayReceived = true;
+            lastServerStreamId = lastSid;
+            goAwayErrorCode = err;
+            H2ClientStream[] all = streams.values();
+            for (ulong i = 0ul; i < all.length; i++) {
+              H2ClientStream st = all[i];
+              if (st.streamId > lastSid && !st.completed) {
+                st.failed = true;
+                st.errorCode = err;
+                st.errorMsg = "Server sent GOAWAY (lastStreamId=\{lastSid}, errorCode=\{err})";
+                st.doneEvent.signal();
+              }
+            }
+            windowEvent.signal();
+          }
+        }
+      }
+    } catch (Http2Exception hex) {
+      failAllStreams(hex.h2ErrorCode, hex.message);
+    } catch (Throwable ex) {
+      failAllStreams(H2ErrorCode.INTERNAL_ERROR.value(), ex.message);
+    } finally {
+      closedFlag.store(true);
+      failAllStreams(H2ErrorCode.CONNECT_ERROR.value(), "HTTP/2 connection closed");
+    }
+  }
+
+  private void handleSettingsFrame(H2Frame frame) {
+    if (frame.streamId != 0u32) {
+      throw new Http2Exception("SETTINGS frame must have stream ID 0", H2ErrorCode.PROTOCOL_ERROR.value());
+    }
+    if (frame.hasFlag(H2_FLAG_ACK)) {
+      return;
+    }
+    if ((frame.payload.length % 6ul) != 0ul) {
+      throw new Http2Exception("SETTINGS payload length not a multiple of 6", H2ErrorCode.FRAME_SIZE_ERROR.value());
+    }
+    synchronized (this) {
+      ulong off = 0ul;
+      while (off + 6ul <= frame.payload.length) {
+        ushort id = read_u16_be(frame.payload.buffer + off);
+        uint val = read_u32_be(frame.payload.buffer + off + 2ul);
+        off += 6ul;
+        if (id == H2SettingId.HEADER_TABLE_SIZE.value()) {
+          remoteSettings.headerTableSize = val;
+          encoder.setMaxTableSize((ulong) val);
+        } else if (id == H2SettingId.ENABLE_PUSH.value()) {
+          remoteSettings.enablePush = (val != 0u32);
+        } else if (id == H2SettingId.MAX_CONCURRENT_STREAMS.value()) {
+          remoteSettings.maxConcurrentStreams = val;
+        } else if (id == H2SettingId.INITIAL_WINDOW_SIZE.value()) {
+          if (val > 0x7FFF_FFFFu32) {
+            throw new Http2Exception("SETTINGS_INITIAL_WINDOW_SIZE overflow", H2ErrorCode.FLOW_CONTROL_ERROR.value());
+          }
+          long delta = (long) val - (long) remoteSettings.initialWindowSize;
+          remoteSettings.initialWindowSize = val;
+          H2ClientStream[] all = streams.values();
+          for (ulong i = 0ul; i < all.length; i++) {
+            all[i].sendWindow += delta;
+          }
+          windowEvent.signal();
+        } else if (id == H2SettingId.MAX_FRAME_SIZE.value()) {
+          if (val < H2_DEFAULT_MAX_FRAME_SIZE || val > H2_MAX_ALLOWED_FRAME_SIZE) {
+            throw new Http2Exception("Invalid SETTINGS_MAX_FRAME_SIZE \{val}", H2ErrorCode.PROTOCOL_ERROR.value());
+          }
+          remoteSettings.maxFrameSize = val;
+        } else if (id == H2SettingId.MAX_HEADER_LIST_SIZE.value()) {
+          remoteSettings.maxHeaderListSize = val;
+        }
+      }
+      h2_write_frame(outStream, H2FrameType.SETTINGS.value(), H2_FLAG_ACK, 0u32, new ubyte[0]);
+      outStream.flush();
+    }
+  }
+
+  private void handlePingFrame(H2Frame frame) {
+    if (frame.streamId != 0u32 || frame.payload.length != 8ul) {
+      throw new Http2Exception("Invalid HTTP/2 PING frame", H2ErrorCode.FRAME_SIZE_ERROR.value());
+    }
+    if (frame.hasFlag(H2_FLAG_ACK)) {
+      synchronized (this) {
+        for (ulong i = 0ul; i < pendingPings.size(); i++) {
+          H2PendingPing p = pendingPings[i];
+          if (mem.compare((const void*) p.expected.buffer, (const void*) frame.payload.buffer, 8ul) == 0) {
+            p.acked = true;
+            p.event.signal();
+            pendingPings.removeAt(i);
+            break;
+          }
+        }
+      }
+    } else {
+      sendFrameSync(H2FrameType.PING.value(), H2_FLAG_ACK, 0u32, frame.payload);
+    }
+  }
+
+  private void handleWindowUpdateFrame(H2Frame frame) {
+    if (frame.payload.length != 4ul) {
+      throw new Http2Exception("Invalid WINDOW_UPDATE payload length", H2ErrorCode.FRAME_SIZE_ERROR.value());
+    }
+    uint inc = read_u32_be(frame.payload.buffer) & 0x7FFF_FFFFu32;
+    if (inc == 0u32) {
+      throw new Http2Exception("Zero WINDOW_UPDATE increment", H2ErrorCode.PROTOCOL_ERROR.value(), frame.streamId);
+    }
+    synchronized (this) {
+      if (frame.streamId == 0u32) {
+        connSendWindow += (long) inc;
+      } else {
+        Maybe<H2ClientStream> stOpt = streams.tryGet(frame.streamId);
+        if (stOpt.isPresent) {
+          stOpt.unwrap().sendWindow += (long) inc;
+        }
+      }
+      windowEvent.signal();
+    }
+  }
+
+  private void handleDecodedHeaders(uint streamId, ubyte[] block, boolean endStream) {
+    HttpHeader[] decoded = decoder.decode(block);
+    synchronized (this) {
+      Maybe<H2ClientStream> stOpt = streams.tryGet(streamId);
+      if (!stOpt.isPresent) {
+        return;
+      }
+      H2ClientStream st = stOpt.unwrap();
+      int status = st.statusCode;
+      for (ulong i = 0ul; i < decoded.length; i++) {
+        string k = decoded[i].name;
+        string v = decoded[i].value;
+        if (k == ":status") {
+          status = (int) http_parse_decimal_ulong(v, ":status");
+        } else if (k.length > 0ul && ((const ubyte*) k.buffer)[0] != (ubyte) ':') {
+          st.respHeaders.add(k, v);
+        }
+      }
+      if (status >= 100 && status < 200) {
+        return;
+      }
+      st.statusCode = status;
+      st.headersReceived = true;
+      if (endStream) {
+        st.completed = true;
+        st.doneEvent.signal();
+      }
+    }
+  }
+
+  private void handleDataFrame(H2Frame frame) {
+    uint wireLen = (uint) frame.payload.length;
+    ubyte[] data = h2_strip_padding_and_priority(frame, false);
+    boolean endStream = frame.hasFlag(H2_FLAG_END_STREAM);
+
+    if (wireLen > 0u32) {
+      sendWindowUpdate(0u32, wireLen);
+      if (!endStream) {
+        sendWindowUpdate(frame.streamId, wireLen);
+      }
+    }
+
+    synchronized (this) {
+      Maybe<H2ClientStream> stOpt = streams.tryGet(frame.streamId);
+      if (!stOpt.isPresent) {
+        return;
+      }
+      H2ClientStream st = stOpt.unwrap();
+      if (data.length > config.maxResponseBytes || st.respBody.size > config.maxResponseBytes - data.length) {
+        st.failed = true;
+        st.errorCode = H2ErrorCode.ENHANCE_YOUR_CALM.value();
+        st.errorMsg = "HTTP/2 response body exceeds maxResponseBytes";
+        st.doneEvent.signal();
+        return;
+      }
+      if (data.length > 0ul) {
+        st.respBody.write(data);
+      }
+      if (endStream) {
+        st.completed = true;
+        st.doneEvent.signal();
+      }
+    }
+  }
+
+  @Override
+  public void close() {
+    if (closedFlag.exchange(true)) {
+      return;
+    }
+    goAway(H2ErrorCode.NO_ERROR);
+    try {
+      transport.close();
+    } catch (Throwable ignored) {
+    }
+    failAllStreams(H2ErrorCode.NO_ERROR.value(), "HTTP/2 connection closed");
+    if (readerThread != null) {
+      try {
+        readerThread.joinTimeout(Duration.ofSeconds(2l));
+      } catch (Throwable ignored) {
+      }
+    }
+  }
+}
+
+// ==================== High-Level Pooled Http2Client ====================
+
+/**
+ * Pooled HTTP/2 client that transparently shares multiplexed `Http2Connection`
+ * instances per origin (`scheme://host:port`).
+ *
+ * @since 0.1.7
+ */
+public class Http2Client implements Closeable {
+  private Http2ClientConfig config;
+  private HashMap<string, Http2Connection> connections;
+  private boolean closed;
+
+  public Http2Client() {
+    this(Http2ClientConfig.defaultConfig());
+  }
+
+  public Http2Client(Http2ClientConfig config) {
+    this.config = config != null ? config : Http2ClientConfig.defaultConfig();
+    this.connections = new HashMap<string, Http2Connection>();
+    this.closed = false;
+  }
+
+  public synchronized Http2Connection getConnection(Url url) {
+    if (closed) {
+      throw new IllegalStateException("Http2Client is closed");
+    }
+    string key = url.originKey();
+    Maybe<Http2Connection> existing = connections.tryGet(key);
+    if (existing.isPresent) {
+      Http2Connection c = existing.unwrap();
+      if (!c.isClosed) {
+        return c;
+      }
+      connections.remove(key);
+    }
+    Http2Connection fresh = Http2Connection.connect(url, config);
+    connections.put(key, fresh);
+    return fresh;
+  }
+
+  public HttpResponse send(HttpRequest request) {
+    Url url = request.url != null ? request.url : Url.parse(request.target);
+    Http2Connection conn = getConnection(url);
+    return conn.send(request);
+  }
+
+  public HttpResponse get(string url) { return send(HttpRequest.get(url)); }
+  public HttpResponse head(string url) { return send(HttpRequest.head(url)); }
+  public HttpResponse post(string url, string body, string contentType) { return send(HttpRequest.post(url).withTextBody(body, contentType)); }
+  public HttpResponse postJson(string url, string json) { return send(HttpRequest.post(url).withJsonBody(json)); }
+  public HttpResponse postMultipart(string url, MultipartForm form) { return send(HttpRequest.post(url).withMultipartBody(form)); }
+  public HttpResponse deleteUrl(string url) { return send(HttpRequest.deleteReq(url)); }
+
+  @Override
+  public synchronized void close() {
+    if (closed) {
+      return;
+    }
+    closed = true;
+    Http2Connection[] all = connections.values();
+    for (ulong i = 0ul; i < all.length; i++) {
+      all[i].close();
+    }
+    connections.clear();
+  }
+}
+
+// ==================== HTTP/2 Server (h2 over TLS ALPN + h2c prior-knowledge) ====================
+
+/**
+ * Configuration for `Http2Server`.
+ *
+ * @since 0.1.7
+ */
+public class Http2ServerConfig {
+  public Duration readTimeout;
+  public H2Settings localSettings;
+  public ulong maxBodyBytes;
+  public boolean useHuffman;
+  public TlsServerConfig tlsConfig;
+
+  public Http2ServerConfig() {
+    this.readTimeout = Duration.ofSeconds(30l);
+    this.localSettings = H2Settings();
+    this.maxBodyBytes = 16ul * 1024ul * 1024ul;
+    this.useHuffman = true;
+    this.tlsConfig = null;
+  }
+
+  public Http2ServerConfig withReadTimeout(Duration t) { this.readTimeout = t; return this; }
+  public Http2ServerConfig withLocalSettings(H2Settings s) { this.localSettings = s; return this; }
+  public Http2ServerConfig withMaxBodyBytes(ulong maxB) { this.maxBodyBytes = maxB; return this; }
+  public Http2ServerConfig withUseHuffman(boolean v) { this.useHuffman = v; return this; }
+  public Http2ServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
+}
+
+internal class H2ServerStream {
+  public uint streamId;
+  public HttpMethod method;
+  public string target;
+  public string scheme;
+  public string authority;
+  public HttpHeaders headers;
+  public ByteArrayOutputStream body;
+  public long sendWindow;
+  public boolean resetFlag;
+
+  public H2ServerStream(uint streamId, long initialSendWindow) {
+    this.streamId = streamId;
+    this.method = HttpMethod.GET;
+    this.target = "/";
+    this.scheme = "http";
+    this.authority = "";
+    this.headers = new HttpHeaders();
+    this.body = new ByteArrayOutputStream(128ul);
+    this.sendWindow = initialSendWindow;
+    this.resetFlag = false;
+  }
+}
+
+internal class H2ServerConnState {
+  public Http2Server owner;
+  public Closeable transport;
+  public BufferedInputStream inStream;
+  public BufferedOutputStream outStream;
+  public HpackEncoder encoder;
+  public HpackDecoder decoder;
+  public H2Settings remoteSettings;
+  public long connSendWindow;
+  public HashMap<uint, H2ServerStream> streams;
+  public WaitEvent windowEvent;
+  public AtomicBool closed;
+  public uint lastClientStreamId;
+
+  public H2ServerConnState(Http2Server owner, Closeable transport, BufferedInputStream inS, BufferedOutputStream outS, Http2ServerConfig cfg) {
+    this.owner = owner;
+    this.transport = transport;
+    this.inStream = inS;
+    this.outStream = outS;
+    this.encoder = new HpackEncoder((ulong) cfg.localSettings.headerTableSize, cfg.useHuffman);
+    this.decoder = new HpackDecoder((ulong) cfg.localSettings.headerTableSize, HttpHeaders.DEFAULT_MAX_HEADERS, (ulong) cfg.localSettings.maxHeaderListSize);
+    this.remoteSettings = H2Settings();
+    this.connSendWindow = (long) H2_DEFAULT_WINDOW_SIZE;
+    this.streams = new HashMap<uint, H2ServerStream>();
+    this.windowEvent = new WaitEvent();
+    this.closed = new AtomicBool(false);
+    this.lastClientStreamId = 0u32;
+  }
+
+  public synchronized void writeFrame(ubyte frameType, ubyte flags, uint streamId, ubyte[] payload) {
+    if (closed.load()) {
+      return;
+    }
+    h2_write_frame(outStream, frameType, flags, streamId, payload);
+    outStream.flush();
+  }
+
+  public synchronized void writeHeaderBlock(uint streamId, HttpHeader[] headers, boolean endStream) {
+    if (closed.load()) {
+      return;
+    }
+    ubyte[] block = encoder.encode(headers);
+    ulong maxSz = (ulong) remoteSettings.maxFrameSize;
+    if (maxSz < (ulong) H2_DEFAULT_MAX_FRAME_SIZE) {
+      maxSz = (ulong) H2_DEFAULT_MAX_FRAME_SIZE;
+    }
+    ulong offset = 0ul;
+    boolean first = true;
+    while (offset < block.length || first) {
+      ulong rem = block.length - offset;
+      ulong chunkLen = rem > maxSz ? maxSz : rem;
+      boolean isLast = (offset + chunkLen) >= block.length;
+      ubyte[] chunk = new ubyte[chunkLen];
+      if (chunkLen > 0ul) {
+        mem.copy((void*) chunk.buffer, (const void*) (block.buffer + offset), chunkLen);
+      }
+      ubyte flags = isLast ? H2_FLAG_END_HEADERS : 0u8;
+      if (first) {
+        if (endStream) {
+          flags |= H2_FLAG_END_STREAM;
+        }
+        h2_write_frame(outStream, H2FrameType.HEADERS.value(), flags, streamId, chunk);
+        first = false;
+      } else {
+        h2_write_frame(outStream, H2FrameType.CONTINUATION.value(), flags, streamId, chunk);
+      }
+      offset += chunkLen;
+    }
+    outStream.flush();
+  }
+
+  public synchronized long claimSendBudget(H2ServerStream st, ulong remaining) {
+    if (closed.load() || st.resetFlag) {
+      return -1l;
+    }
+    long avail = connSendWindow < st.sendWindow ? connSendWindow : st.sendWindow;
+    if (avail <= 0l) {
+      windowEvent.reset();
+      return 0l;
+    }
+    ulong maxF = (ulong) remoteSettings.maxFrameSize;
+    ulong toSend = remaining;
+    if (toSend > maxF) toSend = maxF;
+    if (toSend > (ulong) avail) toSend = (ulong) avail;
+    connSendWindow -= (long) toSend;
+    st.sendWindow -= (long) toSend;
+    return (long) toSend;
+  }
+
+  public void sendResponse(H2ServerStream st, HttpResponse resp, boolean isHead) {
+    boolean noBody = isHead
+      || (resp.statusCode >= 100 && resp.statusCode < 200)
+      || resp.statusCode == HTTP_NO_CONTENT
+      || resp.statusCode == HTTP_NOT_MODIFIED
+      || resp.body.length == 0ul;
+
+    HttpHeader[] hdrs = h2_response_to_headers(resp);
+    writeHeaderBlock(st.streamId, hdrs, noBody);
+    if (noBody) {
+      return;
+    }
+
+    ulong offset = 0ul;
+    ulong total = resp.body.length;
+    while (offset < total) {
+      long budget = claimSendBudget(st, total - offset);
+      if (budget < 0l) {
+        return;
+      }
+      if (budget == 0l) {
+        windowEvent.waitTimeout(Duration.ofMillis(20l));
+        continue;
+      }
+      ulong chunkLen = (ulong) budget;
+      boolean isLast = (offset + chunkLen) >= total;
+      ubyte[] chunk = new ubyte[chunkLen];
+      mem.copy((void*) chunk.buffer, (const void*) (resp.body.buffer + offset), chunkLen);
+      writeFrame(H2FrameType.DATA.value(), isLast ? H2_FLAG_END_STREAM : 0u8, st.streamId, chunk);
+      offset += chunkLen;
+    }
+  }
+}
+
+/**
+ * Lightweight, multiplexed HTTP/2 server (RFC 9113) supporting both `h2`
+ * (TLS 1.3 with ALPN `"h2"`) and `h2c` (cleartext prior-knowledge), reusing
+ * `HttpHandler`, `HttpRequest`, and `HttpResponse`.
+ *
+ * @since 0.1.7
+ */
+public class Http2Server implements Closeable {
+  private TcpListener listener;
+  private Http2ServerConfig config;
+  private ArrayList<HttpRouteEntry> routes;
+  private HttpHandler fallbackHandler;
+  private AtomicBool running;
+  private JoinHandle<boolean> acceptThread;
+
+  private Http2Server(TcpListener listener, Http2ServerConfig config) {
+    this.listener = listener;
+    this.config = config;
+    this.routes = new ArrayList<HttpRouteEntry>();
+    this.fallbackHandler = null;
+    this.running = new AtomicBool(false);
+    this.acceptThread = null;
+  }
+
+  public static Http2Server bind(string host, ushort port) {
+    return bind(host, port, new Http2ServerConfig());
+  }
+
+  public static Http2Server bind(string host, ushort port, Http2ServerConfig config) {
+    TcpListener l = TcpListener.bind(host, port);
+    return new Http2Server(l, config != null ? config : new Http2ServerConfig());
+  }
+
+  public SocketAddr localAddr => listener.localAddr;
+
+  public Http2Server route(HttpMethod method, string path, HttpHandler handler) {
+    if (handler == null) {
+      throw new NullPointerException("handler must not be null.");
+    }
+    routes.add(new HttpRouteEntry(method, path, handler));
+    return this;
+  }
+
+  public Http2Server get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
+  public Http2Server post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
+  public Http2Server put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
+  public Http2Server deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
+  public Http2Server patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
+
+  public Http2Server setFallbackHandler(HttpHandler handler) {
+    this.fallbackHandler = handler;
+    return this;
+  }
+
+  public synchronized void start() {
+    if (running.load()) {
+      return;
+    }
+    running.store(true);
+    acceptThread = spawn_run("mar-h2-accept", () -> {
+      while (running.load()) {
+        try {
+          TcpStream client = listener.accept();
+          spawn_run("mar-h2-conn", () -> {
+            handleConnection(client);
+          }).detach();
+        } catch (Throwable ex) {
+          if (!running.load()) {
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  public synchronized void stop() {
+    running.store(false);
+    try {
+      listener.close();
+    } catch (Throwable ignored) {
+    }
+    if (acceptThread != null) {
+      try {
+        acceptThread.joinTimeout(Duration.ofSeconds(2l));
+      } catch (Throwable ignored) {
+      }
+      acceptThread = null;
+    }
+  }
+
+  @Override
+  public void close() {
+    stop();
+  }
+
+  internal HttpHandler findHandler(HttpMethod method, string reqPath, boolean* matchedOther) {
+    *matchedOther = false;
+    for (ulong i = 0ul; i < routes.size(); i++) {
+      HttpRouteEntry r = routes[i];
+      if (r.path == reqPath) {
+        if (r.method == method || (method == HttpMethod.HEAD && r.method == HttpMethod.GET)) {
+          return r.handler;
+        }
+        *matchedOther = true;
+      }
+    }
+    return fallbackHandler;
+  }
+
+  private void handleConnection(TcpStream sock) {
+    sock.setReadTimeout(config.readTimeout);
+    sock.setWriteTimeout(config.readTimeout);
+    sock.setNoDelay(true);
+
+    Closeable transport = sock;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+
+    if (config.tlsConfig != null) {
+      try {
+        TlsStream tls = TlsStream.wrapServer(sock, config.tlsConfig);
+        transport = tls;
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+      } catch (Throwable ex) {
+        sock.close();
+        return;
+      }
+    } else {
+      inS = new BufferedInputStream(sock.inputStream);
+      outS = new BufferedOutputStream(sock.outputStream);
+    }
+
+    H2ServerConnState conn = new H2ServerConnState(this, transport, inS, outS, config);
+    try {
+      ubyte[] pref = http_read_exact_bytes(inS, 24ul, 24ul);
+      if (string.fromBytes(pref) != H2_CLIENT_PREFACE) {
+        throw new Http2Exception("Invalid HTTP/2 client preface", H2ErrorCode.PROTOCOL_ERROR.value());
+      }
+
+      conn.writeFrame(H2FrameType.SETTINGS.value(), 0u8, 0u32, h2_encode_settings_payload(config.localSettings));
+
+      uint contStreamId = 0u32;
+      boolean contEndStream = false;
+      ByteArrayOutputStream contBuf = null;
+
+      while (!conn.closed.load()) {
+        H2Frame frame = h2_read_frame(inS, config.localSettings.maxFrameSize);
+        if (frame == null) {
+          break;
+        }
+
+        if (contStreamId != 0u32) {
+          if (frame.frameType != H2FrameType.CONTINUATION.value() || frame.streamId != contStreamId) {
+            throw new Http2Exception("Expected CONTINUATION frame", H2ErrorCode.PROTOCOL_ERROR.value());
+          }
+          if (frame.payload.length > 0ul) {
+            contBuf.write(frame.payload);
+          }
+          if (frame.hasFlag(H2_FLAG_END_HEADERS)) {
+            ubyte[] fullBlock = contBuf.toByteArray();
+            uint sid = contStreamId;
+            boolean es = contEndStream;
+            contStreamId = 0u32;
+            contBuf = null;
+            handleServerHeaders(conn, sid, fullBlock, es);
+          }
+          continue;
+        }
+
+        if (frame.frameType == H2FrameType.SETTINGS.value()) {
+          if (!frame.hasFlag(H2_FLAG_ACK)) {
+            synchronized (conn) {
+              ulong off = 0ul;
+              while (off + 6ul <= frame.payload.length) {
+                ushort id = read_u16_be(frame.payload.buffer + off);
+                uint val = read_u32_be(frame.payload.buffer + off + 2ul);
+                off += 6ul;
+                if (id == H2SettingId.HEADER_TABLE_SIZE.value()) {
+                  conn.remoteSettings.headerTableSize = val;
+                  conn.encoder.setMaxTableSize((ulong) val);
+                } else if (id == H2SettingId.INITIAL_WINDOW_SIZE.value()) {
+                  long delta = (long) val - (long) conn.remoteSettings.initialWindowSize;
+                  conn.remoteSettings.initialWindowSize = val;
+                  H2ServerStream[] all = conn.streams.values();
+                  for (ulong i = 0ul; i < all.length; i++) {
+                    all[i].sendWindow += delta;
+                  }
+                  conn.windowEvent.signal();
+                } else if (id == H2SettingId.MAX_FRAME_SIZE.value() && val >= H2_DEFAULT_MAX_FRAME_SIZE && val <= H2_MAX_ALLOWED_FRAME_SIZE) {
+                  conn.remoteSettings.maxFrameSize = val;
+                }
+              }
+            }
+            conn.writeFrame(H2FrameType.SETTINGS.value(), H2_FLAG_ACK, 0u32, new ubyte[0]);
+          }
+        } else if (frame.frameType == H2FrameType.PING.value()) {
+          if (frame.payload.length == 8ul && !frame.hasFlag(H2_FLAG_ACK)) {
+            conn.writeFrame(H2FrameType.PING.value(), H2_FLAG_ACK, 0u32, frame.payload);
+          }
+        } else if (frame.frameType == H2FrameType.WINDOW_UPDATE.value()) {
+          if (frame.payload.length == 4ul) {
+            uint inc = read_u32_be(frame.payload.buffer) & 0x7FFF_FFFFu32;
+            if (inc > 0u32) {
+              synchronized (conn) {
+                if (frame.streamId == 0u32) {
+                  conn.connSendWindow += (long) inc;
+                } else {
+                  Maybe<H2ServerStream> stOpt = conn.streams.tryGet(frame.streamId);
+                  if (stOpt.isPresent) {
+                    stOpt.unwrap().sendWindow += (long) inc;
+                  }
+                }
+                conn.windowEvent.signal();
+              }
+            }
+          }
+        } else if (frame.frameType == H2FrameType.HEADERS.value()) {
+          ubyte[] frag = h2_strip_padding_and_priority(frame, true);
+          boolean es = frame.hasFlag(H2_FLAG_END_STREAM);
+          if (frame.hasFlag(H2_FLAG_END_HEADERS)) {
+            handleServerHeaders(conn, frame.streamId, frag, es);
+          } else {
+            contStreamId = frame.streamId;
+            contEndStream = es;
+            contBuf = new ByteArrayOutputStream(frag.length * 2ul + 64ul);
+            if (frag.length > 0ul) {
+              contBuf.write(frag);
+            }
+          }
+        } else if (frame.frameType == H2FrameType.DATA.value()) {
+          handleServerData(conn, frame);
+        } else if (frame.frameType == H2FrameType.RST_STREAM.value()) {
+          synchronized (conn) {
+            Maybe<H2ServerStream> stOpt = conn.streams.tryGet(frame.streamId);
+            if (stOpt.isPresent) {
+              stOpt.unwrap().resetFlag = true;
+              conn.streams.remove(frame.streamId);
+            }
+            conn.windowEvent.signal();
+          }
+        } else if (frame.frameType == H2FrameType.GOAWAY.value()) {
+          break;
+        }
+      }
+    } catch (Http2Exception hex) {
+      ubyte[] ga = new ubyte[8];
+      write_u32_be(ga.buffer, conn.lastClientStreamId & 0x7FFF_FFFFu32);
+      write_u32_be(ga.buffer + 4ul, hex.h2ErrorCode);
+      try {
+        conn.writeFrame(H2FrameType.GOAWAY.value(), 0u8, 0u32, ga);
+      } catch (Throwable ignored) {
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      conn.closed.store(true);
+      conn.windowEvent.signal();
+      transport.close();
+    }
+  }
+
+  private void handleServerHeaders(H2ServerConnState conn, uint streamId, ubyte[] block, boolean endStream) {
+    if (streamId == 0u32 || (streamId & 1u32) == 0u32) {
+      throw new Http2Exception("Invalid client stream ID \{streamId}", H2ErrorCode.PROTOCOL_ERROR.value());
+    }
+    HttpHeader[] decoded = conn.decoder.decode(block);
+    H2ServerStream st;
+    synchronized (conn) {
+      if (streamId > conn.lastClientStreamId) {
+        conn.lastClientStreamId = streamId;
+      }
+      st = new H2ServerStream(streamId, (long) conn.remoteSettings.initialWindowSize);
+      for (ulong i = 0ul; i < decoded.length; i++) {
+        string k = decoded[i].name;
+        string v = decoded[i].value;
+        if (k == ":method") {
+          st.method = http_method_parse(v);
+        } else if (k == ":path") {
+          st.target = v;
+        } else if (k == ":scheme") {
+          st.scheme = v;
+        } else if (k == ":authority") {
+          st.authority = v;
+          st.headers.set("Host", v);
+        } else if (k.length > 0ul && ((const ubyte*) k.buffer)[0] != (ubyte) ':') {
+          st.headers.add(k, v);
+        }
+      }
+      conn.streams.put(streamId, st);
+    }
+    if (endStream) {
+      dispatchStream(conn, st);
+    }
+  }
+
+  private void handleServerData(H2ServerConnState conn, H2Frame frame) {
+    uint wireLen = (uint) frame.payload.length;
+    ubyte[] data = h2_strip_padding_and_priority(frame, false);
+    boolean endStream = frame.hasFlag(H2_FLAG_END_STREAM);
+
+    if (wireLen > 0u32) {
+      ubyte[] wu = new ubyte[4];
+      write_u32_be(wu.buffer, wireLen & 0x7FFF_FFFFu32);
+      conn.writeFrame(H2FrameType.WINDOW_UPDATE.value(), 0u8, 0u32, wu);
+      if (!endStream) {
+        conn.writeFrame(H2FrameType.WINDOW_UPDATE.value(), 0u8, frame.streamId, wu);
+      }
+    }
+
+    H2ServerStream readyStream = null;
+    synchronized (conn) {
+      Maybe<H2ServerStream> stOpt = conn.streams.tryGet(frame.streamId);
+      if (!stOpt.isPresent) {
+        return;
+      }
+      H2ServerStream st = stOpt.unwrap();
+      if (data.length > config.maxBodyBytes || st.body.size > config.maxBodyBytes - data.length) {
+        st.resetFlag = true;
+        conn.streams.remove(frame.streamId);
+        ubyte[] rst = new ubyte[4];
+        write_u32_be(rst.buffer, H2ErrorCode.CANCEL.value());
+        conn.writeFrame(H2FrameType.RST_STREAM.value(), 0u8, frame.streamId, rst);
+        return;
+      }
+      if (data.length > 0ul) {
+        st.body.write(data);
+      }
+      if (endStream) {
+        readyStream = st;
+      }
+    }
+    if (readyStream != null) {
+      dispatchStream(conn, readyStream);
+    }
+  }
+
+  private void dispatchStream(H2ServerConnState conn, H2ServerStream st) {
+    spawn_run("mar-h2-stream", () -> {
+      try {
+        HttpRequest req = new HttpRequest(st.method, st.target);
+        req.version = "HTTP/2";
+        req.headers = st.headers;
+        req.body = st.body.toByteArray();
+
+        boolean matchedOther = false;
+        HttpHandler handler = conn.owner.findHandler(req.method, req.path(), &matchedOther);
+        HttpResponse resp;
+        if (handler != null) {
+          try {
+            resp = handler.handle(req);
+            if (resp == null) {
+              resp = HttpResponse.noContent();
+            }
+          } catch (Throwable ex) {
+            resp = HttpResponse.internalError("Internal Server Error: \{ex.message}");
+          }
+        } else if (matchedOther) {
+          resp = new HttpResponse(HTTP_METHOD_NOT_ALLOWED).withText("Method Not Allowed", "text/plain; charset=utf-8");
+        } else {
+          resp = HttpResponse.notFound("Not Found");
+        }
+        conn.sendResponse(st, resp, req.method == HttpMethod.HEAD);
+      } catch (Throwable ignored) {
+      } finally {
+        synchronized (conn) {
+          conn.streams.remove(st.streamId);
+        }
+      }
+    }).detach();
+  }
+}

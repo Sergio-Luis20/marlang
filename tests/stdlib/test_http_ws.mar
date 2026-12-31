@@ -1,0 +1,255 @@
+import collections;
+import compression;
+import concurrent;
+import mario;
+import net;
+import testing;
+import time;
+
+void test_url_parsing_encoding_and_resolution() {
+  Url u = Url.parse("https://alice:s%3Acret@Example.COM:8443/api/v1/items?q=hello+world&tag=mar%2Flang#sec2");
+  assert_equals("https", u.scheme);
+  assert_equals("alice", u.username);
+  assert_equals("s:cret", u.password);
+  assert_equals("example.com", u.host);
+  assert_equals(8443u16, u.port);
+  assert_true(u.isSecure);
+  assert_equals("/api/v1/items", u.path);
+  assert_equals("sec2", u.fragment);
+  assert_equals("hello world", u.queryParam("q")!);
+  assert_equals("mar/lang", u.queryParam("tag")!);
+  assert_true(u.queryParam("missing") == null);
+
+  // Default port & IPv6 literal
+  Url v6 = Url.parse("http://[::1]/status");
+  assert_equals("::1", v6.host);
+  assert_equals(80u16, v6.port);
+  assert_true(v6.isIpv6Host);
+  assert_equals("[::1]", v6.hostHeader());
+
+  // RFC 3986 relative resolution
+  Url base = Url.parse("https://api.mar.dev/v1/users/profile");
+  assert_equals("https://api.mar.dev/v2/login", base.resolve("/v2/login").toString());
+  assert_equals("https://api.mar.dev/v1/users/settings?tab=1", base.resolve("settings?tab=1").toString());
+  assert_equals("https://api.mar.dev/v1/other", base.resolve("../other").toString());
+  assert_equals("http://cdn.mar.dev/a.png", base.resolve("http://cdn.mar.dev/a.png").toString());
+
+  // Percent-encoding round-trip
+  string raw = "ação & café = 100%!";
+  assert_equals(raw, url_decode(url_encode(raw)));
+
+  // Invalid URLs
+  assert_throws<UrlException>(() -> { Url.parse("not-a-url"); });
+  assert_throws<UrlException>(() -> { Url.parse("http://example.com:99999/"); });
+}
+
+void test_headers_and_multipart_binary_roundtrip() {
+  HttpHeaders h = new HttpHeaders();
+  h.set("Content-Type", "application/json");
+  h.add("Set-Cookie", "a=1");
+  h.add("Set-Cookie", "b=2");
+  assert_equals("application/json", h.get("content-type")!);
+  string[] cookies = h.getAll("set-cookie");
+  assert_equals(2ul, cookies.length);
+  assert_equals("a=1", cookies[0]);
+  assert_equals("b=2", cookies[1]);
+
+  // CRLF header injection is rejected
+  assert_throws<HttpException>(() -> { h.set("X-Bad", "ok\r\nInjected: evil"); });
+
+  // Multipart encode + parse with binary payload containing \r\n and NUL bytes!
+  ubyte[8] binPayload = { 0x00u8, 0x0Du8, 0x0Au8, 0xFFu8, 0x2Du8, 0x2Du8, 0x42u8, 0x7Fu8 };
+  ubyte[] binSlice = new ubyte[8];
+  for (ulong i = 0ul; i < 8ul; i++) {
+    binSlice[i] = binPayload[i];
+  }
+
+  MultipartForm form = new MultipartForm();
+  form.addField("title", "Relatório 2026");
+  form.addFile("attachment", "data.bin", "application/octet-stream", binSlice);
+
+  ubyte[] encoded = form.encode();
+  MultipartPart[] parsed = multipart_parse_content_type(encoded, form.contentTypeHeader());
+  assert_equals(2ul, parsed.length);
+
+  assert_equals("title", parsed[0].name);
+  assert_false(parsed[0].isFile);
+  assert_equals("Relatório 2026", parsed[0].text());
+
+  assert_equals("attachment", parsed[1].name);
+  assert_true(parsed[1].isFile);
+  assert_equals("data.bin", parsed[1].filename!);
+  assert_equals("application/octet-stream", parsed[1].contentType!);
+  assert_equals(8ul, parsed[1].data.length);
+  for (ulong i = 0ul; i < 8ul; i++) {
+    assert_equals(binPayload[i], parsed[1].data[i]);
+  }
+}
+
+void test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_websocket() {
+  AtomicInt hitCounter = new AtomicInt(0);
+
+  HttpServer server = HttpServer.bind("127.0.0.1", 0u16);
+
+  // 1. Plain GET + query params + keep-alive counter
+  server.get("/hello", (HttpRequest req) -> {
+    int n = hitCounter.fetchAdd(1) + 1;
+    string? who = req.queryParam("name");
+    string target = who != null ? who! : "world";
+    return HttpResponse.ok("Hello, \{target}! #\{n}");
+  });
+
+  // 2. Chunked Transfer-Encoding response
+  server.get("/chunked", (HttpRequest req) -> {
+    return HttpResponse.ok("chunked-payload-from-mar-server")
+      .withHeader("Transfer-Encoding", "chunked");
+  });
+
+  // 3. Gzip compressed response
+  server.get("/gzip", (HttpRequest req) -> {
+    string payload = "Compressed Mar HTTP/1.1 response body repeated repeated repeated!";
+    ubyte[] gz = gzip_compress(payload);
+    return HttpResponse.bytes(gz, "text/plain; charset=utf-8")
+      .withHeader("Content-Encoding", "gzip");
+  });
+
+  // 4. Redirect chain (302 -> /hello?name=redirected)
+  server.get("/old", (HttpRequest req) -> {
+    return HttpResponse.redirect("/hello?name=redirected", HTTP_FOUND);
+  });
+
+  // 5. Multipart upload endpoint
+  server.post("/upload", (HttpRequest req) -> {
+    MultipartPart[] parts = req.parseMultipart();
+    if (parts.length != 2ul) {
+      return HttpResponse.badRequest("Expected 2 parts");
+    }
+    string summary = "\{parts[0].name}=\{parts[0].text()};file=\{parts[1].filename!}:\{parts[1].data.length}";
+    return HttpResponse.ok(summary);
+  });
+
+  // 6. Echo POST JSON
+  server.post("/echo", (HttpRequest req) -> {
+    return HttpResponse.json(req.bodyText());
+  });
+
+  // 7. WebSocket echo endpoint (handles text, binary, fragmented frames & clean close)
+  server.routeWebSocket("/ws", (WebSocket ws, HttpRequest req) -> {
+    while (true) {
+      WsMessage msg = ws.receive();
+      if (msg == null || msg.isClose) {
+        break;
+      }
+      if (msg.isText) {
+        ws.sendText("echo:\{msg.text()}");
+      } else if (msg.isBinary) {
+        ws.sendBinary(msg.data);
+      }
+    }
+  });
+
+  server.start();
+  ushort port = server.localAddr.port;
+  string base = "http://127.0.0.1:\{port}";
+
+  HttpClient client = new HttpClient();
+  try {
+    // 1. Multiple GETs reusing keep-alive connection
+    HttpResponse r1 = client.get("\{base}/hello?name=Mar");
+    assert_equals(200, r1.statusCode);
+    assert_equals("Hello, Mar! #1", r1.bodyText());
+
+    HttpResponse r2 = client.get("\{base}/hello?name=KeepAlive");
+    assert_equals(200, r2.statusCode);
+    assert_equals("Hello, KeepAlive! #2", r2.bodyText());
+
+    // 2. HEAD request (status 200, empty body, Content-Length preserved)
+    HttpResponse rHead = client.head("\{base}/hello?name=Head");
+    assert_equals(200, rHead.statusCode);
+    assert_equals(0ul, rHead.body.length);
+    assert_true(rHead.headers.contentLength() != null);
+
+    // 3. Chunked decoding
+    HttpResponse rChunk = client.get("\{base}/chunked");
+    assert_equals(200, rChunk.statusCode);
+    assert_equals("chunked-payload-from-mar-server", rChunk.bodyText());
+
+    // 4. Gzip automatic decompression
+    HttpResponse rGz = client.get("\{base}/gzip");
+    assert_equals(200, rGz.statusCode);
+    assert_equals("Compressed Mar HTTP/1.1 response body repeated repeated repeated!", rGz.bodyText());
+
+    // 5. Redirect following (302)
+    HttpResponse rRedir = client.get("\{base}/old");
+    assert_equals(200, rRedir.statusCode);
+    assert_equals("Hello, redirected! #4", rRedir.bodyText());
+
+    // 6. POST JSON
+    HttpResponse rJson = client.postJson("\{base}/echo", "{\"lang\":\"Mar\"}");
+    assert_equals(200, rJson.statusCode);
+    assert_equals("{\"lang\":\"Mar\"}", rJson.bodyText());
+
+    // 7. Multipart upload end-to-end
+    MultipartForm upload = new MultipartForm();
+    upload.addField("author", "gabriel");
+    upload.addFile("doc", "notes.txt", "text/plain", "hello multipart!");
+    HttpResponse rUp = client.postMultipart("\{base}/upload", upload);
+    assert_equals(200, rUp.statusCode);
+    assert_equals("author=gabriel;file=notes.txt:16", rUp.bodyText());
+
+    // 8. 404 Not Found & 405 Method Not Allowed
+    HttpResponse r404 = client.get("\{base}/does-not-exist");
+    assert_equals(404, r404.statusCode);
+
+    HttpResponse r405 = client.deleteUrl("\{base}/hello");
+    assert_equals(405, r405.statusCode);
+
+    // 9. WebSocket RFC 6455 full-duplex exchange (text, binary, ping, fragmented frames, close)
+    WebSocket ws = WebSocket.connect("ws://127.0.0.1:\{port}/ws");
+    try {
+      ws.sendText("olá websocket!");
+      WsMessage mText = ws.receive();
+      assert_not_null(mText);
+      assert_true(mText.isText);
+      assert_equals("echo:olá websocket!", mText.text());
+
+      // Ping interleaved inside fragmented text message!
+      ws.sendFrame(false, WsOpcode.TEXT, "part1-".toBytes());
+      ws.sendPing("ping-payload".toBytes());
+      ws.sendFrame(true, WsOpcode.CONTINUATION, "part2".toBytes());
+      WsMessage mFrag = ws.receive();
+      assert_not_null(mFrag);
+      assert_true(mFrag.isText);
+      assert_equals("echo:part1-part2", mFrag.text());
+
+      // Binary payload > 126 bytes (exercises 16-bit extended payload length!)
+      ubyte[] bigBin = new ubyte[300];
+      for (ulong i = 0ul; i < 300ul; i++) {
+        bigBin[i] = (ubyte) (i & 0xFFul);
+      }
+      ws.sendBinary(bigBin);
+      WsMessage mBin = ws.receive();
+      assert_not_null(mBin);
+      assert_true(mBin.isBinary);
+      assert_equals(300ul, mBin.data.length);
+      for (ulong i = 0ul; i < 300ul; i++) {
+        assert_equals((ubyte) (i & 0xFFul), mBin.data[i]);
+      }
+
+      ws.close(1000u16, "bye");
+    } finally {
+      ws.close();
+    }
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+int main() {
+  test_url_parsing_encoding_and_resolution();
+  test_headers_and_multipart_binary_roundtrip();
+  test_http11_server_client_keepalive_chunked_gzip_redirect_multipart_and_websocket();
+  stdout.println("ALL HTTP/1.1, Multipart, URL & WebSocket tests passed!");
+  return 0;
+}

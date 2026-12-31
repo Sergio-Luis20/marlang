@@ -269,6 +269,7 @@ private void win_set_nb(ulong sock, boolean enabled) {
   if (s == WIN_INVALID_SOCK) {
     win_throw_net_error("socket", win_last_error());
   }
+  win_set_nb(s, true);
   return (long) s;
 }
 
@@ -350,6 +351,47 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
   }
 }
 
+/**
+ * Full-duplex-safe interruptible readiness wait using `WSAPoll` in short slices.
+ * Unlike `WSAEventSelect`, `WSAPoll` does not mutate per-socket kernel event state,
+ * so concurrent reader and writer threads on the same socket never clobber each
+ * other or trigger `WSAEINVAL (10022)`.
+ */
+private boolean win_poll_socket_interruptible(ulong sock, short pollEvents, long timeoutMillis) {
+  check_interrupted();
+  int(WinPollFd*, uint, int) pollFn = (int(WinPollFd*, uint, int)) WS.fnWSAPoll;
+  boolean hasDeadline = timeoutMillis > 0l;
+  Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
+  while (true) {
+    check_interrupted();
+    int sliceMs = 5;
+    if (hasDeadline) {
+      long rem = deadline.remaining().toMillis();
+      if (rem <= 0l) {
+        return false;
+      }
+      if (rem < 5l) {
+        sliceMs = (int) rem;
+      }
+    }
+    WinPollFd pfd;
+    pfd.fd = sock;
+    pfd.events = pollEvents;
+    pfd.revents = 0;
+    int prc = pollFn(&pfd, 1u32, sliceMs);
+    if (prc > 0) {
+      return true;
+    }
+    if (prc < 0) {
+      int err = win_last_error();
+      if (err == WSA_EINTR) {
+        continue;
+      }
+      win_throw_net_error("WSAPoll", err);
+    }
+  }
+}
+
 @Actual internal void native_socket_connect(long handle, SocketAddr addr, long timeoutMillis) {
   check_interrupted();
   WS.ensureLoaded();
@@ -358,8 +400,7 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
   int saLen = win_encode_sockaddr(addr, &sa[0]);
   int(ulong, const void*, int) connFn = (int(ulong, const void*, int)) WS.fnConnect;
 
-  win_set_nb(sock, true);
-  try {
+  {
     int rc = connFn(sock, (const void*) &sa[0], saLen);
     if (rc == 0) {
       return;
@@ -383,8 +424,6 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
     if (soErr != 0) {
       throw new ConnectException("Failed to connect to \{addr} (WSA error \{soErr})", soErr);
     }
-  } finally {
-    win_set_nb(sock, false);
   }
 }
 
@@ -461,6 +500,7 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
       }
       win_throw_net_error("accept", err);
     }
+    win_set_nb(client, true);
     return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
   }
 
@@ -468,35 +508,30 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
   check_interrupted();
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  win_set_nb(sock, true);
-  try {
-    while (true) {
-      check_interrupted();
-      ubyte[128] sa;
-      int saLen = 128;
-      ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
-      if (client != WIN_INVALID_SOCK) {
-        win_set_nb(client, false);
-        return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
-      }
-      int err = win_last_error();
-      if (err != WSA_EWOULDBLOCK) {
-        win_throw_net_error("accept", err);
-      }
-      long remMs = -1l;
-      if (hasDeadline) {
-        remMs = deadline.remaining().toMillis();
-        if (remMs <= 0l) {
-          throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-        }
-      }
-      boolean ready = win_wait_socket_interruptible(sock, WIN_FD_ACCEPT | WIN_FD_CLOSE, remMs);
-      if (!ready && hasDeadline) {
+  while (true) {
+    check_interrupted();
+    ubyte[128] sa;
+    int saLen = 128;
+    ulong client = acceptFn(sock, (void*) &sa[0], &saLen);
+    if (client != WIN_INVALID_SOCK) {
+      win_set_nb(client, true);
+      return NativeAcceptResult((long) client, win_decode_sockaddr(&sa[0]), true);
+    }
+    int err = win_last_error();
+    if (err != WSA_EWOULDBLOCK) {
+      win_throw_net_error("accept", err);
+    }
+    long remMs = -1l;
+    if (hasDeadline) {
+      remMs = deadline.remaining().toMillis();
+      if (remMs <= 0l) {
         throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
       }
     }
-  } finally {
-    win_set_nb(sock, false);
+    boolean ready = win_poll_socket_interruptible(sock, WIN_POLLRDNORM, remMs);
+    if (!ready && hasDeadline) {
+      throw new SocketTimeoutException("Accept timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+    }
   }
 }
 
@@ -512,36 +547,31 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
 
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  win_set_nb(sock, true);
-  try {
-    while (true) {
-      check_interrupted();
-      int n = recvFn(sock, (void*) buf, chunk, 0);
-      if (n >= 0) {
-        return (ulong) n;
-      }
-      int err = win_last_error();
-      if (err == WSA_EWOULDBLOCK) {
-        long remMs = -1l;
-        if (hasDeadline) {
-          remMs = deadline.remaining().toMillis();
-          if (remMs <= 0l) {
-            throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-          }
-        }
-        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_READ | WIN_FD_CLOSE, remMs);
-        if (!ready && hasDeadline) {
+  while (true) {
+    check_interrupted();
+    int n = recvFn(sock, (void*) buf, chunk, 0);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = win_last_error();
+    if (err == WSA_EWOULDBLOCK) {
+      long remMs = -1l;
+      if (hasDeadline) {
+        remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
           throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
         }
-        continue;
       }
-      if (err == WSA_ECONNRESET) {
-        throw new NetException("Connection reset by peer (WSA \{err})", err);
+      boolean ready = win_poll_socket_interruptible(sock, WIN_POLLRDNORM, remMs);
+      if (!ready && hasDeadline) {
+        throw new SocketTimeoutException("recv timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
       }
-      win_throw_net_error("recv", err);
+      continue;
     }
-  } finally {
-    win_set_nb(sock, false);
+    if (err == WSA_ECONNRESET) {
+      throw new NetException("Connection reset by peer (WSA \{err})", err);
+    }
+    win_throw_net_error("recv", err);
   }
 }
 
@@ -557,33 +587,28 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
 
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  win_set_nb(sock, true);
-  try {
-    while (true) {
-      check_interrupted();
-      int n = sendFn(sock, (const void*) buf, chunk, 0);
-      if (n >= 0) {
-        return (ulong) n;
-      }
-      int err = win_last_error();
-      if (err == WSA_EWOULDBLOCK) {
-        long remMs = -1l;
-        if (hasDeadline) {
-          remMs = deadline.remaining().toMillis();
-          if (remMs <= 0l) {
-            throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-          }
-        }
-        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_WRITE | WIN_FD_CLOSE, remMs);
-        if (!ready && hasDeadline) {
+  while (true) {
+    check_interrupted();
+    int n = sendFn(sock, (const void*) buf, chunk, 0);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = win_last_error();
+    if (err == WSA_EWOULDBLOCK) {
+      long remMs = -1l;
+      if (hasDeadline) {
+        remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
           throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
         }
-        continue;
       }
-      win_throw_net_error("send", err);
+      boolean ready = win_poll_socket_interruptible(sock, WIN_POLLWRNORM, remMs);
+      if (!ready && hasDeadline) {
+        throw new SocketTimeoutException("send timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+      }
+      continue;
     }
-  } finally {
-    win_set_nb(sock, false);
+    win_throw_net_error("send", err);
   }
 }
 
@@ -637,35 +662,30 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
 
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  win_set_nb(sock, true);
-  try {
-    while (true) {
-      check_interrupted();
-      ubyte[128] sa;
-      int saLen = 128;
-      int n = rfFn(sock, (void*) buf, chunk, 0, (void*) &sa[0], &saLen);
-      if (n >= 0) {
-        return NativeUdpRecv((ulong) n, win_decode_sockaddr(&sa[0]));
-      }
-      int err = win_last_error();
-      if (err == WSA_EWOULDBLOCK) {
-        long remMs = -1l;
-        if (hasDeadline) {
-          remMs = deadline.remaining().toMillis();
-          if (remMs <= 0l) {
-            throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-          }
-        }
-        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_READ | WIN_FD_CLOSE, remMs);
-        if (!ready && hasDeadline) {
+  while (true) {
+    check_interrupted();
+    ubyte[128] sa;
+    int saLen = 128;
+    int n = rfFn(sock, (void*) buf, chunk, 0, (void*) &sa[0], &saLen);
+    if (n >= 0) {
+      return NativeUdpRecv((ulong) n, win_decode_sockaddr(&sa[0]));
+    }
+    int err = win_last_error();
+    if (err == WSA_EWOULDBLOCK) {
+      long remMs = -1l;
+      if (hasDeadline) {
+        remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
           throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
         }
-        continue;
       }
-      win_throw_net_error("recvfrom", err);
+      boolean ready = win_poll_socket_interruptible(sock, WIN_POLLRDNORM, remMs);
+      if (!ready && hasDeadline) {
+        throw new SocketTimeoutException("recvfrom timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+      }
+      continue;
     }
-  } finally {
-    win_set_nb(sock, false);
+    win_throw_net_error("recvfrom", err);
   }
 }
 
@@ -681,33 +701,28 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
 
   boolean hasDeadline = timeoutMillis > 0l;
   Instant deadline = hasDeadline ? Instant.now().plus(Duration.ofMillis(timeoutMillis)) : Instant();
-  win_set_nb(sock, true);
-  try {
-    while (true) {
-      check_interrupted();
-      int n = stFn(sock, (const void*) buf, chunk, 0, (const void*) &sa[0], saLen);
-      if (n >= 0) {
-        return (ulong) n;
-      }
-      int err = win_last_error();
-      if (err == WSA_EWOULDBLOCK) {
-        long remMs = -1l;
-        if (hasDeadline) {
-          remMs = deadline.remaining().toMillis();
-          if (remMs <= 0l) {
-            throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
-          }
-        }
-        boolean ready = win_wait_socket_interruptible(sock, WIN_FD_WRITE | WIN_FD_CLOSE, remMs);
-        if (!ready && hasDeadline) {
+  while (true) {
+    check_interrupted();
+    int n = stFn(sock, (const void*) buf, chunk, 0, (const void*) &sa[0], saLen);
+    if (n >= 0) {
+      return (ulong) n;
+    }
+    int err = win_last_error();
+    if (err == WSA_EWOULDBLOCK) {
+      long remMs = -1l;
+      if (hasDeadline) {
+        remMs = deadline.remaining().toMillis();
+        if (remMs <= 0l) {
           throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
         }
-        continue;
       }
-      win_throw_net_error("sendto", err);
+      boolean ready = win_poll_socket_interruptible(sock, WIN_POLLWRNORM, remMs);
+      if (!ready && hasDeadline) {
+        throw new SocketTimeoutException("sendto timed out after \{timeoutMillis}ms", WSA_ETIMEDOUT);
+      }
+      continue;
     }
-  } finally {
-    win_set_nb(sock, false);
+    win_throw_net_error("sendto", err);
   }
 }
 
@@ -827,6 +842,10 @@ private boolean win_wait_socket_interruptible(ulong sock, int netEvents, long ti
 }
 
 @Actual internal void native_socket_set_nonblocking(long handle, boolean enabled) {
+  // All Mar sockets stay permanently non-blocking at the OS level so concurrent
+  // full-duplex I/O and IOPoller registrations never race on FIONBIO / WSAEventSelect.
   WS.ensureLoaded();
-  win_set_nb((ulong) handle, enabled);
+  if (enabled) {
+    win_set_nb((ulong) handle, true);
+  }
 }

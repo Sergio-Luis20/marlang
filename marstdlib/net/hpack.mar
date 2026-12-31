@@ -1,0 +1,672 @@
+import parent net;
+
+// ==================== RFC 7541 Appendix A Static Table (1..61) ====================
+
+private const ulong HPACK_STATIC_COUNT = 61ul;
+private const ulong HPACK_ENTRY_OVERHEAD = 32ul;
+
+private const string[62] HPACK_STATIC_NAMES = {
+  "", ":authority", ":method", ":method",
+  ":path", ":path", ":scheme", ":scheme",
+  ":status", ":status", ":status", ":status",
+  ":status", ":status", ":status", "accept-charset",
+  "accept-encoding", "accept-language", "accept-ranges", "accept",
+  "access-control-allow-origin", "age", "allow", "authorization",
+  "cache-control", "content-disposition", "content-encoding", "content-language",
+  "content-length", "content-location", "content-range", "content-type",
+  "cookie", "date", "etag", "expect",
+  "expires", "from", "host", "if-match",
+  "if-modified-since", "if-none-match", "if-range", "if-unmodified-since",
+  "last-modified", "link", "location", "max-forwards",
+  "proxy-authenticate", "proxy-authorization", "range", "referer",
+  "refresh", "retry-after", "server", "set-cookie",
+  "strict-transport-security", "transfer-encoding", "user-agent", "vary",
+  "via", "www-authenticate"
+};
+
+private const string[62] HPACK_STATIC_VALUES = {
+  "", "", "GET", "POST",
+  "/", "/index.html", "http", "https",
+  "200", "204", "206", "304",
+  "400", "404", "500", "",
+  "gzip, deflate", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", "", "", "",
+  "", ""
+};
+
+// ==================== RFC 7541 Appendix B Canonical Huffman Table ====================
+
+private const uint[257] HPACK_HUFF_CODES = {
+  0x1ff8u32, 0x7fffd8u32, 0xfffffe2u32, 0xfffffe3u32, 0xfffffe4u32, 0xfffffe5u32, 0xfffffe6u32, 0xfffffe7u32,
+  0xfffffe8u32, 0xffffeau32, 0x3ffffffcu32, 0xfffffe9u32, 0xfffffeau32, 0x3ffffffdu32, 0xfffffebu32, 0xfffffecu32,
+  0xfffffedu32, 0xfffffeeu32, 0xfffffefu32, 0xffffff0u32, 0xffffff1u32, 0xffffff2u32, 0x3ffffffeu32, 0xffffff3u32,
+  0xffffff4u32, 0xffffff5u32, 0xffffff6u32, 0xffffff7u32, 0xffffff8u32, 0xffffff9u32, 0xffffffau32, 0xffffffbu32,
+  0x14u32, 0x3f8u32, 0x3f9u32, 0xffau32, 0x1ff9u32, 0x15u32, 0xf8u32, 0x7fau32,
+  0x3fau32, 0x3fbu32, 0xf9u32, 0x7fbu32, 0xfau32, 0x16u32, 0x17u32, 0x18u32,
+  0x0u32, 0x1u32, 0x2u32, 0x19u32, 0x1au32, 0x1bu32, 0x1cu32, 0x1du32,
+  0x1eu32, 0x1fu32, 0x5cu32, 0xfbu32, 0x7ffcu32, 0x20u32, 0xffbu32, 0x3fcu32,
+  0x1ffau32, 0x21u32, 0x5du32, 0x5eu32, 0x5fu32, 0x60u32, 0x61u32, 0x62u32,
+  0x63u32, 0x64u32, 0x65u32, 0x66u32, 0x67u32, 0x68u32, 0x69u32, 0x6au32,
+  0x6bu32, 0x6cu32, 0x6du32, 0x6eu32, 0x6fu32, 0x70u32, 0x71u32, 0x72u32,
+  0xfcu32, 0x73u32, 0xfdu32, 0x1ffbu32, 0x7fff0u32, 0x1ffcu32, 0x3ffcu32, 0x22u32,
+  0x7ffdu32, 0x3u32, 0x23u32, 0x4u32, 0x24u32, 0x5u32, 0x25u32, 0x26u32,
+  0x27u32, 0x6u32, 0x74u32, 0x75u32, 0x28u32, 0x29u32, 0x2au32, 0x7u32,
+  0x2bu32, 0x76u32, 0x2cu32, 0x8u32, 0x9u32, 0x2du32, 0x77u32, 0x78u32,
+  0x79u32, 0x7au32, 0x7bu32, 0x7ffeu32, 0x7fcu32, 0x3ffdu32, 0x1ffdu32, 0xffffffcu32,
+  0xfffe6u32, 0x3fffd2u32, 0xfffe7u32, 0xfffe8u32, 0x3fffd3u32, 0x3fffd4u32, 0x3fffd5u32, 0x7fffd9u32,
+  0x3fffd6u32, 0x7fffdau32, 0x7fffdbu32, 0x7fffdcu32, 0x7fffddu32, 0x7fffdeu32, 0xffffebu32, 0x7fffdfu32,
+  0xffffecu32, 0xffffedu32, 0x3fffd7u32, 0x7fffe0u32, 0xffffeeu32, 0x7fffe1u32, 0x7fffe2u32, 0x7fffe3u32,
+  0x7fffe4u32, 0x1fffdcu32, 0x3fffd8u32, 0x7fffe5u32, 0x3fffd9u32, 0x7fffe6u32, 0x7fffe7u32, 0xffffefu32,
+  0x3fffdau32, 0x1fffddu32, 0xfffe9u32, 0x3fffdbu32, 0x3fffdcu32, 0x7fffe8u32, 0x7fffe9u32, 0x1fffdeu32,
+  0x7fffeau32, 0x3fffddu32, 0x3fffdeu32, 0xfffff0u32, 0x1fffdfu32, 0x3fffdfu32, 0x7fffebu32, 0x7fffecu32,
+  0x1fffe0u32, 0x1fffe1u32, 0x3fffe0u32, 0x1fffe2u32, 0x7fffedu32, 0x3fffe1u32, 0x7fffeeu32, 0x7fffefu32,
+  0xfffeau32, 0x3fffe2u32, 0x3fffe3u32, 0x3fffe4u32, 0x7ffff0u32, 0x3fffe5u32, 0x3fffe6u32, 0x7ffff1u32,
+  0x3ffffe0u32, 0x3ffffe1u32, 0xfffebu32, 0x7fff1u32, 0x3fffe7u32, 0x7ffff2u32, 0x3fffe8u32, 0x1ffffecu32,
+  0x3ffffe2u32, 0x3ffffe3u32, 0x3ffffe4u32, 0x7ffffdeu32, 0x7ffffdfu32, 0x3ffffe5u32, 0xfffff1u32, 0x1ffffedu32,
+  0x7fff2u32, 0x1fffe3u32, 0x3ffffe6u32, 0x7ffffe0u32, 0x7ffffe1u32, 0x3ffffe7u32, 0x7ffffe2u32, 0xfffff2u32,
+  0x1fffe4u32, 0x1fffe5u32, 0x3ffffe8u32, 0x3ffffe9u32, 0xffffffdu32, 0x7ffffe3u32, 0x7ffffe4u32, 0x7ffffe5u32,
+  0xfffecu32, 0xfffff3u32, 0xfffedu32, 0x1fffe6u32, 0x3fffe9u32, 0x1fffe7u32, 0x1fffe8u32, 0x7ffff3u32,
+  0x3fffeau32, 0x3fffebu32, 0x1ffffeeu32, 0x1ffffefu32, 0xfffff4u32, 0xfffff5u32, 0x3ffffeau32, 0x7ffff4u32,
+  0x3ffffebu32, 0x7ffffe6u32, 0x3ffffecu32, 0x3ffffedu32, 0x7ffffe7u32, 0x7ffffe8u32, 0x7ffffe9u32, 0x7ffffeau32,
+  0x7ffffebu32, 0xffffffeu32, 0x7ffffecu32, 0x7ffffedu32, 0x7ffffeeu32, 0x7ffffefu32, 0x7fffff0u32, 0x3ffffeeu32,
+  0x3fffffffu32
+};
+
+private const ubyte[257] HPACK_HUFF_LENS = {
+  13u8, 23u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 24u8, 30u8, 28u8, 28u8, 30u8, 28u8, 28u8,
+  28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 30u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8, 28u8,
+  6u8, 10u8, 10u8, 12u8, 13u8, 6u8, 8u8, 11u8, 10u8, 10u8, 8u8, 11u8, 8u8, 6u8, 6u8, 6u8,
+  5u8, 5u8, 5u8, 6u8, 6u8, 6u8, 6u8, 6u8, 6u8, 6u8, 7u8, 8u8, 15u8, 6u8, 12u8, 10u8,
+  13u8, 6u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8,
+  7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 7u8, 8u8, 7u8, 8u8, 13u8, 19u8, 13u8, 14u8, 6u8,
+  15u8, 5u8, 6u8, 5u8, 6u8, 5u8, 6u8, 6u8, 6u8, 5u8, 7u8, 7u8, 6u8, 6u8, 6u8, 5u8,
+  6u8, 7u8, 6u8, 5u8, 5u8, 6u8, 7u8, 7u8, 7u8, 7u8, 7u8, 15u8, 11u8, 14u8, 13u8, 28u8,
+  20u8, 22u8, 20u8, 20u8, 22u8, 22u8, 22u8, 23u8, 22u8, 23u8, 23u8, 23u8, 23u8, 23u8, 24u8, 23u8,
+  24u8, 24u8, 22u8, 23u8, 24u8, 23u8, 23u8, 23u8, 23u8, 21u8, 22u8, 23u8, 22u8, 23u8, 23u8, 24u8,
+  22u8, 21u8, 20u8, 22u8, 22u8, 23u8, 23u8, 21u8, 23u8, 22u8, 22u8, 24u8, 21u8, 22u8, 23u8, 23u8,
+  21u8, 21u8, 22u8, 21u8, 23u8, 22u8, 23u8, 23u8, 20u8, 22u8, 22u8, 22u8, 23u8, 22u8, 22u8, 23u8,
+  26u8, 26u8, 20u8, 19u8, 22u8, 23u8, 22u8, 25u8, 26u8, 26u8, 26u8, 27u8, 27u8, 26u8, 24u8, 25u8,
+  19u8, 21u8, 26u8, 27u8, 27u8, 26u8, 27u8, 24u8, 21u8, 21u8, 26u8, 26u8, 28u8, 27u8, 27u8, 27u8,
+  20u8, 24u8, 20u8, 21u8, 22u8, 21u8, 21u8, 23u8, 22u8, 22u8, 25u8, 25u8, 24u8, 24u8, 26u8, 23u8,
+  26u8, 27u8, 26u8, 26u8, 27u8, 27u8, 27u8, 27u8, 27u8, 28u8, 27u8, 27u8, 27u8, 27u8, 27u8, 26u8,
+  30u8
+};
+
+// Lazy-initialized binary decode trie (up to 600 nodes for 257 leaves)
+private int[] hpack_trie_left;
+private int[] hpack_trie_right;
+private int[] hpack_trie_sym;
+private Once hpack_trie_once = new Once();
+
+private void hpack_ensure_huffman_trie() {
+  hpack_trie_once.callOnce(() -> {
+    const ulong MAX_NODES = 600ul;
+    int[] left = new int[MAX_NODES];
+    int[] right = new int[MAX_NODES];
+    int[] sym = new int[MAX_NODES];
+    for (ulong i = 0ul; i < MAX_NODES; i++) {
+      left[i] = -1;
+      right[i] = -1;
+      sym[i] = -1;
+    }
+    ulong nextNode = 1ul;
+    for (ulong s = 0ul; s < 257ul; s++) {
+      uint code = HPACK_HUFF_CODES[s];
+      uint bl = (uint) HPACK_HUFF_LENS[s];
+      ulong cur = 0ul;
+      for (uint bitIdx = bl; bitIdx > 0u32; bitIdx--) {
+        uint bit = (code >> (bitIdx - 1u32)) & 1u32;
+        if (bit == 0u32) {
+          if (left[cur] < 0) {
+            left[cur] = (int) nextNode;
+            nextNode++;
+          }
+          cur = (ulong) left[cur];
+        } else {
+          if (right[cur] < 0) {
+            right[cur] = (int) nextNode;
+            nextNode++;
+          }
+          cur = (ulong) right[cur];
+        }
+      }
+      sym[cur] = (int) s;
+    }
+    hpack_trie_left = left;
+    hpack_trie_right = right;
+    hpack_trie_sym = sym;
+  });
+}
+
+/**
+ * Computes the exact RFC 7541 Huffman-encoded byte length of `data` without allocating.
+ *
+ * @since 0.1.7
+ */
+public ulong hpack_huffman_encoded_length(Slice<const ubyte> data) {
+  ulong bits = 0ul;
+  const ubyte* ptr = data.buffer;
+  for (ulong i = 0ul; i < data.length; i++) {
+    bits += (ulong) HPACK_HUFF_LENS[(ulong) ptr[i]];
+  }
+  return (bits + 7ul) >> 3ul;
+}
+
+/**
+ * Encodes `data` using the RFC 7541 Appendix B canonical Huffman code.
+ *
+ * @since 0.1.7
+ */
+public ubyte[] hpack_huffman_encode(Slice<const ubyte> data) {
+  ulong outLen = hpack_huffman_encoded_length(data);
+  if (outLen == 0ul) {
+    return new ubyte[0];
+  }
+  ubyte[] out = new ubyte[outLen];
+  ulong outPos = 0ul;
+  ulong acc = 0ul;
+  uint nbits = 0u32;
+  const ubyte* ptr = data.buffer;
+  for (ulong i = 0ul; i < data.length; i++) {
+    ulong idx = (ulong) ptr[i];
+    ulong code = (ulong) HPACK_HUFF_CODES[idx];
+    uint bl = (uint) HPACK_HUFF_LENS[idx];
+    acc = (acc << (ulong) bl) | code;
+    nbits += bl;
+    while (nbits >= 8u32) {
+      nbits -= 8u32;
+      out[outPos] = (ubyte) ((acc >> (ulong) nbits) & 0xFFul);
+      outPos++;
+    }
+  }
+  if (nbits > 0u32) {
+    uint pad = 8u32 - nbits;
+    ulong padMask = (1ul << (ulong) pad) - 1ul;
+    out[outPos] = (ubyte) (((acc << (ulong) pad) | padMask) & 0xFFul);
+  }
+  return out;
+}
+
+/**
+ * Decodes an RFC 7541 Appendix B Huffman-encoded byte slice, validating EOS
+ * padding (`<= 7` trailing `1`-bits, never an explicit EOS symbol).
+ *
+ * @throws HpackException If the Huffman bitstream or padding is invalid.
+ * @since 0.1.7
+ */
+public ubyte[] hpack_huffman_decode(Slice<const ubyte> encoded) {
+  if (encoded.length == 0ul) {
+    return new ubyte[0];
+  }
+  hpack_ensure_huffman_trie();
+  int[] left = hpack_trie_left;
+  int[] right = hpack_trie_right;
+  int[] sym = hpack_trie_sym;
+
+  ByteArrayOutputStream out = new ByteArrayOutputStream(encoded.length * 2ul);
+  const ubyte* ptr = encoded.buffer;
+  ulong node = 0ul;
+  uint padBits = 0u32;
+  boolean padAllOnes = true;
+
+  for (ulong i = 0ul; i < encoded.length; i++) {
+    ubyte b = ptr[i];
+    for (int shift = 7; shift >= 0; shift--) {
+      uint bit = (((uint) b) >> (uint) shift) & 1u32;
+      int nxt = bit == 0u32 ? left[node] : right[node];
+      if (nxt < 0) {
+        throw new HpackException("Invalid Huffman bit sequence in HPACK string");
+      }
+      node = (ulong) nxt;
+      if (bit == 0u32) {
+        padAllOnes = false;
+      }
+      padBits++;
+      int s = sym[node];
+      if (s >= 0) {
+        if (s == 256) {
+          throw new HpackException("Illegal explicit EOS symbol in HPACK Huffman string");
+        }
+        out.writeByte((ubyte) s);
+        node = 0ul;
+        padBits = 0u32;
+        padAllOnes = true;
+      }
+    }
+  }
+
+  if (node != 0ul) {
+    if (padBits > 7u32 || !padAllOnes) {
+      throw new HpackException("Invalid trailing Huffman padding in HPACK string");
+    }
+  }
+  return out.toByteArray();
+}
+
+// ==================== HPACK Integer & String Primitives ====================
+
+internal void hpack_encode_int(ByteArrayOutputStream out, ulong value, uint prefixBits, ubyte firstBytePrefix) {
+  ulong maxPrefix = (1ul << (ulong) prefixBits) - 1ul;
+  if (value < maxPrefix) {
+    out.writeByte((ubyte) (firstBytePrefix | (ubyte) value));
+    return;
+  }
+  out.writeByte((ubyte) (firstBytePrefix | (ubyte) maxPrefix));
+  ulong rem = value - maxPrefix;
+  while (rem >= 128ul) {
+    out.writeByte((ubyte) ((rem & 0x7Ful) | 0x80ul));
+    rem >>= 7ul;
+  }
+  out.writeByte((ubyte) rem);
+}
+
+internal ulong hpack_decode_int(const ubyte* buf, ulong len, ulong* pos, uint prefixBits) {
+  if (*pos >= len) {
+    throw new HpackException("Truncated HPACK integer");
+  }
+  ulong maxPrefix = (1ul << (ulong) prefixBits) - 1ul;
+  ulong val = (ulong) (buf[*pos] & (ubyte) maxPrefix);
+  *pos = (*pos) + 1ul;
+  if (val < maxPrefix) {
+    return val;
+  }
+  ulong shift = 0ul;
+  while (true) {
+    if (*pos >= len) {
+      throw new HpackException("Truncated multi-byte HPACK integer");
+    }
+    ubyte b = buf[*pos];
+    *pos = (*pos) + 1ul;
+    if (shift >= 56ul) {
+      throw new HpackException("HPACK integer overflow");
+    }
+    ulong chunk = (ulong) (b & 0x7Fu8);
+    val += chunk << shift;
+    if ((b & 0x80u8) == 0u8) {
+      return val;
+    }
+    shift += 7ul;
+  }
+}
+
+internal void hpack_encode_string(ByteArrayOutputStream out, string text, boolean useHuffman) {
+  ubyte[] raw = text.toBytes();
+  if (useHuffman && raw.length > 0ul) {
+    ulong hLen = hpack_huffman_encoded_length(raw);
+    if (hLen < raw.length) {
+      ubyte[] enc = hpack_huffman_encode(raw);
+      hpack_encode_int(out, enc.length, 7u32, 0x80u8);
+      out.write(enc);
+      return;
+    }
+  }
+  hpack_encode_int(out, raw.length, 7u32, 0x00u8);
+  if (raw.length > 0ul) {
+    out.write(raw);
+  }
+}
+
+internal string hpack_decode_string(const ubyte* buf, ulong len, ulong* pos, ulong maxStrBytes) {
+  if (*pos >= len) {
+    throw new HpackException("Truncated HPACK string literal");
+  }
+  boolean huffman = (buf[*pos] & 0x80u8) != 0u8;
+  ulong strLen = hpack_decode_int(buf, len, pos, 7u32);
+  if (strLen > len - (*pos)) {
+    throw new HpackException("HPACK string length exceeds remaining block bytes");
+  }
+  if (strLen > maxStrBytes) {
+    throw new HpackException("HPACK string exceeds maximum allowed header length");
+  }
+  ulong start = *pos;
+  *pos = start + strLen;
+  if (strLen == 0ul) {
+    return "";
+  }
+  ubyte[] raw = new ubyte[strLen];
+  mem.copy((void*) raw.buffer, (const void*) (buf + start), strLen);
+  if (huffman) {
+    ubyte[] dec = hpack_huffman_decode(raw);
+    if (dec.length > maxStrBytes) {
+      throw new HpackException("Decoded HPACK Huffman string exceeds maximum allowed length");
+    }
+    return string.fromBytes(dec);
+  }
+  return string.fromBytes(raw);
+}
+
+// ==================== Dynamic Table (RFC 7541 §4) ====================
+
+internal class HpackDynamicTable {
+  private ArrayDeque<HttpHeader> entries;
+  private ulong currentSize;
+  private ulong maxSize;
+
+  public HpackDynamicTable(ulong maxSize) {
+    this.entries = new ArrayDeque<HttpHeader>(32ul);
+    this.currentSize = 0ul;
+    this.maxSize = maxSize;
+  }
+
+  public ulong length => entries.size();
+  public ulong byteSize => currentSize;
+  public ulong maxByteSize => maxSize;
+
+  public static ulong entrySize(string name, string value) {
+    return name.length + value.length + HPACK_ENTRY_OVERHEAD;
+  }
+
+  public void setMaxSize(ulong newMax) {
+    maxSize = newMax;
+    evictToFit();
+  }
+
+  public void insert(string name, string value) {
+    ulong sz = entrySize(name, value);
+    if (sz > maxSize) {
+      entries.clear();
+      currentSize = 0ul;
+      return;
+    }
+    while (currentSize + sz > maxSize && !entries.isEmpty()) {
+      HttpHeader evicted = entries.removeLast();
+      currentSize -= entrySize(evicted.name, evicted.value);
+    }
+    entries.addFirst(HttpHeader(name, value));
+    currentSize += sz;
+  }
+
+  public HttpHeader getAt(ulong zeroBasedIdx) {
+    return entries[zeroBasedIdx];
+  }
+
+  private void evictToFit() {
+    while (currentSize > maxSize && !entries.isEmpty()) {
+      HttpHeader evicted = entries.removeLast();
+      currentSize -= entrySize(evicted.name, evicted.value);
+    }
+  }
+}
+
+// ==================== HpackEncoder & HpackDecoder ====================
+
+/**
+ * Stateful RFC 7541 HPACK header block encoder with static + dynamic table
+ * indexing and optional canonical Huffman compression.
+ *
+ * @since 0.1.7
+ */
+public class HpackEncoder {
+  /** Default RFC 7541 dynamic table size limit (`4096` bytes). */
+  public static const ulong DEFAULT_TABLE_SIZE = 4096ul;
+
+  private HpackDynamicTable dynTable;
+  private boolean useHuffman;
+  private boolean pendingSizeUpdate;
+  private ulong minPendingSize;
+  private ulong targetMaxSize;
+
+  /** Creates an `HpackEncoder` with default 4096-byte dynamic table and Huffman enabled. */
+  public HpackEncoder() {
+    this(DEFAULT_TABLE_SIZE, true);
+  }
+
+  /** Creates an `HpackEncoder` with explicit `maxTableSize` and `useHuffman` toggle. */
+  public HpackEncoder(ulong maxTableSize, boolean useHuffman) {
+    this.dynTable = new HpackDynamicTable(maxTableSize);
+    this.useHuffman = useHuffman;
+    this.pendingSizeUpdate = false;
+    this.minPendingSize = maxTableSize;
+    this.targetMaxSize = maxTableSize;
+  }
+
+  /** Current byte size of entries stored in the encoder's dynamic table. */
+  public ulong dynamicTableByteSize => dynTable.byteSize;
+
+  /** Current entry count in the encoder's dynamic table. */
+  public ulong dynamicTableCount => dynTable.length;
+
+  /**
+   * Updates the encoder's maximum dynamic table size (e.g. upon receiving peer
+   * `SETTINGS_HEADER_TABLE_SIZE`), emitting dynamic table size update(s) at the
+   * beginning of the next encoded header block.
+   */
+  public void setMaxTableSize(ulong newMaxSize) {
+    if (!pendingSizeUpdate || newMaxSize < minPendingSize) {
+      minPendingSize = newMaxSize;
+    }
+    targetMaxSize = newMaxSize;
+    pendingSizeUpdate = true;
+    dynTable.setMaxSize(newMaxSize);
+  }
+
+  private ulong findExactMatch(string name, string value) {
+    for (ulong i = 1ul; i <= HPACK_STATIC_COUNT; i++) {
+      if (HPACK_STATIC_NAMES[i] == name && HPACK_STATIC_VALUES[i] == value) {
+        return i;
+      }
+    }
+    ulong dLen = dynTable.length;
+    for (ulong i = 0ul; i < dLen; i++) {
+      HttpHeader h = dynTable.getAt(i);
+      if (h.name == name && h.value == value) {
+        return HPACK_STATIC_COUNT + 1ul + i;
+      }
+    }
+    return 0ul;
+  }
+
+  private ulong findNameMatch(string name) {
+    for (ulong i = 1ul; i <= HPACK_STATIC_COUNT; i++) {
+      if (HPACK_STATIC_NAMES[i] == name) {
+        return i;
+      }
+    }
+    ulong dLen = dynTable.length;
+    for (ulong i = 0ul; i < dLen; i++) {
+      if (dynTable.getAt(i).name == name) {
+        return HPACK_STATIC_COUNT + 1ul + i;
+      }
+    }
+    return 0ul;
+  }
+
+  private static boolean isNeverIndexed(string lowerName) {
+    return lowerName == "authorization" || lowerName == "proxy-authorization" || lowerName == "cookie";
+  }
+
+  /**
+   * Encodes a header list into an HPACK header block fragment.
+   * Header names are lowercased per RFC 9113 §8.2.
+   */
+  public ubyte[] encode(HttpHeader[] headers) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream(128ul);
+    if (pendingSizeUpdate) {
+      if (minPendingSize < targetMaxSize) {
+        hpack_encode_int(out, minPendingSize, 5u32, 0x20u8);
+      }
+      hpack_encode_int(out, targetMaxSize, 5u32, 0x20u8);
+      pendingSizeUpdate = false;
+    }
+
+    for (ulong i = 0ul; i < headers.length; i++) {
+      string name = to_lower_ascii(headers[i].name);
+      string val = headers[i].value;
+
+      if (isNeverIndexed(name)) {
+        ulong nameIdx = findNameMatch(name);
+        if (nameIdx > 0ul) {
+          hpack_encode_int(out, nameIdx, 4u32, 0x10u8);
+        } else {
+          out.writeByte(0x10u8);
+          hpack_encode_string(out, name, useHuffman);
+        }
+        hpack_encode_string(out, val, useHuffman);
+        continue;
+      }
+
+      ulong exactIdx = findExactMatch(name, val);
+      if (exactIdx > 0ul) {
+        // Indexed Header Field Representation (1xxxxxxx)
+        hpack_encode_int(out, exactIdx, 7u32, 0x80u8);
+        continue;
+      }
+
+      ulong nameIdx = findNameMatch(name);
+      boolean shouldIndex = HpackDynamicTable.entrySize(name, val) <= dynTable.maxByteSize;
+      if (shouldIndex) {
+        // Literal Header Field with Incremental Indexing (01xxxxxx)
+        if (nameIdx > 0ul) {
+          hpack_encode_int(out, nameIdx, 6u32, 0x40u8);
+        } else {
+          out.writeByte(0x40u8);
+          hpack_encode_string(out, name, useHuffman);
+        }
+        hpack_encode_string(out, val, useHuffman);
+        dynTable.insert(name, val);
+      } else {
+        // Literal Header Field without Indexing (0000xxxx)
+        if (nameIdx > 0ul) {
+          hpack_encode_int(out, nameIdx, 4u32, 0x00u8);
+        } else {
+          out.writeByte(0x00u8);
+          hpack_encode_string(out, name, useHuffman);
+        }
+        hpack_encode_string(out, val, useHuffman);
+      }
+    }
+    return out.toByteArray();
+  }
+}
+
+/**
+ * Stateful RFC 7541 HPACK header block decoder with strict bounds checks
+ * against HPACK bomb attacks (`maxHeaders`, `maxHeaderListSize`).
+ *
+ * @since 0.1.7
+ */
+public class HpackDecoder {
+  /** Default maximum decoded header list size (`64 KiB` including 32-byte overhead). */
+  public static const ulong DEFAULT_MAX_HEADER_LIST_SIZE = 65536ul;
+
+  private HpackDynamicTable dynTable;
+  private ulong allowedMaxTableSize;
+  private ulong maxHeaders;
+  private ulong maxHeaderListSize;
+
+  /** Creates an `HpackDecoder` with default RFC 7541 limits. */
+  public HpackDecoder() {
+    this(HpackEncoder.DEFAULT_TABLE_SIZE, HttpHeaders.DEFAULT_MAX_HEADERS, DEFAULT_MAX_HEADER_LIST_SIZE);
+  }
+
+  /** Creates an `HpackDecoder` with explicit limits. */
+  public HpackDecoder(ulong maxTableSize, ulong maxHeaders, ulong maxHeaderListSize) {
+    this.dynTable = new HpackDynamicTable(maxTableSize);
+    this.allowedMaxTableSize = maxTableSize;
+    this.maxHeaders = maxHeaders;
+    this.maxHeaderListSize = maxHeaderListSize;
+  }
+
+  /** Current byte size of entries stored in the decoder's dynamic table. */
+  public ulong dynamicTableByteSize => dynTable.byteSize;
+
+  /** Current entry count in the decoder's dynamic table. */
+  public ulong dynamicTableCount => dynTable.length;
+
+  /** Updates the protocol-advertised maximum dynamic table size. */
+  public void setAllowedMaxTableSize(ulong newMax) {
+    allowedMaxTableSize = newMax;
+    if (dynTable.maxByteSize > newMax) {
+      dynTable.setMaxSize(newMax);
+    }
+  }
+
+  private HttpHeader resolveIndex(ulong idx) {
+    if (idx == 0ul) {
+      throw new HpackException("Illegal HPACK index 0");
+    }
+    if (idx <= HPACK_STATIC_COUNT) {
+      return HttpHeader(HPACK_STATIC_NAMES[idx], HPACK_STATIC_VALUES[idx]);
+    }
+    ulong dynIdx = idx - (HPACK_STATIC_COUNT + 1ul);
+    if (dynIdx >= dynTable.length) {
+      throw new HpackException("HPACK dynamic table index \{idx} out of bounds");
+    }
+    return dynTable.getAt(dynIdx);
+  }
+
+  /**
+   * Decodes a complete HPACK header block into `HttpHeader[]`.
+   *
+   * @throws HpackException On malformed wire encoding, illegal size update, or limit overflow.
+   */
+  public HttpHeader[] decode(Slice<const ubyte> block) {
+    const ubyte* buf = block.buffer;
+    ulong len = block.length;
+    ulong pos = 0ul;
+    ArrayList<HttpHeader> out = new ArrayList<HttpHeader>(16ul);
+    ulong totalListSize = 0ul;
+    boolean seenHeaderField = false;
+
+    while (pos < len) {
+      ubyte b = buf[pos];
+
+      if ((b & 0x80u8) != 0u8) {
+        // Indexed Header Field (1xxxxxxx)
+        seenHeaderField = true;
+        ulong idx = hpack_decode_int(buf, len, &pos, 7u32);
+        HttpHeader entry = resolveIndex(idx);
+        totalListSize = checkAndAddHeader(out, entry, totalListSize);
+      } else if ((b & 0x40u8) != 0u8) {
+        // Literal Header Field with Incremental Indexing (01xxxxxx)
+        seenHeaderField = true;
+        ulong idx = hpack_decode_int(buf, len, &pos, 6u32);
+        string name = idx > 0ul ? resolveIndex(idx).name : hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+        string val = hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+        HttpHeader entry = HttpHeader(name, val);
+        dynTable.insert(name, val);
+        totalListSize = checkAndAddHeader(out, entry, totalListSize);
+      } else if ((b & 0x20u8) != 0u8) {
+        // Dynamic Table Size Update (001xxxxx) — must precede header fields
+        if (seenHeaderField) {
+          throw new HpackException("HPACK dynamic table size update must occur at start of header block");
+        }
+        ulong newMax = hpack_decode_int(buf, len, &pos, 5u32);
+        if (newMax > allowedMaxTableSize) {
+          throw new HpackException("HPACK dynamic table size update \{newMax} exceeds allowed max \{allowedMaxTableSize}");
+        }
+        dynTable.setMaxSize(newMax);
+      } else {
+        // Literal without Indexing (0000xxxx) or Never Indexed (0001xxxx)
+        seenHeaderField = true;
+        ulong idx = hpack_decode_int(buf, len, &pos, 4u32);
+        string name = idx > 0ul ? resolveIndex(idx).name : hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+        string val = hpack_decode_string(buf, len, &pos, maxHeaderListSize);
+        totalListSize = checkAndAddHeader(out, HttpHeader(name, val), totalListSize);
+      }
+    }
+
+    return out.toArray();
+  }
+
+  private ulong checkAndAddHeader(ArrayList<HttpHeader> out, HttpHeader entry, ulong runningSize) {
+    if (out.size() >= maxHeaders) {
+      throw new HpackException("HPACK decoded header count exceeds limit \{maxHeaders}");
+    }
+    ulong inc = HpackDynamicTable.entrySize(entry.name, entry.value);
+    if (inc > maxHeaderListSize || runningSize > maxHeaderListSize - inc) {
+      throw new HpackException("HPACK decoded header list size exceeds limit \{maxHeaderListSize}");
+    }
+    out.add(entry);
+    return runningSize + inc;
+  }
+}

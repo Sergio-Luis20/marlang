@@ -1,0 +1,288 @@
+import bytes;
+import collections;
+import compression;
+import concurrent;
+import mario;
+import math;
+import net;
+import security;
+import strings;
+import testing;
+import time;
+
+// ==================== 1. Official RFC 7541 HPACK Vectors ====================
+
+void test_hpack_rfc7541_huffman_and_dynamic_table() {
+  // RFC 7541 Appendix C.4 Huffman vectors
+  assert_equals("f1e3c2e5f23a6ba0ab90f4ff", bytes.hex_encode(hpack_huffman_encode("www.example.com".toBytes())));
+  assert_equals("a8eb10649cbf", bytes.hex_encode(hpack_huffman_encode("no-cache".toBytes())));
+  assert_equals("25a849e95ba97d7f", bytes.hex_encode(hpack_huffman_encode("custom-key".toBytes())));
+  assert_equals("25a849e95bb8e8b4bf", bytes.hex_encode(hpack_huffman_encode("custom-value".toBytes())));
+  assert_equals("9bd9ab", bytes.hex_encode(hpack_huffman_encode("gzip".toBytes())));
+
+  // Huffman round-trip across all 256 byte values
+  ubyte[] all256 = new ubyte[256];
+  for (ulong i = 0ul; i < 256ul; i++) {
+    all256[i] = (ubyte) i;
+  }
+  ubyte[] encAll = hpack_huffman_encode(all256);
+  ubyte[] decAll = hpack_huffman_decode(encAll);
+  assert_equals(256ul, decAll.length);
+  for (ulong i = 0ul; i < 256ul; i++) {
+    assert_equals((ubyte) i, decAll[i]);
+  }
+
+  // RFC 7541 Appendix C.3.1..C.3.2 (Without Huffman) stateful dynamic table decoding
+  HpackDecoder dec = new HpackDecoder();
+  HttpHeader[] r1 = dec.decode(bytes.hex_decode("828684410f7777772e6578616d706c652e636f6d"));
+  assert_equals(4ul, r1.length);
+  assert_equals(":method", r1[0].name);
+  assert_equals("GET", r1[0].value);
+  assert_equals(":scheme", r1[1].name);
+  assert_equals("http", r1[1].value);
+  assert_equals(":path", r1[2].name);
+  assert_equals("/", r1[2].value);
+  assert_equals(":authority", r1[3].name);
+  assert_equals("www.example.com", r1[3].value);
+  assert_equals(57ul, dec.dynamicTableByteSize);
+
+  HttpHeader[] r2 = dec.decode(bytes.hex_decode("828684be58086e6f2d6361636865"));
+  assert_equals(5ul, r2.length);
+  assert_equals("www.example.com", r2[3].value);
+  assert_equals("cache-control", r2[4].name);
+  assert_equals("no-cache", r2[4].value);
+  assert_equals(110ul, dec.dynamicTableByteSize);
+
+  // RFC 7541 Appendix C.4.1 (With Huffman)
+  HpackDecoder decHuff = new HpackDecoder();
+  HttpHeader[] rh1 = decHuff.decode(bytes.hex_decode("828684418cf1e3c2e5f23a6ba0ab90f4ff"));
+  assert_equals(4ul, rh1.length);
+  assert_equals("www.example.com", rh1[3].value);
+
+  // Stateful Encoder -> Decoder round-trip with dynamic table size update & eviction
+  HpackEncoder enc = new HpackEncoder(4096ul, true);
+  HpackDecoder dec2 = new HpackDecoder();
+
+  HttpHeader[] batch1 = (HttpHeader[]) {
+    HttpHeader(":method", "POST"),
+    HttpHeader(":scheme", "https"),
+    HttpHeader(":authority", "api.mar.dev"),
+    HttpHeader(":path", "/v1/upload"),
+    HttpHeader("x-custom-token", "alpha-beta-gamma-123456"),
+    HttpHeader("authorization", "Bearer top-secret-never-indexed")
+  };
+  ubyte[] wire1 = enc.encode(batch1);
+  HttpHeader[] out1 = dec2.decode(wire1);
+  assert_equals(batch1.length, out1.length);
+  for (ulong i = 0ul; i < batch1.length; i++) {
+    assert_equals(batch1[i].name, out1[i].name);
+    assert_equals(batch1[i].value, out1[i].value);
+  }
+
+  // Second request reuses dynamic table entry -> smaller encoded size
+  ubyte[] wire2 = enc.encode(batch1);
+  assert_true(wire2.length < wire1.length);
+  HttpHeader[] out2 = dec2.decode(wire2);
+  assert_equals("alpha-beta-gamma-123456", out2[4].value);
+  assert_equals("Bearer top-secret-never-indexed", out2[5].value);
+
+  // Shrink dynamic table to 0 -> emits 0x20 size update and clears table
+  enc.setMaxTableSize(0ul);
+  ubyte[] wire3 = enc.encode((HttpHeader[]) { HttpHeader(":method", "GET") });
+  HttpHeader[] out3 = dec2.decode(wire3);
+  assert_equals(1ul, out3.length);
+  assert_equals("GET", out3[0].value);
+  assert_equals(0ul, dec2.dynamicTableCount);
+}
+
+// ==================== 2. HTTP/2 h2c Multiplexing, Flow Control, CONTINUATION, PING ====================
+
+void test_http2_h2c_multiplexing_flow_control_and_continuation() {
+  Http2Server server = Http2Server.bind("127.0.0.1", 0u16);
+
+  server.get("/echo-id", (HttpRequest req) -> {
+    string? id = req.queryParam("id");
+    string val = id != null ? id! : "none";
+    if (val == "0") {
+      sleep_millis(30l);
+    }
+    return HttpResponse.ok("stream-\{val}");
+  });
+
+  server.post("/big-echo", (HttpRequest req) -> {
+    return HttpResponse.bytes(req.body, "application/octet-stream");
+  });
+
+  server.get("/gzip", (HttpRequest req) -> {
+    string msg = "HTTP/2 gzip compressed response body repeated repeated repeated!";
+    return HttpResponse.bytes(gzip_compress(msg), "text/plain; charset=utf-8")
+      .withHeader("Content-Encoding", "gzip");
+  });
+
+  server.get("/big-headers", (HttpRequest req) -> {
+    HttpResponse r = HttpResponse.ok("headers-ok");
+    StringBuilder bigVal = new StringBuilder(512ul);
+    for (ulong k = 0ul; k < 400ul; k++) {
+      bigVal.append("z");
+    }
+    string v = bigVal.toString();
+    for (ulong i = 0ul; i < 60ul; i++) {
+      r.addHeader("x-big-\{i}", "\{i}-\{v}");
+    }
+    return r;
+  });
+
+  server.post("/upload", (HttpRequest req) -> {
+    MultipartPart[] parts = req.parseMultipart();
+    return HttpResponse.ok("parts=\{parts.length};first=\{parts[0].text()}");
+  });
+
+  server.start();
+  ushort port = server.localAddr.port;
+  string base = "http://127.0.0.1:\{port}";
+
+  Http2Client client = new Http2Client();
+  try {
+    // 1. PING round-trip
+    Http2Connection conn = client.getConnection(Url.parse("\{base}/"));
+    ubyte[] pingBytes = "MARH2PNG".toBytes();
+    assert_true(conn.ping(pingBytes));
+
+    // 2. Multiplex 8 concurrent requests on the SINGLE HTTP/2 connection
+    ArrayList<JoinHandle<string>> tasks = new ArrayList<JoinHandle<string>>(8ul);
+    for (int i = 0; i < 8; i++) {
+      int idx = i;
+      tasks.add(spawn(() -> {
+        HttpResponse r = client.get("\{base}/echo-id?id=\{idx}");
+        assert_equals(200, r.statusCode);
+        return r.bodyText();
+      }));
+    }
+    for (int i = 0; i < 8; i++) {
+      string got = tasks[(ulong) i].join();
+      assert_equals("stream-\{i}", got);
+    }
+
+    // 3. Large request + response body (100 KiB) -> crosses BOTH 16 KiB MAX_FRAME_SIZE and 65535 WINDOW_UPDATE
+    ulong bigLen = 100ul * 1024ul;
+    ubyte[] bigReq = new ubyte[bigLen];
+    for (ulong i = 0ul; i < bigLen; i++) {
+      bigReq[i] = (ubyte) ((i * 31ul + 7ul) & 0xFFul);
+    }
+    HttpResponse rBig = client.send(HttpRequest.post("\{base}/big-echo").withBody(bigReq, "application/octet-stream"));
+    assert_equals(200, rBig.statusCode);
+    assert_equals(bigLen, rBig.body.length);
+    for (ulong i = 0ul; i < bigLen; i++) {
+      assert_equals(bigReq[i], rBig.body[i]);
+    }
+
+    // 4. CONTINUATION frames (> 16 KiB HPACK header block)
+    HttpResponse rCont = client.get("\{base}/big-headers");
+    assert_equals(200, rCont.statusCode);
+    assert_equals("headers-ok", rCont.bodyText());
+    assert_true(rCont.headers.contains("x-big-59"));
+
+    // 5. Gzip auto-decompression over HTTP/2
+    HttpResponse rGz = client.get("\{base}/gzip");
+    assert_equals(200, rGz.statusCode);
+    assert_equals("HTTP/2 gzip compressed response body repeated repeated repeated!", rGz.bodyText());
+
+    // 6. Multipart upload over HTTP/2
+    MultipartForm form = new MultipartForm();
+    form.addField("note", "h2-multipart");
+    HttpResponse rMp = client.postMultipart("\{base}/upload", form);
+    assert_equals(200, rMp.statusCode);
+    assert_equals("parts=1;first=h2-multipart", rMp.bodyText());
+
+    // 7. 404 & 405 over HTTP/2
+    assert_equals(404, client.get("\{base}/missing").statusCode);
+    assert_equals(405, client.deleteUrl("\{base}/echo-id").statusCode);
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+// ==================== 3. HTTP/2 over TLS 1.3 with ALPN "h2" ====================
+
+private X509Certificate make_self_signed_ed25519_cert(Ed25519KeyPair kp) {
+  Asn1Writer algW = new Asn1Writer();
+  algW.writeOid(OID_ED25519);
+  ubyte[] edAlgSeq = new Asn1Writer().writeSequence(algW.toBytes()).toBytes();
+
+  Asn1Writer atvW = new Asn1Writer();
+  atvW.writeOid(OID_CN).writeUtf8String("localhost");
+  ubyte[] rdnSeq = new Asn1Writer().writeSequence(atvW.toBytes()).toBytes();
+  ubyte[] rdnSet = new Asn1Writer().writeSet(rdnSeq).toBytes();
+  ubyte[] nameSeq = new Asn1Writer().writeSequence(rdnSet).toBytes();
+
+  Asn1Writer valW = new Asn1Writer();
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "200101000000Z".toBytes());
+  valW.writeTlv(ASN1_TAG_UTC_TIME, "350101000000Z".toBytes());
+  ubyte[] valSeq = new Asn1Writer().writeSequence(valW.toBytes()).toBytes();
+
+  Asn1Writer spkiW = new Asn1Writer();
+  spkiW.writeRaw(edAlgSeq).writeBitString(kp.publicKey);
+  ubyte[] spkiSeq = new Asn1Writer().writeSequence(spkiW.toBytes()).toBytes();
+
+  Asn1Writer tbsBody = new Asn1Writer();
+  tbsBody.writeContextExplicit(0u8, new Asn1Writer().writeInteger(BigInt.of(2l)).toBytes());
+  tbsBody.writeInteger(BigInt.of(1l));
+  tbsBody.writeRaw(edAlgSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(valSeq);
+  tbsBody.writeRaw(nameSeq);
+  tbsBody.writeRaw(spkiSeq);
+  ubyte[] tbsSeq = new Asn1Writer().writeSequence(tbsBody.toBytes()).toBytes();
+
+  ubyte[] sig = ed25519_sign(kp.seed, tbsSeq);
+
+  Asn1Writer certBody = new Asn1Writer();
+  certBody.writeRaw(tbsSeq).writeRaw(edAlgSeq).writeBitString(sig);
+  ubyte[] der = new Asn1Writer().writeSequence(certBody.toBytes()).toBytes();
+  return X509Certificate.fromDer(der);
+}
+
+void test_http2_over_tls13_alpn_h2() {
+  Ed25519KeyPair kp = ed25519_generate_keypair();
+  X509Certificate cert = make_self_signed_ed25519_cert(kp);
+  X509Certificate[] chain = (X509Certificate[]) { cert };
+  TlsServerIdentity id = TlsServerIdentity.fromEd25519(chain, kp.seed);
+
+  TlsServerConfig tlsSrvCfg = new TlsServerConfig(id).withAlpn((string[]) { "h2", "http/1.1" });
+  Http2ServerConfig srvCfg = new Http2ServerConfig().withTlsConfig(tlsSrvCfg);
+  Http2Server server = Http2Server.bind("127.0.0.1", 0u16, srvCfg);
+  server.get("/secure", (HttpRequest req) -> {
+    return HttpResponse.json("{\"protocol\":\"h2\",\"tls\":true}");
+  });
+  server.start();
+
+  ushort port = server.localAddr.port;
+  TlsConfig tlsCliCfg = TlsConfig.defaultConfig()
+    .withVerifyCertificate(false)
+    .withVerifyHostname(false)
+    .withAlpn((string[]) { "h2" });
+  Http2ClientConfig cliCfg = Http2ClientConfig.defaultConfig().withTlsConfig(tlsCliCfg);
+  Http2Client client = new Http2Client(cliCfg);
+  try {
+    Url target = Url.parse("https://127.0.0.1:\{port}/secure");
+    Http2Connection conn = client.getConnection(target);
+    assert_equals("h2", conn.negotiatedAlpn);
+
+    HttpResponse resp = client.get(target.toString());
+    assert_equals(200, resp.statusCode);
+    assert_equals("HTTP/2", resp.version);
+    assert_equals("{\"protocol\":\"h2\",\"tls\":true}", resp.bodyText());
+  } finally {
+    client.close();
+    server.stop();
+  }
+}
+
+int main() {
+  test_hpack_rfc7541_huffman_and_dynamic_table();
+  test_http2_h2c_multiplexing_flow_control_and_continuation();
+  test_http2_over_tls13_alpn_h2();
+  stdout.println("ALL HTTP/2 & HPACK tests passed!");
+  return 0;
+}

@@ -1,0 +1,566 @@
+import parent net;
+
+// ==================== Percent-Encoding & Query Strings (RFC 3986) ====================
+
+private boolean url_is_unreserved(ubyte b) {
+  return (b >= (ubyte) 'A' && b <= (ubyte) 'Z')
+    || (b >= (ubyte) 'a' && b <= (ubyte) 'z')
+    || (b >= (ubyte) '0' && b <= (ubyte) '9')
+    || b == (ubyte) '-' || b == (ubyte) '.' || b == (ubyte) '_' || b == (ubyte) '~';
+}
+
+private ubyte url_hex_upper(ubyte nibble) {
+  return nibble < 10u8 ? (ubyte) ((ubyte) '0' + nibble) : (ubyte) ((ubyte) 'A' + (nibble - 10u8));
+}
+
+private int url_hex_value(ubyte b) {
+  if (b >= (ubyte) '0' && b <= (ubyte) '9') return (int) (b - (ubyte) '0');
+  if (b >= (ubyte) 'a' && b <= (ubyte) 'f') return (int) (b - (ubyte) 'a' + 10u8);
+  if (b >= (ubyte) 'A' && b <= (ubyte) 'F') return (int) (b - (ubyte) 'A' + 10u8);
+  return -1;
+}
+
+/**
+ * Percent-encodes all bytes outside RFC 3986 unreserved characters
+ * (`A-Z a-z 0-9 - . _ ~`).
+ *
+ * @since 0.1.7
+ */
+public string url_encode(string value) {
+  const ubyte* ptr = (const ubyte*) value.buffer;
+  ulong n = value.length;
+  StringBuilder sb = new StringBuilder(n + 16ul);
+  ubyte[3] esc;
+  esc[0] = (ubyte) '%';
+  for (ulong i = 0ul; i < n; i++) {
+    ubyte b = ptr[i];
+    if (url_is_unreserved(b)) {
+      sb.appendBytes(ptr, i, 1ul);
+    } else {
+      esc[1] = url_hex_upper((ubyte) ((b >> 4u8) & 0x0Fu8));
+      esc[2] = url_hex_upper((ubyte) (b & 0x0Fu8));
+      sb.appendBytes(&esc[0], 0ul, 3ul);
+    }
+  }
+  return sb.toString();
+}
+
+/**
+ * Decodes RFC 3986 `%HH` percent-encoded sequences in `value`.
+ *
+ * @throws UrlException If a `%` sequence is truncated or contains non-hex digits.
+ * @since 0.1.7
+ */
+public string url_decode(string value) {
+  return url_decode_internal(value, false);
+}
+
+/**
+ * Decodes `application/x-www-form-urlencoded` data (`+` decoded as space `' '`
+ * in addition to `%HH`).
+ *
+ * @throws UrlException If a `%` sequence is malformed.
+ * @since 0.1.7
+ */
+public string url_decode_form(string value) {
+  return url_decode_internal(value, true);
+}
+
+private string url_decode_internal(string value, boolean plusAsSpace) {
+  const ubyte* ptr = (const ubyte*) value.buffer;
+  ulong n = value.length;
+  ByteArrayOutputStream out = new ByteArrayOutputStream(n);
+  ulong i = 0ul;
+  while (i < n) {
+    ubyte b = ptr[i];
+    if (plusAsSpace && b == (ubyte) '+') {
+      out.writeByte((ubyte) ' ');
+      i++;
+    } else if (b == (ubyte) '%') {
+      if (i + 2ul >= n) {
+        throw new UrlException("Truncated percent-encoding in URL component");
+      }
+      int hi = url_hex_value(ptr[i + 1ul]);
+      int lo = url_hex_value(ptr[i + 2ul]);
+      if (hi < 0 || lo < 0) {
+        throw new UrlException("Invalid hexadecimal escape in URL component");
+      }
+      out.writeByte((ubyte) ((hi << 4) | lo));
+      i += 3ul;
+    } else {
+      out.writeByte(b);
+      i++;
+    }
+  }
+  return string.fromBytes(out.toByteArray());
+}
+
+/**
+ * Key-value query parameter entry parsed from or encoded into a URL query string
+ * or `application/x-www-form-urlencoded` body.
+ *
+ * @since 0.1.7
+ */
+public struct QueryParam {
+  /** Decoded parameter name. */
+  public string name;
+
+  /** Decoded parameter value. */
+  public string value;
+
+  /** Creates a `QueryParam` with `name` and `value`. */
+  public QueryParam(string name, string value) {
+    this.name = name;
+    this.value = value;
+  }
+
+  @Override
+  public string toString() {
+    return "\{name}=\{value}";
+  }
+}
+
+/**
+ * Parses a query string (with or without a leading `'?'`) into decoded `QueryParam[]`.
+ *
+ * @since 0.1.7
+ */
+public QueryParam[] parse_query_string(string query) {
+  string q = query;
+  if (q.length > 0ul && ((const ubyte*) q.buffer)[0] == (ubyte) '?') {
+    q = slice_bytes(q, 1ul, q.length);
+  }
+  if (q.length == 0ul) {
+    return new QueryParam[0];
+  }
+  ArrayList<QueryParam> out = new ArrayList<QueryParam>();
+  string[] pairs = split(q, "&");
+  for (ulong i = 0ul; i < pairs.length; i++) {
+    string pair = pairs[i];
+    if (pair.length == 0ul) {
+      continue;
+    }
+    ulong? eq = index_of(pair, "=");
+    if (eq == null) {
+      out.add(QueryParam(url_decode_form(pair), ""));
+    } else {
+      ulong idx = eq!;
+      string k = url_decode_form(slice_bytes(pair, 0ul, idx));
+      string v = url_decode_form(slice_bytes(pair, idx + 1ul, pair.length));
+      out.add(QueryParam(k, v));
+    }
+  }
+  return out.toArray();
+}
+
+/**
+ * Encodes `params` into an `application/x-www-form-urlencoded` / query string
+ * without a leading `'?'`.
+ *
+ * @since 0.1.7
+ */
+public string encode_query_string(QueryParam[] params) {
+  if (params.length == 0ul) {
+    return "";
+  }
+  StringBuilder sb = new StringBuilder(params.length * 16ul);
+  for (ulong i = 0ul; i < params.length; i++) {
+    if (i > 0ul) {
+      sb.append('&');
+    }
+    sb.append(url_encode(params[i].name));
+    sb.append('=');
+    sb.append(url_encode(params[i].value));
+  }
+  return sb.toString();
+}
+
+// ==================== Parsed URL (RFC 3986) ====================
+
+private ushort url_default_port(string scheme) {
+  if (scheme == "http" || scheme == "ws") return 80u16;
+  if (scheme == "https" || scheme == "wss") return 443u16;
+  if (scheme == "ftp") return 21u16;
+  if (scheme == "ftps") return 990u16;
+  return 0u16;
+}
+
+private ushort url_parse_port(string text) {
+  if (text.length == 0ul || text.length > 5ul) {
+    throw new UrlException("Invalid URL port '\{text}'");
+  }
+  const ubyte* ptr = (const ubyte*) text.buffer;
+  ulong val = 0ul;
+  for (ulong i = 0ul; i < text.length; i++) {
+    ubyte b = ptr[i];
+    if (b < (ubyte) '0' || b > (ubyte) '9') {
+      throw new UrlException("Invalid non-numeric URL port '\{text}'");
+    }
+    val = val * 10ul + (ulong) (b - (ubyte) '0');
+  }
+  if (val == 0ul || val > 65535ul) {
+    throw new UrlException("URL port out of range (1..65535): '\{text}'");
+  }
+  return (ushort) val;
+}
+
+private string url_normalize_path(string rawPath) {
+  if (rawPath.length == 0ul) {
+    return "/";
+  }
+  string[] segs = split(rawPath, "/");
+  ArrayList<string> stack = new ArrayList<string>();
+  boolean trailingSlash = ends_with(rawPath, "/");
+  for (ulong i = 0ul; i < segs.length; i++) {
+    string s = segs[i];
+    if (s.length == 0ul || s == ".") {
+      continue;
+    }
+    if (s == "..") {
+      if (!stack.isEmpty()) {
+        stack.removeLast();
+      }
+      continue;
+    }
+    stack.add(s);
+  }
+  if (stack.isEmpty()) {
+    return "/";
+  }
+  StringBuilder sb = new StringBuilder(rawPath.length);
+  for (ulong i = 0ul; i < stack.size(); i++) {
+    sb.append('/');
+    sb.append(stack[i]);
+  }
+  if (trailingSlash) {
+    sb.append('/');
+  }
+  return sb.toString();
+}
+
+/**
+ * Immutable parsed URL (`scheme://[user[:pass]@]host[:port][/path][?query][#fragment]`).
+ *
+ * Supports IPv4, domain names, bracketed IPv6 literals (`[::1]`), default ports
+ * for `http`, `https`, `ws`, `wss`, `ftp`, `ftps`, query extraction, and
+ * RFC 3986 relative URL resolution (`resolve(...)`).
+ *
+ * @since 0.1.7
+ */
+public class Url {
+  /** Lowercased scheme (e.g. `"http"`, `"https"`, `"ws"`, `"wss"`). */
+  public const string scheme;
+
+  /** Optional username decoded from userinfo, or `""` if absent. */
+  public const string username;
+
+  /** Optional password decoded from userinfo, or `""` if absent. */
+  public const string password;
+
+  /** Hostname or IP literal (without brackets for IPv6). */
+  public const string host;
+
+  /** Effective TCP/UDP port (explicit port or scheme default). */
+  public const ushort port;
+
+  /** Whether an explicit `:port` was present in the URL. */
+  public const boolean hasExplicitPort;
+
+  /** Raw path component (always starts with `"/"` for HTTP/WS URLs). */
+  public const string path;
+
+  /** Raw query string without leading `'?'` (`""` if absent). */
+  public const string query;
+
+  /** Raw fragment without leading `'#'` (`""` if absent). */
+  public const string fragment;
+
+  /** Constructs a `Url` from explicit components. */
+  public Url(
+      string scheme,
+      string username,
+      string password,
+      string host,
+      ushort port,
+      boolean hasExplicitPort,
+      string path,
+      string query,
+      string fragment
+  ) {
+    this.scheme = scheme;
+    this.username = username;
+    this.password = password;
+    this.host = host;
+    this.port = port;
+    this.hasExplicitPort = hasExplicitPort;
+    this.path = path;
+    this.query = query;
+    this.fragment = fragment;
+  }
+
+  /** Returns `true` if this URL uses TLS (`https`, `wss`, or `ftps`). */
+  public boolean isSecure => scheme == "https" || scheme == "wss" || scheme == "ftps";
+
+  /** Returns `true` if `host` is an IPv6 address containing `':'`. */
+  public boolean isIpv6Host => index_of(host, ":") != null;
+
+  /** Formats `host` (bracketed if IPv6) plus `:port` when non-default. */
+  public string hostHeader() {
+    string formattedHost = isIpv6Host ? "[\{host}]" : host;
+    ushort defPort = url_default_port(scheme);
+    if (port != 0u16 && port != defPort) {
+      return "\{formattedHost}:\{port}";
+    }
+    return formattedHost;
+  }
+
+  /** Returns the origin key `"scheme://host:port"` for connection pooling and security checks. */
+  public string originKey() {
+    string formattedHost = isIpv6Host ? "[\{host}]" : host;
+    return "\{scheme}://\{formattedHost}:\{port}";
+  }
+
+  /** Returns the HTTP request-target (`path` + optional `?query`). */
+  public string requestTarget() {
+    string p = path.length == 0ul ? "/" : path;
+    if (query.length > 0ul) {
+      return "\{p}?\{query}";
+    }
+    return p;
+  }
+
+  /** Parses all query parameters from `query`. */
+  public QueryParam[] queryParams() {
+    return parse_query_string(query);
+  }
+
+  /** Returns the first decoded value for query parameter `name`, or `null` if absent. */
+  public string? queryParam(string name) {
+    QueryParam[] all = parse_query_string(query);
+    for (ulong i = 0ul; i < all.length; i++) {
+      if (all[i].name == name) {
+        return all[i].value;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Parses an absolute URL string (e.g. `"https://example.com:8443/api?x=1#top"`).
+   *
+   * @throws UrlException If the URL is malformed or missing a scheme/host.
+   */
+  public static Url parse(string raw) {
+    string trimmed = trim(raw);
+    if (trimmed.length == 0ul) {
+      throw new UrlException("URL cannot be empty");
+    }
+    ulong? sepOpt = index_of(trimmed, "://");
+    if (sepOpt == null || sepOpt! == 0ul) {
+      throw new UrlException("URL missing scheme ('scheme://...'): '\{raw}'");
+    }
+    ulong sep = sepOpt!;
+    string rawScheme = to_lower_ascii(slice_bytes(trimmed, 0ul, sep));
+    const ubyte* sPtr = (const ubyte*) rawScheme.buffer;
+    for (ulong i = 0ul; i < rawScheme.length; i++) {
+      ubyte c = sPtr[i];
+      boolean ok = (c >= (ubyte) 'a' && c <= (ubyte) 'z')
+        || (i > 0ul && ((c >= (ubyte) '0' && c <= (ubyte) '9') || c == (ubyte) '+' || c == (ubyte) '-' || c == (ubyte) '.'));
+      if (!ok) {
+        throw new UrlException("Invalid character in URL scheme '\{rawScheme}'");
+      }
+    }
+
+    string rest = slice_bytes(trimmed, sep + 3ul, trimmed.length);
+
+    // Extract fragment (#...)
+    string frag = "";
+    ulong? hashOpt = index_of(rest, "#");
+    if (hashOpt != null) {
+      ulong hi = hashOpt!;
+      frag = slice_bytes(rest, hi + 1ul, rest.length);
+      rest = slice_bytes(rest, 0ul, hi);
+    }
+
+    // Extract query (?...)
+    string qry = "";
+    ulong? qOpt = index_of(rest, "?");
+    if (qOpt != null) {
+      ulong qi = qOpt!;
+      qry = slice_bytes(rest, qi + 1ul, rest.length);
+      rest = slice_bytes(rest, 0ul, qi);
+    }
+
+    // Split authority and path at first '/'
+    string authority = rest;
+    string pth = "/";
+    ulong? slashOpt = index_of(rest, "/");
+    if (slashOpt != null) {
+      ulong si = slashOpt!;
+      authority = slice_bytes(rest, 0ul, si);
+      pth = slice_bytes(rest, si, rest.length);
+    }
+
+    if (authority.length == 0ul) {
+      throw new UrlException("URL missing host authority: '\{raw}'");
+    }
+
+    // Extract optional userinfo@
+    string user = "";
+    string pass = "";
+    string hostPort = authority;
+    ulong? atOpt = index_of(authority, "@");
+    if (atOpt != null) {
+      ulong ai = atOpt!;
+      string userInfo = slice_bytes(authority, 0ul, ai);
+      hostPort = slice_bytes(authority, ai + 1ul, authority.length);
+      ulong? colonOpt = index_of(userInfo, ":");
+      if (colonOpt != null) {
+        ulong ci = colonOpt!;
+        user = url_decode(slice_bytes(userInfo, 0ul, ci));
+        pass = url_decode(slice_bytes(userInfo, ci + 1ul, userInfo.length));
+      } else {
+        user = url_decode(userInfo);
+      }
+    }
+
+    string h = "";
+    ushort p = url_default_port(rawScheme);
+    boolean explicitPort = false;
+
+    if (hostPort.length == 0ul) {
+      throw new UrlException("URL missing host: '\{raw}'");
+    }
+
+    if (((const ubyte*) hostPort.buffer)[0] == (ubyte) '[') {
+      // IPv6 literal [::1] or [::1]:8080
+      ulong? closeOpt = index_of(hostPort, "]");
+      if (closeOpt == null) {
+        throw new UrlException("Unclosed IPv6 host bracket in URL: '\{raw}'");
+      }
+      ulong cb = closeOpt!;
+      h = slice_bytes(hostPort, 1ul, cb);
+      if (cb + 1ul < hostPort.length) {
+        if (((const ubyte*) hostPort.buffer)[cb + 1ul] != (ubyte) ':') {
+          throw new UrlException("Expected ':' after IPv6 host bracket in URL: '\{raw}'");
+        }
+        string portText = slice_bytes(hostPort, cb + 2ul, hostPort.length);
+        p = url_parse_port(portText);
+        explicitPort = true;
+      }
+    } else {
+      ulong? colonOpt = index_of(hostPort, ":");
+      if (colonOpt != null) {
+        ulong ci = colonOpt!;
+        h = to_lower_ascii(slice_bytes(hostPort, 0ul, ci));
+        string portText = slice_bytes(hostPort, ci + 1ul, hostPort.length);
+        p = url_parse_port(portText);
+        explicitPort = true;
+      } else {
+        h = to_lower_ascii(hostPort);
+      }
+    }
+
+    if (h.length == 0ul) {
+      throw new UrlException("Empty host in URL: '\{raw}'");
+    }
+
+    return new Url(rawScheme, user, pass, h, p, explicitPort, pth, qry, frag);
+  }
+
+  /** Attempts to parse `raw`, returning `Maybe<Url>.none()` on error. */
+  public static Maybe<Url> tryParse(string raw) {
+    try {
+      return Maybe<Url>(parse(raw));
+    } catch (UrlException ex) {
+      return Maybe<Url>();
+    }
+  }
+
+  /**
+   * Resolves a relative or absolute reference (e.g. an HTTP `Location` header)
+   * against this base URL according to RFC 3986.
+   */
+  public Url resolve(string reference) {
+    string refTrim = trim(reference);
+    if (refTrim.length == 0ul) {
+      return this;
+    }
+    if (index_of(refTrim, "://") != null) {
+      return Url.parse(refTrim);
+    }
+    if (starts_with(refTrim, "//")) {
+      return Url.parse("\{scheme}:\{refTrim}");
+    }
+
+    string work = refTrim;
+    string frag = "";
+    ulong? hOpt = index_of(work, "#");
+    if (hOpt != null) {
+      frag = slice_bytes(work, hOpt! + 1ul, work.length);
+      work = slice_bytes(work, 0ul, hOpt!);
+    }
+
+    string qry = "";
+    ulong? qOpt = index_of(work, "?");
+    if (qOpt != null) {
+      qry = slice_bytes(work, qOpt! + 1ul, work.length);
+      work = slice_bytes(work, 0ul, qOpt!);
+    }
+
+    string newPath;
+    if (work.length == 0ul) {
+      newPath = path;
+      if (qOpt == null) {
+        qry = query;
+      }
+    } else if (((const ubyte*) work.buffer)[0] == (ubyte) '/') {
+      newPath = url_normalize_path(work);
+    } else {
+      // Relative to base directory
+      string baseDir = "/";
+      ulong? lastSlash = null;
+      const ubyte* pPtr = (const ubyte*) path.buffer;
+      ulong i = path.length;
+      while (i > 0ul) {
+        i--;
+        if (pPtr[i] == (ubyte) '/') {
+          lastSlash = i;
+          break;
+        }
+      }
+      if (lastSlash != null) {
+        baseDir = slice_bytes(path, 0ul, lastSlash! + 1ul);
+      }
+      newPath = url_normalize_path("\{baseDir}\{work}");
+    }
+
+    return new Url(scheme, username, password, host, port, hasExplicitPort, newPath, qry, frag);
+  }
+
+  @Override
+  public string toString() {
+    StringBuilder sb = new StringBuilder(64ul);
+    sb.append(scheme);
+    sb.append("://");
+    if (username.length > 0ul || password.length > 0ul) {
+      sb.append(url_encode(username));
+      if (password.length > 0ul) {
+        sb.append(':');
+        sb.append(url_encode(password));
+      }
+      sb.append('@');
+    }
+    sb.append(hostHeader());
+    sb.append(path.length == 0ul ? "/" : path);
+    if (query.length > 0ul) {
+      sb.append('?');
+      sb.append(query);
+    }
+    if (fragment.length > 0ul) {
+      sb.append('#');
+      sb.append(fragment);
+    }
+    return sb.toString();
+  }
+}

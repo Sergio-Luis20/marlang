@@ -1,0 +1,474 @@
+import parent net;
+
+private const string WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/**
+ * RFC 6455 WebSocket frame opcodes.
+ *
+ * @since 0.1.7
+ */
+public enum WsOpcode : ubyte {
+  CONTINUATION = 0x0u8,
+  TEXT = 0x1u8,
+  BINARY = 0x2u8,
+  CLOSE = 0x8u8,
+  PING = 0x9u8,
+  PONG = 0xAu8
+}
+
+/**
+ * Decoded WebSocket message (reassembled across fragmented continuation frames).
+ *
+ * @since 0.1.7
+ */
+public class WsMessage {
+  /** Message opcode (`TEXT`, `BINARY`, `CLOSE`, `PING`, or `PONG`). */
+  public const WsOpcode opcode;
+
+  /** Raw message payload bytes. */
+  public ubyte[] data;
+
+  /** Creates a `WsMessage`. */
+  public WsMessage(WsOpcode opcode, ubyte[] data) {
+    this.opcode = opcode;
+    this.data = data;
+  }
+
+  public boolean isText => opcode == WsOpcode.TEXT;
+  public boolean isBinary => opcode == WsOpcode.BINARY;
+  public boolean isClose => opcode == WsOpcode.CLOSE;
+  public boolean isPing => opcode == WsOpcode.PING;
+  public boolean isPong => opcode == WsOpcode.PONG;
+
+  /** Decodes `data` as a UTF-8 `string`. */
+  public string text() {
+    return string.fromBytes(data);
+  }
+
+  /** Extracts the 2-byte big-endian RFC 6455 close status code (or `1005` if absent). */
+  public ushort closeCode() {
+    if (opcode != WsOpcode.CLOSE || data.length < 2ul) {
+      return 1005u16;
+    }
+    return read_u16_be(data.buffer);
+  }
+
+  /** Extracts the optional UTF-8 close reason following the 2-byte close code. */
+  public string closeReason() {
+    if (opcode != WsOpcode.CLOSE || data.length <= 2ul) {
+      return "";
+    }
+    return string.fromBytes(data.buffer + 2ul, data.length - 2ul);
+  }
+}
+
+/** Computes RFC 6455 `Sec-WebSocket-Accept = Base64(SHA-1(key + GUID))`. */
+public string ws_compute_accept_key(string clientKey) {
+  ubyte[] digest = sha1("\{clientKey}\{WS_GUID}");
+  return bytes.base64_encode(digest);
+}
+
+private WsOpcode ws_opcode_from_byte(ubyte raw) {
+  if (raw == 0x0u8) return WsOpcode.CONTINUATION;
+  if (raw == 0x1u8) return WsOpcode.TEXT;
+  if (raw == 0x2u8) return WsOpcode.BINARY;
+  if (raw == 0x8u8) return WsOpcode.CLOSE;
+  if (raw == 0x9u8) return WsOpcode.PING;
+  if (raw == 0xAu8) return WsOpcode.PONG;
+  throw new WebSocketException("Unsupported WebSocket opcode \{raw}", 1002u16);
+}
+
+/**
+ * Full-duplex RFC 6455 WebSocket connection supporting `ws://` and `wss://`,
+ * client-side masking, 16-bit and 64-bit extended payload lengths, fragmented
+ * message reassembly, and automatic `PING` -> `PONG` / `CLOSE` control handling.
+ *
+ * @since 0.1.7
+ */
+public class WebSocket implements Closeable {
+  /** Default maximum reassembled message size (`16 MiB`). */
+  public static const ulong DEFAULT_MAX_MESSAGE_BYTES = 16ul * 1024ul * 1024ul;
+
+  private BufferedInputStream inStream;
+  private BufferedOutputStream outStream;
+  private Closeable transport;
+  private boolean isClientSide;
+  private ulong maxMessageBytes;
+  private boolean closedVal;
+  private boolean closeSent;
+
+  internal WebSocket(
+      BufferedInputStream inStream,
+      BufferedOutputStream outStream,
+      Closeable transport,
+      boolean isClientSide,
+      ulong maxMessageBytes
+  ) {
+    this.inStream = inStream;
+    this.outStream = outStream;
+    this.transport = transport;
+    this.isClientSide = isClientSide;
+    this.maxMessageBytes = maxMessageBytes;
+    this.closedVal = false;
+    this.closeSent = false;
+  }
+
+  /** Returns `true` if this WebSocket connection has been closed. */
+  public boolean isClosed => closedVal;
+
+  /**
+   * Opens a WebSocket client connection to `urlText` (`ws://` or `wss://`).
+   *
+   * @throws WebSocketException If the URL scheme is invalid or the RFC 6455 handshake fails.
+   */
+  public static WebSocket connect(string urlText) {
+    return connect(urlText, null, TlsConfig.defaultConfig());
+  }
+
+  /**
+   * Opens a WebSocket client connection with optional `extraHeaders` and `tlsConfig`.
+   */
+  public static WebSocket connect(string urlText, HttpHeaders extraHeaders, TlsConfig tlsConfig) {
+    Url url = Url.parse(urlText);
+    if (url.scheme != "ws" && url.scheme != "wss" && url.scheme != "http" && url.scheme != "https") {
+      throw new WebSocketException("Unsupported WebSocket URL scheme '\{url.scheme}'");
+    }
+
+    TcpStream sock = TcpStream.connect(url.host, url.port, Duration.ofSeconds(15l));
+    sock.setNoDelay(true);
+    TlsStream tls = null;
+    Closeable transport = sock;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+
+    if (url.isSecure) {
+      try {
+        tls = TlsStream.wrapClient(sock, url.host, tlsConfig != null ? tlsConfig : TlsConfig.defaultConfig());
+        transport = tls;
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+      } catch (Throwable ex) {
+        sock.close();
+        throw ex;
+      }
+    } else {
+      inS = new BufferedInputStream(sock.inputStream);
+      outS = new BufferedOutputStream(sock.outputStream);
+    }
+
+    try {
+      ubyte[] nonce = secure_random_bytes(16ul);
+      string wsKey = bytes.base64_encode(nonce);
+      string expectedAccept = ws_compute_accept_key(wsKey);
+
+      HttpHeaders reqHeaders = extraHeaders != null ? extraHeaders.clone() : new HttpHeaders();
+      reqHeaders.set("Host", url.hostHeader());
+      reqHeaders.set("Upgrade", "websocket");
+      reqHeaders.set("Connection", "Upgrade");
+      reqHeaders.set("Sec-WebSocket-Key", wsKey);
+      reqHeaders.set("Sec-WebSocket-Version", "13");
+
+      StringBuilder req = new StringBuilder(256ul);
+      req.append("GET ");
+      req.append(url.requestTarget());
+      req.append(" HTTP/1.1\r\n");
+      reqHeaders.writeTo(req);
+      req.append("\r\n");
+      outS.write(req.toString());
+      outS.flush();
+
+      string? statusLineOpt = http_read_line(inS, 8192ul);
+      if (statusLineOpt == null) {
+        throw new WebSocketException("Server closed connection during WebSocket handshake");
+      }
+      string statusLine = statusLineOpt!;
+      ulong? sp1 = index_of(statusLine, " ");
+      if (sp1 == null) {
+        throw new WebSocketException("Malformed WebSocket handshake status line: '\{statusLine}'");
+      }
+      string afterVer = trim_start(slice_bytes(statusLine, sp1! + 1ul, statusLine.length));
+      ulong? sp2 = index_of(afterVer, " ");
+      string codeStr = sp2 != null ? slice_bytes(afterVer, 0ul, sp2!) : afterVer;
+      int statusCode = (int) http_parse_decimal_ulong(codeStr, "WebSocket handshake status");
+      HttpHeaders respHeaders = http_read_headers(inS, HttpHeaders.DEFAULT_MAX_HEADERS, HttpHeaders.DEFAULT_MAX_HEADER_BYTES);
+
+      if (statusCode != HTTP_SWITCHING_PROTOCOLS) {
+        throw new WebSocketException("WebSocket upgrade rejected with HTTP \{statusCode}");
+      }
+      if (!http_header_has_token(respHeaders, "Upgrade", "websocket")) {
+        throw new WebSocketException("Missing 'Upgrade: websocket' in WebSocket handshake response");
+      }
+      if (!http_header_has_token(respHeaders, "Connection", "upgrade")) {
+        throw new WebSocketException("Missing 'Connection: Upgrade' in WebSocket handshake response");
+      }
+      string? acceptOpt = respHeaders.get("Sec-WebSocket-Accept");
+      if (acceptOpt == null || trim(acceptOpt!) != expectedAccept) {
+        throw new WebSocketException("Invalid Sec-WebSocket-Accept digest in handshake response");
+      }
+
+      return new WebSocket(inS, outS, transport, true, DEFAULT_MAX_MESSAGE_BYTES);
+    } catch (Throwable ex) {
+      transport.close();
+      throw ex;
+    }
+  }
+
+  /**
+   * Completes a server-side RFC 6455 WebSocket upgrade handshake for `request`.
+   */
+  internal static WebSocket acceptServer(
+      BufferedInputStream inS,
+      BufferedOutputStream outS,
+      Closeable transport,
+      HttpRequest request
+  ) {
+    string? keyOpt = request.headers.get("Sec-WebSocket-Key");
+    if (keyOpt == null || trim(keyOpt!).length == 0ul) {
+      throw new WebSocketException("Missing Sec-WebSocket-Key in upgrade request", 1002u16);
+    }
+    string accept = ws_compute_accept_key(trim(keyOpt!));
+    StringBuilder resp = new StringBuilder(192ul);
+    resp.append("HTTP/1.1 101 Switching Protocols\r\n");
+    resp.append("Upgrade: websocket\r\n");
+    resp.append("Connection: Upgrade\r\n");
+    resp.append("Sec-WebSocket-Accept: ");
+    resp.append(accept);
+    resp.append("\r\n\r\n");
+    outS.write(resp.toString());
+    outS.flush();
+    return new WebSocket(inS, outS, transport, false, DEFAULT_MAX_MESSAGE_BYTES);
+  }
+
+  /** Sends a single RFC 6455 frame (client frames are always masked). */
+  public synchronized void sendFrame(boolean fin, WsOpcode opcode, ubyte[] payload) {
+    if (closedVal) {
+      throw new WebSocketException("Cannot send frame on closed WebSocket");
+    }
+    ulong len = payload.length;
+    ubyte b0 = (ubyte) ((fin ? 0x80u8 : 0x00u8) | ((ubyte) opcode.value() & 0x0Fu8));
+    ubyte maskBit = isClientSide ? 0x80u8 : 0x00u8;
+
+    outStream.writeByte(b0);
+    if (len < 126ul) {
+      outStream.writeByte((ubyte) (maskBit | (ubyte) len));
+    } else if (len <= 65535ul) {
+      outStream.writeByte((ubyte) (maskBit | 126u8));
+      ubyte[2] ext16;
+      write_u16_be(&ext16[0], (ushort) len);
+      outStream.write((const byte*) &ext16[0], 0ul, 2ul);
+    } else {
+      outStream.writeByte((ubyte) (maskBit | 127u8));
+      ubyte[8] ext64;
+      write_u64_be(&ext64[0], len);
+      outStream.write((const byte*) &ext64[0], 0ul, 8ul);
+    }
+
+    if (isClientSide) {
+      ubyte[] maskKey = secure_random_bytes(4ul);
+      outStream.write(maskKey);
+      if (len > 0ul) {
+        ubyte[] masked = new ubyte[len];
+        for (ulong i = 0ul; i < len; i++) {
+          masked[i] = payload[i] ^ maskKey[i & 3ul];
+        }
+        outStream.write(masked);
+      }
+    } else if (len > 0ul) {
+      outStream.write(payload);
+    }
+    outStream.flush();
+  }
+
+  /** Sends a complete UTF-8 text message. */
+  public void sendText(string text) {
+    sendFrame(true, WsOpcode.TEXT, text.toBytes());
+  }
+
+  /** Sends a complete binary message. */
+  public void sendBinary(ubyte[] data) {
+    sendFrame(true, WsOpcode.BINARY, data);
+  }
+
+  /** Sends a `PING` control frame (`payload.length <= 125`). */
+  public void sendPing(ubyte[] payload) {
+    if (payload.length > 125ul) {
+      throw new WebSocketException("Control frame payload cannot exceed 125 bytes", 1002u16);
+    }
+    sendFrame(true, WsOpcode.PING, payload);
+  }
+
+  /** Sends a `PONG` control frame (`payload.length <= 125`). */
+  public void sendPong(ubyte[] payload) {
+    if (payload.length > 125ul) {
+      throw new WebSocketException("Control frame payload cannot exceed 125 bytes", 1002u16);
+    }
+    sendFrame(true, WsOpcode.PONG, payload);
+  }
+
+  /**
+   * Receives the next complete data or close message, reassembling fragmented
+   * `CONTINUATION` frames and automatically replying `PONG` to incoming `PING` frames.
+   *
+   * Returns `null` on clean EOF or after closing.
+   */
+  public WsMessage receive() {
+    if (closedVal) {
+      return null;
+    }
+
+    boolean assembling = false;
+    WsOpcode assembledOp = WsOpcode.TEXT;
+    ByteArrayOutputStream assembledBuf = null;
+
+    while (true) {
+      ubyte? b0Opt = inStream.readByte();
+      if (b0Opt == null) {
+        closedVal = true;
+        return null;
+      }
+      ubyte b0 = b0Opt!;
+      ubyte? b1Opt = inStream.readByte();
+      if (b1Opt == null) {
+        closedVal = true;
+        throw new WebSocketException("Truncated WebSocket frame header", 1002u16);
+      }
+      ubyte b1 = b1Opt!;
+
+      boolean fin = (b0 & 0x80u8) != 0u8;
+      if ((b0 & 0x70u8) != 0u8) {
+        throw new WebSocketException("Non-zero reserved WebSocket RSV bits", 1002u16);
+      }
+      WsOpcode op = ws_opcode_from_byte((ubyte) (b0 & 0x0Fu8));
+      boolean masked = (b1 & 0x80u8) != 0u8;
+
+      if (!isClientSide && !masked) {
+        throw new WebSocketException("Client-to-server WebSocket frame must be masked", 1002u16);
+      }
+      if (isClientSide && masked) {
+        throw new WebSocketException("Server-to-client WebSocket frame must not be masked", 1002u16);
+      }
+
+      ulong payloadLen = (ulong) (b1 & 0x7Fu8);
+      if (payloadLen == 126ul) {
+        ubyte[] ext = http_read_exact_bytes(inStream, 2ul, 8ul);
+        payloadLen = (ulong) read_u16_be(ext.buffer);
+      } else if (payloadLen == 127ul) {
+        ubyte[] ext = http_read_exact_bytes(inStream, 8ul, 8ul);
+        payloadLen = read_u64_be(ext.buffer);
+        if ((payloadLen & 0x8000_0000_0000_0000ul) != 0ul) {
+          throw new WebSocketException("Invalid 64-bit WebSocket payload length with MSB set", 1002u16);
+        }
+      }
+
+      boolean isControl = ((ubyte) op.value() & 0x08u8) != 0u8;
+      if (isControl) {
+        if (!fin || payloadLen > 125ul) {
+          throw new WebSocketException("Invalid fragmented or oversized WebSocket control frame", 1002u16);
+        }
+      }
+      if (payloadLen > maxMessageBytes) {
+        throw new WebSocketException("WebSocket frame exceeds maximum message size", 1009u16);
+      }
+
+      ubyte[4] maskKey;
+      if (masked) {
+        ubyte[] mk = http_read_exact_bytes(inStream, 4ul, 4ul);
+        maskKey[0] = mk[0];
+        maskKey[1] = mk[1];
+        maskKey[2] = mk[2];
+        maskKey[3] = mk[3];
+      }
+
+      ubyte[] payload = payloadLen > 0ul
+        ? http_read_exact_bytes(inStream, payloadLen, maxMessageBytes)
+        : new ubyte[0];
+
+      if (masked && payloadLen > 0ul) {
+        for (ulong i = 0ul; i < payloadLen; i++) {
+          payload[i] = payload[i] ^ maskKey[i & 3ul];
+        }
+      }
+
+      // Control frames may be interleaved in the middle of fragmented messages
+      if (op == WsOpcode.PING) {
+        if (!closeSent && !closedVal) {
+          sendPong(payload);
+        }
+        continue;
+      }
+      if (op == WsOpcode.PONG) {
+        continue;
+      }
+      if (op == WsOpcode.CLOSE) {
+        if (!closeSent && !closedVal) {
+          try {
+            closeSent = true;
+            sendFrame(true, WsOpcode.CLOSE, payload);
+          } catch (Throwable ignored) {
+          }
+        }
+        closedVal = true;
+        transport.close();
+        return new WsMessage(WsOpcode.CLOSE, payload);
+      }
+
+      // Data frames (TEXT, BINARY, CONTINUATION)
+      if (op == WsOpcode.CONTINUATION) {
+        if (!assembling) {
+          throw new WebSocketException("Unexpected WebSocket CONTINUATION frame", 1002u16);
+        }
+        if (payload.length > maxMessageBytes || assembledBuf.size > maxMessageBytes - payload.length) {
+          throw new WebSocketException("Fragmented WebSocket message exceeds maximum size", 1009u16);
+        }
+        if (payload.length > 0ul) {
+          assembledBuf.write(payload);
+        }
+        if (fin) {
+          return new WsMessage(assembledOp, assembledBuf.toByteArray());
+        }
+      } else {
+        if (assembling) {
+          throw new WebSocketException("Received new data frame before previous fragmented message finished", 1002u16);
+        }
+        if (fin) {
+          return new WsMessage(op, payload);
+        }
+        assembling = true;
+        assembledOp = op;
+        assembledBuf = new ByteArrayOutputStream(payload.length > 64ul ? payload.length * 2ul : 128ul);
+        if (payload.length > 0ul) {
+          assembledBuf.write(payload);
+        }
+      }
+    }
+  }
+
+  /** Sends an RFC 6455 `CLOSE` frame with `statusCode` and `reason`, then closes the socket. */
+  public synchronized void close(ushort statusCode, string reason) {
+    if (closedVal) {
+      return;
+    }
+    if (!closeSent) {
+      closeSent = true;
+      try {
+        ubyte[] rBytes = reason.toBytes();
+        ulong rLen = rBytes.length > 123ul ? 123ul : rBytes.length;
+        ubyte[] payload = new ubyte[2ul + rLen];
+        write_u16_be(payload.buffer, statusCode);
+        if (rLen > 0ul) {
+          mem.copy((void*) (payload.buffer + 2ul), (const void*) rBytes.buffer, rLen);
+        }
+        sendFrame(true, WsOpcode.CLOSE, payload);
+      } catch (Throwable ignored) {
+      }
+    }
+    closedVal = true;
+    transport.close();
+  }
+
+  /** Closes this WebSocket normally (`1000 Normal Closure`). */
+  @Override
+  public void close() {
+    close(1000u16, "");
+  }
+}

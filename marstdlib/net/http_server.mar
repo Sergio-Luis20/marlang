@@ -1,0 +1,439 @@
+import parent net;
+
+/**
+ * Functional request handler interface for `HttpServer`.
+ *
+ * @since 0.1.7
+ */
+public interface HttpHandler {
+  /** Handles an incoming `HttpRequest` and returns an `HttpResponse`. */
+  HttpResponse handle(HttpRequest request);
+}
+
+/**
+ * Functional WebSocket connection handler interface for `HttpServer`.
+ *
+ * @since 0.1.7
+ */
+public interface WebSocketHandler {
+  /** Invoked once an incoming WebSocket upgrade handshake has completed. */
+  void onConnect(WebSocket ws, HttpRequest request);
+}
+
+/**
+ * Configuration for `HttpServer` limits, timeouts, keep-alive, and optional TLS 1.3.
+ *
+ * @since 0.1.7
+ */
+public class HttpServerConfig {
+  /** Per-connection socket read/write timeout (default 30 seconds). */
+  public Duration readTimeout;
+
+  /** Maximum allowed request headers (default `128`). */
+  public ulong maxHeaders;
+
+  /** Maximum allowed request header block bytes (default `64 KiB`). */
+  public ulong maxHeaderBytes;
+
+  /** Maximum allowed request body size in bytes (default `16 MiB`). */
+  public ulong maxBodyBytes;
+
+  /** Whether to support HTTP/1.1 persistent keep-alive connections (default `true`). */
+  public boolean keepAlive;
+
+  /** Optional TLS 1.3 server configuration (`null` for plaintext HTTP). */
+  public TlsServerConfig tlsConfig;
+
+  /** Creates an `HttpServerConfig` with safe defaults. */
+  public HttpServerConfig() {
+    this.readTimeout = Duration.ofSeconds(30l);
+    this.maxHeaders = HttpHeaders.DEFAULT_MAX_HEADERS;
+    this.maxHeaderBytes = HttpHeaders.DEFAULT_MAX_HEADER_BYTES;
+    this.maxBodyBytes = 16ul * 1024ul * 1024ul;
+    this.keepAlive = true;
+    this.tlsConfig = null;
+  }
+
+  public HttpServerConfig withReadTimeout(Duration timeout) { this.readTimeout = timeout; return this; }
+  public HttpServerConfig withMaxBodyBytes(ulong maxBytes) { this.maxBodyBytes = maxBytes; return this; }
+  public HttpServerConfig withKeepAlive(boolean enabled) { this.keepAlive = enabled; return this; }
+  public HttpServerConfig withTlsConfig(TlsServerConfig cfg) { this.tlsConfig = cfg; return this; }
+}
+
+internal class HttpRouteEntry {
+  public HttpMethod method;
+  public string path;
+  public HttpHandler handler;
+
+  public HttpRouteEntry(HttpMethod method, string path, HttpHandler handler) {
+    this.method = method;
+    this.path = path;
+    this.handler = handler;
+  }
+}
+
+internal class WsRouteEntry {
+  public string path;
+  public WebSocketHandler handler;
+
+  public WsRouteEntry(string path, WebSocketHandler handler) {
+    this.path = path;
+    this.handler = handler;
+  }
+}
+
+/**
+ * Lightweight, multi-threaded HTTP/1.1 server with path routing, keep-alive,
+ * chunked request decoding, `Expect: 100-continue`, optional TLS 1.3, and
+ * seamless RFC 6455 WebSocket upgrade support.
+ *
+ * @since 0.1.7
+ */
+public class HttpServer implements Closeable {
+  private TcpListener listener;
+  private HttpServerConfig config;
+  private ArrayList<HttpRouteEntry> routes;
+  private ArrayList<WsRouteEntry> wsRoutes;
+  private HttpHandler fallbackHandler;
+  private AtomicBool running;
+  private JoinHandle<boolean> acceptThread;
+
+  private HttpServer(TcpListener listener, HttpServerConfig config) {
+    this.listener = listener;
+    this.config = config;
+    this.routes = new ArrayList<HttpRouteEntry>();
+    this.wsRoutes = new ArrayList<WsRouteEntry>();
+    this.fallbackHandler = null;
+    this.running = new AtomicBool(false);
+    this.acceptThread = null;
+  }
+
+  /** Binds a new `HttpServer` to `host:port` with default configuration. */
+  public static HttpServer bind(string host, ushort port) {
+    return bind(host, port, new HttpServerConfig());
+  }
+
+  /** Binds a new `HttpServer` to `host:port` with explicit `config`. */
+  public static HttpServer bind(string host, ushort port, HttpServerConfig config) {
+    TcpListener l = TcpListener.bind(host, port);
+    return new HttpServer(l, config != null ? config : new HttpServerConfig());
+  }
+
+  /** Binds a new `HttpServer` to `addr` with explicit `config`. */
+  public static HttpServer bind(SocketAddr addr, HttpServerConfig config) {
+    TcpListener l = TcpListener.bind(addr);
+    return new HttpServer(l, config != null ? config : new HttpServerConfig());
+  }
+
+  /** Local bound socket address (useful when binding ephemeral port `0`). */
+  public SocketAddr localAddr => listener.localAddr;
+
+  /** Registers an `HttpHandler` for an exact `(method, path)` route. */
+  public HttpServer route(HttpMethod method, string path, HttpHandler handler) {
+    if (handler == null) {
+      throw new NullPointerException("handler must not be null.");
+    }
+    routes.add(new HttpRouteEntry(method, path, handler));
+    return this;
+  }
+
+  /** Registers a `GET` route. */
+  public HttpServer get(string path, HttpHandler handler) { return route(HttpMethod.GET, path, handler); }
+  /** Registers a `POST` route. */
+  public HttpServer post(string path, HttpHandler handler) { return route(HttpMethod.POST, path, handler); }
+  /** Registers a `PUT` route. */
+  public HttpServer put(string path, HttpHandler handler) { return route(HttpMethod.PUT, path, handler); }
+  /** Registers a `DELETE` route. */
+  public HttpServer deleteRoute(string path, HttpHandler handler) { return route(HttpMethod.DELETE, path, handler); }
+  /** Registers a `PATCH` route. */
+  public HttpServer patch(string path, HttpHandler handler) { return route(HttpMethod.PATCH, path, handler); }
+
+  /** Registers a WebSocket upgrade endpoint on `path`. */
+  public HttpServer routeWebSocket(string path, WebSocketHandler handler) {
+    if (handler == null) {
+      throw new NullPointerException("handler must not be null.");
+    }
+    wsRoutes.add(new WsRouteEntry(path, handler));
+    return this;
+  }
+
+  /** Sets a fallback handler invoked when no exact route matches (defaults to `404 Not Found`). */
+  public HttpServer setFallbackHandler(HttpHandler handler) {
+    this.fallbackHandler = handler;
+    return this;
+  }
+
+  /** Starts the background accept loop thread (non-blocking). */
+  public synchronized void start() {
+    if (running.load()) {
+      return;
+    }
+    running.store(true);
+    acceptThread = spawn_run("mar-http-accept", () -> {
+      while (running.load()) {
+        try {
+          TcpStream client = listener.accept();
+          spawn_run("mar-http-conn", () -> {
+            handleConnection(client);
+          }).detach();
+        } catch (Throwable ex) {
+          if (!running.load()) {
+            break;
+          }
+        }
+      }
+    });
+  }
+
+  /** Accepts and serves a single incoming connection synchronously (useful for tests). */
+  public void serveOne() {
+    TcpStream client = listener.accept();
+    handleConnection(client);
+  }
+
+  /** Stops the server, closing the listening socket and waiting briefly for the accept loop. */
+  public synchronized void stop() {
+    running.store(false);
+    try {
+      listener.close();
+    } catch (Throwable ignored) {
+    }
+    if (acceptThread != null) {
+      try {
+        acceptThread.joinTimeout(Duration.ofSeconds(2l));
+      } catch (Throwable ignored) {
+      }
+      acceptThread = null;
+    }
+  }
+
+  @Override
+  public void close() {
+    stop();
+  }
+
+  private HttpHandler findHttpHandler(HttpMethod method, string reqPath, boolean* pathMatchedOtherMethod) {
+    *pathMatchedOtherMethod = false;
+    for (ulong i = 0ul; i < routes.size(); i++) {
+      HttpRouteEntry r = routes[i];
+      if (r.path == reqPath) {
+        if (r.method == method || (method == HttpMethod.HEAD && r.method == HttpMethod.GET)) {
+          return r.handler;
+        }
+        *pathMatchedOtherMethod = true;
+      }
+    }
+    return fallbackHandler;
+  }
+
+  private WebSocketHandler findWsHandler(string reqPath) {
+    for (ulong i = 0ul; i < wsRoutes.size(); i++) {
+      if (wsRoutes[i].path == reqPath) {
+        return wsRoutes[i].handler;
+      }
+    }
+    return null;
+  }
+
+  private void handleConnection(TcpStream sock) {
+    sock.setReadTimeout(config.readTimeout);
+    sock.setWriteTimeout(config.readTimeout);
+    sock.setNoDelay(true);
+
+    Closeable transport = sock;
+    BufferedInputStream inS;
+    BufferedOutputStream outS;
+
+    if (config.tlsConfig != null) {
+      try {
+        TlsStream tls = TlsStream.wrapServer(sock, config.tlsConfig);
+        transport = tls;
+        inS = new BufferedInputStream(tls.inputStream);
+        outS = new BufferedOutputStream(tls.outputStream);
+      } catch (Throwable ex) {
+        sock.close();
+        return;
+      }
+    } else {
+      inS = new BufferedInputStream(sock.inputStream);
+      outS = new BufferedOutputStream(sock.outputStream);
+    }
+
+    try {
+      while (true) {
+        string? reqLineOpt = http_read_line(inS, 8192ul);
+        if (reqLineOpt == null) {
+          break;
+        }
+        string reqLine = reqLineOpt!;
+        if (reqLine.length == 0ul) {
+          continue;
+        }
+
+        HttpRequest req;
+        try {
+          req = parseRequest(reqLine, inS, outS);
+        } catch (HttpException hex) {
+          int st = hex.statusCode > 0 ? hex.statusCode : HTTP_BAD_REQUEST;
+          writeResponse(outS, new HttpResponse(st).withText(hex.message, "text/plain; charset=utf-8"), false, false);
+          break;
+        }
+
+        string reqPath = req.path();
+
+        // Check for WebSocket upgrade request
+        if (req.method == HttpMethod.GET
+            && http_header_has_token(req.headers, "Upgrade", "websocket")
+            && req.headers.contains("Sec-WebSocket-Key")) {
+          WebSocketHandler wsHandler = findWsHandler(reqPath);
+          if (wsHandler != null) {
+            WebSocket ws = WebSocket.acceptServer(inS, outS, transport, req);
+            try {
+              wsHandler.onConnect(ws, req);
+            } finally {
+              ws.close();
+            }
+            return;
+          }
+        }
+
+        boolean clientClose = http_header_has_token(req.headers, "Connection", "close")
+          || (req.version == "HTTP/1.0" && !http_header_has_token(req.headers, "Connection", "keep-alive"));
+        boolean keepOpen = config.keepAlive && !clientClose;
+
+        boolean pathMatchedOther = false;
+        HttpHandler handler = findHttpHandler(req.method, reqPath, &pathMatchedOther);
+        HttpResponse resp;
+        if (handler != null) {
+          try {
+            resp = handler.handle(req);
+            if (resp == null) {
+              resp = HttpResponse.noContent();
+            }
+          } catch (Throwable ex) {
+            resp = HttpResponse.internalError("Internal Server Error: \{ex.message}");
+            keepOpen = false;
+          }
+        } else if (pathMatchedOther) {
+          resp = new HttpResponse(HTTP_METHOD_NOT_ALLOWED).withText("Method Not Allowed", "text/plain; charset=utf-8");
+        } else {
+          resp = HttpResponse.notFound("Not Found");
+        }
+
+        if (http_header_has_token(resp.headers, "Connection", "close")) {
+          keepOpen = false;
+        }
+
+        writeResponse(outS, resp, req.method == HttpMethod.HEAD, keepOpen);
+        if (!keepOpen) {
+          break;
+        }
+      }
+    } catch (Throwable ignored) {
+    } finally {
+      transport.close();
+    }
+  }
+
+  private HttpRequest parseRequest(string reqLine, InputStream inS, OutputStream outS) {
+    ulong? sp1 = index_of(reqLine, " ");
+    if (sp1 == null) {
+      throw new HttpException("Malformed HTTP request line", HTTP_BAD_REQUEST);
+    }
+    string methodStr = slice_bytes(reqLine, 0ul, sp1!);
+    string rest = slice_bytes(reqLine, sp1! + 1ul, reqLine.length);
+    ulong? sp2 = index_of(rest, " ");
+    if (sp2 == null) {
+      throw new HttpException("Malformed HTTP request line (missing version)", HTTP_BAD_REQUEST);
+    }
+    string target = slice_bytes(rest, 0ul, sp2!);
+    string version = trim(slice_bytes(rest, sp2! + 1ul, rest.length));
+    if (version != "HTTP/1.1" && version != "HTTP/1.0") {
+      throw new HttpException("Unsupported HTTP version '\{version}'", HTTP_BAD_REQUEST);
+    }
+
+    HttpMethod method = http_method_parse(methodStr);
+    HttpHeaders headers = http_read_headers(inS, config.maxHeaders, config.maxHeaderBytes);
+
+    // Handle Expect: 100-continue
+    if (http_header_has_token(headers, "Expect", "100-continue")) {
+      outS.write("HTTP/1.1 100 Continue\r\n\r\n");
+      outS.flush();
+    }
+
+    ubyte[] body;
+    if (http_header_has_token(headers, "Transfer-Encoding", "chunked")) {
+      body = http_read_chunked_body(inS, config.maxBodyBytes);
+    } else {
+      ulong? cl = headers.contentLength();
+      if (cl != null) {
+        body = http_read_exact_bytes(inS, cl!, config.maxBodyBytes);
+      } else {
+        body = new ubyte[0];
+      }
+    }
+
+    HttpRequest req = new HttpRequest(method, target);
+    req.version = version;
+    req.headers = headers;
+    req.body = body;
+    return req;
+  }
+
+  private static void writeResponse(OutputStream outS, HttpResponse resp, boolean isHead, boolean keepAlive) {
+    HttpHeaders h = resp.headers.clone();
+    boolean hasNoBodyStatus = (resp.statusCode >= 100 && resp.statusCode < 200)
+      || resp.statusCode == HTTP_NO_CONTENT
+      || resp.statusCode == HTTP_NOT_MODIFIED;
+
+    boolean sendChunked = http_header_has_token(h, "Transfer-Encoding", "chunked");
+    if (!sendChunked && !hasNoBodyStatus && !h.contains("Content-Length")) {
+      h.set("Content-Length", "\{resp.body.length}");
+    }
+    if (!h.contains("Connection")) {
+      h.set("Connection", keepAlive ? "keep-alive" : "close");
+    }
+
+    StringBuilder sb = new StringBuilder(256ul);
+    sb.append(resp.version);
+    sb.append(' ');
+    sb.append("\{resp.statusCode}");
+    sb.append(' ');
+    sb.append(resp.reasonPhrase.length > 0ul ? resp.reasonPhrase : http_reason_phrase(resp.statusCode));
+    sb.append("\r\n");
+    h.writeTo(sb);
+    sb.append("\r\n");
+
+    outS.write(sb.toString());
+    if (!isHead && !hasNoBodyStatus) {
+      if (sendChunked) {
+        if (resp.body.length > 0ul) {
+          outS.write(http_format_hex(resp.body.length));
+          outS.write("\r\n");
+          outS.write(resp.body);
+          outS.write("\r\n");
+        }
+        outS.write("0\r\n\r\n");
+      } else if (resp.body.length > 0ul) {
+        outS.write(resp.body);
+      }
+    }
+    outS.flush();
+  }
+
+  private static string http_format_hex(ulong n) {
+    if (n == 0ul) {
+      return "0";
+    }
+    ubyte[16] buf;
+    ulong pos = 16ul;
+    ulong v = n;
+    while (v > 0ul) {
+      pos--;
+      ubyte d = (ubyte) (v & 0xFul);
+      buf[pos] = d < 10u8 ? (ubyte) ((ubyte) '0' + d) : (ubyte) ((ubyte) 'a' + (d - 10u8));
+      v >>= 4ul;
+    }
+    return string.fromBytes(&buf[0] + pos, 16ul - pos);
+  }
+}

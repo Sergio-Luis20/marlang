@@ -1,0 +1,631 @@
+import parent regex;
+
+internal class RxParseResult {
+  public RxNode root;
+  public ulong groupCount; // Includes group 0
+  public HashMap<string, ulong> namedGroups;
+
+  public RxParseResult(RxNode root, ulong groupCount, HashMap<string, ulong> namedGroups) {
+    this.root = root;
+    this.groupCount = groupCount;
+    this.namedGroups = namedGroups;
+  }
+}
+
+internal class RxParser {
+  private static const ulong MAX_QUANTIFIER = 10000ul;
+  private static const ulong MAX_NESTING_DEPTH = 256ul;
+
+  private string pattern;
+  private const ubyte* buf;
+  private ulong len;
+  private ulong pos;
+  private RegexFlags flags;
+  private ulong nextGroupIndex;
+  private HashMap<string, ulong> namedGroups;
+  private ulong depth;
+
+  public RxParser(string pattern, RegexFlags initialFlags) {
+    this.pattern = pattern;
+    this.buf = (const ubyte*) pattern.buffer;
+    this.len = pattern.length;
+    this.pos = 0ul;
+    this.flags = initialFlags;
+    this.nextGroupIndex = 1ul;
+    this.namedGroups = new HashMap<string, ulong>();
+    this.depth = 0ul;
+  }
+
+  public RxParseResult parse() {
+    RxNode root = parseAlternation();
+    if (pos < len) {
+      throw new RegexException("Unexpected closing ')'", pattern, pos);
+    }
+    return new RxParseResult(root, nextGroupIndex, namedGroups);
+  }
+
+  private void skipExtendedTrivia() {
+    if (!flags.extended) {
+      return;
+    }
+    while (pos < len) {
+      ubyte b = buf[pos];
+      if (b == (ubyte) ' ' || b == (ubyte) '\t' || b == (ubyte) '\n' || b == (ubyte) '\r' || b == (ubyte) '\f') {
+        pos++;
+      } else if (b == (ubyte) '#') {
+        while (pos < len && buf[pos] != (ubyte) '\n') {
+          pos++;
+        }
+      } else {
+        break;
+      }
+    }
+  }
+
+  private RxNode parseAlternation() {
+    ArrayList<RxNode> branches = new ArrayList<RxNode>();
+    branches.add(parseConcat());
+    while (true) {
+      skipExtendedTrivia();
+      if (pos < len && buf[pos] == (ubyte) '|') {
+        pos++;
+        branches.add(parseConcat());
+      } else {
+        break;
+      }
+    }
+    return RxNode.alt(branches);
+  }
+
+  private RxNode parseConcat() {
+    ArrayList<RxNode> items = new ArrayList<RxNode>();
+    while (true) {
+      skipExtendedTrivia();
+      if (pos >= len) {
+        break;
+      }
+      ubyte b = buf[pos];
+      if (b == (ubyte) '|' || b == (ubyte) ')') {
+        break;
+      }
+      RxNode atom = parseAtom();
+      if (atom == null) {
+        // Inline flag modifier (?i) changed active flags without emitting an AST node
+        continue;
+      }
+      RxNode quantified = parseQuantifier(atom);
+      items.add(quantified);
+    }
+    return RxNode.concat(items);
+  }
+
+  private RxNode parseAtom() {
+    ulong atomStart = pos;
+    ubyte b = buf[pos];
+
+    if (b == (ubyte) '*' || b == (ubyte) '+' || b == (ubyte) '?') {
+      throw new RegexException("Nothing to repeat", pattern, pos);
+    }
+    if (b == (ubyte) '{') {
+      // If it looks like a bare quantifier at atom start, reject cleanly; otherwise treat as literal '{'
+      if (looksLikeQuantifier(pos)) {
+        throw new RegexException("Nothing to repeat", pattern, pos);
+      }
+      pos++;
+      return RxNode.literal((uint) b, flags.caseInsensitive);
+    }
+    if (b == (ubyte) '^') {
+      pos++;
+      return RxNode.anchor(flags.multiline ? RxAssertKind.START_LINE : RxAssertKind.START_TEXT);
+    }
+    if (b == (ubyte) '$') {
+      pos++;
+      return RxNode.anchor(flags.multiline ? RxAssertKind.END_LINE : RxAssertKind.END_TEXT);
+    }
+    if (b == (ubyte) '.') {
+      pos++;
+      return RxNode.dot(flags.dotAll);
+    }
+    if (b == (ubyte) '(') {
+      return parseGroup();
+    }
+    if (b == (ubyte) '[') {
+      return parseCharClass();
+    }
+    if (b == (ubyte) '\\') {
+      return parseEscapeAtom();
+    }
+
+    ulong nextP = 0ul;
+    uint cp = rx_decode_utf8(buf, len, pos, &nextP);
+    pos = nextP;
+    return RxNode.literal(cp, flags.caseInsensitive);
+  }
+
+  private RxNode parseGroup() {
+    ulong openPos = pos;
+    pos++; // consume '('
+    depth++;
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new RegexException("Regex group nesting exceeds maximum depth", pattern, openPos);
+    }
+
+    if (pos < len && buf[pos] == (ubyte) '?') {
+      pos++; // consume '?'
+      if (pos >= len) {
+        throw new RegexException("Unterminated group", pattern, openPos);
+      }
+      ubyte tag = buf[pos];
+
+      // Non-capturing group (?:...)
+      if (tag == (ubyte) ':') {
+        pos++;
+        RegexFlags savedFlags = flags;
+        RxNode inner = parseAlternation();
+        flags = savedFlags;
+        expectCloseParen(openPos);
+        depth--;
+        return inner;
+      }
+
+      // Named capture group (?<name>...) or (?P<name>...)
+      if (tag == (ubyte) '<' || (tag == (ubyte) 'P' && pos + 1ul < len && buf[pos + 1ul] == (ubyte) '<')) {
+        if (tag == (ubyte) 'P') {
+          pos += 2ul;
+        } else {
+          pos++;
+        }
+        string gName = parseGroupName(openPos);
+        if (namedGroups.containsKey(gName)) {
+          throw new RegexException("Duplicate named capture group '\{gName}'", pattern, openPos);
+        }
+        ulong idx = nextGroupIndex;
+        nextGroupIndex++;
+        namedGroups.put(gName, idx);
+        RegexFlags savedFlags = flags;
+        RxNode inner = parseAlternation();
+        flags = savedFlags;
+        expectCloseParen(openPos);
+        depth--;
+        return RxNode.capture(inner, idx);
+      }
+
+      // Inline flags: (?imsx), (?-imsx), (?i-m:...)
+      if (tag == (ubyte) '-' || tag == (ubyte) 'i' || tag == (ubyte) 'm' || tag == (ubyte) 's' || tag == (ubyte) 'x') {
+        RegexFlags savedFlags = flags;
+        uint addMask = 0u32;
+        uint remMask = 0u32;
+        boolean negating = false;
+        while (pos < len) {
+          ubyte fc = buf[pos];
+          if (fc == (ubyte) '-') {
+            if (negating) {
+              throw new RegexException("Duplicate '-' in inline flags", pattern, pos);
+            }
+            negating = true;
+            pos++;
+          } else if (fc == (ubyte) 'i') {
+            if (negating) remMask |= 1u32; else addMask |= 1u32;
+            pos++;
+          } else if (fc == (ubyte) 'm') {
+            if (negating) remMask |= 2u32; else addMask |= 2u32;
+            pos++;
+          } else if (fc == (ubyte) 's') {
+            if (negating) remMask |= 4u32; else addMask |= 4u32;
+            pos++;
+          } else if (fc == (ubyte) 'x') {
+            if (negating) remMask |= 8u32; else addMask |= 8u32;
+            pos++;
+          } else if (fc == (ubyte) ')') {
+            pos++;
+            flags = RegexFlags((savedFlags.bits | addMask) & (~remMask));
+            depth--;
+            return null;
+          } else if (fc == (ubyte) ':') {
+            pos++;
+            flags = RegexFlags((savedFlags.bits | addMask) & (~remMask));
+            RxNode inner = parseAlternation();
+            flags = savedFlags;
+            expectCloseParen(openPos);
+            depth--;
+            return inner;
+          } else {
+            throw new RegexException("Invalid inline flag character", pattern, pos);
+          }
+        }
+        throw new RegexException("Unterminated inline flag group", pattern, openPos);
+      }
+
+      throw new RegexException("Unsupported group syntax '(?...'", pattern, openPos);
+    }
+
+    // Regular numbered capturing group (...)
+    ulong idx = nextGroupIndex;
+    nextGroupIndex++;
+    RegexFlags savedFlags = flags;
+    RxNode inner = parseAlternation();
+    flags = savedFlags;
+    expectCloseParen(openPos);
+    depth--;
+    return RxNode.capture(inner, idx);
+  }
+
+  private void expectCloseParen(ulong openPos) {
+    skipExtendedTrivia();
+    if (pos >= len || buf[pos] != (ubyte) ')') {
+      throw new RegexException("Unclosed group '('", pattern, openPos);
+    }
+    pos++;
+  }
+
+  private string parseGroupName(ulong openPos) {
+    ulong start = pos;
+    if (pos >= len) {
+      throw new RegexException("Unterminated capture group name", pattern, openPos);
+    }
+    while (pos < len && buf[pos] != (ubyte) '>') {
+      ubyte c = buf[pos];
+      boolean valid = (c >= (ubyte) 'a' && c <= (ubyte) 'z')
+        || (c >= (ubyte) 'A' && c <= (ubyte) 'Z')
+        || c == (ubyte) '_'
+        || (pos > start && c >= (ubyte) '0' && c <= (ubyte) '9');
+      if (!valid) {
+        throw new RegexException("Invalid character in capture group name", pattern, pos);
+      }
+      pos++;
+    }
+    if (pos >= len || pos == start) {
+      throw new RegexException("Empty or unterminated capture group name", pattern, openPos);
+    }
+    string name = string.fromBytes(buf + start, pos - start);
+    pos++; // consume '>'
+    return name;
+  }
+
+  private RxNode parseQuantifier(RxNode atom) {
+    skipExtendedTrivia();
+    if (pos >= len) {
+      return atom;
+    }
+    ulong qPos = pos;
+    ubyte b = buf[pos];
+    ulong minRep = 0ul;
+    ulong maxRep = 0ul;
+    boolean hasQuant = false;
+
+    if (b == (ubyte) '*') {
+      pos++;
+      minRep = 0ul;
+      maxRep = ulong.MAX_VALUE;
+      hasQuant = true;
+    } else if (b == (ubyte) '+') {
+      pos++;
+      minRep = 1ul;
+      maxRep = ulong.MAX_VALUE;
+      hasQuant = true;
+    } else if (b == (ubyte) '?') {
+      pos++;
+      minRep = 0ul;
+      maxRep = 1ul;
+      hasQuant = true;
+    } else if (b == (ubyte) '{' && looksLikeQuantifier(pos)) {
+      pos++; // consume '{'
+      minRep = parseDecimalUlong(qPos);
+      if (pos < len && buf[pos] == (ubyte) '}') {
+        pos++;
+        maxRep = minRep;
+      } else if (pos < len && buf[pos] == (ubyte) ',') {
+        pos++;
+        if (pos < len && buf[pos] == (ubyte) '}') {
+          pos++;
+          maxRep = ulong.MAX_VALUE;
+        } else {
+          maxRep = parseDecimalUlong(qPos);
+          if (pos >= len || buf[pos] != (ubyte) '}') {
+            throw new RegexException("Expected '}' to close repetition quantifier", pattern, qPos);
+          }
+          pos++;
+        }
+      } else {
+        throw new RegexException("Invalid repetition quantifier", pattern, qPos);
+      }
+      if (maxRep < minRep) {
+        throw new RegexException("Repetition minimum exceeds maximum", pattern, qPos);
+      }
+      if (minRep > MAX_QUANTIFIER || (maxRep != ulong.MAX_VALUE && maxRep > MAX_QUANTIFIER)) {
+        throw new RegexException("Repetition count exceeds safety limit", pattern, qPos);
+      }
+      hasQuant = true;
+    }
+
+    if (!hasQuant) {
+      return atom;
+    }
+    if (atom.kind == RxNodeKind.ANCHOR) {
+      throw new RegexException("Cannot quantify zero-width anchor", pattern, qPos);
+    }
+
+    boolean greedy = true;
+    if (pos < len && buf[pos] == (ubyte) '?') {
+      greedy = false;
+      pos++;
+    }
+    if (pos < len && (buf[pos] == (ubyte) '*' || buf[pos] == (ubyte) '+' || buf[pos] == (ubyte) '?')) {
+      throw new RegexException("Nested quantifier without grouping", pattern, pos);
+    }
+    return RxNode.repeat(atom, minRep, maxRep, greedy);
+  }
+
+  private boolean looksLikeQuantifier(ulong start) {
+    ulong i = start + 1ul;
+    if (i >= len || buf[i] < (ubyte) '0' || buf[i] > (ubyte) '9') {
+      return false;
+    }
+    while (i < len && buf[i] >= (ubyte) '0' && buf[i] <= (ubyte) '9') {
+      i++;
+    }
+    if (i >= len) {
+      return false;
+    }
+    if (buf[i] == (ubyte) '}') {
+      return true;
+    }
+    if (buf[i] != (ubyte) ',') {
+      return false;
+    }
+    i++;
+    while (i < len && buf[i] >= (ubyte) '0' && buf[i] <= (ubyte) '9') {
+      i++;
+    }
+    return i < len && buf[i] == (ubyte) '}';
+  }
+
+  private ulong parseDecimalUlong(ulong errPos) {
+    if (pos >= len || buf[pos] < (ubyte) '0' || buf[pos] > (ubyte) '9') {
+      throw new RegexException("Expected digit in quantifier", pattern, errPos);
+    }
+    ulong val = 0ul;
+    while (pos < len && buf[pos] >= (ubyte) '0' && buf[pos] <= (ubyte) '9') {
+      ulong d = (ulong) (buf[pos] - (ubyte) '0');
+      if (val > 1000000ul) {
+        throw new RegexException("Quantifier value overflow", pattern, errPos);
+      }
+      val = val * 10ul + d;
+      pos++;
+    }
+    return val;
+  }
+
+  private RxNode parseEscapeAtom() {
+    ulong escPos = pos;
+    pos++; // consume '\\'
+    if (pos >= len) {
+      throw new RegexException("Trailing backslash at end of pattern", pattern, escPos);
+    }
+    ubyte c = buf[pos];
+
+    // Anchors
+    if (c == (ubyte) 'A') { pos++; return RxNode.anchor(RxAssertKind.START_TEXT); }
+    if (c == (ubyte) 'z') { pos++; return RxNode.anchor(RxAssertKind.END_TEXT); }
+    if (c == (ubyte) 'Z') { pos++; return RxNode.anchor(RxAssertKind.END_TEXT_OPT_NL); }
+    if (c == (ubyte) 'b') { pos++; return RxNode.anchor(RxAssertKind.WORD_BOUNDARY); }
+    if (c == (ubyte) 'B') { pos++; return RxNode.anchor(RxAssertKind.NON_WORD_BOUNDARY); }
+
+    // Character class shorthands
+    if (c == (ubyte) 'd' || c == (ubyte) 'D' || c == (ubyte) 'w' || c == (ubyte) 'W' || c == (ubyte) 's' || c == (ubyte) 'S') {
+      pos++;
+      CharClassBuilder cb = new CharClassBuilder();
+      if (c == (ubyte) 'd') cb.addDigit(false);
+      else if (c == (ubyte) 'D') cb.addDigit(true);
+      else if (c == (ubyte) 'w') cb.addWord(false);
+      else if (c == (ubyte) 'W') cb.addWord(true);
+      else if (c == (ubyte) 's') cb.addSpace(false);
+      else cb.addSpace(true);
+      return RxNode.charClassNode(cb.build(false, false));
+    }
+
+    // Unicode properties \p{...} / \P{...}
+    if (c == (ubyte) 'p' || c == (ubyte) 'P') {
+      boolean neg = (c == (ubyte) 'P');
+      pos++;
+      string prop = parseBracedName(escPos);
+      CharClassBuilder cb = new CharClassBuilder();
+      if (!cb.addUnicodeProperty(prop, neg)) {
+        throw new RegexException("Unknown Unicode character property '\{prop}'", pattern, escPos);
+      }
+      return RxNode.charClassNode(cb.build(false, flags.caseInsensitive));
+    }
+
+    uint cp = parseEscapeCodePoint(escPos);
+    return RxNode.literal(cp, flags.caseInsensitive);
+  }
+
+  private string parseBracedName(ulong errPos) {
+    if (pos >= len || buf[pos] != (ubyte) '{') {
+      throw new RegexException("Expected '{' after \\p or \\P", pattern, errPos);
+    }
+    pos++;
+    ulong start = pos;
+    while (pos < len && buf[pos] != (ubyte) '}') {
+      pos++;
+    }
+    if (pos >= len || pos == start) {
+      throw new RegexException("Unterminated or empty property name in \\p{...}", pattern, errPos);
+    }
+    string name = string.fromBytes(buf + start, pos - start);
+    pos++; // consume '}'
+    return name;
+  }
+
+  private uint parseEscapeCodePoint(ulong escPos) {
+    ubyte c = buf[pos];
+    if (c == (ubyte) 'n') { pos++; return 0x0Au32; }
+    if (c == (ubyte) 'r') { pos++; return 0x0Du32; }
+    if (c == (ubyte) 't') { pos++; return 0x09u32; }
+    if (c == (ubyte) 'f') { pos++; return 0x0Cu32; }
+    if (c == (ubyte) 'v') { pos++; return 0x0Bu32; }
+    if (c == (ubyte) 'a') { pos++; return 0x07u32; }
+    if (c == (ubyte) 'e') { pos++; return 0x1Bu32; }
+    if (c == (ubyte) '0') { pos++; return 0x00u32; }
+    if (c == (ubyte) 'x') {
+      pos++;
+      if (pos < len && buf[pos] == (ubyte) '{') {
+        return parseBracedHex(escPos);
+      }
+      return parseFixedHex(2ul, escPos);
+    }
+    if (c == (ubyte) 'u') {
+      pos++;
+      if (pos < len && buf[pos] == (ubyte) '{') {
+        return parseBracedHex(escPos);
+      }
+      return parseFixedHex(4ul, escPos);
+    }
+    ulong nextP = 0ul;
+    uint cp = rx_decode_utf8(buf, len, pos, &nextP);
+    pos = nextP;
+    return cp;
+  }
+
+  private uint hexDigitVal(ubyte b, ulong errPos) {
+    if (b >= (ubyte) '0' && b <= (ubyte) '9') return (uint) (b - (ubyte) '0');
+    if (b >= (ubyte) 'a' && b <= (ubyte) 'f') return (uint) (b - (ubyte) 'a' + 10u8);
+    if (b >= (ubyte) 'A' && b <= (ubyte) 'F') return (uint) (b - (ubyte) 'A' + 10u8);
+    throw new RegexException("Invalid hexadecimal escape digit", pattern, errPos);
+  }
+
+  private uint parseFixedHex(ulong count, ulong errPos) {
+    if (pos + count > len) {
+      throw new RegexException("Truncated hexadecimal escape", pattern, errPos);
+    }
+    uint val = 0u32;
+    for (ulong i = 0ul; i < count; i++) {
+      val = (val << 4u32) | hexDigitVal(buf[pos], pos);
+      pos++;
+    }
+    if (!char.isValidCodePoint(val)) {
+      throw new RegexException("Invalid Unicode scalar code point in escape", pattern, errPos);
+    }
+    return val;
+  }
+
+  private uint parseBracedHex(ulong errPos) {
+    pos++; // consume '{'
+    if (pos >= len || buf[pos] == (ubyte) '}') {
+      throw new RegexException("Empty hexadecimal escape", pattern, errPos);
+    }
+    uint val = 0u32;
+    ulong digits = 0ul;
+    while (pos < len && buf[pos] != (ubyte) '}') {
+      if (digits >= 6ul) {
+        throw new RegexException("Hexadecimal escape out of Unicode range", pattern, pos);
+      }
+      val = (val << 4u32) | hexDigitVal(buf[pos], pos);
+      pos++;
+      digits++;
+    }
+    if (pos >= len || buf[pos] != (ubyte) '}') {
+      throw new RegexException("Unterminated braced hexadecimal escape", pattern, errPos);
+    }
+    pos++; // consume '}'
+    if (!char.isValidCodePoint(val)) {
+      throw new RegexException("Invalid Unicode scalar code point in escape", pattern, errPos);
+    }
+    return val;
+  }
+
+  private RxNode parseCharClass() {
+    ulong openPos = pos;
+    pos++; // consume '['
+    boolean negated = false;
+    if (pos < len && buf[pos] == (ubyte) '^') {
+      negated = true;
+      pos++;
+    }
+
+    CharClassBuilder cb = new CharClassBuilder();
+    boolean first = true;
+    boolean hasPending = false;
+    uint pendingCp = 0u32;
+
+    while (pos < len) {
+      ubyte b = buf[pos];
+      if (b == (ubyte) ']' && !first) {
+        pos++;
+        if (hasPending) {
+          cb.addSingle(pendingCp);
+        }
+        return RxNode.charClassNode(cb.build(negated, flags.caseInsensitive));
+      }
+      first = false;
+
+      // Range operator '-' between two single characters
+      if (b == (ubyte) '-' && hasPending && pos + 1ul < len && buf[pos + 1ul] != (ubyte) ']') {
+        ulong dashPos = pos;
+        pos++; // consume '-'
+        uint endCp = 0u32;
+        if (buf[pos] == (ubyte) '\\') {
+          ulong escPos = pos;
+          pos++;
+          if (pos >= len) {
+            throw new RegexException("Unterminated escape inside character class", pattern, escPos);
+          }
+          ubyte ec = buf[pos];
+          if (ec == (ubyte) 'd' || ec == (ubyte) 'D' || ec == (ubyte) 'w' || ec == (ubyte) 'W'
+              || ec == (ubyte) 's' || ec == (ubyte) 'S' || ec == (ubyte) 'p' || ec == (ubyte) 'P') {
+            throw new RegexException("Character class shorthand cannot be a range endpoint", pattern, dashPos);
+          }
+          endCp = parseEscapeCodePoint(escPos);
+        } else {
+          ulong nextP = 0ul;
+          endCp = rx_decode_utf8(buf, len, pos, &nextP);
+          pos = nextP;
+        }
+        if (endCp < pendingCp) {
+          throw new RegexException("Character class range is out of order", pattern, dashPos);
+        }
+        cb.addRange(pendingCp, endCp);
+        hasPending = false;
+        continue;
+      }
+
+      if (hasPending) {
+        cb.addSingle(pendingCp);
+        hasPending = false;
+      }
+
+      if (b == (ubyte) '\\') {
+        ulong escPos = pos;
+        pos++;
+        if (pos >= len) {
+          throw new RegexException("Unterminated escape inside character class", pattern, escPos);
+        }
+        ubyte ec = buf[pos];
+        if (ec == (ubyte) 'd') { pos++; cb.addDigit(false); continue; }
+        if (ec == (ubyte) 'D') { pos++; cb.addDigit(true); continue; }
+        if (ec == (ubyte) 'w') { pos++; cb.addWord(false); continue; }
+        if (ec == (ubyte) 'W') { pos++; cb.addWord(true); continue; }
+        if (ec == (ubyte) 's') { pos++; cb.addSpace(false); continue; }
+        if (ec == (ubyte) 'S') { pos++; cb.addSpace(true); continue; }
+        if (ec == (ubyte) 'p' || ec == (ubyte) 'P') {
+          boolean pNeg = (ec == (ubyte) 'P');
+          pos++;
+          string prop = parseBracedName(escPos);
+          if (!cb.addUnicodeProperty(prop, pNeg)) {
+            throw new RegexException("Unknown Unicode character property '\{prop}'", pattern, escPos);
+          }
+          continue;
+        }
+        pendingCp = parseEscapeCodePoint(escPos);
+        hasPending = true;
+      } else {
+        ulong nextP = 0ul;
+        pendingCp = rx_decode_utf8(buf, len, pos, &nextP);
+        pos = nextP;
+        hasPending = true;
+      }
+    }
+
+    throw new RegexException("Unclosed character class '['", pattern, openPos);
+  }
+}

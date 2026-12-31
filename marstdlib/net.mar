@@ -1,13 +1,18 @@
 /**module
- * Cross-platform TCP, UDP, TLS 1.3, Proxy (SOCKS5 / HTTP CONNECT), IP addressing,
+ * Cross-platform TCP, UDP, TLS 1.3, Proxy (SOCKS5 / HTTP CONNECT), HTTP/1.1,
+ * Multipart (`multipart/form-data`), WebSocket (RFC 6455), URL/URI, IP addressing,
  * and DNS networking library for Mar.
  *
  * Provides:
  * - Typed network addresses: `Ipv4Addr`, `Ipv6Addr` (RFC 4291 / RFC 5952),
  *   `IpVersion`, `IpAddr`, and `SocketAddr`;
+ * - URL & Query utilities: `Url`, `QueryParam`, `url_encode`, `url_decode`,
+ *   `url_decode_form`, `parse_query_string`, and `encode_query_string`;
  * - Structured network exceptions: `NetException`, `UnknownHostException`,
  *   `ConnectException`, `BindException`, `SocketTimeoutException`,
- *   `TlsException`, and `ProxyException`;
+ *   `TlsException`, `ProxyException`, `UrlException`, `HttpException`,
+ *   `HpackException`, `Http2Exception`, `FtpException`, `QuicException`,
+ *   `Http3Exception`, and `WebSocketException`;
  * - DNS host resolution: `resolve_host`, `resolve_host_v4`, `resolve_host_v6`,
  *   `resolve_socket_addr`, and `resolve_first`;
  * - TCP client & server sockets: `TcpStream` (integrated with `mario.InputStream`
@@ -20,7 +25,33 @@
  *   + hostname validation backed by `security`;
  * - Network proxies: `ProxyConfig`, `ProxyType`, `ProxyAuth`, **SOCKS5**
  *   (RFC 1928 / RFC 1929) and **HTTP `CONNECT`** tunnels (RFC 9110) with
- *   seamless TLS tunneling (`connectTls`).
+ *   seamless TLS tunneling (`connectTls`);
+ * - **HTTP/1.1** (RFC 9110 / RFC 9112): `HttpMethod`, `HttpHeader`, `HttpHeaders`
+ *   (case-insensitive with anti-DoS limits), `HttpRequest`, `HttpResponse`,
+ *   `HttpClient` (keep-alive pool, redirects, chunked decoding, gzip/deflate
+ *   auto-decompression, HTTPS, proxies), `HttpServer` (routing, keep-alive,
+ *   chunked requests, optional TLS, WebSocket upgrade), `http_get`, `http_post`;
+ * - **Multipart** (RFC 7578): `MultipartPart`, `MultipartForm`, `multipart_parse`,
+ *   `multipart_parse_content_type`, and `multipart_extract_boundary`;
+ * - **HTTP/2** (RFC 9113) & **HPACK** (RFC 7541): `HpackEncoder`, `HpackDecoder`
+ *   (61-entry static table, dynamic FIFO table, full canonical Huffman codec),
+ *   `H2FrameType`, `H2ErrorCode`, `H2Settings`, `Http2Connection`, `Http2Client`,
+ *   and `Http2Server` (stream multiplexing, two-level flow control, `CONTINUATION`,
+ *   `PING`, `RST_STREAM`, `GOAWAY`, `h2` over TLS 1.3 ALPN and `h2c` prior-knowledge);
+ * - **FTP / FTPS** (RFC 959 / RFC 2428 / RFC 4217): `FtpClient`, `FtpServer`
+ *   (backed by any `mario.WritableFileSystem`), `FtpClientConfig`, `FtpServerConfig`,
+ *   `FtpAuthenticator`, `FtpTransferMode`, `FtpSecurityMode`, `FtpReply`, `FtpEntry`,
+ *   `EPSV`/`PASV` passive transfers, streaming upload/download/append, and explicit
+ *   (`AUTH TLS` + `PBSZ 0` + `PROT P`) & implicit TLS 1.3 FTPS;
+ * - **QUIC v1** (RFC 9000 / RFC 9001), **QPACK** (RFC 9204), and **HTTP/3**
+ *   (RFC 9114): variable-length integers, Initial/Handshake/1-RTT AES-128-GCM
+ *   packet protection + AES-ECB header protection, X25519 + Ed25519/X.509
+ *   integrated handshake, reliable multiplexed `QuicStream` / `QuicConnection` /
+ *   `QuicListener` over `UdpSocket`, 99-entry QPACK static table + Huffman,
+ *   `Http3Client` and `Http3Server` (ALPN `"h3"`);
+ * - **WebSocket** (RFC 6455): `WsOpcode`, `WsMessage`, and `WebSocket` (client &
+ *   server handshake, masking, 16/64-bit framing, fragmentation reassembly,
+ *   interleaved PING/PONG/CLOSE control frames, `ws://` and `wss://`).
  *
  * Native backends are isolated via `@file:Platform` / `@Expect` / `@Actual`
  * (Windows dynamic Winsock2 `ws2_32.dll` + POSIX BSD sockets on Linux/macOS).
@@ -30,6 +61,7 @@
 
 import bytes;
 import collections;
+import compression;
 import concurrent;
 import mario;
 import mem;
